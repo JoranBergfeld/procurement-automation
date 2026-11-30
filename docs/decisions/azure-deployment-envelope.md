@@ -166,9 +166,10 @@ availability. No Azure environment inspection or deployment is in scope.
   Microsoft documents the wait for transactions committed before the call, but
   manual digest coverage, concurrent transactions, block semantics, timeouts,
   topology changes and final configuration compatibility require proof.
-- Attempt an export every five minutes during working hours. Prepare and catch
-  up before opening. The schedule, retries, replication and writes together
-  have not been shown to satisfy the 15-minute target.
+- Attempt an export every five minutes during working hours and every 30 minutes
+  outside them. Prepare and catch up before opening. The after-hours cadence is
+  not a 30-minute RPO; the schedule, retries, replication and writes together
+  have not been shown to satisfy the 15-minute working-hours target.
 - During a Sweden Central outage, temporarily accept one immutable West Europe
   copy, record reduced resilience, and backfill the other copy when available.
   If the SQL secondary is unavailable after failover, temporarily permit digest
