@@ -81,6 +81,10 @@ availability. No Azure environment inspection or deployment is in scope.
   hours recovery is best effort with no numerical target; record losses. Aim to
   meet the target from the start of working hours, including changes made
   outside those hours; prepare beforehand and alert if catch-up fails.
+- Warn an operator when replication lag or completed-digest age reaches ten
+  minutes during working hours. Define the metrics and idle/no-new-transaction
+  behavior; missing or unknown monitoring needs its own alert. A warning does
+  not prevent a breach.
 - **Recovery time:** provisionally four hours end to end for the demonstration,
   measured from the outage through restoration and including the human decision.
   The user accepts that a single four-hour working-hours outage can cause the
