@@ -1,0 +1,211 @@
+# Azure deployment envelope
+
+**Status:** Open planning decision. This record consolidates the decisions in
+[#24](https://github.com/JoranBergfeld/procurement-automation/issues/24); candidates
+and targets are not proof of service eligibility, residency, recovery or
+availability. No Azure environment inspection or deployment is in scope.
+
+## Regions and data boundary
+
+- Sweden Central is the primary region; West Europe is the warm-standby
+  candidate. The procurement-content boundary is the EU Data Boundary,
+  including EU and EFTA countries.
+- Sweden South may hold service-managed geo-replicated copies. It is Sweden
+  Central's paired region; choosing West Europe as standby does not move those
+  copies there.
+- Qualify each service's processing, storage, backup, replication, diagnostics
+  and support-access locations. A resource's region label alone is insufficient.
+  Procurement data, including public records, must not be processed before the
+  relevant locations are qualified unless a specific exception is approved.
+  Synthetic, non-sensitive data may be considered separately.
+- Document any proposed transfer or support-access exception and obtain the
+  appropriate review and approval. The boundary decision is not a blanket
+  approval of exceptions.
+
+## Runtime, inference and supporting services
+
+- Use Azure Container Apps (ACA), with private application ingress in an
+  enterprise landing-zone spoke. A supplier-facing X-Road Security Server is
+  outside the app ingress and uses approved private networking. A clearly
+  labelled simulated adapter is acceptable for the demonstration if approved
+  X-Road test connectivity is unavailable; it does not prove interoperability.
+- Prefer a zone-redundant ACA environment where supported, subject to quota and
+  cost qualification. Apps requiring zone resilience should have at least two
+  replicas; others may scale down as appropriate. Regional recovery is separate.
+- Use EU Data Zone Standard as the initial inference deployment candidate, with
+  GPT-6.1 Sol version `2026-09-29` as a candidate in both regions. Availability,
+  capacity, residency, security, cost and performance are not established.
+  Global inference is excluded.
+- Strongly prefer one model across procurement-agent roles. Evaluate and approve
+  model-version changes before use; an unavoidable automatic upgrade is a
+  qualification gap. If the selected model is unavailable in both regions,
+  pause AI-dependent actions rather than automatically changing models.
+- Prefer stateless inference where supported and keep application state and
+  evidence in the designated stores. Qualify any Foundry-managed stateful
+  feature separately. Plan to use Microsoft's default abuse monitoring, subject
+  to confirming its data handling and obtaining the procurement authority's
+  approval before procurement data is used. It is distinct from application
+  logging: prompts, responses and bid content are excluded from operational logs
+  by default.
+- Azure SQL Database with Ledger is authoritative for accepted events and
+  workflow state. Required evidence is durably stored and linked before ledger
+  acceptance. Missing required evidence or unavailable required verification
+  blocks the affected action.
+- Fabric is conditional, rebuildable analytics, not the authoritative workflow
+  or evidence store. Its tenant-home-region boundary and service-level residency
+  need qualification. Do not enable OneLake DR without verifying its support
+  and data locations.
+- The provisional supporting inventory includes private routing and DNS,
+  Container Registry, Key Vault, content-free Monitor and Log Analytics, and
+  Entra and managed identities. Each has separate residency and service
+  qualifications.
+
+## Availability and recovery objectives
+
+- **Working hours:** Monday to Friday, 08:00-18:00 Estonian local time,
+  including public holidays and other days off. Review this calendar later if
+  needed.
+- **Availability:** provisionally 99% of working hours in each calendar month
+  for the core procurement workflow, including required SQL, evidence, AI and
+  external dependencies. Optional analytics are excluded. Planned maintenance
+  during working hours counts as downtime. A simulated X-Road adapter measures
+  only the simulated path.
+- Plan lightweight synthetic core-workflow checks using non-sensitive data,
+  supplemented by incident records. Report missing monitoring data as unknown,
+  not available. Check coverage, sampling, cadence and calculation remain open.
+- **Recovery point:** provisionally at most 15 minutes during working hours,
+  covering accepted procurement records, supporting evidence readable and
+  tamper-resistant in West Europe, and SQL Ledger digests. Outside working
+  hours recovery is best effort with no numerical target; record losses. Aim to
+  meet the target from the start of working hours, including changes made
+  outside those hours; prepare beforehand and alert if catch-up fails.
+- **Recovery time:** provisionally four hours end to end for the demonstration,
+  measured from the outage through restoration and including the human decision.
+  The user accepts that a single four-hour working-hours outage can cause the
+  monthly availability target to be missed.
+- An authorised human initiates failover and failback. If lag exceeds the
+  working-hours RPO or is unknown during an outage, failover requires an
+  authorised business owner's explicit, recorded acceptance of possible data
+  loss; otherwise wait, even if the RTO is missed. Clarify separately how this
+  approval applies outside working hours.
+- These are planning targets, not an SLA or demonstrated guarantee. Do not
+  combine independent provider SLAs into an end-to-end guarantee. If the design
+  cannot substantiate the targets, redesign or obtain an explicit business
+  decision; incident-time risk acceptance does not replace that design gate.
+
+## SQL and regional standby
+
+- Provisionally use Business Critical SQL Database for both the primary and
+  matching secondary. Prefer a failover group from Sweden Central to West
+  Europe with customer-initiated failover. Confirm whether the documented
+  Business Critical geo-replication RPO/RTO SLA covers the actual configuration.
+- If that SLA coverage cannot be confirmed, prefer direct active
+  geo-replication, provided controlled application-managed endpoint switching
+  and idempotent retries are acceptable and achievable. Stable failover-group
+  listeners are not mandatory in that case.
+- Pre-deploy application/runtime, SQL and same-model inference capacity in
+  West Europe for the full expected procurement load. Service capacity,
+  readiness and cost remain unverified and unestimated.
+- Prefer a license-free disaster-recovery SQL standby if licensing eligibility
+  and compatibility with the final design, monitoring, recovery drills and
+  digest guard are confirmed. It cannot serve normal read workloads, and
+  compute and storage remain billable.
+- Prefer GZRS SQL backups, subject to support and cost. Their geo-copy is in
+  Sweden South, separate from the West Europe SQL secondary. Human-controlled
+  failback follows synchronization of the new writer and evidence path.
+
+## Procurement evidence
+
+- Provisionally prefer a GZRS evidence account with block blobs and Geo
+  Priority Replication to Sweden South. This does not by itself make evidence
+  readable in West Europe or prove a 15-minute recovery point.
+- Prefer managed object replication with priority replication to a West Europe
+  evidence account. It is asynchronous; Microsoft's 15-minute commitment
+  applies to 99% of eligible objects, not every object or the end-to-end
+  workflow. Priority replication carries additional charges and billing
+  continues for 30 days after disabling it.
+- If the evidence copy exceeds 15 minutes' lag during working hours, alert an
+  operator and make the risk visible, but do not automatically pause new work
+  solely due to lag. Required-evidence and verification guards still apply.
+- Prefer disabling the object-replication rule during authorised switchover so
+  new evidence can be written to the West Europe destination container. Qualify
+  incomplete replication, immutable destination behavior, reverse replication,
+  synchronization and failback. Customer-managed storage failover is not
+  supported for accounts while they participate in an object replication
+  policy; do not assume both mechanisms can run together unchanged.
+- Evidence after recovery must be tamper-resistant. Defer locking a retention
+  policy until classification, retention and deletion obligations are known.
+  An unlocked policy is not proof of compliant immutable audit retention. The
+  separate [evidence-consistency investigation](https://github.com/JoranBergfeld/procurement-automation/issues/28)
+  remains outside this map.
+
+## SQL Ledger digests
+
+- Keep digests inside the 15-minute working-hours recovery/integrity target.
+  The closed [research ticket](https://github.com/JoranBergfeld/procurement-automation/issues/29)
+  found no documented SLA-backed end-to-end solution. Research closure does not
+  prove feasibility. Automatic Blob digests and their append-write pattern
+  must not be assumed covered by block-blob priority replication.
+- Prefer a custom exporter writing each digest as an immutable block blob to
+  separate digest accounts in Sweden Central and West Europe. Normally both
+  writes must succeed before the digest is complete. Retry failed writes and
+  alert an operator; do not automatically stop procurement solely for a
+  failed write. Actions requiring unavailable ledger verification remain
+  blocked. Neither cost nor the dual-write guarantee has been demonstrated.
+- Candidate sequence: generate a digest on the primary, wait for the intended
+  West Europe SQL secondary to acknowledge replication, then write both copies.
+  Microsoft documents the wait for transactions committed before the call, but
+  manual digest coverage, concurrent transactions, block semantics, timeouts,
+  topology changes and final configuration compatibility require proof.
+- Attempt an export every five minutes during working hours. Prepare and catch
+  up before opening. The schedule, retries, replication and writes together
+  have not been shown to satisfy the 15-minute target.
+- During a Sweden Central outage, temporarily accept one immutable West Europe
+  copy, record reduced resilience, and backfill the other copy when available.
+  If the SQL secondary is unavailable after failover, temporarily permit digest
+  generation on the active database without secondary acknowledgement. Restore
+  the guard when a suitable secondary returns. A second failure can lose the
+  sole copy or unreplicated data.
+- This map must specify the custom path and its unresolved service evidence.
+  The later controlled implementation must empirically demonstrate the digest
+  recovery/integrity target before procurement data is processed. Verification,
+  failure handling, immutability and recovery are not proven by this record.
+
+## Open qualification and scope
+
+- Establish service-specific residency and documented exceptions, model/version
+  availability and controlled upgrades, SQL SLA applicability and licensing,
+  evidence immutability and replication behavior, and digest-path feasibility.
+  Capture uncovered paths as residual risks.
+- Specify the digest export and backfill protocol, opening catch-up, alerting,
+  verification and failure behavior; qualify evidence failover and failback;
+  define availability measurement and unknown periods. Controlled implementation
+  testing follows this map.
+- Retention and deletion obligations must be established before locking
+  immutability policies. Costs, capacity and production readiness remain open;
+  a cost estimate is not a prerequisite to accepting the service design.
+- The future demonstration is planned in the user's own tenant, using public
+  procurement data where appropriate and synthetic data when needed. Public
+  data still requires rights, privacy and handling review. Usage limits and
+  cost alerts must be in place before it runs; they do not guarantee an exact
+  monetary cap.
+- Existing-environment inspection or validation, including tenant,
+  subscription, provider registration, policy, quota and landing-zone
+  networking checks, and preflight hooks are outside this map. Azure Developer
+  CLI remains a future deployment-tool choice; no hooks are specified here.
+
+## Sources
+
+- [Decision and discussion](https://github.com/JoranBergfeld/procurement-automation/issues/24);
+  [SQL Ledger digest research](https://github.com/JoranBergfeld/procurement-automation/blob/research/ledger-digest-rpo/docs/research/ledger-digest-rpo.md);
+  [measurement architecture](https://github.com/JoranBergfeld/procurement-automation/issues/17).
+- Microsoft: [EU Data Boundary](https://learn.microsoft.com/en-us/privacy/eudb/eu-data-boundary-learn),
+  [region pairs](https://learn.microsoft.com/en-us/azure/reliability/regions-paired),
+  [Foundry data privacy](https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/openai/data-privacy).
+- Microsoft: [SQL business continuity](https://learn.microsoft.com/en-us/azure/azure-sql/database/business-continuity-high-availability-disaster-recover-hadr-overview),
+  [standby replica](https://learn.microsoft.com/en-us/azure/azure-sql/database/standby-replica-how-to-configure),
+  [digest management](https://learn.microsoft.com/en-us/sql/relational-databases/security/ledger/ledger-digest-management),
+  [replication acknowledgement](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-wait-for-database-copy-sync-transact-sql).
+- Microsoft: [object replication](https://learn.microsoft.com/en-us/azure/storage/blobs/object-replication-overview),
+  [object replication priority](https://learn.microsoft.com/en-us/azure/storage/blobs/object-replication-priority-replication),
+  [immutable storage](https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-storage-overview).
