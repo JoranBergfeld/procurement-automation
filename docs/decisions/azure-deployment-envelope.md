@@ -217,6 +217,10 @@ of an existing tenant or proof that this complete design qualifies.
   generation on the active database without secondary acknowledgement. Restore
   the guard when a suitable secondary returns. A second failure can lose the
   sole copy or unreplicated data.
+- If West Europe is unavailable while Sweden Central remains the primary,
+  wait and alert instead of generating primary-only digests that might not
+  match a later failover. The digest objective may be missed until the
+  secondary recovers.
 - For an action requiring ledger verification after failover, use compatible
   trusted surviving digests. If verification is unavailable or fails, block
   that action; generating a fresh digest alone is not proof of earlier history.
