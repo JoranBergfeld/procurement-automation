@@ -41,6 +41,12 @@ The recorded set of rules and bounds within which a permitted negotiation may ta
 **Guardrail**:
 A measure showing whether procurement is carried out safely and fairly, as opposed to a measure of speed or effort.
 
+**Product owner**:
+The person responsible for a procurement-agent product's performance and its qualification decisions.
+
+**System administrator**:
+The person responsible for the procurement system as a whole, including continuity and system-wide qualification overrides.
+
 **Human escalation**:
 A procurement matter referred to an authorised person for a decision, with a recorded reason and visible status.
 
