@@ -64,7 +64,8 @@ availability. No Azure environment inspection or deployment is in scope.
 
 - **Working hours:** Monday to Friday, 08:00-18:00 Estonian local time,
   including public holidays and other days off. Review this calendar later if
-  needed.
+  needed. Leave the application available on a best-effort basis outside
+  working hours rather than scheduling an after-hours shutdown.
 - **Availability:** provisionally 99% of working hours in each calendar month
   for the core procurement workflow, including required SQL, evidence, AI and
   external dependencies. Optional analytics are excluded. Planned maintenance
