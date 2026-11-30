@@ -21,6 +21,11 @@ availability. No Azure environment inspection or deployment is in scope.
 - Document any proposed transfer or support-access exception and obtain the
   appropriate review and approval. The boundary decision is not a blanket
   approval of exceptions.
+- Microsoft documents that personnel outside the boundary may remotely access
+  data stored inside it. Prefer Customer Lockbox for customer approval where
+  supported. It requires a qualifying support plan and has service and
+  emergency/security exclusions; it does not prove that all remote access is
+  controlled. Qualify and explicitly approve any uncovered exception.
 
 ## Runtime, inference and supporting services
 
@@ -228,6 +233,8 @@ availability. No Azure environment inspection or deployment is in scope.
   [SQL Ledger digest research](https://github.com/JoranBergfeld/procurement-automation/blob/research/ledger-digest-rpo/docs/research/ledger-digest-rpo.md);
   [measurement architecture](https://github.com/JoranBergfeld/procurement-automation/issues/17).
 - Microsoft: [EU Data Boundary](https://learn.microsoft.com/en-us/privacy/eudb/eu-data-boundary-learn),
+  [boundary-wide transfers](https://learn.microsoft.com/en-us/privacy/eudb/eu-data-boundary-transfers-for-all-services),
+  [Azure Customer Lockbox](https://learn.microsoft.com/en-us/azure/security/fundamentals/customer-lockbox-overview),
   [region pairs](https://learn.microsoft.com/en-us/azure/reliability/regions-paired),
   [Foundry deployment types](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types),
   [Foundry data privacy](https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/openai/data-privacy).
