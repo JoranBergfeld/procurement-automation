@@ -72,7 +72,9 @@ availability. No Azure environment inspection or deployment is in scope.
   only the simulated path.
 - Plan lightweight synthetic core-workflow checks using non-sensitive data,
   supplemented by incident records. Report missing monitoring data as unknown,
-  not available. Check coverage, sampling, cadence and calculation remain open.
+  not available, and report observation coverage. If gaps could change whether
+  the target was met, mark it unverified. Check coverage, sampling, cadence and
+  calculation remain open.
 - **Recovery point:** provisionally at most 15 minutes during working hours,
   covering accepted procurement records, supporting evidence readable and
   tamper-resistant in West Europe, and SQL Ledger digests. Outside working
