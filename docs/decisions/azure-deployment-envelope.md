@@ -187,6 +187,11 @@ of an existing tenant or proof that this complete design qualifies.
 - Use the custom exporter instead of maintaining SQL's automatic digest storage
   as an additional fallback. This supersedes the earlier automatic-storage
   preference and does not provide an equivalent service guarantee.
+- Use LRS as the cost-conscious candidate for each regional digest account.
+  Separate regional copies do not prove availability or the RPO; a zone
+  failure can make one copy unavailable. SQL's automatic-digest LRS limitation
+  must not be confused with the custom block-blob path, whose support and
+  immutable recovery behavior still require qualification.
 - Candidate sequence: generate a digest on the primary, wait for the intended
   West Europe SQL secondary to acknowledge replication, then write both copies.
   Microsoft documents the wait for transactions committed before the call, but
