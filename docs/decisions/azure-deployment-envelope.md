@@ -67,6 +67,21 @@ availability. No Azure environment inspection or deployment is in scope.
   Entra and managed identities. Each has separate residency and service
   qualifications.
 
+## Documented residency evidence
+
+These are public service-level statements reviewed on 2026-11-30, not a check
+of an existing tenant or proof that this complete design qualifies.
+
+| Component | Documented behavior | Remaining qualification |
+| --- | --- | --- |
+| ACA | Microsoft says ACA does not move or store customer data outside the deployed region. | Other services and documented provider access exceptions remain separate. |
+| Foundry inference | Deployment-type guidance places EU Data Zone processing in the EU Data Boundary, including EFTA; the model privacy page describes processing in EU member nations for an EU-hosted resource. | Resolve the different wording for the actual model and feature; check storage, abuse monitoring and exceptions separately. |
+| Blob and SQL backups | The design's proposed GZRS copies use Sweden Central's paired Sweden South; the SQL secondary is separately placed in West Europe. | Confirm selected service support, replication and recovery behavior. A storage location is not proof of processing or access location. |
+| Key Vault | Microsoft describes in-region replication and replication to the paired region when the pair is in the same geography. | Confirm the selected vault and key-service behavior, including the paired location and recovery path. |
+| Fabric | Multi-Geo capacity stores workspace content in the capacity region, while some tenant metadata remains in the home region. | Qualification remains conditional on the home-region boundary and selected features; no existing tenant inspection is in scope. |
+| Monitor and Log Analytics | Microsoft documents geo-aligned Log Analytics and regional alert workflows; Application Change Analysis is described as globally processed. | Keep procurement content out of logs and alerts, qualify selected monitoring components and avoid assuming every feature stays in-region. |
+| Identity and support | Microsoft describes non-regional services and limited boundary-wide transfers, including controlled remote access. | Qualify Entra, diagnostics, support and access exceptions individually. Customer Lockbox is not universal. |
+
 ## Availability and recovery objectives
 
 - **Working hours:** Monday to Friday, 08:00-18:00 Estonian local time,
@@ -234,8 +249,12 @@ availability. No Azure environment inspection or deployment is in scope.
   [measurement architecture](https://github.com/JoranBergfeld/procurement-automation/issues/17).
 - Microsoft: [EU Data Boundary](https://learn.microsoft.com/en-us/privacy/eudb/eu-data-boundary-learn),
   [boundary-wide transfers](https://learn.microsoft.com/en-us/privacy/eudb/eu-data-boundary-transfers-for-all-services),
+  [non-regional services and monitoring](https://learn.microsoft.com/en-us/privacy/eudb/eu-data-boundary-configure-azure-nonregional-services),
   [Azure Customer Lockbox](https://learn.microsoft.com/en-us/azure/security/fundamentals/customer-lockbox-overview),
   [region pairs](https://learn.microsoft.com/en-us/azure/reliability/regions-paired),
+  [ACA FAQ](https://learn.microsoft.com/en-us/azure/container-apps/faq),
+  [Key Vault reliability](https://learn.microsoft.com/en-us/azure/reliability/reliability-key-vault),
+  [Fabric Multi-Geo](https://learn.microsoft.com/en-us/fabric/admin/service-admin-premium-multi-geo),
   [Foundry deployment types](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types),
   [Foundry data privacy](https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/openai/data-privacy).
 - Microsoft: [SQL business continuity](https://learn.microsoft.com/en-us/azure/azure-sql/database/business-continuity-high-availability-disaster-recover-hadr-overview),
