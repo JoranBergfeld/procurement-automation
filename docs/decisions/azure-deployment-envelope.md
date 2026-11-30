@@ -156,6 +156,10 @@ of an existing tenant or proof that this complete design qualifies.
   applies to 99% of eligible objects, not every object or the end-to-end
   workflow. Priority replication carries additional charges and billing
   continues for 30 days after disabling it.
+- The West Europe destination needs its own qualified tamper-resistant policy;
+  do not assume the source policy is propagated. Microsoft notes that
+  destination immutability can prevent replication of updates or deletes.
+  Qualify the exact permitted operations and retention configuration.
 - If the evidence copy exceeds 15 minutes' lag during working hours, alert an
   operator and make the risk visible, but do not automatically pause new work
   solely due to lag. Required-evidence and verification guards still apply.
