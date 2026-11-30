@@ -208,4 +208,5 @@ availability. No Azure environment inspection or deployment is in scope.
   [replication acknowledgement](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-wait-for-database-copy-sync-transact-sql).
 - Microsoft: [object replication](https://learn.microsoft.com/en-us/azure/storage/blobs/object-replication-overview),
   [object replication priority](https://learn.microsoft.com/en-us/azure/storage/blobs/object-replication-priority-replication),
+  [geo priority replication](https://learn.microsoft.com/en-us/azure/storage/common/storage-redundancy-priority-replication),
   [immutable storage](https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-storage-overview).
