@@ -184,6 +184,9 @@ of an existing tenant or proof that this complete design qualifies.
   alert an operator; do not automatically stop procurement solely for a
   failed write. Actions requiring unavailable ledger verification remain
   blocked. Neither cost nor the dual-write guarantee has been demonstrated.
+- Use the custom exporter instead of maintaining SQL's automatic digest storage
+  as an additional fallback. This supersedes the earlier automatic-storage
+  preference and does not provide an equivalent service guarantee.
 - Candidate sequence: generate a digest on the primary, wait for the intended
   West Europe SQL secondary to acknowledge replication, then write both copies.
   Microsoft documents the wait for transactions committed before the call, but
