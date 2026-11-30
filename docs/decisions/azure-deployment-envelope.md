@@ -95,10 +95,12 @@ of an existing tenant or proof that this complete design qualifies.
   only the simulated path.
 - Plan lightweight synthetic core-workflow checks every five minutes during
   working hours using non-sensitive data, supplemented by incident records.
-  Sampling can miss short outages. Report missing monitoring data as unknown,
-  not available, and report observation coverage. If gaps could change whether
-  the target was met, mark it unverified. Check coverage, cost and monthly
-  calculation remain open.
+  Identify test observations as synthetic, exclude them from procurement KPIs,
+  and avoid supplier-facing or real procurement side effects. Sampling can
+  miss short outages. Report missing monitoring data as unknown, not available,
+  and report observation coverage. If gaps could change whether the target was
+  met, mark it unverified. Check coverage, cost and monthly calculation remain
+  open.
 - **Recovery point:** provisionally at most 15 minutes during working hours,
   covering accepted procurement records, supporting evidence readable and
   tamper-resistant in West Europe, and SQL Ledger digests. Outside working
