@@ -86,8 +86,9 @@ availability. No Azure environment inspection or deployment is in scope.
 - An authorised human initiates failover and failback. If lag exceeds the
   working-hours RPO or is unknown during an outage, failover requires an
   authorised business owner's explicit, recorded acceptance of possible data
-  loss; otherwise wait, even if the RTO is missed. Clarify separately how this
-  approval applies outside working hours.
+  loss; otherwise wait, even if the RTO is missed. Outside working hours,
+  require the same approval whenever loss is possible or unknown, even though
+  there is no numerical RPO.
 - These are planning targets, not an SLA or demonstrated guarantee. Do not
   combine independent provider SLAs into an end-to-end guarantee. If the design
   cannot substantiate the targets, redesign or obtain an explicit business
