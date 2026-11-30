@@ -35,7 +35,9 @@ availability. No Azure environment inspection or deployment is in scope.
 - Use EU Data Zone Standard as the initial inference deployment candidate, with
   GPT-6.1 Sol version `2026-09-29` as a candidate in both regions. Availability,
   capacity, residency, security, cost and performance are not established.
-  Global inference is excluded.
+  Global inference is excluded. Standard is best effort, not reserved capacity;
+  accept that risk rather than selecting provisioned throughput for now. A
+  full-load quota or target does not prove capacity or the availability target.
 - Strongly prefer one model across procurement-agent roles. Evaluate and approve
   model-version changes before use; an unavoidable automatic upgrade is a
   qualification gap. If the selected model is unavailable in both regions,
@@ -227,6 +229,7 @@ availability. No Azure environment inspection or deployment is in scope.
   [measurement architecture](https://github.com/JoranBergfeld/procurement-automation/issues/17).
 - Microsoft: [EU Data Boundary](https://learn.microsoft.com/en-us/privacy/eudb/eu-data-boundary-learn),
   [region pairs](https://learn.microsoft.com/en-us/azure/reliability/regions-paired),
+  [Foundry deployment types](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types),
   [Foundry data privacy](https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/openai/data-privacy).
 - Microsoft: [SQL business continuity](https://learn.microsoft.com/en-us/azure/azure-sql/database/business-continuity-high-availability-disaster-recover-hadr-overview),
   [standby replica](https://learn.microsoft.com/en-us/azure/azure-sql/database/standby-replica-how-to-configure),
