@@ -167,6 +167,16 @@ availability. No Azure environment inspection or deployment is in scope.
   Microsoft documents the wait for transactions committed before the call, but
   manual digest coverage, concurrent transactions, block semantics, timeouts,
   topology changes and final configuration compatibility require proof.
+- For the candidate export protocol, identify a digest by database incarnation
+  and block, and write its exact bytes as a new immutable block blob in each
+  account. Retries must not overwrite an existing digest; detect mismatched
+  contents and alert rather than treating them as success. Track partial
+  completion without logging procurement content.
+- If only one write succeeds, retry the same digest from the surviving copy.
+  If neither succeeds, retry or generate a new digest under the same guard.
+  After a topology change, do not assume an in-flight guard or partial write
+  remains valid. The precise state tracking, fencing and error handling need
+  implementation design and testing.
 - Attempt an export every five minutes during working hours and every 30 minutes
   outside them. Prepare and catch up before opening. The after-hours cadence is
   not a 30-minute RPO; the schedule, retries, replication and writes together
@@ -177,6 +187,11 @@ availability. No Azure environment inspection or deployment is in scope.
   generation on the active database without secondary acknowledgement. Restore
   the guard when a suitable secondary returns. A second failure can lose the
   sole copy or unreplicated data.
+- For an action requiring ledger verification after failover, use compatible
+  trusted surviving digests. If verification is unavailable or fails, block
+  that action; generating a fresh digest alone is not proof of earlier history.
+  Select and verify applicable digests and complete any backfill without
+  modifying protected copies. This does not impose a full evidence rescan.
 - This map must specify the custom path and its unresolved service evidence.
   The later controlled implementation must empirically demonstrate the digest
   recovery/integrity target before procurement data is processed. Verification,
@@ -216,6 +231,7 @@ availability. No Azure environment inspection or deployment is in scope.
 - Microsoft: [SQL business continuity](https://learn.microsoft.com/en-us/azure/azure-sql/database/business-continuity-high-availability-disaster-recover-hadr-overview),
   [standby replica](https://learn.microsoft.com/en-us/azure/azure-sql/database/standby-replica-how-to-configure),
   [digest management](https://learn.microsoft.com/en-us/sql/relational-databases/security/ledger/ledger-digest-management),
+  [manual digest generation](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sys-sp-generate-database-ledger-digest-transact-sql),
   [replication acknowledgement](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-wait-for-database-copy-sync-transact-sql).
 - Microsoft: [object replication](https://learn.microsoft.com/en-us/azure/storage/blobs/object-replication-overview),
   [object replication priority](https://learn.microsoft.com/en-us/azure/storage/blobs/object-replication-priority-replication),
