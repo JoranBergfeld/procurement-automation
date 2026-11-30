@@ -70,10 +70,11 @@ availability. No Azure environment inspection or deployment is in scope.
   external dependencies. Optional analytics are excluded. Planned maintenance
   during working hours counts as downtime. A simulated X-Road adapter measures
   only the simulated path.
-- Plan lightweight synthetic core-workflow checks using non-sensitive data,
-  supplemented by incident records. Report missing monitoring data as unknown,
+- Plan lightweight synthetic core-workflow checks every five minutes during
+  working hours using non-sensitive data, supplemented by incident records.
+  Sampling can miss short outages. Report missing monitoring data as unknown,
   not available, and report observation coverage. If gaps could change whether
-  the target was met, mark it unverified. Check coverage, sampling, cadence and
+  the target was met, mark it unverified. Check coverage, cost and monthly
   calculation remain open.
 - **Recovery point:** provisionally at most 15 minutes during working hours,
   covering accepted procurement records, supporting evidence readable and
