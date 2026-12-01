@@ -70,6 +70,11 @@ availability. No Azure environment inspection or deployment is in scope.
   Container Registry, Key Vault, content-free Monitor and Log Analytics, and
   Entra and managed identities. Each has separate residency and service
   qualifications.
+- Use a separate West Europe Key Vault for standby and maintain the keys,
+  secrets and certificates needed for recovery there. Its service-managed pair
+  may be North Europe. Microsoft's paired-region failover for the Sweden
+  Central vault is best effort and can take several hours. Secure
+  synchronization, compatibility, rotation, access and cost remain open.
 
 ## Documented residency evidence
 
