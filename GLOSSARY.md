@@ -52,3 +52,9 @@ The extent to which the observations needed for a KPI are available across its a
 
 **Supplier-agent intervention**:
 A human action needed to unblock, correct, or take over a supplier-agent response, distinct from ordinary planned review or approval.
+
+**Supplier representative**:
+A person acting for a supplier in a procurement.
+
+**Supplier agent**:
+Software acting for a supplier in a procurement, distinct from a supplier representative.
