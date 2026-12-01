@@ -52,3 +52,6 @@ The extent to which the observations needed for a KPI are available across its a
 
 **Supplier-agent intervention**:
 A human action needed to unblock, correct, or take over a supplier-agent response, distinct from ordinary planned review or approval.
+
+**Synthetic procurement user**:
+A simulated buyer or supplier interacting with procurement agents in a test scenario, without participating in a real procurement.
