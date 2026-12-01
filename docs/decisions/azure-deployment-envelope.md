@@ -70,6 +70,11 @@ availability. No Azure environment inspection or deployment is in scope.
   Container Registry, Key Vault, content-free Monitor and Log Analytics, and
   Entra and managed identities. Each has separate residency and service
   qualifications.
+- Prefer one Premium Azure Container Registry with a West Europe geo-replica
+  for standby images. Geo-replication is asynchronous, and Premium is required
+  for geo-replication and Private Link. Qualify image availability, networking,
+  residency and cost; predeployment alone does not ensure replacement replicas
+  can pull images during an outage.
 - Use a separate West Europe Key Vault for standby and maintain the keys,
   secrets and certificates needed for recovery there. Its service-managed pair
   may be North Europe. Microsoft's paired-region failover for the Sweden
@@ -280,6 +285,8 @@ of an existing tenant or proof that this complete design qualifies.
   [Azure Customer Lockbox](https://learn.microsoft.com/en-us/azure/security/fundamentals/customer-lockbox-overview),
   [region pairs](https://learn.microsoft.com/en-us/azure/reliability/regions-paired),
   [ACA FAQ](https://learn.microsoft.com/en-us/azure/container-apps/faq),
+  [registry geo-replication](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-geo-replication),
+  [registry private endpoints](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-private-endpoints),
   [Key Vault reliability](https://learn.microsoft.com/en-us/azure/reliability/reliability-key-vault),
   [Fabric Multi-Geo](https://learn.microsoft.com/en-us/fabric/admin/service-admin-premium-multi-geo),
   [Foundry deployment types](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types),
