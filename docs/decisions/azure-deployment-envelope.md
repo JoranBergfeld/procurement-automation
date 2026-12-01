@@ -13,6 +13,10 @@ availability. No Azure environment inspection or deployment is in scope.
 - Sweden South may hold service-managed geo-replicated copies. It is Sweden
   Central's paired region; choosing West Europe as standby does not move those
   copies there.
+- Permit North Europe (Ireland) as the service-managed paired location for West
+  Europe SQL GZRS backups, including after failover. It is within the accepted
+  boundary but is not the application standby. The final per-replica backup
+  settings and service behavior remain to be qualified.
 - Qualify each service's processing, storage, backup, replication, diagnostics
   and support-access locations. A resource's region label alone is insufficient.
   Procurement data, including public records, must not be processed before the
@@ -276,6 +280,7 @@ of an existing tenant or proof that this complete design qualifies.
   [Foundry deployment types](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types),
   [Foundry data privacy](https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/openai/data-privacy).
 - Microsoft: [SQL business continuity](https://learn.microsoft.com/en-us/azure/azure-sql/database/business-continuity-high-availability-disaster-recover-hadr-overview),
+  [SQL automated backups](https://learn.microsoft.com/en-us/azure/azure-sql/database/automated-backups-overview),
   [standby replica](https://learn.microsoft.com/en-us/azure/azure-sql/database/standby-replica-how-to-configure),
   [digest management](https://learn.microsoft.com/en-us/sql/relational-databases/security/ledger/ledger-digest-management),
   [manual digest generation](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sys-sp-generate-database-ledger-digest-transact-sql),
