@@ -109,6 +109,16 @@ availability. No Azure environment inspection or deployment is in scope.
   the Security Server message log. Determine retention, recovery and whether
   those logs are required supporting evidence; the working-hours 15-minute
   recovery target remains unproven for any such required logs.
+- **Planning assumption:** Estonia-only hosting is not an absolute design
+  constraint because permission for the proposed foreign-hosted servers may be
+  obtainable. This is not an assertion that permission has been granted or
+  that the ordinary Estonian-jurisdiction requirement does not apply.
+  Consider Azure Local on infrastructure physically in Estonia as a fallback
+  if foreign hosting cannot be approved. The physical location, ownership,
+  X-Road software and platform support, secure connectivity from both Azure
+  regions, management-plane residency, failure domains, cost, recovery and RIA
+  acceptance need qualification. Azure Local alone does not establish
+  regulatory compliance or two-server regional recovery.
 - The MCP/A2A-to-X-Road REST adapter is a separate, unproven integration
   candidate; ownership of a Security Server is not a protocol prerequisite.
   Its detailed design, operation, identity boundaries and compatibility need
@@ -341,3 +351,5 @@ of an existing tenant or proof that this complete design qualifies.
   [external load-balancer guide](https://docs.x-road.global/Manuals/LoadBalancing/ig-xlb_x-road_external_load_balancer_installation_guide.html);
   RIA: [Security Server clustering](https://abi.ria.ee/xtee/turvaserveri-klasterdamine),
   [X-tee member obligations](https://abi.ria.ee/xtee/x-tee-liikme-kohustused).
+- Microsoft: [Azure Local overview](https://learn.microsoft.com/en-us/azure/azure-local/overview),
+  [Azure Local VM management](https://learn.microsoft.com/en-us/azure/azure-local/manage/azure-arc-vm-management-overview).
