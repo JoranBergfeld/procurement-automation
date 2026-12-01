@@ -85,10 +85,11 @@ availability. No Azure environment inspection or deployment is in scope.
 
 - Pursue two separately registered Security Servers as the recovery candidate,
   one in Sweden Central and one in West Europe, configured for the same
-  relevant X-Road member and subsystem where permitted. Determine which
-  organisation owns and operates them; do not assume control of a supplier's
-  own server. Both locations and registrations require qualification and any
-  necessary approvals.
+  relevant X-Road member and subsystem where permitted. Prefer that the
+  procurement system's organisation owns these application-side servers;
+  whether operations are delegated remains open. Do not assume control of a
+  supplier's own server. Both locations and registrations require qualification
+  and any necessary approvals.
 - The application normally uses the primary server via approved private
   networking. After an authorised regional switchover, switch its client-side
   connection to the standby server. X-Road's routing between multiple
@@ -108,6 +109,10 @@ availability. No Azure environment inspection or deployment is in scope.
   the Security Server message log. Determine retention, recovery and whether
   those logs are required supporting evidence; the working-hours 15-minute
   recovery target remains unproven for any such required logs.
+- The MCP/A2A-to-X-Road REST adapter is a separate, unproven integration
+  candidate; ownership of a Security Server is not a protocol prerequisite.
+  Its detailed design, operation, identity boundaries and compatibility need
+  a later design discussion and controlled qualification.
 
 ## Documented residency evidence
 
