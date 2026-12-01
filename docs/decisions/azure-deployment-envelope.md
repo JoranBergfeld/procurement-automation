@@ -1,9 +1,10 @@
 # Azure deployment envelope
 
-**Status:** Open planning decision. This record consolidates the decisions in
+**Status:** Completed planning decision. This record consolidates the decisions in
 [#24](https://github.com/JoranBergfeld/procurement-automation/issues/24); candidates
 and targets are not proof of service eligibility, residency, recovery or
-availability. No Azure environment inspection or deployment is in scope.
+availability. The qualification and controlled-implementation gates below remain
+open. No Azure environment inspection or deployment is in scope.
 
 ## Regions and data boundary
 
