@@ -81,6 +81,30 @@ availability. No Azure environment inspection or deployment is in scope.
   Central vault is best effort and can take several hours. Secure
   synchronization, compatibility, rotation, access and cost remain open.
 
+## X-Road regional recovery
+
+- Pursue two separately registered Security Servers as the recovery candidate,
+  one in Sweden Central and one in West Europe, configured for the same
+  relevant X-Road member and subsystem where permitted. Determine which
+  organisation owns and operates them; do not assume control of a supplier's
+  own server. Both locations and registrations require qualification and any
+  necessary approvals.
+- The application normally uses the primary server via approved private
+  networking. After an authorised regional switchover, switch its client-side
+  connection to the standby server. X-Road's routing between multiple
+  registered service-provider servers, where applicable, is separate from
+  selecting the application's outgoing connection; automatic end-to-end
+  failover is not established.
+- Qualify applicable RIA hosting rules and permissions, registrations,
+  certificates, key protection, connectivity, configuration and failover
+  behavior. The supplier-specific hosting findings in
+  [#21](https://github.com/JoranBergfeld/procurement-automation/issues/21)
+  do not by themselves establish the rules for the government-side server.
+  Configuration backup or clustering does not by itself replicate the
+  Security Server message log. Determine retention, recovery and whether those
+  logs are required supporting evidence; the working-hours 15-minute recovery
+  target remains unproven for any such required logs.
+
 ## Documented residency evidence
 
 These are public service-level statements reviewed on 2026-11-30, not a check
@@ -260,8 +284,9 @@ of an existing tenant or proof that this complete design qualifies.
   Capture uncovered paths as residual risks.
 - Specify the digest export and backfill protocol, opening catch-up, alerting,
   verification and failure behavior; qualify evidence failover and failback;
-  define availability measurement and unknown periods. Controlled implementation
-  testing follows this map.
+  define availability measurement and unknown periods. Qualify both X-Road
+  servers and their message-log recovery. Controlled implementation testing
+  follows this map.
 - Retention and deletion obligations must be established before locking
   immutability policies. Costs, capacity and production readiness remain open;
   a cost estimate is not a prerequisite to accepting the service design.
@@ -303,3 +328,6 @@ of an existing tenant or proof that this complete design qualifies.
   [object replication priority](https://learn.microsoft.com/en-us/azure/storage/blobs/object-replication-priority-replication),
   [geo priority replication](https://learn.microsoft.com/en-us/azure/storage/common/storage-redundancy-priority-replication),
   [immutable storage](https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-storage-overview).
+- X-Road: [Security Server user guide](https://docs.x-road.global/7.7.4/Manuals/ug-ss_x-road_6_security_server_user_guide.html),
+  [external load-balancer guide](https://docs.x-road.global/Manuals/LoadBalancing/ig-xlb_x-road_external_load_balancer_installation_guide.html);
+  RIA: [Security Server clustering](https://abi.ria.ee/xtee/turvaserveri-klasterdamine).
