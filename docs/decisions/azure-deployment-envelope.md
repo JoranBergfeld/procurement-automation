@@ -170,6 +170,13 @@ of an existing tenant or proof that this complete design qualifies.
   behavior; missing or unknown monitoring needs its own alert. A warning does
   not prevent a breach. Send alerts when they occur, including outside working
   hours; notification does not establish an on-call arrangement or response time.
+- Plan independent monitoring and alerting in West Europe so that a Sweden
+  Central outage does not by itself silence standby monitoring or alerts.
+  Qualify how the standby detects primary failures, routes notifications and
+  measures coverage, including common network, identity and delivery
+  dependencies. Keep procurement content out of operational logs and alerts.
+  The specific workspace arrangement and cross-region alert behavior remain
+  open; Log Analytics workspace replication alone does not replicate alert rules.
 - **Recovery time:** provisionally four hours end to end for the demonstration,
   measured from the outage through restoration and including the human decision.
   The user accepts that a single four-hour working-hours outage can cause the
@@ -353,3 +360,4 @@ of an existing tenant or proof that this complete design qualifies.
   [X-tee member obligations](https://abi.ria.ee/xtee/x-tee-liikme-kohustused).
 - Microsoft: [Azure Local overview](https://learn.microsoft.com/en-us/azure/azure-local/overview),
   [Azure Local VM management](https://learn.microsoft.com/en-us/azure/azure-local/manage/azure-arc-vm-management-overview).
+- Microsoft: [Log Analytics workspace replication](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/workspace-replication).
