@@ -97,13 +97,17 @@ availability. No Azure environment inspection or deployment is in scope.
   failover is not established.
 - Qualify applicable RIA hosting rules and permissions, registrations,
   certificates, key protection, connectivity, configuration and failover
-  behavior. The supplier-specific hosting findings in
+  behavior. Research in
   [#21](https://github.com/JoranBergfeld/procurement-automation/issues/21)
-  do not by themselves establish the rules for the government-side server.
-  Configuration backup or clustering does not by itself replicate the
-  Security Server message log. Determine retention, recovery and whether those
-  logs are required supporting evidence; the working-hours 15-minute recovery
-  target remains unproven for any such required logs.
+  cites a default of hosting Security Servers under Estonian jurisdiction,
+  with RIA permission and at least biennial independent audits for foreign
+  hosting. RIA also describes coordination for information systems deployed
+  outside Estonia. Confirm the rules and approvals for the actual server,
+  member and hosting arrangement; neither regional server is approved by this
+  decision. Configuration backup or clustering does not by itself replicate
+  the Security Server message log. Determine retention, recovery and whether
+  those logs are required supporting evidence; the working-hours 15-minute
+  recovery target remains unproven for any such required logs.
 
 ## Documented residency evidence
 
@@ -330,4 +334,5 @@ of an existing tenant or proof that this complete design qualifies.
   [immutable storage](https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-storage-overview).
 - X-Road: [Security Server user guide](https://docs.x-road.global/7.7.4/Manuals/ug-ss_x-road_6_security_server_user_guide.html),
   [external load-balancer guide](https://docs.x-road.global/Manuals/LoadBalancing/ig-xlb_x-road_external_load_balancer_installation_guide.html);
-  RIA: [Security Server clustering](https://abi.ria.ee/xtee/turvaserveri-klasterdamine).
+  RIA: [Security Server clustering](https://abi.ria.ee/xtee/turvaserveri-klasterdamine),
+  [X-tee member obligations](https://abi.ria.ee/xtee/x-tee-liikme-kohustused).
