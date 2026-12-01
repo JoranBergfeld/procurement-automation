@@ -91,6 +91,7 @@ of an existing tenant or proof that this complete design qualifies.
 | ACA | Microsoft says ACA does not move or store customer data outside the deployed region. | Other services and documented provider access exceptions remain separate. |
 | Foundry inference | Deployment-type guidance places EU Data Zone processing in the EU Data Boundary, including EFTA; the model privacy page describes processing in EU member nations for an EU-hosted resource. | Resolve the different wording for the actual model and feature; check storage, abuse monitoring and exceptions separately. |
 | Blob and SQL backups | The design's proposed GZRS copies use Sweden Central's paired Sweden South; the SQL secondary is separately placed in West Europe. | Confirm selected service support, replication and recovery behavior. A storage location is not proof of processing or access location. |
+| Container Registry | Microsoft says registry data is stored in its region and may also be stored in its pair; configured geo-replicas add selected regions. | Qualify storage and metadata locations for both replicas and keep procurement content and secrets out of images. |
 | Key Vault | Microsoft describes in-region replication and replication to the paired region when the pair is in the same geography. | Confirm the selected vault and key-service behavior, including the paired location and recovery path. |
 | Fabric | Multi-Geo capacity stores workspace content in the capacity region, while some tenant metadata remains in the home region. | Qualification remains conditional on the home-region boundary and selected features; no existing tenant inspection is in scope. |
 | Monitor and Log Analytics | Microsoft documents geo-aligned Log Analytics and regional alert workflows; Application Change Analysis is described as globally processed. | Keep procurement content out of logs and alerts, qualify selected monitoring components and avoid assuming every feature stays in-region. |
@@ -287,6 +288,7 @@ of an existing tenant or proof that this complete design qualifies.
   [ACA FAQ](https://learn.microsoft.com/en-us/azure/container-apps/faq),
   [registry geo-replication](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-geo-replication),
   [registry private endpoints](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-private-endpoints),
+  [registry storage](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-storage),
   [Key Vault reliability](https://learn.microsoft.com/en-us/azure/reliability/reliability-key-vault),
   [Fabric Multi-Geo](https://learn.microsoft.com/en-us/fabric/admin/service-admin-premium-multi-geo),
   [Foundry deployment types](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types),
