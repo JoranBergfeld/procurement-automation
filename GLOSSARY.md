@@ -35,8 +35,15 @@ The point at which a step is ready for the next responsible actor, human or agen
 **Handover latency**:
 Elapsed time from a step becoming ready for its next responsible actor until that actor starts work. Excludes statutory waiting periods and supplier response periods.
 
+**System-level limits**:
+Rules derived from procurement law and central policy that apply to every procurement. They can be changed only by a responsible policy owner after legal review, never for an individual procurement.
+
+**Case limits**:
+The limits a responsible officer sets for a procurement before publication. They can only narrow the system-level limits. They are fixed at publication and can change only through a formal amendment, and each limit is either published to suppliers or kept internal.
+_Avoid_: negotiation envelope, when non-negotiation limits are meant
+
 **Negotiation envelope**:
-The recorded set of rules and bounds within which a permitted negotiation may take place. Applies only where negotiation is lawful.
+The part of the case limits that defines what may be negotiated and within which bounds. Applies only where negotiation is lawful.
 
 **Guardrail**:
 A measure showing whether procurement is carried out safely and fairly, as opposed to a measure of speed or effort.
