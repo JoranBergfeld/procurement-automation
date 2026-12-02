@@ -26,8 +26,11 @@ A perspective on procurement programme costs and benefits across affected partie
 Elapsed time from the buyer's recorded decision to initiate a procurement until the last required contract signature.
 _Avoid_: cycle time, when the start point is unstated
 
+**Platform publication**:
+The first time a procurement becomes available in the platform to its intended eligible suppliers. It is distinct from publication in a public register.
+
 **Publication-to-signature time**:
-Elapsed time from first publication of a tender notice until the last required contract signature. Not applicable to procurements without publication.
+Elapsed time from platform publication until the last required contract signature. Not applicable to procurements without platform publication.
 
 **Handover**:
 The point at which a step is ready for the next responsible actor, human or agent, to take over.
