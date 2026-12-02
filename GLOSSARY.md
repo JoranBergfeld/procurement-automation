@@ -38,6 +38,12 @@ Elapsed time from a step becoming ready for its next responsible actor until tha
 **Negotiation envelope**:
 The recorded set of rules and bounds within which a permitted negotiation may take place. Applies only where negotiation is lawful.
 
+**Supplier offer review**:
+An assessment of one supplier's submitted offer against the published procurement criteria.
+
+**Comparative offer evaluation**:
+A comparison of supplier offer reviews to support an award recommendation.
+
 **Guardrail**:
 A measure showing whether procurement is carried out safely and fairly, as opposed to a measure of speed or effort.
 
