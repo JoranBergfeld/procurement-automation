@@ -45,6 +45,21 @@ _Avoid_: negotiation envelope, when non-negotiation limits are meant
 **Negotiation envelope**:
 The part of the case limits that defines what may be negotiated and within which bounds. Applies only where negotiation is lawful.
 
+**Submitted offer version**:
+A specific signed version of a supplier's offer for a procurement or lot.
+
+**Current offer**:
+The supplier's latest accepted offer for a procurement or lot, unless it has been withdrawn.
+
+**Offer withdrawal**:
+A supplier's action removing its current offer for a procurement or lot from consideration.
+
+**Supplier offer review**:
+An assessment of one supplier's submitted offer against the published procurement criteria.
+
+**Comparative offer evaluation**:
+A comparison of supplier offer reviews to support an award recommendation.
+
 **Guardrail**:
 A measure showing whether procurement is carried out safely and fairly, as opposed to a measure of speed or effort.
 
