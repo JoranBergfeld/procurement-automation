@@ -138,13 +138,15 @@
     case: 'Hanke ülevaade', limits: 'Hanketingimused', approvals: 'Kooskõlastused',
     escalations: 'Eskalatsioonid', steering: 'Juhtimisvaade'
   };
-  const initialVariant = new URLSearchParams(location.search).get('variant');
+  const params = new URLSearchParams(location.search);
+  const initialVariant = params.get('variant');
   const state = {
     variant: Object.hasOwn(variants, initialVariant) ? initialVariant : 'A',
+    language: params.get('lang') === 'en' ? 'en' : 'et',
     screen: 'case', role: 'officer', step: 1, limit: 50000, visibility: 'internal',
     secondApproval: false, secondApprovalPending: false, limitsSaved: false, amendment: false,
     approved: { requirements: false, run: false, envelope: false },
-    escalation: 'open', resolution: '', tender: 'active', notice: '', action: '',
+    escalation: 'open', resolution: null, tender: 'active', notice: '', action: '',
     controlRequest: null, pauseEvent: null, history: []
   };
   const escapeHtml = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -159,7 +161,7 @@
     <header class="header"><div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Riigihanked<small>Asutuse tunnus täpsustamisel</small></span></div>
     <div class="header-tools"><a href="#accessibility">Ligipääsetavuse teatis</a>
       <label for="role">Näidisroll <select id="role"><option value="officer" ${state.role === 'officer' ? 'selected' : ''}>Hankeametnik</option><option value="admin" ${state.role === 'admin' ? 'selected' : ''}>Administraator</option><option value="operator" ${state.role === 'operator' ? 'selected' : ''}>Platvormi operaator</option></select></label>
-      <span class="small" title="Keelevalik on siin ainult näidis">ET · EN</span></div></header>`;
+      <label for="language">Keel <select id="language"><option value="et" ${state.language === 'et' ? 'selected' : ''}>Eesti</option><option value="en" ${state.language === 'en' ? 'selected' : ''}>English</option></select></label></div></header>`;
   const switcher = () => `<div class="switcher" aria-label="Prototüübi kujunduse valik">
     <button type="button" data-variant-step="-1" aria-label="Eelmine kujundus">←</button>
     <span aria-live="polite">${state.variant} · ${variants[state.variant]}</span>
@@ -180,7 +182,7 @@
   const controlSummary = () => `<section class="panel"><h2>Menetluse juhtimine</h2><p class="small muted">Peatamine, jätkamine ja lõpetamine on administraatori toimingud. Õiguslikud tähtajad ei pikene automaatselt.</p>
     ${state.controlRequest ? `<div class="notice info"><strong>${state.controlRequest.type === 'resume' ? 'Jätkamise' : 'Lõpetamise'} taotlus:</strong> ${state.controlRequest.status === 'approved' ? 'näidisülevaatus läbitud; administraator saab toimingu teha' : 'ootab eskalatsiooni ülevaatust'}. ${button('Ava eskalatsioon', 'open-escalations', 'text')}</div>` : ''}
     ${state.role === 'admin' ? `<div class="actions">${state.tender === 'active' && !state.controlRequest ? button('Peata menetlus', 'show-pause', 'secondary') : ''}${state.tender === 'paused' && !state.controlRequest ? button('Taotle jätkamist', 'show-resume', 'secondary') : ''}${state.tender !== 'cancelled' && !state.controlRequest ? button('Taotle lõpetamist', 'show-cancel', 'danger') : ''}${state.controlRequest?.status === 'approved' ? button(state.controlRequest.type === 'resume' ? 'Jätka menetlust' : 'Lõpeta menetlus', 'execute-control', state.controlRequest.type === 'cancel' ? 'danger' : '') : ''}</div>${controlForm()}` : '<p class="small muted">Toimingud on nähtavad administraatori näidisrollis.</p>'}
-    ${state.history.length ? `<hr class="rule"><h3>Näidistoimingute ajalugu</h3><ul class="small">${state.history.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>` : ''}</section>`;
+    ${state.history.length ? `<hr class="rule"><h3>Näidistoimingute ajalugu</h3><ul class="small">${state.history.map(item => `<li><span>${item.label}</span> <span data-user-text>${escapeHtml(item.detail)}</span></li>`).join('')}</ul>` : ''}</section>`;
   const controlForm = () => state.action ? `<div class="notice info" style="margin-top:1rem"><strong>${{pause:'Peata kohe ja tõstata eskalatsioon',resume:'Jätkamine eskalatsiooni kaudu',cancel:'Lõpetamine eskalatsiooni kaudu'}[state.action]}</strong>
     <p class="small">Põhjus ja toiming registreeritakse. Jätkamine ja lõpetamine nõuavad eskalatsiooni ning vajaliku õigusliku pädevuse kontrolli.</p>
     <label for="control-reason">Toimingu põhjus</label><textarea id="control-reason" placeholder="Sisesta põhjus"></textarea>
@@ -227,17 +229,18 @@
     ${approvalRow('run','Menetluse käivitamine','Kinnita käivitamise valmidus')}
     <div class="row"><div><strong>Hindamistulemus ja otsus</strong><p class="small muted">Inimese ülevaatus ja simuleeritud allkirjastamine</p></div><span class="badge">Hiljem</span></div></section>
     <aside class="panel"><h2>Enne otsust</h2><p class="small">Näidiskinnitused ei kontrolli pädevust, tingimusi ega õiguslikku kehtivust. Tegelikus süsteemis kontrollitakse nõutud volitusi ja eskalatsioone.</p></aside></div>`;
-  const controlEscalation = () => `${state.pauseEvent ? `<section class="panel"><div class="panel-title"><h2>Administraatori peatamise eskalatsioon</h2><span class="badge ${state.tender === 'paused' ? 'warn' : 'good'}">${state.tender === 'paused' ? 'Avatud' : 'Näidises lõpetatud'}</span></div><p><strong>Peatamise põhjus:</strong> ${escapeHtml(state.pauseEvent)}</p><p class="small muted">Kogu menetlus peatati kohe; see on eraldi hindamissammu blokeeringust. Jätkamine või lõpetamine nõuab uut eskalatsiooni ja pädevuse kontrolli.</p></section>` : ''}
+  const controlEscalation = () => `${state.pauseEvent ? `<section class="panel"><div class="panel-title"><h2>Administraatori peatamise eskalatsioon</h2><span class="badge ${state.tender === 'paused' ? 'warn' : 'good'}">${state.tender === 'paused' ? 'Avatud' : 'Näidises lõpetatud'}</span></div><p><strong>Peatamise põhjus:</strong> <span data-user-text>${escapeHtml(state.pauseEvent)}</span></p><p class="small muted">Kogu menetlus peatati kohe; see on eraldi hindamissammu blokeeringust. Jätkamine või lõpetamine nõuab uut eskalatsiooni ja pädevuse kontrolli.</p></section>` : ''}
     ${state.controlRequest ? `<section class="panel"><div class="panel-title"><h2>${state.controlRequest.type === 'resume' ? 'Menetluse jätkamise taotlus' : 'Menetluse lõpetamise taotlus'}</h2><span class="badge ${state.controlRequest.status === 'approved' ? 'good' : 'warn'}">${state.controlRequest.status === 'approved' ? 'Üle vaadatud' : 'Avatud'}</span></div>
-    <p><strong>Administraatori põhjus:</strong> ${escapeHtml(state.controlRequest.reason)}</p><p class="small muted">Eraldi eskalatsioon · vajalik on õigusliku pädevuse kontroll; lõpetamisest teavitatakse tarnijaid, kui see on nõutav.</p>
+    <p><strong>Administraatori põhjus:</strong> <span data-user-text>${escapeHtml(state.controlRequest.reason)}</span></p><p class="small muted">Eraldi eskalatsioon · vajalik on õigusliku pädevuse kontroll; lõpetamisest teavitatakse tarnijaid, kui see on nõutav.</p>
     ${state.controlRequest.status === 'pending' ? `<div class="field"><label for="control-review">Ülevaatuse põhjus ja pädevuse kontrolli tulemus</label><textarea id="control-review" placeholder="Kirjelda näidisülevaatus"></textarea></div>
-    ${button('Simuleeri volitatud ülevaataja kooskõlastust', 'review-control', '')}` : `<p class="small"><strong>Ülevaatuse märge:</strong> ${escapeHtml(state.controlRequest.review)}</p><p class="small">Toimingu teeb eraldi administraator hanke ülevaates.</p>`}</section>` : ''}`;
+    ${button('Simuleeri volitatud ülevaataja kooskõlastust', 'review-control', '')}` : `<p class="small"><strong>Ülevaatuse märge:</strong> <span data-user-text>${escapeHtml(state.controlRequest.review)}</span></p><p class="small">Toimingu teeb eraldi administraator hanke ülevaates.</p>`}</section>` : ''}`;
+  const outcomes = { return: 'Tagasta täiendamiseks', transfer: 'Suuna pädevale ülevaatajale', stop: 'Peata mõjutatud töövoog', proceed: 'Jätka, kui see on lubatud' };
   const escalations = () => `<div class="grid"><div class="stack">${controlEscalation()}<section class="panel"><div class="panel-title"><div><div class="eyebrow">Ühine ülevaatajate järjekord</div><h2>Pakkumuse tingimus vajab kontrolli</h2></div>${escalationBadge()}</div>
     <p>Kontrolli fiktiivse tingimuse vastavust enne hindamise jätkamist.</p><div class="facts">
     <div class="fact"><span>Staatus</span><strong>${state.escalation === 'resolved' ? 'Lahendatud' : 'Avatud'}</strong></div>
     <div class="fact"><span>Mõju</span><strong>Hindamine blokeeritud</strong></div><div class="fact"><span>Vastutav roll</span><strong>Ülevaataja</strong></div></div><hr class="rule">
     <p class="small muted">Tõstatatud 02.12.2026 kell 10.15 · Näidispoliitika v2.1 · Puudutab nimetatud sammu ja sõltuvat tööd, mitte automaatselt kogu hanget.</p>
-    ${state.escalation === 'resolved' ? `<div class="notice good"><strong>Otsus salvestatud näidisena</strong><p>${escapeHtml(state.resolution)}</p></div><p class="small">Uus teave või vaie tekitab seotud uue eskalatsiooni; varasemat otsust ei kirjutata üle.</p>` :
+    ${state.escalation === 'resolved' ? `<div class="notice good"><strong>Otsus salvestatud näidisena</strong><p><span>${outcomes[state.resolution.outcome]}</span>: <span data-user-text>${escapeHtml(state.resolution.reason)}</span></p></div><p class="small">Uus teave või vaie tekitab seotud uue eskalatsiooni; varasemat otsust ei kirjutata üle.</p>` :
     `<div class="notice"><strong>Kohustuslikku või õiguslikku kontrolli ei saa otsusega eirata.</strong><p>Ülevaataja volitused ja rollide lahusus tuleb kontrollida otsuse hetkel.</p></div>
     <div class="field"><label for="outcome">Otsuse liik</label><select id="outcome"><option value="return">Tagasta täiendamiseks</option><option value="transfer">Suuna pädevale ülevaatajale</option><option value="stop">Peata mõjutatud töövoog</option><option value="proceed">Jätka, kui see on lubatud</option></select></div>
     <div class="field"><label for="decision-reason">Otsuse põhjus ja vajalik tegevus</label><textarea id="decision-reason" placeholder="Kirjelda otsust ja järgmist tegevust"></textarea></div>
@@ -252,17 +255,192 @@
       <div class="grid equal"><section class="panel"><h2>Mõõdikute päritolu</h2><p class="small">Ainult lugemiseks · näidislõige 02.12.2026 14.30 · arvutuse versioon v1.0. Puuduva või kontrollimata tõendi olek tuleb eraldi näidata.</p></section>
       <section class="panel"><h2>Agendi juhtimine</h2><p class="small">Näide: peata/jätka asutuse või agendi kaupa; globaalne peatamine. Muudatused poliitikas, piirides ja agendiversioonides toimuvad tarnekanali kaudu.</p><span class="badge">Juhtnupud ei ole prototüübis ühendatud</span></section></div>` :
       '<section class="panel"><h2>Piiratud juurdepääs</h2><p>Juhtimisvaade on mõeldud platvormi operaatoritele ja tooteomanikele. Vali ülevalt operaatori näidisroll.</p></section>'}</div>`;
+  const english = {
+    'VISUAALNE PROTOTÜÜP · fiktiivsed andmed · otsuseid ei salvestata ega saadeta': 'VISUAL PROTOTYPE · fictional data · decisions are not saved or sent',
+    'Riigihanked': 'Public procurement',
+    'Asutuse tunnus täpsustamisel': 'Institutional identity to be confirmed',
+    'Ligipääsetavuse teatis': 'Accessibility statement',
+    'Näidisroll': 'Sample role', 'Hankeametnik': 'Procurement officer', 'Administraator': 'Administrator',
+    'Platvormi operaator': 'Platform operator', 'Keel': 'Language',
+    'Põhinavigatsioon': 'Main navigation', 'Prototüübi kujunduse valik': 'Prototype layout switcher',
+    'Eelmine kujundus': 'Previous layout', 'Järgmine kujundus': 'Next layout',
+    'Juhtumikeskne töölaud': 'Case workspace', 'Ülevaatuskeskus': 'Review centre', 'Menetluse teekond': 'Process journey',
+    'Tööruum': 'Workspace', 'Hanke ülevaade': 'Case overview', 'Hanketingimused': 'Case limits',
+    'Kooskõlastused': 'Approvals', 'Eskalatsioonid': 'Escalations', 'Juhtimisvaade': 'Steering dashboard',
+    'Näidishange · RH-2026-014': 'Sample procurement · RH-2026-014',
+    'Tallinna koolide sülearvutid · vastutav asutus': 'Laptops for Tallinn schools · purchasing organisation',
+    'Platvormi mõõdikud ja juhtimistoimingud': 'Platform metrics and operational controls',
+    'Menetluses': 'In progress', 'Peatatud': 'Paused', 'Lõpetatud': 'Cancelled',
+    'Lahendatud': 'Resolved', 'Ootab ülevaatust': 'Awaiting review', 'Avatud': 'Open',
+    'Menetluse käik': 'Procurement progress', 'Oleku näidis · 02.12.2026 kell 14.30': 'Sample status · 02.12.2026 at 14:30',
+    'Vajadus ja nõuded': 'Need and requirements', 'Nõuded kinnitatud': 'Requirements approved',
+    'Nõuded ootavad kinnitamist': 'Requirements awaiting approval',
+    'Näidistingimused salvestatud': 'Sample limits saved', 'Koosta ja kooskõlasta enne avaldamist': 'Set and approve before publication',
+    'Menetluse alustamine': 'Starting the procurement', 'Käivitamine kinnitatud': 'Run approved',
+    'Käivitamine vajab kinnitust': 'Run requires approval', 'Pakkumuste hindamine ja otsus': 'Offer evaluation and award',
+    'Hindamistulemus ja simuleeritud allkirjastamine': 'Evaluation result and simulated signing',
+    'Eskalatsioon': 'Escalation', 'Pakkumuse tingimus vajab kontrolli': 'Offer condition needs review',
+    'Mõju: pakkumuse hindamine ja sõltuvad sammud. Ohutu, mitteseotud töö võib jätkuda.': 'Scope: offer evaluation and dependent steps. Safe, unrelated work can continue.',
+    'Ava eskalatsioon': 'Open escalation', 'Menetluse juhtimine': 'Procurement controls',
+    'Peatamine, jätkamine ja lõpetamine on administraatori toimingud. Õiguslikud tähtajad ei pikene automaatselt.': 'Only administrators can pause, resume or cancel a procurement. Legal deadlines do not automatically change.',
+    'Jätkamise taotlus:': 'Resumption request:', 'Lõpetamise taotlus:': 'Cancellation request:',
+    'näidisülevaatus läbitud; administraator saab toimingu teha.': 'sample review completed; the administrator can take action.',
+    'ootab eskalatsiooni ülevaatust.': 'awaiting escalation review.',
+    'Peata menetlus': 'Pause procurement', 'Taotle jätkamist': 'Request resumption',
+    'Taotle lõpetamist': 'Request cancellation', 'Jätka menetlust': 'Resume procurement',
+    'Lõpeta menetlus': 'Cancel procurement', 'Toimingud on nähtavad administraatori näidisrollis.': 'Controls are visible in the sample administrator role.',
+    'Näidistoimingute ajalugu': 'Sample action history',
+    'Peata kohe ja tõstata eskalatsioon': 'Pause immediately and raise an escalation',
+    'Jätkamine eskalatsiooni kaudu': 'Resume through escalation', 'Lõpetamine eskalatsiooni kaudu': 'Cancel through escalation',
+    'Põhjus ja toiming registreeritakse. Jätkamine ja lõpetamine nõuavad eskalatsiooni ning vajaliku õigusliku pädevuse kontrolli.': 'The action and reason are recorded. Resumption and cancellation require escalation and the necessary legal-authority checks.',
+    'Toimingu põhjus': 'Reason for action', 'Sisesta põhjus': 'Enter a reason',
+    'Peata ja tõstata': 'Pause and raise escalation', 'Saada eskalatsioonile': 'Send for escalation', 'Loobu': 'Cancel',
+    'Vajab tähelepanu:': 'Needs attention:', 'pakkumuse tingimus ootab ülevaatust. Mõjutatud samm on blokeeritud.': 'an offer condition awaits review. The affected step is blocked.',
+    'Järgmised otsused': 'Upcoming decisions', 'Rollipõhine ühine tööjärjekord': 'Shared role-based queue',
+    'Kontrolli eskalatsiooni': 'Review escalation', 'Pakkumuse hindamine · vastutav roll: ülevaataja': 'Offer evaluation · responsible role: reviewer',
+    'Vaata': 'Review', 'Koosta hanketingimused': 'Set case limits',
+    'Enne avaldamist · vastutav hankeametnik': 'Before publication · responsible procurement officer',
+    'Koosta': 'Set limits', 'Kooskõlasta käivitamine': 'Approve the run',
+    'Nõuded ja tingimused vajavad kontrolli': 'Requirements and limits need review', 'Ava': 'Open',
+    'Käimasolev etapp / 03': 'Current stage / 03', 'Hindamine vajab inimese otsust': 'Evaluation needs a human decision',
+    'Menetluse ülevaade lähtub etappidest ja nende sõltuvustest.': 'The overview is organised around stages and their dependencies.',
+    'Mõjutatud samm': 'Affected step', 'Pakkumuse hindamine': 'Offer evaluation',
+    'Vastutav roll': 'Responsible role', 'Ülevaataja': 'Reviewer', 'Hanke olek': 'Procurement status',
+    'Jätka ülevaatusega': 'Continue to review', 'Vaata kooskõlastusi': 'View approvals',
+    'Järgmine tegevus': 'Next action', 'Sea enne avaldamist selle hanke lubatud tingimused.': 'Set the permitted case limits before publication.',
+    'Ava hanketingimused': 'Open case limits', 'Ava järjekord': 'Open queue',
+    'Hanketingimuste sammud': 'Case limit steps', '1. Reeglid': '1. Rules', '2. Piirid': '2. Limits', '3. Ülevaatus': '3. Review',
+    'Alusta süsteemi reeglitest': 'Start with system rules',
+    'Hanketingimused võivad süsteemi reegleid üksnes kitsendada. Ametnik ei saa süsteemseid reegleid selles hankes muuta.': 'Case limits can only narrow system rules. An officer cannot change system rules for this case.',
+    'Näidispoliitika v2.1': 'Sample policy v2.1',
+    'Fiktiivne näide: lubatud ülempiir kuni 100 000 €; üle 75 000 € nõuab teine volitatud kinnitaja. Need arvud ei ole õiguslikud piirid.': 'Fictional example: the maximum permitted limit is €100,000; more than €75,000 requires a second authorised approver. These are not legal thresholds.',
+    'Jätka piiride valimisega': 'Continue to case limits', 'Sea hanke piirid': 'Set case limits',
+    'Vali näidispiir ja selle nähtavus. Sisemine piir ei ole tarnijale nähtav.': 'Choose a sample limit and its visibility. Internal limits are not visible to suppliers.',
+    'Näidispiir eurodes': 'Sample limit in euros', 'Süsteemi näidispiir: 0–100 000 €.': 'Sample system limit: €0–100,000.',
+    'Nähtavus': 'Visibility', 'Tarnijale avaldatav tingimus': 'Condition published to suppliers',
+    'Konfidentsiaalne sisemine piir': 'Confidential internal limit', 'Tagasi': 'Back', 'Vaata kokkuvõtet': 'Review summary',
+    'Kontrolli enne kooskõlastamist': 'Review before approval', 'Valitud näidispiir': 'Selected sample limit',
+    'Tarnijale nähtav': 'Visible to suppliers', 'Sisemine ja konfidentsiaalne': 'Internal and confidential',
+    'Teine kinnitaja': 'Second approver', 'Nõutav': 'Required',
+    'Pole näidispoliitika järgi nõutav': 'Not required by the sample policy',
+    'Vajalik teine volitatud kinnitaja': 'A second authorised approver is required',
+    'Täiendavat kinnitajat ei nõuta': 'No second approver required',
+    'See on ainult fiktiivne näidispoliitika. Kinnitaja pädevust kontrollitakse otsuse tegemisel.': 'This is a fictional sample policy. The approver’s authority is checked when the decision is made.',
+    'Muuda': 'Edit', 'Saada teisele kinnitajale': 'Send to second approver', 'Salvesta näidistingimused': 'Save sample limits',
+    'Simuleeri teise volitatud isiku kinnitust': 'Simulate approval by a second authorised person',
+    'Avaldamine ja muudatused': 'Publication and amendments',
+    'Avaldamisel tingimused lukustatakse. Hilisem muudatus tehakse ametliku, versioonitud hankemuudatusena; avaldatud versiooni ei kirjutata üle.': 'Limits are locked on publication. Subsequent changes require a formal, versioned tender amendment; the published version is not overwritten.',
+    'Muudatuse näidis avatud': 'Sample amendment opened', 'Näita hankemuudatust': 'Show tender amendment',
+    'Muudatus v2:': 'Amendment v2:', 'eelmise avaldatud versiooni alusel; uus versioon vajab läbivaatust enne avaldamist.': 'based on the previous published version; the new version requires review before publication.',
+    'Praegune näidisolek': 'Current sample state', 'tarnijale nähtav': 'visible to suppliers', 'sisemine': 'internal',
+    'nõutav': 'required', 'ei ole nõutav': 'not required', 'ootab teist kinnitust': 'awaiting second approval',
+    'salvestatud näidis': 'sample saved', 'mustand': 'draft',
+    'Inimese otsus ja põhjendus jäävad menetluse ajalukku.': 'The human decision and rationale remain in the procurement history.',
+    'Hanke nõuded': 'Procurement requirements', 'Struktureeritud nõuete läbivaatus': 'Review structured requirements',
+    'Läbirääkimiste raamistik': 'Negotiation envelope', 'Lubatud piiride ja nähtavuse kontroll': 'Review permitted limits and visibility',
+    'Menetluse käivitamine': 'Run approval', 'Kinnita käivitamise valmidus': 'Approve readiness to run',
+    'Hindamistulemus ja otsus': 'Evaluation result and award', 'Inimese ülevaatus ja simuleeritud allkirjastamine': 'Human review and simulated signing',
+    'Hiljem': 'Later', 'Kinnitatud näidis': 'Sample approved', 'Kinnita näidis': 'Approve sample',
+    'Enne otsust': 'Before deciding',
+    'Näidiskinnitused ei kontrolli pädevust, tingimusi ega õiguslikku kehtivust. Tegelikus süsteemis kontrollitakse nõutud volitusi ja eskalatsioone.': 'Sample approvals do not check authority, conditions or legal validity. A real system must check required permissions and escalations.',
+    'Administraatori peatamise eskalatsioon': 'Administrator pause escalation', 'Näidises lõpetatud': 'Closed in sample',
+    'Peatamise põhjus:': 'Reason for pause:',
+    'Kogu menetlus peatati kohe; see on eraldi hindamissammu blokeeringust. Jätkamine või lõpetamine nõuab uut eskalatsiooni ja pädevuse kontrolli.': 'The whole procurement was paused immediately, separately from the evaluation-step block. Resumption or cancellation requires a new escalation and authority check.',
+    'Menetluse jätkamise taotlus': 'Request to resume procurement', 'Menetluse lõpetamise taotlus': 'Request to cancel procurement',
+    'Üle vaadatud': 'Reviewed', 'Administraatori põhjus:': 'Administrator’s reason:',
+    'Eraldi eskalatsioon · vajalik on õigusliku pädevuse kontroll; lõpetamisest teavitatakse tarnijaid, kui see on nõutav.': 'Separate escalation · legal authority must be checked; suppliers are notified of cancellation when required.',
+    'Ülevaatuse põhjus ja pädevuse kontrolli tulemus': 'Review rationale and authority-check result',
+    'Kirjelda näidisülevaatus': 'Describe the sample review', 'Simuleeri volitatud ülevaataja kooskõlastust': 'Simulate an authorised reviewer’s approval',
+    'Ülevaatuse märge:': 'Review note:', 'Toimingu teeb eraldi administraator hanke ülevaates.': 'An administrator performs the action separately from the case overview.',
+    'Ühine ülevaatajate järjekord': 'Shared reviewer queue', 'Kontrolli fiktiivse tingimuse vastavust enne hindamise jätkamist.': 'Review the fictional condition before evaluation continues.',
+    'Staatus': 'Status', 'Mõju': 'Scope', 'Hindamine blokeeritud': 'Evaluation blocked',
+    'Tõstatatud 02.12.2026 kell 10.15 · Näidispoliitika v2.1 · Puudutab nimetatud sammu ja sõltuvat tööd, mitte automaatselt kogu hanget.': 'Raised 02.12.2026 at 10:15 · Sample policy v2.1 · Affects the named step and dependent work, not automatically the whole procurement.',
+    'Otsus salvestatud näidisena': 'Sample decision recorded',
+    'Uus teave või vaie tekitab seotud uue eskalatsiooni; varasemat otsust ei kirjutata üle.': 'New evidence or a challenge creates a linked escalation; the previous decision is not overwritten.',
+    'Kohustuslikku või õiguslikku kontrolli ei saa otsusega eirata.': 'A decision cannot waive a mandatory or legal safeguard.',
+    'Ülevaataja volitused ja rollide lahusus tuleb kontrollida otsuse hetkel.': 'Reviewer authority and separation of duties must be checked at decision time.',
+    'Otsuse liik': 'Decision type', 'Tagasta täiendamiseks': 'Return for changes', 'Suuna pädevale ülevaatajale': 'Transfer to an authorised reviewer',
+    'Peata mõjutatud töövoog': 'Stop the affected workflow', 'Jätka, kui see on lubatud': 'Proceed if authorised',
+    'Otsuse põhjus ja vajalik tegevus': 'Decision rationale and required action',
+    'Kirjelda otsust ja järgmist tegevust': 'Describe the decision and next action', 'Salvesta näidisotsus': 'Record sample decision',
+    'Sammu blokeering ei ole administraatori tehtud kogu hanke peatamine.': 'A step-level block is not an administrator’s pause of the whole procurement.',
+    'Ajaloos säilitatakse': 'Recorded in the history',
+    'Põhjus, poliitika versioon, tõendid, roll, ajatemplid, otsuse liik ja põhjendus. Parandused lisatakse, neid ei kirjutata üle.': 'Trigger, policy version, evidence, role, timestamps, decision type and rationale. Corrections are appended, not overwritten.',
+    'Fiktiivsed andmed': 'Fictional data', 'Näidismõõdikud ei ole tegelikud tulemused ega kinnita ärijuhtumi mõju.': 'Sample metrics are not actual results and do not demonstrate business-case impact.',
+    'Avaldamisest allkirjani': 'Publication to signature', '12 päeva': '12 days',
+    'Fiktiivne näide · ainult lõpetatud hanked': 'Fictional example · completed procurements only',
+    'Andmete kaetus': 'Data coverage', 'Fiktiivne näide · puuduv ei ole null': 'Fictional example · missing is not zero',
+    'Avatud eskalatsioonid': 'Open escalations', 'Fiktiivne näide · kontrolli järjekorda': 'Fictional example · review the queue',
+    'Mõõdikute päritolu': 'Metric provenance',
+    'Ainult lugemiseks · näidislõige 02.12.2026 14.30 · arvutuse versioon v1.0. Puuduva või kontrollimata tõendi olek tuleb eraldi näidata.': 'Read-only · sample cutoff 02.12.2026 14:30 · calculation version v1.0. Missing or unverified evidence must be shown separately.',
+    'Agendi juhtimine': 'Agent controls',
+    'Näide: peata/jätka asutuse või agendi kaupa; globaalne peatamine. Muudatused poliitikas, piirides ja agendiversioonides toimuvad tarnekanali kaudu.': 'Example: pause/resume per organisation or agent; global stop. Policy, limit and agent-version changes go through the delivery pipeline.',
+    'Juhtnupud ei ole prototüübis ühendatud': 'Controls are not connected in this prototype',
+    'Piiratud juurdepääs': 'Restricted access',
+    'Juhtimisvaade on mõeldud platvormi operaatoritele ja tooteomanikele. Vali ülevalt operaatori näidisroll.': 'The steering dashboard is for platform operators and product owners. Choose the sample operator role above.',
+    'Ligipääsetavuse teatis: prototüübi kohatäitja, mitte vastavuskinnitus.': 'Accessibility statement: prototype placeholder, not a compliance claim.',
+    'Näidispiir peab jääma vahemikku 0–100 000 €.': 'The sample limit must be between €0 and €100,000.',
+    'Näidistaotlus ootab teise volitatud kinnitaja otsust; see ei ole veel kinnitatud.': 'The sample request awaits a second authorised approver; it is not yet approved.',
+    'Näidistingimused salvestatud selleks seansiks.': 'Sample limits saved for this session.',
+    'Teise volitatud isiku kinnitus on simuleeritud; tegelikke volitusi ei kontrollitud.': 'Second-person approval was simulated; actual authority was not checked.',
+    'Näidiskinnitus on kohaliku prototüübi olekus; päris otsust ei tehtud.': 'Sample approval recorded in local prototype state; no real decision was made.',
+    'Sisesta toimingu põhjus.': 'Enter a reason for the action.',
+    'Näidishange peatati; eskalatsioon avati.': 'Sample procurement paused; escalation opened.',
+    'Näidistaotlus saadeti eskalatsioonile; hanke olekut ei muudetud.': 'Sample request sent for escalation; the procurement status has not changed.',
+    'Sisesta ülevaatuse põhjus ja pädevuse kontrolli tulemus.': 'Enter the review rationale and authority-check result.',
+    'Näidisülevaatus salvestatud. Tegelikku õiguslikku pädevust ei kontrollitud.': 'Sample review recorded. Actual legal authority was not checked.',
+    'Administraator jätkas näidismenetlust.': 'The administrator resumed the sample procurement.',
+    'Administraator lõpetas näidismenetluse; vajalik tarnijate teavitamine jääb pärissüsteemi ülesandeks.': 'The administrator cancelled the sample procurement; any required supplier notification remains a responsibility of the real system.',
+    'Sisesta otsuse põhjus ja vajalik tegevus.': 'Enter the decision rationale and required action.',
+    'Näidiseskalatsioon suunati pädevale rollile ja jääb avatuks.': 'The sample escalation was transferred to an authorised role and remains open.',
+    'Näidisotsus registreeriti. Peatatud hanke jätkamine ja lõpetamine nõuavad eraldi volitatud administraatori toimingut.': 'Sample decision recorded. Resuming or cancelling a paused procurement requires a separate authorised administrator action.',
+    'Peatatud; eskalatsioon tõstatatud. Põhjus:': 'Paused; escalation raised. Reason:',
+    'Jätkamise taotlus esitatud. Põhjus:': 'Resumption requested. Reason:', 'Lõpetamise taotlus esitatud. Põhjus:': 'Cancellation requested. Reason:',
+    'Taotluse näidisülevaatus:': 'Sample request review:', 'Jätkatud pärast näidisülevaatust. Põhjus:': 'Resumed after sample review. Reason:',
+    'Lõpetatud pärast näidisülevaatust. Põhjus:': 'Cancelled after sample review. Reason:'
+  };
+  const translate = text => {
+    if (english[text]) return english[text];
+    const variantMatch = text.match(/^([ABC]) · (.+)$/);
+    if (variantMatch && english[variantMatch[2]]) return `${variantMatch[1]} · ${english[variantMatch[2]]}`;
+    const countMatch = text.match(/^· avatud näidiseskalatsioone: (\d+)$/);
+    if (countMatch) return `· open sample escalations: ${countMatch[1]}`;
+    const limitMatch = text.match(/^Piir: (.+)$/);
+    if (limitMatch) return `Limit: ${limitMatch[1]}`;
+    for (const [prefix, label] of [['Nähtavus: ', 'Visibility: '], ['Teine kinnitaja: ', 'Second approver: '], ['Olek: ', 'Status: ']]) {
+      if (text.startsWith(prefix)) return label + (english[text.slice(prefix.length)] || text.slice(prefix.length));
+    }
+    return text;
+  };
+  const translatePage = () => {
+    const root = document.getElementById('app');
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.parentElement.closest('[data-user-text]')) continue;
+      const value = node.nodeValue.trim();
+      if (value) node.nodeValue = node.nodeValue.replace(value, translate(value));
+    }
+    root.querySelectorAll('[aria-label], [placeholder]').forEach(el => {
+      for (const name of ['aria-label', 'placeholder']) {
+        if (el.hasAttribute(name)) el.setAttribute(name, translate(el.getAttribute(name)));
+      }
+    });
+  };
   const content = () => ({case: overview, limits, approvals, escalations, steering})[state.screen]();
   const render = () => {
     const page = `<main id="main" class="page"><div class="page-head">${intro()}${state.screen === 'case' ? caseBadge() : ''}</div>
       ${state.notice ? `<div class="notice info toast" role="status">${escapeHtml(state.notice)}</div>` : ''}${content()}
-      <footer id="accessibility" class="small muted" style="margin-top:2rem">Ligipääsetavuse teatis: prototüübi kohatäitja, mitte vastavuskinnitus. Keel: eesti; täielik inglise tugi kuulub hilisemasse rakendusse.</footer></main>`;
+      <footer id="accessibility" class="small muted" style="margin-top:2rem">Ligipääsetavuse teatis: prototüübi kohatäitja, mitte vastavuskinnitus.</footer></main>`;
     let layout;
     if (state.variant === 'A') layout = `<div class="shell layout-a"><aside class="sidebar"><p class="caption">Tööruum</p>${navigation()}</aside>${page}</div>`;
     if (state.variant === 'B') layout = `<div class="shell layout-b"><div class="topnav">${navigation()}</div><div class="review-strip"><p><strong>Ülevaatuskeskus</strong> · avatud näidiseskalatsioone: ${openCount()}</p>${button('Ava järjekord', 'open-escalations')}</div>${page}</div>`;
     if (state.variant === 'C') layout = `<div class="shell layout-c"><div class="journey">${navigation()}</div>${page}</div>`;
     document.getElementById('app').innerHTML = header() + layout + switcher();
-    document.title = `${screens[state.screen]} — kujundusprototüüp`;
+    document.documentElement.lang = state.language;
+    document.title = `${state.language === 'en' ? translate(screens[state.screen]) : screens[state.screen]} — ${state.language === 'en' ? 'design prototype' : 'kujundusprototüüp'}`;
+    if (state.language === 'en') translatePage();
+    document.querySelector('.skip').textContent = state.language === 'en' ? 'Skip to content' : 'Liigu sisu juurde';
   };
   const setVariant = direction => {
     const keys = Object.keys(variants);
@@ -276,6 +454,17 @@
   });
   document.addEventListener('change', event => {
     if (event.target.id === 'role') { state.role = event.target.value; state.action = ''; state.notice = ''; render(); }
+    if (event.target.id === 'language') {
+      const inputs = [...document.querySelectorAll('#main input, #main textarea, #main select')]
+        .map(el => ({ id: el.id, name: el.name, value: el.value, checked: el.checked }));
+      state.language = event.target.value;
+      const url = new URL(location.href); url.searchParams.set('lang', state.language); history.replaceState(null, '', url);
+      render();
+      inputs.forEach(input => {
+        const el = input.id ? document.getElementById(input.id) : [...document.querySelectorAll('[name]')].find(item => item.name === input.name && item.value === input.value);
+        if (el) { if (el.type === 'radio' || el.type === 'checkbox') el.checked = input.checked; else el.value = input.value; }
+      });
+    }
   });
   document.addEventListener('click', event => {
     const target = event.target.closest('button');
@@ -314,24 +503,24 @@
       if (state.action === 'pause') {
         state.tender = 'paused';
         state.pauseEvent = reason;
-        state.history.push(`Peatatud; eskalatsioon tõstatatud. Põhjus: ${reason}`);
+        state.history.push({ label: 'Peatatud; eskalatsioon tõstatatud. Põhjus:', detail: reason });
       } else {
         state.controlRequest = { type: state.action, reason, status: 'pending', review: '' };
-        state.history.push(`${state.action === 'resume' ? 'Jätkamise' : 'Lõpetamise'} taotlus esitatud. Põhjus: ${reason}`);
+        state.history.push({ label: state.action === 'resume' ? 'Jätkamise taotlus esitatud. Põhjus:' : 'Lõpetamise taotlus esitatud. Põhjus:', detail: reason });
       }
-      state.notice = `${state.action === 'pause' ? 'Näidishange peatati; eskalatsioon avati.' : 'Näidistaotlus saadeti eskalatsioonile; hanke olekut ei muudetud.'} Põhjus: ${reason}`;
+      state.notice = state.action === 'pause' ? 'Näidishange peatati; eskalatsioon avati.' : 'Näidistaotlus saadeti eskalatsioonile; hanke olekut ei muudetud.';
       state.action = '';
     } else if (action === 'review-control') {
       const review = document.getElementById('control-review').value.trim();
       if (!review) { state.notice = 'Sisesta ülevaatuse põhjus ja pädevuse kontrolli tulemus.'; render(); return; }
       state.controlRequest.status = 'approved'; state.controlRequest.review = review;
-      state.history.push(`Taotluse näidisülevaatus: ${review}`);
+      state.history.push({ label: 'Taotluse näidisülevaatus:', detail: review });
       state.notice = 'Näidisülevaatus salvestatud. Tegelikku õiguslikku pädevust ei kontrollitud.';
     } else if (action === 'execute-control') {
       if (state.role !== 'admin' || state.controlRequest?.status !== 'approved') return;
       const request = state.controlRequest;
       state.tender = request.type === 'resume' ? 'active' : 'cancelled';
-      state.history.push(`${request.type === 'resume' ? 'Jätkatud' : 'Lõpetatud'} pärast näidisülevaatust. Põhjus: ${request.reason}`);
+      state.history.push({ label: request.type === 'resume' ? 'Jätkatud pärast näidisülevaatust. Põhjus:' : 'Lõpetatud pärast näidisülevaatust. Põhjus:', detail: request.reason });
       state.notice = request.type === 'resume' ? 'Administraator jätkas näidismenetlust.' : 'Administraator lõpetas näidismenetluse; vajalik tarnijate teavitamine jääb pärissüsteemi ülesandeks.';
       state.controlRequest = null;
     } else if (action === 'resolve-escalation') {
@@ -339,9 +528,9 @@
       const reason = document.getElementById('decision-reason').value.trim();
       if (!reason) { state.notice = 'Sisesta otsuse põhjus ja vajalik tegevus.'; render(); return; }
       if (outcome.value === 'transfer') {
-        state.notice = `Näidiseskalatsioon suunati pädevale rollile ja jääb avatuks. Põhjus: ${reason}`;
+        state.notice = 'Näidiseskalatsioon suunati pädevale rollile ja jääb avatuks.';
       } else {
-        state.escalation = 'resolved'; state.resolution = `${outcome.options[outcome.selectedIndex].text}: ${reason}`;
+        state.escalation = 'resolved'; state.resolution = { outcome: outcome.value, reason };
         state.notice = 'Näidisotsus registreeriti. Peatatud hanke jätkamine ja lõpetamine nõuavad eraldi volitatud administraatori toimingut.';
       }
     }
