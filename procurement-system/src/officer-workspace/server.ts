@@ -13,6 +13,7 @@ import { handleReviews, initReviews } from "./reviews.ts";
 import { handleAward, initAward } from "./award.ts";
 import { handleTransparency, initTransparency } from "./transparency.ts";
 import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
+import { handleWorkspace, initWorkspace, officerError } from "./workspace.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const db = new DatabaseSync(process.env.CASE_DB ?? "cases.sqlite");
@@ -57,6 +58,7 @@ initAward(db);
 initClarifications(db);
 initTransparency(db);
 initOperations(db);
+initWorkspace(db);
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
   "officer-case-001": { create: true, edit: true, approve: true, view: true, audit: null },
@@ -164,6 +166,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
   if (req.method === "GET" && url.pathname === "/") {
     send(res, 200, page("Synthetic officer workspace", `<p>Select a fictional identity:</p>
+      <p><a href="/workspace">Hangete ülevaatekeskus / Procurement review centre</a></p>
       <a href="/login?identity=officer-case-001">Officer</a> |
       <a href="/login?identity=staff-case-002">Staff (read only)</a> |
       <a href="/login?identity=supplier-case-001">Synthetic supplier</a> |
@@ -171,6 +174,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       <a href="/login?identity=admin-cedar">Cedar administrator</a> |
       <a href="/login?identity=admin-amber-pine">Amber Pine administrator</a> |
       <a href="/login?identity=officer-cedar">Cedar officer</a>
+      <p><a href="/login?identity=supplier-amber-pine">Supplier representative (Amber Pine)</a></p>
       <p>Incident exercise: <a href="/login?identity=ops-admin-001">incident administrator</a> |
       <a href="/login?identity=ops-reviewer-001">incident reviewer</a></p>
       <p>These identities do not establish real identity or authority.</p>`));
@@ -182,11 +186,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!Object.hasOwn(identities, identity) && !accessIdentity) return send(res, 403, page("Denied", "Unknown mock identity"));
     const token = accessIdentity ? randomBytes(32).toString("base64url") : identity;
     if (accessIdentity) mockTokens.set(token, identity);
-    const location = accessIdentity ? "/access" : identity.startsWith("supplier-") ? "/supplier/notices" : "/cases";
+    const workspace = url.searchParams.get("workspace") === "1";
+    const location = workspace && identity === "officer-case-001" ? "/workspace/officer"
+      : workspace && identity === "supplier-amber-pine" ? "/workspace/supplier"
+      : accessIdentity ? "/access" : identity.startsWith("supplier-") ? "/supplier/notices" : "/cases";
     res.writeHead(303, { location, "set-cookie": `mock_session=${token}; HttpOnly; SameSite=Strict; Path=/` });
     res.end();
     return;
   }
+  if (await handleWorkspace(db, req, res, url, user ?? "", user ? identities[user] : undefined, mayView)) return;
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
   if (await handleLimits(db, req, res, url, user)) return;
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
@@ -248,6 +256,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (req.method === "GET" && url.pathname === "/cases") {
     const cases = db.prepare("SELECT reference FROM cases ORDER BY created_at DESC").all().filter((item) => mayView(user, String(item.reference)));
     return send(res, 200, page("Cases", `<p>Signed in as ${escape(user)}</p>
+      <p><a href="/workspace/officer">Hangete ülevaatekeskus / Procurement review centre</a></p>
       <ul>${cases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.reference))}">${escape(item.reference)}</a></li>`).join("")}</ul>
       ${user === "officer-case-001" ? `<h2>Case limits</h2><ul><li><a href="/cases/SYN-LIMIT-001/limits">SYN-LIMIT-001</a></li><li><a href="/cases/SYN-LIMIT-002/limits">SYN-LIMIT-002</a></li></ul>` : ""}
       ${identities[user].create ? `<h2>Create a synthetic case</h2><form method="post" action="/cases">
@@ -372,12 +381,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!version) return send(res, 404, page("Not found", "Case not found."));
     const values = await form(req);
     const submitted = values.get("version") ?? "";
+    const workspace = values.get("workspace") === "1";
     if (operation === "edit") {
-      if (!identities[user].edit) return send(res, 403, page("Denied", "No permission to edit requirements."));
-      if (db.prepare("SELECT 1 FROM notices WHERE case_reference = ? AND published = 1").get(reference)) return send(res, 409, page("Conflict", "Published requirements are locked; a formal amendment is not supported."));
-      if (submitted !== version.id) return send(res, 409, page("Conflict", "The requirements have changed. Review the current version."));
+      if (!identities[user].edit) return workspace ? officerError(req, res, 403, reference) : send(res, 403, page("Denied", "No permission to edit requirements."));
+      if (db.prepare("SELECT 1 FROM notices WHERE case_reference = ? AND published = 1").get(reference)) return workspace ? officerError(req, res, 409, reference) : send(res, 409, page("Conflict", "Published requirements are locked; a formal amendment is not supported."));
+      if (submitted !== version.id) return workspace ? officerError(req, res, 409, reference) : send(res, 409, page("Conflict", "The requirements have changed. Review the current version."));
       const quantity = Number(values.get("quantity"));
-      if (!Number.isSafeInteger(quantity) || quantity < 1) return send(res, 400, page("Invalid input", "Quantity must be a positive integer."));
+      if (!Number.isSafeInteger(quantity) || quantity < 1) return workspace ? officerError(req, res, 400, reference) : send(res, 400, page("Invalid input", "Quantity must be a positive integer."));
       const number = Number(version.number) + 1;
       db.prepare("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?, ?)").run(
         versionId(reference, number), reference, number, quantity, user, String(version.id), new Date().toISOString());
@@ -395,10 +405,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         db.exec("ROLLBACK");
         throw error;
       }
-      if (result === "denied") return send(res, 403, page("Denied", "No permission to approve requirements."));
-      if (result === "conflict") return send(res, 409, page("Conflict", "Review the current unapproved version."));
+      if (result === "denied") return workspace ? officerError(req, res, 403, reference) : send(res, 403, page("Denied", "No permission to approve requirements."));
+      if (result === "conflict") return workspace ? officerError(req, res, 409, reference) : send(res, 409, page("Conflict", "Review the current unapproved version."));
     }
-    res.writeHead(303, { location: `/cases/${reference}` });
+    res.writeHead(303, { location: workspace ? `/workspace/officer/${reference}` : `/cases/${reference}` });
     res.end();
     return;
   }

@@ -152,6 +152,7 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
       const records = person.kind === "representative" ? db.prepare(`SELECT case_id FROM access_assignments
         WHERE subject = ? AND organisation = ? AND action = 'view-timeline' AND status = 'active' ORDER BY case_id`).all(user, person.organisation) : [];
       response(res, 200, `<h1>Synthetic access</h1><p>${escape(user)} — ${organisation}</p><a href="/cases/case-cedar-41">Cedar case</a>
+        ${person.kind === "representative" ? '<p><a href="/workspace/supplier">Minu pakkumused / My offers</a></p>' : ""}
         <h2>Supplier records</h2>${records.map((item) => `<p><a href="/supplier/cases/${encodeURIComponent(String(item.case_id))}/timeline">${escape(item.case_id)} timeline</a></p>`).join("")}
         <h2>Queued edits</h2>${queue.map((item) => `<p>${escape(item.case_id)}: ${escape(item.result)}</p>
         ${item.result === "queued" ? `<form method="post" action="/access/release"><input type="hidden" name="id" value="${escape(item.id)}"><button>Release edit</button></form>` : ""}`).join("")}`);

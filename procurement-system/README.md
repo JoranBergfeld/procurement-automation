@@ -25,6 +25,29 @@ SQLite stores the synthetic need, versions, decisions and approval attempts in
 `cases.sqlite`; set `CASE_DB` to choose another file. This is a local prototype
 schema, not the planned production ledger or migration strategy.
 
+## Bilingual review centre (#101)
+
+Open `/workspace` for the Estonian-first review centre and its English selector.
+For the officer journey, first create a fictional case through the existing
+`/cases` page; then sign in as the officer on `/workspace`, open that case,
+correct its quantity and approve the displayed version. For the supplier
+journey, use the existing Amber Pine administrator page to grant the fictional
+`supplier-amber-pine` representative both `view-case` and `submit-offer` for
+`SYN-LIMIT-001` or `SYN-LIMIT-002`. Sign in as that representative on
+`/workspace` and open an assigned draft. Signing records the exact displayed
+version and content hash; it is simulated, non-cryptographic, legally invalid
+and does **not** submit the offer. Changing the version or content, or revoking
+authority, blocks signing. Separately scoped local audit identities can read
+`/audit/workspace-signatures/SYN-LIMIT-001` or `SYN-LIMIT-002`. These records
+are neither independently protected nor real signatures.
+
+The visible UI-080 contracts remain draft and unapproved. Local product and
+keyboard browser tests are not independent or model-driven evidence and do not
+establish contract acceptance. Chrome is needed for the browser test; it skips
+when `/usr/bin/google-chrome` is absent, or set `CHROME_PATH`. See
+[accessibility observations](docs/bilingual-accessibility.md) for scope and
+barriers. No Azure service or live X-Road is used.
+
 The staff identity can view only `CASE-002-SYNTHETIC` and cannot approve it.
 Separate fixed auditor identities can read only their assigned case through
 `/audit/cases/CASE-001-SYNTHETIC` or `/audit/cases/CASE-002-SYNTHETIC`.
@@ -249,8 +272,8 @@ signatures. The scripted results are inconclusive for the ticket's
 independently protected evidence requirement for the reasons above.
 
 Still needed: separately isolated actors and protected read-only evidence,
-approved model endpoint and matched browser journeys, Estonian-first bilingual
-UI and accessibility verification, real identity and authority controls,
+approved model endpoint and matched browser journeys, broader bilingual UI and
+accessibility verification, real identity and authority controls,
 production persistence/migrations and all real-environment validation. No
 Azure deployment or external integration is included.
 
