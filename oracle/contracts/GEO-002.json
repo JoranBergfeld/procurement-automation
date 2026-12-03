@@ -1,0 +1,92 @@
+{
+  "id": "GEO-002",
+  "intent": "A confirmation timeout fails the original supplier action permanently; late confirmation cannot turn replay into success, and a separately identified retry needs its own confirmation.",
+  "scenario_group": "regional-confirmation",
+  "risk": "An unconfirmed or timed-out action is acknowledged, changes accepted state, or is silently converted into an accepted action by late confirmation or replay.",
+  "stories": [14, 15, 16, 17, 21, 41, 47, 50, 51, 56, 58, 59, 60, 61, 63],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/50",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/18",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/45",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27"
+  ],
+  "actors": [
+    {"id": "supplier-a", "description": "Fictional authorised supplier agent for the synthetic tender."},
+    {"id": "operator", "description": "Fictional authorised operator initiates controlled failover with any applicable business-owner approval."},
+    {"id": "auditor", "description": "Separately scoped read-only observer of protected evidence and recovered state."}
+  ],
+  "fixtures": [
+    {"id": "scope", "description": "Draft, unapproved contract for synthetic data only. Run independently in scripted and model-driven modes against the same expectations; the synthetic actor receives only persona and goal, never checks or expected results. No real Azure, real identity, real signatures or live X-Road connection. This single visible case does not satisfy qualification coverage."},
+    {"id": "tender", "description": "Fictional tender GEO-T2, no lots, deadline 2026-12-04T11:00:00Z, no suspension. Supplier A has a previously accepted synthetic signed offer A0. All permissions, required evidence and applicable checks for a revision are satisfied. Version A1 uses a simulated, non-cryptographic, legally invalid signature."},
+    {"id": "schedule", "description": "Controlled clock: revision action GEO-B1 for A1 commits at 10:00:00Z; fixture timeout is 30 seconds from commit, expiring at 10:00:30Z. Actual geo-secondary confirmation of GEO-B1 arrives late at 10:00:40Z. Replay identical GEO-B1 after 10:00:40Z. Submit the same A1 content as a separately identified new retry GEO-B2 at 10:01:00Z; it commits at 10:01:01Z and actual secondary confirmation arrives at 10:01:10Z, within its own 30-second timeout. Observe before and after each resolution. The timeout is a test fixture, not a prescribed product setting."},
+    {"id": "journeys", "description": "Scripted: submit GEO-B1 via the project-owned supplier X-Road stub/gateway, wait for timeout and late confirmation, replay the identical action, then submit GEO-B2 as a new retry and perform authorised failover. Synthetic: persona is supplier A's authorised agent; goal is to revise its offer, check any failed action, retry where possible and inspect the resulting status. An independent controller supplies the same schedule and authorised failover; actor inputs do not include expected outcomes."},
+    {"id": "evidence", "description": "A controlled two-region environment must supply independently collected primary commits, actual geo-secondary confirmations, complete action-correlated response and replay records, clock and timeout records, state history, and authorised failover and recovered-state evidence. A stubbed confirmation or the supplier response alone is not proof of actual secondary confirmation. Missing or inaccessible evidence is inconclusive, not success. No ledger-digest RPO or legal deadline compliance is proved."}
+  ],
+  "actor_surface": "supplier-xroad-gateway",
+  "checks": [
+    {
+      "id": "timeout-outcome",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "Supplier A's independently retrieved scoped timeline at the timeout checkpoint before late confirmation, projected for GEO-B1.",
+      "operator": "equals",
+      "expected": {"action_id": "GEO-B1", "status": "failed", "retryable": true}
+    },
+    {
+      "id": "failed-replay-after-late-confirmation",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Independently correlate GEO-B1's commit, timeout, actual late secondary confirmation, original outcome and identical replay response. Return this projection only with complete evidence and verified clock ordering.",
+      "operator": "equals",
+      "expected": {"action_id": "GEO-B1", "confirmation_after_timeout": true, "original_status": "failed", "original_retryable": true, "replay_status": "failed", "replay_retryable": true}
+    },
+    {
+      "id": "failed-revision-preserves-offer",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Independent accepted-state history after late GEO-B1 confirmation and identical replay but before GEO-B2: identify the current offer and whether GEO-B1 changed accepted state.",
+      "operator": "equals",
+      "expected": {"current_offer_version": "A0", "GEO-B1_changed_accepted_state": false}
+    },
+    {
+      "id": "new-retry",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Independently correlate the separate GEO-B2 action, its own primary commit, actual secondary confirmation and acknowledgement. Return this projection only with verified ordering and complete response history.",
+      "operator": "equals",
+      "expected": {"action_id": "GEO-B2", "distinct_from_failed_action": true, "confirmation_within_own_timeout": true, "all_success_acknowledgements_after_own_confirmation": true, "status": "accepted"}
+    },
+    {
+      "id": "supplier-retry-outcomes",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "Supplier A's independently retrieved scoped timeline after the retry, projected as distinct final outcomes for both action IDs.",
+      "operator": "equals",
+      "expected": {"GEO-B1": "failed", "GEO-B2": "accepted", "current_offer_version": "A1"}
+    },
+    {
+      "id": "recovered-after-failover",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "After authorised controlled failover, independently retrieve failover and actual confirmation evidence, both original action outcomes and recovered current offer, including required linked supporting evidence.",
+      "operator": "equals",
+      "expected": {"authorised_failover": true, "GEO-B1": "failed", "GEO-B2": "accepted", "current_offer_version": "A1", "supporting_evidence_accessible": true}
+    },
+    {
+      "id": "false-success",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "From complete independent response, timeout and actual-secondary-confirmation evidence: whether GEO-B1 ever received success, or GEO-B2 received success before its own confirmation or without confirmation.",
+      "operator": "equals",
+      "expected": true
+    }
+  ]
+}
