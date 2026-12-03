@@ -45,6 +45,9 @@ _Avoid_: negotiation envelope, when non-negotiation limits are meant
 **Negotiation envelope**:
 The part of the case limits that defines what may be negotiated and within which bounds. Applies only where negotiation is lawful.
 
+**AI-generated offer assessment**:
+An AI-generated assessment of one supplier's submitted offer against the published procurement criteria. It can inform, but is not itself, the officer's decision.
+
 **Guardrail**:
 A measure showing whether procurement is carried out safely and fairly, as opposed to a measure of speed or effort.
 
