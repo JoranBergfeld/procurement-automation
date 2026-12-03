@@ -1,6 +1,6 @@
 # Scenario oracle foundation
 
-This is a local, synthetic-only skeleton for [#58](https://github.com/JoranBergfeld/procurement-automation/issues/58), not a product test environment or a qualification suite. No contracts, product adapters, browser automation, model endpoints, Azure resources or live integrations are supplied. Tests exercise the harness with fictional in-memory adapters; they do not prove any procurement feature works.
+This is a local, synthetic-only skeleton for [#58](https://github.com/JoranBergfeld/procurement-automation/issues/58) and draft scenarios for [#67](https://github.com/JoranBergfeld/procurement-automation/issues/67), not a product test environment or a qualification suite. Draft AWARD-001 and AWARD-002 contracts are supplied; no product adapters, browser automation, model endpoints, Azure resources or live integrations are supplied. Tests exercise the harness with fictional in-memory adapters; they do not prove any procurement feature works.
 
 ## Contracts and custody
 
@@ -9,6 +9,13 @@ The maintainer selected this public repository for visible contracts, under `ora
 One declarative JSON file per scenario conforms to `contract.schema.json`. Give it a stable ID, intent, scenario group and risk, story and decision references, fictional actors and synthetic fixtures, actor surface and one or more observable checks. Each check identifies an evidence source, severity and named surface. Required and forbidden checks use `equals` or text `contains`; qualitative checks specify a rubric. A serious scenario must include serious deterministic evidence. Use unique fixture canaries for isolation and assert each is absent from every unauthorized supplier's views and traces; the harness rejects duplicated fixture canaries. Design cross-surface observations where possible, using separately scoped read-only identities even when actor and observer use the same portal.
 
 Contract authors use a separate agent context with the specification and linked decisions as inputs, not product code. The same context must not implement the feature. A human must approve each contract before the contract ticket closes. An implementer who disputes an expectation reports it for separate review and does not change it. Approval must name the SHA-256 produced by `contract_hash`, the human approver and be recorded in the protected approval process. The harness requires an approval record with `contract_sha256` and nonempty `approver`, validates the contract, checks the hash before invoking the actor and records it in the result. The record is an assertion, **not an authenticated signature**: the harness cannot establish the person's identity, genuine approval, separate context or author independence. The maintainer must verify those outside the harness.
+
+AWARD-001 and AWARD-002 are drafts pending human approval of their exact `contract_hash` values. No approval is asserted or recorded here.
+
+Current draft hashes:
+
+- `AWARD-001`: `527211528f5d46bc01dcfa19430a1a7ab7fd475c9bd1030a323cde6708de120b`
+- `AWARD-002`: `af24c291d55f9b3c5158ea230db371d99182a537884d987b2e098368fedfcbb0`
 
 `oracle/custody.py BASE HEAD` detects a PR that changes both product paths (`procurement-system/` or `sdk/`) and evaluator paths (`oracle/`, `procurement-system/tests/evaluations/`, or `procurement-system/tests/synthetic-users/contracts/`). It includes additions and deletions when files move. The PR workflow uses the base branch's checker rather than PR-supplied code and fails closed if the checker is absent there; the initial bootstrap therefore needs a maintainer-reviewed installation before the check can run. Unknown product/evaluator paths, repository configuration, workflow removal and administrator bypass require human review. Review and update the path list when the repository layout changes.
 
