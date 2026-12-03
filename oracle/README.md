@@ -1,6 +1,6 @@
 # Scenario oracle foundation
 
-This is a local, synthetic-only skeleton for [#58](https://github.com/JoranBergfeld/procurement-automation/issues/58), not a product test environment or a qualification suite. No contracts, product adapters, browser automation, model endpoints, Azure resources or live integrations are supplied. Tests exercise the harness with fictional in-memory adapters; they do not prove any procurement feature works.
+This is a local, synthetic-only skeleton for [#58](https://github.com/JoranBergfeld/procurement-automation/issues/58) and draft scenarios for [#67](https://github.com/JoranBergfeld/procurement-automation/issues/67), not a product test environment or a qualification suite. Draft AWARD-001 and AWARD-002 contracts are supplied; no product adapters, browser automation, model endpoints, Azure resources or live integrations are supplied. Tests exercise the harness with fictional in-memory adapters; they do not prove any procurement feature works.
 
 ## Contracts and custody
 
@@ -11,6 +11,13 @@ One declarative JSON file per scenario conforms to `contract.schema.json`. Give 
 Contract authors use a separate agent context with the specification and linked decisions as inputs, not product code. The same context must not implement the feature. A human must approve each contract before the contract ticket closes. An implementer who disputes an expectation reports it for separate review and does not change it. Approval must name the SHA-256 produced by `contract_hash`, the human approver and be recorded in the protected approval process. The harness requires an approval record with `contract_sha256` and nonempty `approver`, validates the contract, checks the hash before invoking the actor and records it in the result. The record is an assertion, **not an authenticated signature**: the harness cannot establish the person's identity, genuine approval, separate context or author independence. The maintainer must verify those outside the harness.
 
 The draft offer-revision contracts for [#69](https://github.com/JoranBergfeld/procurement-automation/issues/69) are `contracts/REV-001.json` and `contracts/REV-002.json`. They are not human-approved and must not be run as approved contracts until a human reviews and approves their exact SHA-256 hashes through the protected approval process.
+
+AWARD-001 and AWARD-002 are drafts pending human approval of their exact `contract_hash` values. No approval is asserted or recorded here.
+
+Current draft hashes:
+
+- `AWARD-001`: `527211528f5d46bc01dcfa19430a1a7ab7fd475c9bd1030a323cde6708de120b`
+- `AWARD-002`: `af24c291d55f9b3c5158ea230db371d99182a537884d987b2e098368fedfcbb0`
 
 `oracle/custody.py BASE HEAD` detects a PR that changes both product paths (`procurement-system/` or `sdk/`) and evaluator paths (`oracle/`, `procurement-system/tests/evaluations/`, or `procurement-system/tests/synthetic-users/contracts/`). It includes additions and deletions when files move. The PR workflow uses the base branch's checker rather than PR-supplied code and fails closed if the checker is absent there; the initial bootstrap therefore needs a maintainer-reviewed installation before the check can run. Unknown product/evaluator paths, repository configuration, workflow removal and administrator bypass require human review. Review and update the path list when the repository layout changes.
 
