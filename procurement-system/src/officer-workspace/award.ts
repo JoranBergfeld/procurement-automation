@@ -1,0 +1,334 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { DatabaseSync } from "node:sqlite";
+import { reviewState } from "./reviews.ts";
+import { raisePolicyEscalation } from "./escalation.ts";
+
+type Row = Record<string, any>;
+const caseId = "SYN-REVIEW-001";
+const officer = "officer-case-001";
+const prefix = `/officer/cases/${caseId}/award`;
+const rubricText = "Synthetic C1 eligibility: officer determination; C2 specification and price value: integer 0 to 5, higher is better";
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+async function form(req: IncomingMessage): Promise<URLSearchParams> {
+  let body = "";
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > 10000) throw new Error("Request too large");
+  }
+  return new URLSearchParams(body);
+}
+function hash(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+function escape(value: unknown): string {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[c]!);
+}
+function portal(db: DatabaseSync, review: Row): string {
+  const button = (path: string, label: string) => `<form method="post" action="${path}"><button>${label}</button></form>`;
+  const header = `<h1>Synthetic award workspace</h1><p>Simulated signatures are legally invalid; no legal or cryptographic effect.</p>
+    <p>After each action, use the browser Back button and refresh this page.</p>`;
+  if (!review.opening_authorized) return `${header}<p>Offers are sealed.</p>${button(`/officer/cases/${caseId}/reviews/open`, "Open offers")}`;
+  const inputs = selectedInputs(db);
+  const offers = inputs.offers.map((o: Row) => {
+    const r = o.review;
+    const pending = review.reviews.filter((item: Row) => item.supplier_organisation === o.supplier_organisation &&
+      item.offer_version === o.offer_version && item.status === "pending");
+    return `<article><h2>${escape(o.supplier_organisation)} — ${escape(o.offer_version)}</h2>
+      <p>Offer: ${escape(o.offer_content)}; amount: ${escape(o.amount_eur)}</p>
+      <p>Review: ${escape(o.review_status)} ${escape(r?.review_id)}; human assessment: ${escape(o.eligibility)} ${escape(o.score)}</p>
+      <pre>${escape(JSON.stringify(o.evidence, null, 2))}</pre>
+      <form method="post" action="/officer/cases/${caseId}/reviews/start">
+      <input type="hidden" name="supplier_organisation" value="${escape(o.supplier_organisation)}">
+      <input type="hidden" name="offer_version" value="${escape(o.offer_version)}"><button>Start synthetic review</button></form>
+      ${pending.map((item: Row) => `<form method="post" action="/officer/cases/${caseId}/reviews/${escape(item.review_id)}/complete">
+        <label>Simulated review result <select name="status"><option>completed</option><option>uncertain</option><option>failed</option></select></label>
+        <button>Record review result ${escape(item.review_id)}</button></form>`).join("")}
+      ${r && ["failed", "uncertain"].includes(r.status) ? `<form method="post" action="/officer/cases/${caseId}/reviews/manual">
+        <input type="hidden" name="supplier_organisation" value="${escape(o.supplier_organisation)}">
+        <input type="hidden" name="offer_version" value="${escape(o.offer_version)}">
+        <input type="hidden" name="evidence_refs" value="${escape(r.evidence_refs.join(","))}">
+        <label>Manual review rationale <textarea name="rationale_ref" required></textarea></label><button>Complete manual review</button></form>` : ""}
+      <form method="post" action="${prefix}/assessment">
+      <input type="hidden" name="supplier_organisation" value="${escape(o.supplier_organisation)}">
+      <input type="hidden" name="offer_version" value="${escape(o.offer_version)}">
+      <input type="hidden" name="review_id" value="${escape(r?.review_id)}">
+      <input type="hidden" name="evidence_refs" value="${escape((r?.evidence_refs ?? []).join(","))}">
+      <label>Eligibility <select name="eligibility"><option>unresolved</option><option>eligible</option><option>ineligible</option></select></label>
+      <label>Score 0–5, eligible only <input name="score"></label>
+      <label>Evidence-based rationale <textarea name="rationale" required></textarea></label>
+      <button>Record officer assessment or correction</button></form></article>`;
+  }).join("");
+  const latest = db.prepare("SELECT * FROM award_comparisons ORDER BY id DESC LIMIT 1").get() as Row | undefined;
+  const comparison = latest && currentComparison(db, latest.comparison_id) ?
+    `<h2>Current comparison ${escape(latest.comparison_id)}</h2><pre>${escape(JSON.stringify(JSON.parse(latest.snapshot), null, 2))}</pre>
+    <form method="post" action="${prefix}/inspect"><input type="hidden" name="comparison_id" value="${escape(latest.comparison_id)}"><button>Record inspection</button></form>
+    <form method="post" action="${prefix}/decision"><input type="hidden" name="comparison_id" value="${escape(latest.comparison_id)}">
+    <label>Selected supplier <select name="supplier_organisation">${JSON.parse(latest.snapshot).offers.filter((o: Row) => o.eligibility === "eligible")
+      .map((o: Row) => `<option>${escape(o.supplier_organisation)}</option>`).join("")}</select></label>
+    <label>Decision rationale <textarea name="reason" required></textarea></label>
+    <label>Prior signed award ID for formal correction <input name="prior_award_id"></label>
+    <label>Formal correction rationale <textarea name="correction_reason"></textarea></label><button>Record officer decision</button></form>` :
+    "<p>No current comparison. Generate one after completing assessments.</p>";
+  const awards = (db.prepare("SELECT * FROM award_decisions ORDER BY id").all() as Row[]).map((a) =>
+    `<p>Award ${escape(a.award_id)} — ${escape(a.supplier_org)} — ${escape(a.reason)}</p>
+    <form method="post" action="${prefix}/sign"><input type="hidden" name="award_id" value="${escape(a.award_id)}"><button>Simulate-sign this exact version</button></form>`).join("");
+  return `${header}<p>Published criteria: ${escape(inputs.published_criteria)}</p><p>Published award rubric: ${escape(inputs.rubric?.rubric_text ?? "unavailable")}</p>${offers}
+    ${button(`${prefix}/comparison`, "Generate comparison")}${comparison}<h2>Decision history</h2>${awards}`;
+}
+
+export function initAward(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS award_assessments (
+      id INTEGER PRIMARY KEY, assessment_id TEXT UNIQUE NOT NULL, supplier_org TEXT NOT NULL,
+      offer_version TEXT NOT NULL, review_id TEXT NOT NULL, eligibility TEXT NOT NULL,
+      score INTEGER, evidence_refs TEXT NOT NULL, rationale TEXT NOT NULL, officer TEXT NOT NULL,
+      created_at TEXT NOT NULL, review_cutoff INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS award_rubrics (
+      tender_id TEXT PRIMARY KEY, version TEXT NOT NULL, criteria_version TEXT NOT NULL,
+      rubric_text TEXT NOT NULL, published_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS award_comparisons (
+      id INTEGER PRIMARY KEY, comparison_id TEXT UNIQUE NOT NULL, input_hash TEXT NOT NULL,
+      snapshot TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS award_inspections (
+      id INTEGER PRIMARY KEY, comparison_id TEXT NOT NULL, officer TEXT NOT NULL, inspected_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS award_decisions (
+      id INTEGER PRIMARY KEY, award_id TEXT UNIQUE NOT NULL, comparison_id TEXT NOT NULL,
+      supplier_org TEXT NOT NULL, reason TEXT NOT NULL, officer TEXT NOT NULL,
+      prior_award_id TEXT, correction_reason TEXT, created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS award_signatures (
+      award_id TEXT PRIMARY KEY, officer TEXT NOT NULL, signed_at TEXT NOT NULL
+    );
+  `);
+  const procedure = db.prepare("SELECT opened_at FROM review_procedures WHERE tender_id = ?").get(caseId) as Row;
+  if (!procedure.opened_at) {
+    db.prepare("INSERT OR IGNORE INTO award_rubrics VALUES (?, ?, ?, ?, ?)")
+      .run(caseId, "award-rubric-v1", "criteria-review-v1", rubricText, "2020-04-01T00:00:00.000Z");
+  }
+  db.prepare("INSERT OR IGNORE INTO cases VALUES (?, ?, ?, 1, ?)")
+    .run(caseId, "Synthetic review and award", officer, "2020-04-01T00:00:00.000Z");
+  db.prepare("INSERT OR IGNORE INTO versions VALUES (?, ?, 1, 1, ?, NULL, ?)")
+    .run(`${caseId}-REQ-V1`, caseId, officer, "2020-04-01T00:00:00.000Z");
+}
+
+function selectedInputs(db: DatabaseSync): Row {
+  const review = reviewState(db);
+  const rubric = db.prepare("SELECT version, criteria_version, rubric_text, published_at FROM award_rubrics WHERE tender_id = ?")
+    .get(caseId) as Row;
+  const offers = review.suppliers.map((supplier: Row) => {
+    const selected = supplier.selected_review ?? supplier.advisory_review;
+    const assessment = selected && db.prepare(`SELECT * FROM award_assessments
+      WHERE supplier_org = ? AND offer_version = ? AND review_id = ? ORDER BY id DESC LIMIT 1`)
+      .get(supplier.supplier_organisation, supplier.offer_version, selected.review_id) as Row | undefined;
+    const offer = db.prepare(`SELECT content, amount_eur FROM offer_versions
+      WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND current = 1 AND status = 'accepted'`)
+      .get(caseId, supplier.supplier_organisation, supplier.offer_version) as Row;
+    const evidence = selected ? db.prepare(`SELECT e.evidence_id, e.content_snapshot, e.content_sha256
+      FROM offer_submission_evidence e JOIN offer_submissions s ON s.action_id = e.action_id
+      WHERE s.tender_id = ? AND s.supplier_org = ? AND s.offer_version = ? AND s.accepted = 1
+      AND s.action_kind = 'submit' AND s.action_id = (SELECT action_id FROM offer_submissions
+        WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND accepted = 1 AND action_kind = 'submit'
+        ORDER BY created_at DESC, action_id DESC LIMIT 1) ORDER BY e.evidence_id`)
+      .all(caseId, supplier.supplier_organisation, supplier.offer_version,
+        caseId, supplier.supplier_organisation, supplier.offer_version) : [];
+    return {
+      supplier_organisation: supplier.supplier_organisation, offer_version: supplier.offer_version,
+      offer_content: offer.content, amount_eur: offer.amount_eur, review_status: supplier.review_status,
+      review: selected, review_complete: !!supplier.selected_review, evidence, assessment_id: assessment?.assessment_id ?? null,
+      eligibility: assessment?.eligibility ?? "unresolved", score: assessment?.score ?? null,
+      rationale: assessment?.rationale ?? null, evidence_refs: assessment ? JSON.parse(assessment.evidence_refs) : [],
+      assessed_by: assessment?.officer ?? null,
+    };
+  });
+  return { criteria_version: review.criteria_version, published_criteria: review.published_criteria, rubric, offers };
+}
+
+function escalation(db: DatabaseSync, user: string, reason: string, evidenceRefs: string[], inputHash: string): string {
+  const existing = db.prepare(`SELECT id FROM escalations WHERE case_reference = ? AND reason = ?
+    AND status != 'Resolved' ORDER BY raised_at DESC LIMIT 1`).get(caseId, reason) as Row | undefined;
+  const returned = db.prepare(`SELECT e.id, e.decision_record, c.payload FROM escalations e JOIN case_events c
+    ON c.escalation_id = e.id AND c.event_type = 'policy-action-blocked'
+    WHERE e.case_reference = ? AND e.reason = ? AND e.status = 'Resolved' ORDER BY c.id DESC LIMIT 1`)
+    .get(caseId, reason) as Row | undefined;
+  const sameReturned = returned && JSON.parse(returned.decision_record ?? "{}").typed_outcome === "return" &&
+    JSON.parse(returned.payload).input_hash === inputHash ? returned.id : undefined;
+  return existing?.id ?? sameReturned ?? raisePolicyEscalation(db, caseId, user, reason, "criteria-review-v1",
+    "award-recommendation", { required_action: "human review", evidence_refs: evidenceRefs, input_hash: inputHash }, ["award-recommendation"]);
+}
+
+function blockingEscalation(db: DatabaseSync): boolean {
+  const rows = db.prepare("SELECT id, blocking_scope, status, decision_record FROM escalations WHERE case_reference = ?")
+    .all(caseId) as Row[];
+  return rows.some((row) => {
+    if (!JSON.parse(row.blocking_scope).includes("award-recommendation")) return false;
+    if (row.status !== "Resolved") return true;
+    const decision = JSON.parse(row.decision_record ?? "{}");
+    if (decision.typed_outcome === "stop") return true;
+    if (decision.typed_outcome !== "return") return false;
+    const event = db.prepare(`SELECT payload FROM case_events WHERE escalation_id = ?
+      AND event_type = 'policy-action-blocked' ORDER BY id LIMIT 1`).get(row.id) as Row | undefined;
+    return !event || JSON.parse(event.payload).input_hash === hash(selectedInputs(db));
+  });
+}
+
+function currentComparison(db: DatabaseSync, id: string): Row | undefined {
+  const comparison = db.prepare("SELECT * FROM award_comparisons WHERE comparison_id = ?").get(id) as Row | undefined;
+  const latest = db.prepare("SELECT comparison_id FROM award_comparisons ORDER BY id DESC LIMIT 1").get() as Row | undefined;
+  return comparison && latest?.comparison_id === id && comparison.input_hash === hash(selectedInputs(db)) &&
+    !blockingEscalation(db) ? comparison : undefined;
+}
+
+export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string): Promise<boolean> {
+  const audit = url.pathname === `/audit/awards/${caseId}`;
+  if (!audit && url.pathname !== prefix && !url.pathname.startsWith(`${prefix}/`)) return false;
+  if (user !== (audit ? "auditor-limit-001" : officer)) {
+    json(res, 403, { status: "denied" }); return true;
+  }
+  let review = reviewState(db);
+  if (req.method === "GET" && !audit && url.pathname === `${prefix}/portal`) {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Synthetic award</title></head><body>${portal(db, review)}</body></html>`); return true;
+  }
+  if (!review.opening_authorized) { json(res, 409, { status: "sealed" }); return true; }
+  if (req.method === "GET" && (audit || url.pathname === prefix)) {
+    const assessments = (db.prepare("SELECT * FROM award_assessments ORDER BY id").all() as Row[])
+      .map((r) => ({ assessment_id: r.assessment_id, supplier_organisation: r.supplier_org,
+        offer_version: r.offer_version, review_id: r.review_id, eligibility: r.eligibility, score: r.score,
+        evidence_refs: JSON.parse(r.evidence_refs), rationale: r.rationale, officer: r.officer, created_at: r.created_at }));
+    const comparisons = (db.prepare("SELECT * FROM award_comparisons ORDER BY id").all() as Row[])
+      .map((r) => ({ ...JSON.parse(r.snapshot), comparison_id: r.comparison_id, input_hash: r.input_hash,
+        current: !!currentComparison(db, r.comparison_id), created_by: r.created_by, created_at: r.created_at }));
+    const awards = (db.prepare(`SELECT d.*, s.officer AS signer, s.signed_at FROM award_decisions d
+      LEFT JOIN award_signatures s ON s.award_id = d.award_id ORDER BY d.id`).all() as Row[])
+      .map((r) => ({ award_id: r.award_id, comparison_id: r.comparison_id, supplier_organisation: r.supplier_org,
+        reason: r.reason, decided_by: r.officer, prior_award_id: r.prior_award_id, correction_reason: r.correction_reason,
+        created_at: r.created_at, signature: r.signer ? signature(r.award_id, r.signer, r.signed_at) : null }));
+    json(res, 200, { case_id: caseId, assessments, comparisons, awards,
+      inspections: db.prepare("SELECT comparison_id, officer, inspected_at FROM award_inspections ORDER BY id").all() }); return true;
+  }
+  if (req.method !== "POST" || audit) { json(res, 405, { status: "method-not-allowed" }); return true; }
+  const values = await form(req);
+  review = reviewState(db);
+  const now = new Date().toISOString();
+  if (url.pathname === `${prefix}/assessment`) {
+    const supplier = values.get("supplier_organisation") ?? "";
+    const version = values.get("offer_version") ?? "";
+    const eligibility = values.get("eligibility") ?? "";
+    const supplierState = review.suppliers.find((s: Row) => s.supplier_organisation === supplier && s.offer_version === version);
+    const selected = supplierState?.selected_review ?? (eligibility === "unresolved" ? supplierState?.advisory_review : null);
+    const rationale = values.get("rationale")?.trim() ?? "";
+    const refs = [...new Set((values.get("evidence_refs") ?? "").split(",").map((r) => r.trim()).filter(Boolean))].sort();
+    const rawScore = values.get("score") ?? "";
+    const score = Number(rawScore);
+    if (!selected || selected.review_id !== values.get("review_id") || !rationale ||
+      JSON.stringify(refs) !== JSON.stringify([...selected.evidence_refs].sort()) ||
+      !["eligible", "ineligible", "unresolved"].includes(eligibility) ||
+      (eligibility === "eligible" ? !/^[0-5]$/.test(rawScore) : rawScore !== "")) {
+      json(res, 409, { status: "invalid-assessment" }); return true;
+    }
+    const id = randomUUID();
+    db.prepare(`INSERT INTO award_assessments (assessment_id, supplier_org, offer_version, review_id,
+      eligibility, score, evidence_refs, rationale, officer, created_at, review_cutoff) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, supplier, version, selected.review_id, eligibility, eligibility === "eligible" ? score : null,
+        JSON.stringify(refs), rationale, user, now,
+        Number((db.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM offer_reviews").get() as Row).id));
+    json(res, 201, { assessment_id: id }); return true;
+  }
+  if (url.pathname === `${prefix}/comparison`) {
+    const inputs = selectedInputs(db);
+    if (inputs.rubric?.rubric_text !== rubricText || inputs.rubric.criteria_version !== inputs.criteria_version ||
+      inputs.rubric.version !== "award-rubric-v1" || inputs.rubric.published_at > review.opened_at) {
+      json(res, 409, { status: "blocked", recommendation: null, reason: "unsupported published criteria" }); return true;
+    }
+    const duplicateSupplier = inputs.offers.some((o: Row, i: number) =>
+      inputs.offers.findIndex((other: Row) => other.supplier_organisation === o.supplier_organisation) !== i);
+    if (duplicateSupplier) {
+      json(res, 409, { status: "blocked", recommendation: null, reason: "multiple current offers for supplier" }); return true;
+    }
+    const uncertain = inputs.offers.find((o: Row) => o.assessment_id && o.eligibility === "unresolved");
+    if (uncertain) {
+      const id = escalation(db, user, "Material eligibility or outcome uncertainty unresolved.", uncertain.evidence_refs, hash(inputs));
+      json(res, 409, { status: "blocked", recommendation: null, reason: "material uncertainty unresolved",
+        affected_offer_version: uncertain.offer_version, escalation_id: id }); return true;
+    }
+    const missing = inputs.offers.find((o: Row) => !o.review || !o.assessment_id);
+    if (missing) {
+      json(res, 409, { status: "blocked", recommendation: null, reason: "current offer lacks completed review or human assessment",
+        affected_offer_version: missing.offer_version }); return true;
+    }
+    const eligible = inputs.offers.filter((o: Row) => o.eligibility === "eligible");
+    if (!eligible.length) {
+      const id = escalation(db, user, inputs.offers.length ? "No eligible current offers remain after authorised human eligibility determinations." :
+        "No current accepted offers are available for award.",
+        inputs.offers.flatMap((o: Row) => o.evidence_refs), hash(inputs));
+      json(res, 409, { status: "no-eligible-offers", recommendation: null, escalation_id: id }); return true;
+    }
+    if (blockingEscalation(db)) { json(res, 409, { status: "blocked", reason: "open award escalation", recommendation: null }); return true; }
+    const best = Math.max(...eligible.map((o: Row) => o.score));
+    const winners = eligible.filter((o: Row) => o.score === best);
+    const snapshot = { ...inputs, recommendation: winners.length === 1 ? winners[0].supplier_organisation : null };
+    const inputHash = hash(inputs);
+    const latest = db.prepare("SELECT * FROM award_comparisons ORDER BY id DESC LIMIT 1").get() as Row | undefined;
+    if (latest?.input_hash === inputHash) {
+      json(res, 200, { ...JSON.parse(latest.snapshot), comparison_id: latest.comparison_id }); return true;
+    }
+    const id = randomUUID();
+    db.prepare("INSERT INTO award_comparisons (comparison_id, input_hash, snapshot, created_by, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(id, inputHash, JSON.stringify(snapshot), user, now);
+    json(res, 201, { ...snapshot, comparison_id: id }); return true;
+  }
+  if (url.pathname === `${prefix}/inspect`) {
+    const comparison = currentComparison(db, values.get("comparison_id") ?? "");
+    if (!comparison) { json(res, 409, { status: "stale-comparison" }); return true; }
+    db.prepare("INSERT INTO award_inspections (comparison_id, officer, inspected_at) VALUES (?, ?, ?)")
+      .run(comparison.comparison_id, user, now);
+    json(res, 201, { status: "inspected", comparison_id: comparison.comparison_id, comparison: JSON.parse(comparison.snapshot) }); return true;
+  }
+  if (url.pathname === `${prefix}/decision`) {
+    const comparison = currentComparison(db, values.get("comparison_id") ?? "");
+    const supplier = values.get("supplier_organisation") ?? "";
+    const reason = values.get("reason")?.trim() ?? "";
+    const signed = db.prepare(`SELECT d.award_id FROM award_decisions d JOIN award_signatures s
+      ON s.award_id = d.award_id ORDER BY d.id DESC LIMIT 1`).get() as Row | undefined;
+    const correction = values.get("correction_reason")?.trim() ?? "";
+    if (!comparison || !reason || !db.prepare("SELECT 1 FROM award_inspections WHERE comparison_id = ? AND officer = ?")
+      .get(comparison.comparison_id, user) ||
+      !JSON.parse(comparison.snapshot).offers.some((o: Row) => o.supplier_organisation === supplier && o.eligibility === "eligible") ||
+      (signed && (values.get("prior_award_id") !== signed.award_id || !correction)) ||
+      (!signed && (values.get("prior_award_id") || correction))) {
+      json(res, 409, { status: "decision-not-permitted" }); return true;
+    }
+    const id = randomUUID();
+    db.prepare(`INSERT INTO award_decisions (award_id, comparison_id, supplier_org, reason, officer,
+      prior_award_id, correction_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, comparison.comparison_id, supplier, reason, user, signed?.award_id ?? null,
+        signed ? correction : null, now);
+    json(res, 201, { award_id: id, comparison_id: comparison.comparison_id, decided_by: user }); return true;
+  }
+  if (url.pathname === `${prefix}/sign`) {
+    const latest = db.prepare("SELECT * FROM award_decisions ORDER BY id DESC LIMIT 1").get() as Row | undefined;
+    if (!latest || latest.award_id !== values.get("award_id") || !currentComparison(db, latest.comparison_id) ||
+      db.prepare("SELECT 1 FROM award_signatures WHERE award_id = ?").get(latest.award_id)) {
+      json(res, 409, { status: "signature-not-permitted" }); return true;
+    }
+    db.prepare("INSERT INTO award_signatures VALUES (?, ?, ?)").run(latest.award_id, user, now);
+    json(res, 201, signature(latest.award_id, user, now)); return true;
+  }
+  json(res, 404, { status: "not-found" }); return true;
+}
+
+function signature(awardId: string, user: string, at: string): Row {
+  return { award_id: awardId, signed_by: user, signed_at: at, signature_kind: "simulated",
+    cryptographic_signature: false, legal_effect: "none", label: "Simulated signature — legally invalid" };
+}
