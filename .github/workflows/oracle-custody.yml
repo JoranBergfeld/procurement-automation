@@ -1,0 +1,26 @@
+name: Oracle custody
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  mixed-changes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Detect mixed product and expectation changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git cat-file -e "$BASE_SHA:oracle/custody.py" 2>/dev/null; then
+            git show "$BASE_SHA:oracle/custody.py" > "$RUNNER_TEMP/oracle-custody.py"
+            python3 "$RUNNER_TEMP/oracle-custody.py" "$BASE_SHA" "$HEAD_SHA"
+          else
+            echo "Custody check is not present on the base branch; maintainer bootstrap review required."
+            exit 1
+          fi

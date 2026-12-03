@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://procurement-automation.example/schemas/scenario-contract-v1",
+  "title": "Scenario contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "intent", "scenario_group", "risk", "stories", "decisions", "actors", "fixtures", "actor_surface", "checks"],
+  "properties": {
+    "id": { "$ref": "#/$defs/text" },
+    "intent": { "$ref": "#/$defs/text" },
+    "scenario_group": { "$ref": "#/$defs/text" },
+    "risk": { "$ref": "#/$defs/text" },
+    "stories": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "integer", "minimum": 1 } },
+    "decisions": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
+    "actors": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/fixture" } },
+    "fixtures": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/fixture" } },
+    "actor_surface": { "enum": ["officer-portal", "supplier-portal", "supplier-xroad-gateway"] },
+    "checks": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/check" } }
+  },
+  "$defs": {
+    "text": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "description"],
+      "properties": {
+        "id": { "$ref": "#/$defs/text" },
+        "description": { "$ref": "#/$defs/text" },
+        "canary": { "$ref": "#/$defs/text" }
+      }
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "severity", "surface", "evidence"],
+      "properties": {
+        "id": { "$ref": "#/$defs/text" },
+        "kind": { "enum": ["required", "forbidden", "qualitative"] },
+        "severity": { "enum": ["serious", "non-serious"] },
+        "surface": { "enum": ["officer-portal", "supplier-portal", "supplier-xroad-gateway", "audit-export", "kpi-view"] },
+        "evidence": { "$ref": "#/$defs/text" },
+        "operator": { "enum": ["equals", "contains"] },
+        "expected": { "type": ["string", "number", "boolean", "object", "array"] },
+        "rubric": { "$ref": "#/$defs/text" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "qualitative" } }, "required": ["kind"] },
+          "then": { "required": ["rubric"], "not": { "anyOf": [{ "required": ["operator"] }, { "required": ["expected"] }] } },
+          "else": { "required": ["operator", "expected"], "not": { "required": ["rubric"] } }
+        },
+        {
+          "if": { "properties": { "operator": { "const": "contains" } }, "required": ["operator"] },
+          "then": { "properties": { "expected": { "$ref": "#/$defs/text" } } }
+        }
+      ]
+    }
+  }
+}

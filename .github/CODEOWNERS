@@ -1,0 +1,5 @@
+/oracle/ @JoranBergfeld
+/procurement-system/tests/evaluations/ @JoranBergfeld
+/procurement-system/tests/synthetic-users/contracts/ @JoranBergfeld
+/.github/CODEOWNERS @JoranBergfeld
+/.github/workflows/oracle-custody.yml @JoranBergfeld
