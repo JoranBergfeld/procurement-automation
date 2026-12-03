@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "synthetic-procurement-supplier-sdk"
+version = "0.1.0"
+description = "Local synthetic supplier gateway client"
+requires-python = ">=3.10"
+
+[project.optional-dependencies]
+agent-framework = ["agent-framework>=1.26,<2"]

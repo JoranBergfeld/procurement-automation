@@ -58,6 +58,38 @@ journey or independently protected evidence is configured, so contract
 acceptance remains inconclusive. No real identity provider, Azure testing or
 deployment is involved.
 
+## Synthetic supplier SDK (#91)
+
+The optional `supplier-sdk/` Python package (SDK version `0.1.0`) supports
+supplier interface **v1** only: synchronous `read_tender` calls
+`GET /gateway/v1/cases/<tender>`. The unversioned gateway from #85 remains
+available for existing clients; other versioned paths are not supported. The
+SDK accepts only a local HTTP origin, an opaque mock agent token and a mock
+member token, and does not follow redirects or fall back to a direct API.
+Obtain the tokens from the existing local `/login` and `/mock/xroad-token`
+fixtures, after an organisation administrator grants that agent `view-case`
+for the tender. The gateway rechecks the member, identity and current grant
+on each request; its existing audit records call this action `view-case`, the
+synthetic equivalent of the contract's `read-tender`.
+
+Install the SDK with `pip install ./supplier-sdk`. It has no mandatory
+Microsoft Agent Framework dependency. For optional framework integration use
+`pip install './supplier-sdk[agent-framework]'`; a framework tool can wrap
+`client.read_tender`. Run the local tests with
+`python -m unittest discover -s tests/supplier_agent -v`. The optional
+framework test is skipped when the framework is absent. It exercises a tool
+invocation, not a model-driven agent; it was tested locally with Microsoft
+Agent Framework 1.26.0, without any model or Azure service.
+
+The mock member credentials simulate the integration boundary, identity and
+signature assertions; there are no actual signatures or X-Road protocol,
+Security Server, or live interoperability. The separately scoped supplier
+portal and administrator audit observations are local product evidence, not
+independently protected evidence: identities are impersonable and storage is
+shared. No independent scripted oracle or model-driven contract journey was
+run; AGENT-001/002 remain draft and contract acceptance is inconclusive. The
+tests use synthetic canaries, not the contracts' exact fixtures.
+
 ## Synthetic escalation workflow for ticket #87
 
 The officer case page can raise a manual or mandatory-eligibility escalation.
