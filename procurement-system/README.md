@@ -528,6 +528,48 @@ There is no live X-Road, Azure, real evidence delivery or legal assurance.
 
 ## Synthetic procurement KPI reconciliation
 
+### Synthetic outcomes and guardrails (#103)
+
+The local read-only `/reporting/outcomes` is assigned only to the mock
+`programme-owner` and `assurance-owner`; `/reporting/outcomes/audit` is
+restricted to `assurance-owner`. For example:
+
+```sh
+curl -H 'Cookie: mock_session=programme-owner' http://127.0.0.1:3000/reporting/outcomes
+curl -H 'Cookie: mock_session=assurance-owner' http://127.0.0.1:3000/reporting/outcomes/audit
+```
+
+The report uses a **closed fictional snapshot** as of 2026-03-01T00:00:00Z;
+the response always names that snapshot, not the current time. Optional
+`as_of` must be offset-qualified and cannot precede the snapshot. Later
+requests do not add later events or imply continued coverage. The populations,
+buyer contexts, source register, calculation version and event provenance are
+synthetic. Competition counts distinct submitted bidders per case, and the
+SME participation fraction is unknown if any applicable case could still
+have an SME bid. Pending recommendations are excluded from the final-decision
+denominator; unknown SME status, unknown applicability, unreported effort,
+inconclusive checks, missing evidence and unperformed checks remain distinct.
+The synthetic registers are assumed complete only for this closed fixture.
+The effort fixture separately covers two explicitly observed started responses
+in OPEN-SYN-001, not all bids or a complete supplier-effort population for
+the competition fixture. Check coverage uses the known-applicable denominator
+and displays unknown applicability separately.
+Unmatched applications without a known context are reported globally rather
+than assigned to a buyer. Results are grouped by workflow and fictional buyer;
+guardrail results also retain those dimensions. The assurance export includes
+synthetic observation classifications and source-event references, not bid
+content. A pass or zero observed breaches is never a compliance finding;
+suspected and confirmed incidents are separately recorded, not inferred from
+check counts. Mock identities do not provide production access control.
+
+OUTCOME-001 and OUTCOME-002 are **draft contracts**, not approved expectations.
+The scripted tests use independently hand-calculated literal expectations, but
+there is no model-driven journey or independently protected evidence. No
+contract or oracle is executed here. This local prototype is not real
+procurement, Azure or Fabric, legal assurance, qualification, or acceptance
+of #103. Approved hashes, matched journeys and independent verification remain
+outstanding.
+
 The local server exposes read-only JSON at `/reporting/kpis/KPI-001` and
 `/reporting/kpis/KPI-002`, for the mock identities `ops-kpi-reader-001` and
 `ops-kpi-reader-002` only. Optional `as_of` is an offset-qualified ISO
