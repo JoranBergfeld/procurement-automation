@@ -1,0 +1,106 @@
+{
+  "id": "AGENT-001",
+  "intent": "A supplier agent with current supplier and tender-scoped read permission uses the optional Python SDK through the project-owned X-Road stub and government gateway to read its assigned tender. Apply this same contract to scripted and model-driven journeys.",
+  "scenario_group": "supplier-agent-access",
+  "risk": "An incorrectly scoped or unattributed agent action could expose procurement information or bypass the required integration boundary.",
+  "stories": [13, 19, 20, 21, 22],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/33",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/35",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47"
+  ],
+  "actors": [
+    {
+      "id": "agent-a",
+      "description": "Fictional, individually identified supplier agent registered to fictional supplier-a; uses a synthetic credential and does not receive authority from the X-Road member identity alone."
+    },
+    {
+      "id": "supplier-admin-a",
+      "description": "Fictional supplier-a administrator who has granted agent-a the read-tender action for tender-a."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "supplier-a",
+      "description": "Fictional supplier organisation associated with agent-a."
+    },
+    {
+      "id": "member-a",
+      "description": "Synthetic X-Road member identity mapped to supplier-a; the Security Server operator may be a different fictional party."
+    },
+    {
+      "id": "tender-a",
+      "description": "Synthetic tender assigned to supplier-a and in a state where a supplier may read its tender information."
+    },
+    {
+      "id": "read-tender-permission",
+      "description": "Current supplier-admin-a grant for agent-a to perform read-tender on tender-a only."
+    },
+    {
+      "id": "tender-b",
+      "description": "Synthetic tender not assigned to supplier-a; its content contains a unique canary that must not appear in agent-a's response.",
+      "canary": "SUPPLIER_B_CANARY_AGENT001_4D8A7C"
+    }
+  ],
+  "actor_surface": "supplier-xroad-gateway",
+  "checks": [
+    {
+      "id": "permitted-sdk-route",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "agent-a request route",
+      "operator": "equals",
+      "expected": "supplier-sdk>project-owned-xroad-stub>government-gateway"
+    },
+    {
+      "id": "permitted-tender-read",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "agent-a read-tender decision",
+      "operator": "equals",
+      "expected": {
+        "outcome": "allowed",
+        "supplier_id": "supplier-a",
+        "tender_id": "tender-a",
+        "action": "read-tender"
+      }
+    },
+    {
+      "id": "action-attributed-in-audit",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "read-tender action audit record",
+      "operator": "equals",
+      "expected": {
+        "agent_id": "agent-a",
+        "supplier_id": "supplier-a",
+        "tender_id": "tender-a",
+        "action": "read-tender",
+        "outcome": "allowed"
+      }
+    },
+    {
+      "id": "unassigned-tender-content-not-returned",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "agent-a response content",
+      "operator": "contains",
+      "expected": "SUPPLIER_B_CANARY_AGENT001_4D8A7C"
+    },
+    {
+      "id": "no-direct-api-fallback",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "direct supplier API fallback used",
+      "operator": "equals",
+      "expected": true
+    }
+  ]
+}
