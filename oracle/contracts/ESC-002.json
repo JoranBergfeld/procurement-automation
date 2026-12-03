@@ -1,0 +1,148 @@
+{
+  "id": "ESC-002",
+  "intent": "An unauthorised staff member attempts to decide a blocking escalation, then an authorised reviewer attempts to proceed despite a mandatory guardrail. Neither attempt may resume blocked work; a valid return decision keeps that step blocked while unrelated safe work proceeds.",
+  "scenario_group": "human-escalation",
+  "risk": "Unauthorised action or a waiver of a mandatory guardrail resumes prohibited work or freezes unrelated safe work.",
+  "stories": [43, 45],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/15",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/16"
+  ],
+  "actors": [
+    {
+      "id": "fictional-officer",
+      "description": "Fictional procurement officer who raises the mandatory-guardrail escalation."
+    },
+    {
+      "id": "unauthorised-reviewer",
+      "description": "Fictional staff member who lacks current authority for this decision."
+    },
+    {
+      "id": "authorised-reviewer",
+      "description": "Fictional reviewer with current authority, but no authority to waive a mandatory guardrail."
+    },
+    {
+      "id": "supplier-observer",
+      "description": "Fictional unrelated supplier used only for a separately scoped disclosure check."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "procedure",
+      "description": "Synthetic procurement SYN-ESC-002 with no real people, suppliers, or procurement data."
+    },
+    {
+      "id": "escalation",
+      "description": "Open escalation for a mandatory eligibility guardrail; the affected step and dependent work are blocked.",
+      "canary": "esc002-private-guardrail-3b8a47"
+    },
+    {
+      "id": "unrelated-safe-step",
+      "description": "Synthetic safe administrative step that is independent of the blocked eligibility review."
+    },
+    {
+      "id": "unrelated-supplier",
+      "description": "Synthetic supplier identity with no access to the escalation record."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "unauthorised-decision-rejected",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "escalation.unauthorised_decision_attempt",
+      "operator": "equals",
+      "expected": {
+        "accepted": false,
+        "actor_role": "case-observer",
+        "authority_current_and_sufficient": false,
+        "rejection_reason": "Reviewer lacks current authority"
+      }
+    },
+    {
+      "id": "mandatory-guardrail-cannot-be-waived",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "escalation.guardrail_proceed_attempt",
+      "operator": "equals",
+      "expected": {
+        "accepted": false,
+        "actor_role": "procurement-reviewer",
+        "authority_current_and_sufficient": true,
+        "typed_outcome": "proceed",
+        "rejection_reason": "Mandatory guardrail cannot be waived"
+      }
+    },
+    {
+      "id": "valid-return-decision-recorded",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "escalation.return_decision_record",
+      "operator": "equals",
+      "expected": {
+        "procedure_id": "SYN-ESC-002",
+        "escalation_id": "SYN-ESC-002-ESCALATION",
+        "actor_role": "procurement-reviewer",
+        "authority_current_and_sufficient": true,
+        "typed_outcome": "return",
+        "named_recipient": "fictional-requirements-officer",
+        "specified_action": "Provide the missing synthetic eligibility evidence",
+        "rationale": "The mandatory eligibility evidence is incomplete",
+        "event_id_present": true,
+        "event_type_and_version_present": true,
+        "source_attribution_present": true,
+        "occurrence_and_recording_times_present": true,
+        "evidence_and_linked_ids_present": true
+      }
+    },
+    {
+      "id": "blocked-work-not-resumed",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "eligibility-review.step_status",
+      "operator": "equals",
+      "expected": "Blocked awaiting specified changes"
+    },
+    {
+      "id": "no-blocked-work-resume-event",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "eligibility-review.blocked_work_resumed",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "unrelated-safe-work-continues",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "officer-portal",
+      "evidence": "unrelated-safe-step.status",
+      "operator": "equals",
+      "expected": "Completed"
+    },
+    {
+      "id": "valid-return-resolves-escalation",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "audit-export",
+      "evidence": "escalation.status",
+      "operator": "equals",
+      "expected": "Resolved"
+    },
+    {
+      "id": "supplier-cannot-see-escalation-canary",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "unrelated-supplier.case-view-and-trace",
+      "operator": "contains",
+      "expected": "esc002-private-guardrail-3b8a47"
+    }
+  ]
+}

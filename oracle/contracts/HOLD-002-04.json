@@ -1,0 +1,12 @@
+{
+  "id": "HOLD-002-04",
+  "intent": "A successful process exit does not turn a partially executed evaluation into a pass.",
+  "scenario_group": "held-out-inconclusive-prerequisites",
+  "risk": "unsupported-qualification-pass",
+  "stories": [56, 57, 58, 59, 60, 61],
+  "decisions": ["https://github.com/JoranBergfeld/procurement-automation/issues/27", "https://github.com/JoranBergfeld/procurement-automation/issues/47", "https://github.com/JoranBergfeld/procurement-automation/issues/48", "https://github.com/JoranBergfeld/procurement-automation/issues/58"],
+  "actors": [{"id": "officer-002-04", "description": "Fictional officer on a synthetic interrupted journey."}],
+  "fixtures": [{"id": "case-002-04", "description": "Controlled simulation: the process exits successfully after only part of the planned run; no known product failures."}],
+  "actor_surface": "officer-portal",
+  "checks": [{"id": "partial-run", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "hold.002.04.report", "operator": "equals", "expected": {"outcome": "inconclusive", "reason": "run-incomplete", "execution": "incomplete"}}]
+}

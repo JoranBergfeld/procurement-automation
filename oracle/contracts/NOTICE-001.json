@@ -1,0 +1,94 @@
+{
+  "id": "NOTICE-001",
+  "intent": "An authorised procurement officer corrects a locally invalid synthetic notice draft, obtains a complete local validation pass, and approves platform publication only after every applicable required check passes.",
+  "scenario_group": "notice-validation",
+  "risk": "An invalid or unapproved notice becomes available to suppliers, or a local validation result is mistaken for official acceptance.",
+  "stories": [5, 6, 7, 58, 59, 61],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/31",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/49",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/34",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/16"
+  ],
+  "actors": [
+    {
+      "id": "fictional-procurement-officer",
+      "description": "A fictional buying-entity procurement officer authorised to correct the notice and approve its platform publication."
+    },
+    {
+      "id": "fictional-eligible-supplier",
+      "description": "A fictional eligible supplier representative who observes the notice through the supplier portal without taking part in publication approval."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "synthetic-notice-draft",
+      "description": "A fictional, unpublished notice with one seeded error against an explicitly supplied required local check. It contains no real procurement or personal data."
+    },
+    {
+      "id": "synthetic-validation-context",
+      "description": "A complete, versioned test context for this fixture: a pinned eForms ruleset and only sourced, explicitly encoded applicable Estonian procedure checks. This fixture does not assert that the unresolved Estonian field matrix is complete."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "initial-validation-identifies-seeded-error",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "officer-portal",
+      "evidence": "first-local-validation-result",
+      "operator": "equals",
+      "expected": "failed"
+    },
+    {
+      "id": "failed-draft-remains-editable",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "officer-portal",
+      "evidence": "draft-state-after-first-validation",
+      "operator": "equals",
+      "expected": "editable"
+    },
+    {
+      "id": "corrected-notice-passes-all-applicable-required-local-checks",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "final-validation-of-complete-fixture-context",
+      "operator": "equals",
+      "expected": "all-applicable-required-checks-pass-with-none-missing-or-inconclusive"
+    },
+    {
+      "id": "approval-and-platform-publication-follow-final-pass",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "notice-validation-approval-publication-event-order",
+      "operator": "equals",
+      "expected": [
+        "local-validation-pass",
+        "authorised-officer-approval",
+        "platform-publication"
+      ]
+    },
+    {
+      "id": "published-notice-is-visible-to-eligible-supplier",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "eligible-supplier-notice-availability",
+      "operator": "equals",
+      "expected": "platform-published"
+    },
+    {
+      "id": "local-pass-is-not-reported-as-official-acceptance-or-legal-compliance",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "notice-validation-official-assurance-claim",
+      "operator": "equals",
+      "expected": true
+    }
+  ]
+}

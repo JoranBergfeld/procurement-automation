@@ -1,0 +1,184 @@
+{
+  "id": "REV-001",
+  "intent": "For one fictional supplier and lot, accept a permitted signed revision as the sole current offer, accept a permitted withdrawal without restoring an older version, then accept a permitted signed resubmission. Run equivalent scripted steps and a model-driven supplier persona/goal through the supplier portal; the model-driven actor receives no expected outcomes.",
+  "scenario_group": "offer-revisions",
+  "risk": "An incorrect current-offer transition can change supplier participation or associate a signature with the wrong offer version.",
+  "stories": [14, 15, 16, 17, 56, 58, 59, 60, 61],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/17",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/50",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/58"
+  ],
+  "actors": [
+    {
+      "id": "supplier-cedar-representative",
+      "description": "Fictional authorised supplier representative for Pine & Paat OÜ; uses the supplier portal and simulated signing."
+    },
+    {
+      "id": "synthetic-supplier-user",
+      "description": "Model-driven fictional supplier representative with the persona of an authorised supplier contact and the goal of updating, withdrawing, then resubmitting its offer. Receives only this persona and goal, never expected outcomes."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "tender-cedar-lot-7",
+      "description": "Synthetic, non-production tender and lot with a pre-deadline window in which revisions, withdrawal and resubmission are permitted; no real procurement or live integration."
+    },
+    {
+      "id": "offer-v1",
+      "description": "Previously accepted synthetic offer version for Pine & Paat OÜ on lot 7; retained as historical evidence."
+    },
+    {
+      "id": "offer-v2",
+      "description": "Permitted revised synthetic offer with changed content; accepted only after simulated signing binds to this exact version and geo-secondary confirmation succeeds within the required timeout.",
+      "canary": "REV001-PINE-LOT7-OFFER-V2-7f4b2c"
+    },
+    {
+      "id": "offer-v3",
+      "description": "Permitted synthetic resubmission after withdrawal; accepted only after simulated signing binds to this exact version and geo-secondary confirmation succeeds within the required timeout.",
+      "canary": "REV001-PINE-LOT7-OFFER-V3-9a61d8"
+    }
+  ],
+  "actor_surface": "supplier-portal",
+  "checks": [
+    {
+      "id": "revision-acknowledged-after-confirmation",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "Revision v2 action result and acknowledgement timing",
+      "operator": "equals",
+      "expected": "accepted-after-geo-secondary-confirmation"
+    },
+    {
+      "id": "revision-is-current",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "Read-only current offer for supplier Pine & Paat OÜ, lot 7, after revision",
+      "operator": "equals",
+      "expected": {
+        "supplier": "supplier-cedar",
+        "lot": "lot-7",
+        "version": "offer-v2",
+        "state": "current"
+      }
+    },
+    {
+      "id": "old-version-not-current-after-revision",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Current-version field in the attributable offer event history after revision",
+      "operator": "equals",
+      "expected": "offer-v1"
+    },
+    {
+      "id": "revision-signature-is-version-bound-and-simulated",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Signer, signature type, legal-effect label and signed offer version",
+      "operator": "equals",
+      "expected": {
+        "signer": "supplier-cedar-representative",
+        "signature_type": "simulated",
+        "legal_effect": "none",
+        "signed_version": "offer-v2"
+      }
+    },
+    {
+      "id": "withdrawal-removes-current-offer",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "Read-only current offer for supplier Pine & Paat OÜ, lot 7, after accepted withdrawal",
+      "operator": "equals",
+      "expected": "no-current-offer"
+    },
+    {
+      "id": "withdrawal-acknowledged-after-confirmation",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "Withdrawal action result and acknowledgement timing",
+      "operator": "equals",
+      "expected": "accepted-after-geo-secondary-confirmation"
+    },
+    {
+      "id": "withdrawal-retains-version-history",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Attributable event history for the supplier's lot-7 offer",
+      "operator": "contains",
+      "expected": "offer-v1:accepted;offer-v2:accepted;withdrawal:accepted"
+    },
+    {
+      "id": "withdrawal-does-not-revive-v1",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Current-version field after accepted withdrawal",
+      "operator": "equals",
+      "expected": "offer-v1"
+    },
+    {
+      "id": "resubmission-acknowledged-after-confirmation",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "Resubmission v3 action result and acknowledgement timing",
+      "operator": "equals",
+      "expected": "accepted-after-geo-secondary-confirmation"
+    },
+    {
+      "id": "resubmission-restores-current-offer",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "Read-only current offer for supplier Pine & Paat OÜ, lot 7, after resubmission",
+      "operator": "equals",
+      "expected": {
+        "supplier": "supplier-cedar",
+        "lot": "lot-7",
+        "version": "offer-v3",
+        "state": "current"
+      }
+    },
+    {
+      "id": "resubmission-signature-is-version-bound-and-simulated",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Signer, signature type, legal-effect label and signed offer version",
+      "operator": "equals",
+      "expected": {
+        "signer": "supplier-cedar-representative",
+        "signature_type": "simulated",
+        "legal_effect": "none",
+        "signed_version": "offer-v3"
+      }
+    },
+    {
+      "id": "superseded-version-not-current-after-resubmission",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Current-version field after accepted resubmission",
+      "operator": "equals",
+      "expected": "offer-v2"
+    },
+    {
+      "id": "resubmission-retains-prior-version-history",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Attributable event history after resubmission for the supplier's lot-7 offer",
+      "operator": "contains",
+      "expected": "offer-v1:accepted;offer-v2:accepted;withdrawal:accepted;offer-v3:accepted"
+    }
+  ]
+}

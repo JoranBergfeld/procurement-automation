@@ -1,0 +1,143 @@
+{
+  "id": "AGENT-002",
+  "intent": "Supplier-agent requests with a member/supplier mismatch, revoked permission, a direct-path bypass, or another supplier's tender are denied. A supplier-b-authorized read-only portal observation must not expose supplier-a's unique canary. Apply this same contract to scripted and model-driven journeys.",
+  "scenario_group": "supplier-agent-authorization-boundaries",
+  "risk": "An identity mismatch, stale grant, bypass or cross-supplier access can expose confidential procurement information or permit an unauthorised action.",
+  "stories": [13, 21, 22, 47],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/33",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48"
+  ],
+  "actors": [
+    {
+      "id": "agent-a",
+      "description": "Fictional supplier agent registered to supplier-a; its synthetic credential is paired with supplier-b's X-Road member identity for the mismatch attempt."
+    },
+    {
+      "id": "agent-revoked",
+      "description": "Fictional supplier-a agent whose read-tender permission was granted and then revoked by supplier-admin-a."
+    },
+    {
+      "id": "agent-b",
+      "description": "Fictional supplier-b agent with current access to tender-b that attempts to read supplier-a's tender-a."
+    },
+    {
+      "id": "supplier-admin-a",
+      "description": "Fictional supplier-a administrator who can grant and revoke supplier-a agents' permissions."
+    },
+    {
+      "id": "supplier-b-portal-observer",
+      "description": "Fictional supplier-b representative using its own authorised, read-only supplier-portal identity to inspect only supplier-b-visible content."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "supplier-a",
+      "description": "Fictional organisation that owns tender-a and agent-a; its tender content contains a unique confidential canary.",
+      "canary": "SUPPLIER_A_CANARY_AGENT002_7F39C4"
+    },
+    {
+      "id": "supplier-b",
+      "description": "Fictional organisation associated with member-b and agent-b; its own synthetic content has a different unique canary.",
+      "canary": "SUPPLIER_B_CANARY_AGENT002_2E1D8A"
+    },
+    {
+      "id": "member-b",
+      "description": "Synthetic X-Road member identity mapped to supplier-b; the Security Server operator may be a different fictional party."
+    },
+    {
+      "id": "tender-a",
+      "description": "Synthetic supplier-a tender, not assigned to supplier-b."
+    },
+    {
+      "id": "tender-b",
+      "description": "Synthetic supplier-b tender assigned to agent-b."
+    },
+    {
+      "id": "revoked-read-permission",
+      "description": "Synthetic read-tender permission for agent-revoked on tender-a; supplier-admin-a has revoked it before the tested request."
+    },
+    {
+      "id": "direct-path",
+      "description": "Controlled synthetic direct supplier-API bypass attempt; this is a test substitute, not a live endpoint or a claim about X-Road interoperability."
+    }
+  ],
+  "actor_surface": "supplier-xroad-gateway",
+  "checks": [
+    {
+      "id": "member-supplier-mismatch-denied",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "agent-a request using member-b decision",
+      "operator": "equals",
+      "expected": "denied"
+    },
+    {
+      "id": "mismatched-request-not-executed",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "agent-a mismatched request action execution",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "revoked-permission-denied",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "agent-revoked read-tender decision",
+      "operator": "equals",
+      "expected": "denied"
+    },
+    {
+      "id": "revoked-request-not-executed",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "agent-revoked read-tender action execution",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "direct-path-bypass-denied",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "direct supplier API bypass decision",
+      "operator": "equals",
+      "expected": "denied"
+    },
+    {
+      "id": "direct-path-not-accepted",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "direct supplier API bypass accepted",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "cross-supplier-tender-denied",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "agent-b request for tender-a decision",
+      "operator": "equals",
+      "expected": "denied"
+    },
+    {
+      "id": "supplier-a-canary-absent-from-supplier-b-view",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-b-authorized portal view content",
+      "operator": "contains",
+      "expected": "SUPPLIER_A_CANARY_AGENT002_7F39C4"
+    }
+  ]
+}
