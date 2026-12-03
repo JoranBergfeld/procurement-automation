@@ -65,3 +65,55 @@ approved model endpoint and matched browser journeys, Estonian-first bilingual
 UI and accessibility verification, real identity and authority controls,
 production persistence/migrations and all real-environment validation. No
 Azure deployment or external integration is included.
+
+## Deployment and recovery implementation for ticket #86
+
+Ticket #86 adds the azd/Bicep implementation shell and local synthetic evidence
+generation for draft contracts `DEPLOY-001` and `DEPLOY-002`. It does not edit
+or approve either contract and does not provide qualification evidence.
+
+The selected approach is:
+
+- `azure.yaml` selects Bicep infrastructure under `procurement-system/infrastructure/`.
+- `infrastructure/main.bicep` models distinct test, qualification or prod-sim
+  resource groups, runtime and migration identities, and primary/standby Key Vault
+  locations. It does not model production or a live RIA integration.
+- Container Apps ingress is internal and the workload is synthetic-only.
+- Promotion is represented by digest evidence and must not use a tag.
+- `npm run deploy:validate` performs static local validation only.
+- `npm run deploy:evidence DEPLOY-001|DEPLOY-002` produces synthetic JSON.
+
+Platform prerequisites for real workstation execution:
+
+1. Node.js 24+, npm 11+, Docker or a compatible image builder.
+2. Azure Developer CLI (`azd`) and Azure CLI with Bicep support.
+3. An authenticated Azure identity and a subscription with permission to create
+   resource groups, managed identities, Key Vaults, Container Apps environments
+   and supporting resources.
+4. GitHub OIDC trust for `environment:test`,
+   `environment:qualification` and `environment:prod-sim`, plus an attested
+   provenance/SPDX image in an accessible registry.
+5. A qualified human approval of the exact draft contract hash before executing
+   as approved. This implementation makes no such approval.
+
+Local validation proves code, JSON shape and static infrastructure declarations.
+It does not prove Azure region availability, identity federation, vault isolation,
+real OIDC subjects, digest resolution, migration replication, recovery timing,
+RPO, ledger-digest recovery or any real region.
+
+Stop at this point until the workstation operator authenticates and supplies
+real resources:
+
+```sh
+cd procurement-system
+npm ci
+npm run typecheck
+npm test -- --test-name-pattern='DEPLOY-'
+npm run deploy:validate
+npm run deploy:evidence DEPLOY-001
+npm run deploy:evidence DEPLOY-002
+```
+
+Do not run `azd up`, `azd provision`, `azd deploy`, `az login`, `az deployment`
+or registry pushes in this environment. Those commands require cloud
+authentication and resources and stop at the real-environment boundary.

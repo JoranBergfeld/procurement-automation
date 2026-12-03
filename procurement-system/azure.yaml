@@ -1,0 +1,12 @@
+name: procurement-synthetic
+metadata:
+  template: procurement-synthetic@0.1.0
+services:
+  officer-workspace:
+    project: .
+    host: containerapp
+    language: ts
+infra:
+  provider: bicep
+  path: infrastructure
+  module: main

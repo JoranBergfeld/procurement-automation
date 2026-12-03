@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node src/officer-workspace/server.ts",
     "test": "node --test tests/end-to-end/*.test.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "deploy:evidence": "node scripts/deployment-evidence.mjs",
+    "deploy:validate": "node scripts/validate-infrastructure.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
