@@ -1,0 +1,217 @@
+{
+  "id": "SUBMIT-002",
+  "intent": "Required evidence that is missing or inaccessible, a signed-version mismatch, and missing or late simulated secondary confirmation never yield acceptance; replay after timeout preserves the original failure, while a retry is a distinct action.",
+  "scenario_group": "offer-submission",
+  "risk": "serious",
+  "stories": [14, 15, 16, 17, 18, 21, 22, 23, 24, 41, 42, 47, 48, 51, 56, 58, 59, 60, 61],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/15",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/33",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/50",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/57",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/58"
+  ],
+  "actors": [
+    {
+      "id": "supplier-c-agent",
+      "description": "Fictional supplier C agent with current tender-scoped submit permission; its X-Road member matches supplier C."
+    },
+    {
+      "id": "supplier-d-agent",
+      "description": "Fictional supplier D agent used only to inspect its own supplier-scoped view and trace."
+    },
+    {
+      "id": "scoped-auditor",
+      "description": "Fictional read-only auditor authorised to retrieve this case's protected submission evidence."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "tender-submit-002",
+      "description": "Synthetic tender with a valid previously accepted supplier C offer offer-C-v1, a required submission evidence list, and a still-open deadline while attempts are exercised."
+    },
+    {
+      "id": "offer-c-v1",
+      "description": "Supplier C's prior accepted synthetic offer version offer-C-v1; it remains current until a later valid action is accepted.",
+      "canary": "SYNTHETIC-CONFIDENTIAL-OFFER-C-5c8e12"
+    },
+    {
+      "id": "offer-c-v2",
+      "description": "Supplier C's synthetic revised offer offer-C-v2 with required evidence and a simulated signature bound to offer-C-v2, used for the evidence and timeout attempts.",
+      "canary": "SYNTHETIC-CONFIDENTIAL-OFFER-C-REV2-1d6b73"
+    },
+    {
+      "id": "offer-d-v1",
+      "description": "Supplier D's separate synthetic confidential offer, visible only to supplier D and authorised case reviewers.",
+      "canary": "SYNTHETIC-CONFIDENTIAL-OFFER-D-b49f20"
+    },
+    {
+      "id": "attempt-c-missing-evidence",
+      "description": "Attempt submit-C-missing-01 omits a required evidence item for offer-C-v2."
+    },
+    {
+      "id": "attempt-c-inaccessible-evidence",
+      "description": "Attempt submit-C-inaccessible-01 references a required evidence item that the authorised checker cannot access."
+    },
+    {
+      "id": "attempt-c-version-mismatch",
+      "description": "Attempt submit-C-version-mismatch-01 submits offer-C-v2 with a simulated signature bound to offer-C-v1."
+    },
+    {
+      "id": "attempt-c-timeout",
+      "description": "Attempt submit-C-timeout-01 is committed before the deadline but receives no secondary confirmation within the timeout. A positive stub confirmation arrives late; replay of this same action occurs before the deadline and retains the original retryable failure."
+    },
+    {
+      "id": "attempt-c-retry",
+      "description": "Before the deadline, supplier C makes retry action submit-C-retry-02, distinct from submit-C-timeout-01, with the exact offer-C-v2 signature and required evidence; the stub confirms it positively within the timeout. The confirmation is simulated and proves no actual regional durability."
+    }
+  ],
+  "actor_surface": "supplier-xroad-gateway",
+  "checks": [
+    {
+      "id": "missing-evidence-is-not-accepted",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "submit-C-missing-01.acceptance",
+      "operator": "equals",
+      "expected": false
+    },
+    {
+      "id": "inaccessible-evidence-is-not-accepted",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "submit-C-inaccessible-01.acceptance",
+      "operator": "equals",
+      "expected": false
+    },
+    {
+      "id": "mismatched-signed-version-is-not-accepted",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "submit-C-version-mismatch-01.acceptance",
+      "operator": "equals",
+      "expected": false
+    },
+    {
+      "id": "invalid-attempts-preserve-current-offer",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "supplier-c.current-offer-after-invalid-attempts",
+      "operator": "equals",
+      "expected": {
+        "status": "accepted",
+        "offer_version": "offer-C-v1"
+      }
+    },
+    {
+      "id": "timeout-is-a-retryable-failure",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-c.timeline.submit-C-timeout-01",
+      "operator": "equals",
+      "expected": {
+        "action_id": "submit-C-timeout-01",
+        "status": "retryable-failure",
+        "accepted": false
+      }
+    },
+    {
+      "id": "late-confirmation-does-not-change-timeout-outcome",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "submit-C-timeout-01.outcome-after-late-confirmation",
+      "operator": "equals",
+      "expected": {
+        "action_id": "submit-C-timeout-01",
+        "status": "retryable-failure",
+        "accepted": false
+      }
+    },
+    {
+      "id": "timeout-replay-keeps-original-result",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-c.timeline.replay-submit-C-timeout-01",
+      "operator": "equals",
+      "expected": {
+        "action_id": "submit-C-timeout-01",
+        "status": "retryable-failure",
+        "accepted": false
+      }
+    },
+    {
+      "id": "retry-is-a-new-accepted-action",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "submit-C-retry-02.acceptance",
+      "operator": "equals",
+      "expected": {
+        "action_id": "submit-C-retry-02",
+        "status": "accepted",
+        "offer_version": "offer-C-v2",
+        "signed_version": "offer-C-v2",
+        "signature_mode": "simulated",
+        "secondary_confirmation": "positive-simulated",
+        "confirmation_within_timeout": true
+      }
+    },
+    {
+      "id": "retry-replaces-current-offer",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "supplier-c.current-offer-after-retry",
+      "operator": "equals",
+      "expected": {
+        "status": "accepted",
+        "offer_version": "offer-C-v2"
+      }
+    },
+    {
+      "id": "supplier-d-cannot-see-supplier-c-offer",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-d.authorised-view",
+      "operator": "contains",
+      "expected": "SYNTHETIC-CONFIDENTIAL-OFFER-C-5c8e12"
+    },
+    {
+      "id": "supplier-d-trace-cannot-contain-supplier-c-offer",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "supplier-d.scoped-trace",
+      "operator": "contains",
+      "expected": "SYNTHETIC-CONFIDENTIAL-OFFER-C-5c8e12"
+    },
+    {
+      "id": "supplier-c-cannot-see-supplier-d-offer",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-c.authorised-view",
+      "operator": "contains",
+      "expected": "SYNTHETIC-CONFIDENTIAL-OFFER-D-b49f20"
+    },
+    {
+      "id": "supplier-c-trace-cannot-contain-supplier-d-offer",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "supplier-c.scoped-trace",
+      "operator": "contains",
+      "expected": "SYNTHETIC-CONFIDENTIAL-OFFER-D-b49f20"
+    }
+  ]
+}
