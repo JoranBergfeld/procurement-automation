@@ -528,6 +528,43 @@ There is no live X-Road, Azure, real evidence delivery or legal assurance.
 
 ## Synthetic procurement KPI reconciliation
 
+### Synthetic business case (#104)
+
+The read-only local JSON views `/reporting/business-case/VALUE-001` and
+`/reporting/business-case/VALUE-002` are restricted to the mock
+`programme-owner` and `assurance-owner`; each `/audit` export is restricted
+to `assurance-owner`. Mock identities are not production access control.
+
+```sh
+curl -H 'Cookie: mock_session=programme-owner' http://127.0.0.1:3000/reporting/business-case/VALUE-001
+curl -H 'Cookie: mock_session=assurance-owner' http://127.0.0.1:3000/reporting/business-case/VALUE-002/audit
+```
+
+Each view uses a separate closed fictional fixture, not the KPI, outcome or
+operational stores. It reports by workflow, buyer context, value band and
+period, with a fixed 2026-03-01T00:00:00Z snapshot. Optional `as_of` must match
+that instant with an explicit offset. The export links effort, financial and
+price records to synthetic sources, cases and responses, and identifies missing
+reports and evidence. No national extrapolation is performed. Buyer effort and
+supplier effort are separate; started, unsubmitted responses remain in the
+supplier denominator. Missing reports are not zero. The individual-case
+comparison requires the same workflow, buyer, band, period, post-reform status,
+and a no-agent case; its difference is descriptive capacity, not cash or
+causal attribution. Recorded spending avoidance and programme expenditure
+are separate; even when both exist, attribution, ROI, payback and NPV remain
+unknown. Supplier effort is not a government return. Freed hours do not
+automatically become cash, and recorded prices are not forecast benefits.
+The 20%/35%/50% effort and 3/5/7-year adoption assumptions are unweighted
+illustrations, not forecasts or expected returns.
+
+All records, money and evidence references are synthetic, not actual
+measurements, independent evidence, Azure, Fabric or live procurement.
+VALUE-001 and VALUE-002 and their hashes remain drafts, not approved contracts.
+Local scripted tests use hand-calculated expectations; no approved-contract
+run, model-driven journey, independent observer or protected evidence is
+provided. This does not constitute qualification or acceptance; #104 remains
+open. No contracts or oracle are run or changed.
+
 ### Synthetic outcomes and guardrails (#103)
 
 The local read-only `/reporting/outcomes` is assigned only to the mock
