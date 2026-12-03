@@ -502,3 +502,53 @@ mock identities and audit output share a trust boundary. No independently
 retained multi-identity evidence or matched model-driven journey on an approved
 contract version was collected. Those acceptance-evidence gaps remain open.
 There is no live X-Road, Azure, real evidence delivery or legal assurance.
+
+## Synthetic procurement KPI reconciliation
+
+The local server exposes read-only JSON at `/reporting/kpis/KPI-001` and
+`/reporting/kpis/KPI-002`, for the mock identities `ops-kpi-reader-001` and
+`ops-kpi-reader-002` only. Optional `as_of` is an offset-qualified ISO
+timestamp; otherwise the local clock is used. Responses include the cutoff,
+calculation version, workflow/unit rollups, and scoped source observations.
+For example:
+
+```sh
+curl -H 'Cookie: mock_session=ops-kpi-reader-001' \
+  'http://127.0.0.1:3000/reporting/kpis/KPI-002?as_of=2026-03-01T00%3A00%3A00Z'
+```
+
+These are **local synthetic fixtures**, not a connection to Fabric or Azure,
+real procurement measurements, or evidence of productivity improvement.
+The draft KPI contracts are not approved. The tests use separately written
+literal expectations for the draft cases; no oracle or contract is modified
+or run. A model-driven journey, independently protected measurement evidence,
+approved contract/hash, and a real reporting integration remain outstanding.
+Do not treat these results as qualification or issue acceptance.
+
+The measurement input is intentionally separate from the existing case,
+notice, offer, and review stores: their case creation, platform-publication,
+offer submission and review timestamps are not explicit active-effort reports
+or evidence that all required contract signatures exist. This synthetic
+adapter therefore does not claim to measure those product journeys. A future
+adapter must establish provenance and completeness, including started
+unsubmitted responses, before using live evidence. Restricted bid content is
+not part of this fixture or reporting projection. Mock identities are not a
+production access-control boundary.
+
+Buyer effort is per procedure or call-off, supplier effort per started
+response; these populations and workflow/unit rollups are separate. Reports
+must explicitly declare completeness and measured versus stubbed-estimate
+hours; estimates and measured amounts are also shown separately. Corrections
+replace a referenced report and retain its inactive history and source.
+Unreported or incomplete effort is missing/partial, never zero or inferred
+from timestamps; reported zero remains a valid observation. As-of filtering
+uses event occurrence and recording times, effort recording times, and explicit
+completeness times. The last observed signature counts only after all required
+signatures are declared complete. Elapsed durations use absolute instants,
+first publication and last required signature. Full flow requires initiation;
+publication-to-signature is never substituted for it. Inapplicable, unknown,
+missing, and invalid-order timing are shown separately; exclusion reasons are
+mutually exclusive, with applicability then signature then start taking
+precedence. Empty populations have null coverage and statistics. The fixture
+source labels and completeness declarations are synthetic assertions, not
+independently authenticated evidence.

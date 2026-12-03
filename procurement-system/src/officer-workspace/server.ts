@@ -12,6 +12,7 @@ import { handleClarifications, initClarifications } from "./clarifications.ts";
 import { handleReviews, initReviews } from "./reviews.ts";
 import { handleAward, initAward } from "./award.ts";
 import { handleTransparency, initTransparency } from "./transparency.ts";
+import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const db = new DatabaseSync(process.env.CASE_DB ?? "cases.sqlite");
@@ -150,6 +151,17 @@ function noticeValidation(reference: string, version: number) {
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const user = actor(req);
+  const kpiRoute = /^\/reporting\/kpis\/(KPI-001|KPI-002)$/.exec(url.pathname);
+  if (req.method === "GET" && kpiRoute) {
+    if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
+    if (!["ops-kpi-reader-001", "ops-kpi-reader-002"].includes(user)) return send(res, 403, page("Denied", "No reporting access."));
+    const asOf = url.searchParams.get("as_of") ?? new Date().toISOString();
+    if (!isKpiTimestamp(asOf)) return send(res, 400, page("Invalid request", "An offset-qualified as_of timestamp is required."));
+    const report = calculateKpis(syntheticKpiEvidence(kpiRoute[1] as "KPI-001" | "KPI-002"), asOf);
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify(report));
+    return;
+  }
   if (req.method === "GET" && url.pathname === "/") {
     send(res, 200, page("Synthetic officer workspace", `<p>Select a fictional identity:</p>
       <a href="/login?identity=officer-case-001">Officer</a> |
