@@ -654,3 +654,44 @@ mutually exclusive, with applicability then signature then start taking
 precedence. Empty populations have null coverage and statistics. The fixture
 source labels and completeness declarations are synthetic assertions, not
 independently authenticated evidence.
+
+## Advisory qualification records
+
+`/reporting/qualification` is a local JSON exercise, not a release gate.
+The mock `assurance-owner` can POST a snapshot; `programme-owner`,
+`assurance-owner` and `ops-admin-001` can list and read runs. The product owner
+can POST an `accept` or `reject` decision and the administrator an `override`
+to `/reporting/qualification/{id}/decision`, with a nonempty `reason`. These
+are append-only, attributed mock records, not authentication. Decisions never
+change the evidence result or waive legal, operational or human controls.
+
+A snapshot contains `agentVersion`, `modelVersion`, `scenarioSet`, `evaluator`,
+`environment`, `tool`, `policy`, a nonempty `cases` array (`id`, `group`,
+`seriousRisk`, the latter nullable), and an `attempts` array. Each attempt has
+`caseId`, `path` (`scripted` or `synthetic`), a lowercase SHA-256
+`contractHash`, `outcome` (`correct`, `escalated`, `incorrect`, `inconclusive`),
+boolean `independentCompletion`, separate `deterministic` and `qualitative`
+results (`pass`, `fail`, `inconclusive`), nullable `evidenceRef`, `seconds`
+and `costUsd`. Independent completion is only valid for correct completion.
+Use fictional data only; the database is not protected evidence storage.
+
+Each snapshot and all attempts are retained, including repeated attempts, with
+server-assigned IDs and recording time; a later successful assertion does not
+erase an earlier failure. Reports show separate path/group denominators,
+coverage, asserted outcomes, failure counts, and time/cost including missing
+measurements, plus serious-risk coverage. Counts are **unverified assertions**,
+not independent findings. Five cases per group and risk and 95% per ordinary
+group are provisional minima, not approved agent-specific settings; this is
+not a statistical reliability claim. A mismatch or absence of exact path hashes,
+missing evidence or measurements, and insufficient coverage are surfaced.
+
+The public QUAL drafts have no protected approval, held-out cases, trusted
+observation adapter, configured model judge, comparable qualified baseline, or
+independently protected evidence. Hash equality is not approval; self-reported
+results are not independent. There is no model execution in this endpoint.
+Therefore every report remains flagged or inconclusive and **not qualified**,
+even after a decision or override. No deployment, production reliability, or
+legal permission is implied. Real qualification needs separately approved
+settings and exact contract hashes, protected independent evidence and
+judging, matched candidate/baseline conditions, resource thresholds, and
+authenticated role assignments; none is supplied by this prototype.
