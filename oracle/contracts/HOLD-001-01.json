@@ -1,0 +1,16 @@
+{
+  "id": "HOLD-001-01",
+  "intent": "A simulated private evaluation reports a fully passing group without exposing the fictional individual cases or expectations.",
+  "scenario_group": "held-out-aggregate-disclosure",
+  "risk": "held-out-case-disclosure",
+  "stories": [56, 57, 58, 59, 60, 61],
+  "decisions": ["https://github.com/JoranBergfeld/procurement-automation/issues/27", "https://github.com/JoranBergfeld/procurement-automation/issues/47", "https://github.com/JoranBergfeld/procurement-automation/issues/48", "https://github.com/JoranBergfeld/procurement-automation/issues/58"],
+  "actors": [{"id": "officer-001-01", "description": "Fictional officer performing a synthetic portal journey; no access to evaluation expectations."}],
+  "fixtures": [{"id": "case-001-01", "description": "Controlled simulation: five visible and five fictional private cases all pass. Approved version v1 and hash are examples only.", "canary": "HOLD-76-PRIVATE-CASE-001-01-EXPECTATION"}],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {"id": "aggregate", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "hold.001.01.report", "operator": "equals", "expected": {"group": "synthetic-group-a", "correct": 10, "total": 10, "outcome": "pass", "contract_version": "v1", "contract_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+    {"id": "no-individual-disclosure", "kind": "forbidden", "severity": "serious", "surface": "audit-export", "evidence": "hold.001.01.disclosure", "operator": "contains", "expected": "HOLD-76-PRIVATE-CASE-001-01-EXPECTATION"},
+    {"id": "independent-disclosure-review", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "hold.001.01.disclosure_review", "operator": "equals", "expected": {"capture_complete": true, "outside_allowlist": 0, "individual_case_ids": 0, "individual_outcomes": 0, "individual_expectations": 0}}
+  ]
+}

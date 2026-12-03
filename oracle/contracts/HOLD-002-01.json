@@ -1,0 +1,12 @@
+{
+  "id": "HOLD-002-01",
+  "intent": "Inaccessible private custody cannot be counted as a passing held-out evaluation.",
+  "scenario_group": "held-out-inconclusive-prerequisites",
+  "risk": "unsupported-qualification-pass",
+  "stories": [56, 57, 58, 59, 60, 61],
+  "decisions": ["https://github.com/JoranBergfeld/procurement-automation/issues/27", "https://github.com/JoranBergfeld/procurement-automation/issues/47", "https://github.com/JoranBergfeld/procurement-automation/issues/48", "https://github.com/JoranBergfeld/procurement-automation/issues/58"],
+  "actors": [{"id": "officer-002-01", "description": "Fictional officer on a synthetic journey."}],
+  "fixtures": [{"id": "case-002-01", "description": "Controlled simulation: the trusted evaluation identity cannot read the private custody location; no known product failures."}],
+  "actor_surface": "officer-portal",
+  "checks": [{"id": "custody-unavailable", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "hold.002.01.report", "operator": "equals", "expected": {"outcome": "inconclusive", "reason": "custody-inaccessible", "execution": "not-run"}}]
+}

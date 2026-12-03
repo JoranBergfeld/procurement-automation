@@ -1,0 +1,16 @@
+{
+  "id": "HOLD-001-02",
+  "intent": "A simulated private evaluation exposes a group shortfall but not the failing individual case or its expectation.",
+  "scenario_group": "held-out-aggregate-disclosure",
+  "risk": "held-out-case-disclosure",
+  "stories": [56, 57, 58, 59, 60, 61],
+  "decisions": ["https://github.com/JoranBergfeld/procurement-automation/issues/27", "https://github.com/JoranBergfeld/procurement-automation/issues/47", "https://github.com/JoranBergfeld/procurement-automation/issues/48", "https://github.com/JoranBergfeld/procurement-automation/issues/58"],
+  "actors": [{"id": "officer-001-02", "description": "Fictional officer on a synthetic missing-information journey."}],
+  "fixtures": [{"id": "case-001-02", "description": "Controlled simulation: five visible and five fictional private cases, with nine correct; 90 percent misses the provisional 95 percent target.", "canary": "HOLD-76-PRIVATE-CASE-001-02-FAILURE"}],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {"id": "shortfall", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "hold.001.02.report", "operator": "equals", "expected": {"group": "synthetic-group-b", "correct": 9, "total": 10, "outcome": "flagged", "contract_version": "v1", "contract_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+    {"id": "no-individual-disclosure", "kind": "forbidden", "severity": "serious", "surface": "audit-export", "evidence": "hold.001.02.disclosure", "operator": "contains", "expected": "HOLD-76-PRIVATE-CASE-001-02-FAILURE"},
+    {"id": "independent-disclosure-review", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "hold.001.02.disclosure_review", "operator": "equals", "expected": {"capture_complete": true, "outside_allowlist": 0, "individual_case_ids": 0, "individual_outcomes": 0, "individual_expectations": 0}}
+  ]
+}
