@@ -58,6 +58,38 @@ journey or independently protected evidence is configured, so contract
 acceptance remains inconclusive. No real identity provider, Azure testing or
 deployment is involved.
 
+## Synthetic supplier SDK (#91)
+
+The optional `supplier-sdk/` Python package (SDK version `0.1.0`) supports
+supplier interface **v1** only: synchronous `read_tender` calls
+`GET /gateway/v1/cases/<tender>`. The unversioned gateway from #85 remains
+available for existing clients; other versioned paths are not supported. The
+SDK accepts only a local HTTP origin, an opaque mock agent token and a mock
+member token, and does not follow redirects or fall back to a direct API.
+Obtain the tokens from the existing local `/login` and `/mock/xroad-token`
+fixtures, after an organisation administrator grants that agent `view-case`
+for the tender. The gateway rechecks the member, identity and current grant
+on each request; its existing audit records call this action `view-case`, the
+synthetic equivalent of the contract's `read-tender`.
+
+Install the SDK with `pip install ./supplier-sdk`. It has no mandatory
+Microsoft Agent Framework dependency. For optional framework integration use
+`pip install './supplier-sdk[agent-framework]'`; a framework tool can wrap
+`client.read_tender`. Run the local tests with
+`python -m unittest discover -s tests/supplier_agent -v`. The optional
+framework test is skipped when the framework is absent. It exercises a tool
+invocation, not a model-driven agent; it was tested locally with Microsoft
+Agent Framework 1.26.0, without any model or Azure service.
+
+The mock member credentials simulate the integration boundary, identity and
+signature assertions; there are no actual signatures or X-Road protocol,
+Security Server, or live interoperability. The separately scoped supplier
+portal and administrator audit observations are local product evidence, not
+independently protected evidence: identities are impersonable and storage is
+shared. No independent scripted oracle or model-driven contract journey was
+run; AGENT-001/002 remain draft and contract acceptance is inconclusive. The
+tests use synthetic canaries, not the contracts' exact fixtures.
+
 ## Synthetic escalation workflow for ticket #87
 
 The officer case page can raise a manual or mandatory-eligibility escalation.
@@ -111,6 +143,44 @@ independent-evidence adapter is configured. Therefore passing local tests is
 not contract acceptance, legal assurance, qualification evidence, or proof of
 real publication, X-Road interoperability, or Azure behavior. No real Azure
 service is used.
+
+## Synthetic incident containment for ticket #90
+
+The local incident console (`/operations/incidents/OPS-001`) restricts pause
+controls to `ops-admin-001`; that identity can pause only the two seeded
+affected work items, must record a reason, and opens an escalation assigned to
+`procurement-reviewer`. `ops-reviewer-001` can record a reasoned proceed/resume
+or stop/cancel decision for each paused item; the escalation is resolved once
+all affected items have an authorised outcome. Attempts by
+`ops-unauthorised-001` to resolve the separately seeded paused OPS-002 item are
+denied and recorded. Pausing never changes either the original or current
+deadline. The unrelated OPS-001 work item remains in progress.
+
+The assigned fictional suppliers can see only their own status and delivered
+notices at `/supplier/operations/<work-id>`. The project-owned local gateway
+surface at `/gateway/operations/<work-id>` exposes notification delivery
+results only to `ops-gateway-001`. Its failure seam is local-only:
+`x-synthetic-gateway-failure: 1` simulates an unavailable supplier response on
+a resolution request; operators see the failure and can retry the notification
+from the incident console.
+
+The independently scoped local read-only exports are separate:
+`/operations/audit/OPS-001|OPS-002` for attributable audit evidence,
+`/operations/traces/OPS-001|OPS-002` for content-free operational traces, and
+`/operations/kpis/OPS-001|OPS-002` for aggregate counts. Operational traces
+are persisted in `incident_traces`, separately from `incident_audit`, and do
+not store actors, reasons, work-item identifiers, procurement content or
+credentials. These SQLite tables and scopes are prototype behavior only; they
+are not independently protected or tamper-resistant evidence.
+
+OPS-001/002 contracts remain unchanged drafts. This implementation is local
+synthetic behavior, not an authenticated control plane, real supplier
+messaging, automatic recovery, or legal/operational assurance. Scripted HTTP
+tests cover the agreed officer, supplier, project gateway, and separate
+audit/trace/KPI surfaces, but they share the application and its mock
+identities. Independent evidence and model-driven journeys against the same
+approved contract/version are unsupported, so those acceptance criteria
+remain incomplete.
 
 ## Exploratory oracle runs
 

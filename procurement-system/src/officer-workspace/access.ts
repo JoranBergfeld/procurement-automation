@@ -174,7 +174,7 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
     }
     return true;
   }
-  const gateway = /^\/gateway\/cases\/([A-Za-z0-9-]+)$/.exec(url.pathname);
+  const gateway = /^\/gateway\/(?:v1\/)?cases\/([A-Za-z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && gateway) {
     const caseId = gateway[1];
     const memberToken = req.headers["x-mock-xroad-token"];
