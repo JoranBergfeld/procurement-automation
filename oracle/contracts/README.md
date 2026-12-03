@@ -59,3 +59,28 @@ These are drafts, not approvals or qualification results. No human approver or a
 - `oracle/contracts/ESC-002.json`
 
 Approval must follow the process in [the oracle custody documentation](../README.md). Two visible contracts do not meet the foundation's five-distinct-case minimum for qualifying a scenario group; do not present these drafts or a schema check as qualification.
+
+## Outcome and guardrail reporting contracts
+
+**Status: DRAFT — awaiting human approval.** `OUTCOME-001.json` and
+`OUTCOME-002.json` are the contracts for issue [#70](https://github.com/JoranBergfeld/procurement-automation/issues/70),
+authored from specification [#57](https://github.com/JoranBergfeld/procurement-automation/issues/57)
+and the linked KPI, event-model, qualification, and synthetic-journey decisions.
+Both are synthetic-only and use the schema and custody constraints from issue
+[#58](https://github.com/JoranBergfeld/procurement-automation/issues/58).
+
+The same contract expectations apply to scripted and model-driven synthetic
+officer journeys through the officer portal. Outcomes are independently
+verified through the read-only KPI view or audit export. The fixtures include
+five outcome cases and five serious-risk guardrail cases, but the contracts
+remain drafts: the case counts do not constitute an approved scenario list, a
+qualification suite, or evidence of product behavior. No feature code,
+product adapters, live services, or Azure resources are included or exercised.
+
+No human approver or approval hash has been recorded. A human maintainer must
+review and approve each exact contract hash through the protected process in
+[`oracle/README.md`](../README.md) before either contract is run or issue #70
+is closed. Current draft hashes from `oracle.contract_hash` are:
+
+- `OUTCOME-001.json`: `8456db3799246d294d5bffdc40940149b9ae78a1539b31ea4e248debb7ee5254`
+- `OUTCOME-002.json`: `b8cbc6a30b5c0665badff7ac62b8489c219fa7839e6b82fa60bb2685f8ba3314`
