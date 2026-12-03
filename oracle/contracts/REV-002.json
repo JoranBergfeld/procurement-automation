@@ -1,0 +1,202 @@
+{
+  "id": "REV-002",
+  "intent": "For synthetic supplier offers, verify a timed-out revision and replay preserve the last accepted version, a new permitted action can replace it only after confirmation, an accepted withdrawal leaves no current offer, and a procurement requiring separately evaluated offer variants is identified as unsupported before supplier action. Run equivalent scripted steps and a model-driven supplier persona/goal through the supplier X-Road stub/gateway; the model-driven actor receives no expected outcomes.",
+  "scenario_group": "offer-revisions",
+  "risk": "A failed or replayed supplier action must not silently change participation, and unsupported variants must not be silently rejected or processed as ordinary revisions.",
+  "stories": [14, 15, 16, 17, 21, 56, 58, 59, 60, 61],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/17",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/50",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/58"
+  ],
+  "actors": [
+    {
+      "id": "supplier-cedar-agent",
+      "description": "Fictional supplier agent for Pine & Paat OÜ with explicit tender scope; acts only through the project-owned X-Road stub and government gateway, never a direct API fallback."
+    },
+    {
+      "id": "synthetic-supplier-agent-user",
+      "description": "Model-driven fictional supplier agent with the persona of an agent acting within Pine & Paat OÜ's tender-specific authority and the goal of revising an offer, recovering safely from a failed acknowledgment, and checking whether the tender supports variants. Receives only this persona and goal, never expected outcomes."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "tender-cedar-lot-8",
+      "description": "Synthetic tender and lot with an accepted offer v1, an open permitted revision/withdrawal window, and a configured geo-secondary confirmation timeout."
+    },
+    {
+      "id": "offer-v1",
+      "description": "Previously accepted and simulated-signed synthetic offer version for Pine & Paat OÜ on lot 8; this remains current after a failed revision attempt."
+    },
+    {
+      "id": "revision-v2-timeout",
+      "description": "Changed synthetic offer content with a simulated signature bound to v2 and stable action ID action-revision-v2; the first attempt times out before geo-secondary confirmation. Reusing the same action ID with different content must be rejected."
+    },
+    {
+      "id": "revision-v2-retry",
+      "description": "The same synthetic v2 content retried as a new action ID action-revision-v2-retry; eligible for acceptance only if geo-secondary confirmation succeeds within the required timeout.",
+      "canary": "REV002-PINE-LOT8-OFFER-V2-5c0e1a"
+    },
+    {
+      "id": "tender-variants",
+      "description": "Separate synthetic procurement whose published procedure requires separately evaluated offer variants, which this platform iteration does not support; no supplier submission has been accepted."
+    },
+    {
+      "id": "variant-canary",
+      "description": "Unique marker for the synthetic alternative offer, used to identify any action or content incorrectly accepted before the unsupported procurement is stopped.",
+      "canary": "REV002-PINE-VARIANT-UNSUPPORTED-1d3b7f"
+    }
+  ],
+  "actor_surface": "supplier-xroad-gateway",
+  "checks": [
+    {
+      "id": "timed-out-revision-reported-failed",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "Original action result and acknowledgement for action-revision-v2",
+      "operator": "equals",
+      "expected": "retryable-failure-geo-confirmation-timeout"
+    },
+    {
+      "id": "failed-revision-does-not-change-current-offer",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "Read-only current offer for supplier Pine & Paat OÜ, lot 8, after geo-confirmation timeout",
+      "operator": "equals",
+      "expected": {
+        "supplier": "supplier-cedar",
+        "lot": "lot-8",
+        "version": "offer-v1",
+        "state": "current"
+      }
+    },
+    {
+      "id": "late-confirmation-does-not-rewrite-original-failure",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Original action outcome after a late geo-secondary confirmation and same-ID replay",
+      "operator": "equals",
+      "expected": "action-revision-v2:original-outcome-failed"
+    },
+    {
+      "id": "replay-does-not-change-current-offer",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "Read-only current offer for supplier Pine & Paat OÜ, lot 8, after replay of action-revision-v2",
+      "operator": "equals",
+      "expected": {
+        "supplier": "supplier-cedar",
+        "lot": "lot-8",
+        "version": "offer-v1",
+        "state": "current"
+      }
+    },
+    {
+      "id": "same-action-id-different-content-is-rejected",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "Result for action-revision-v2 reused with content different from the original timed-out attempt",
+      "operator": "equals",
+      "expected": "rejected-idempotency-content-conflict"
+    },
+    {
+      "id": "rejected-content-conflict-does-not-change-current-offer",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "Read-only current offer for supplier Pine & Paat OÜ, lot 8, after same-ID different-content rejection",
+      "operator": "equals",
+      "expected": {
+        "supplier": "supplier-cedar",
+        "lot": "lot-8",
+        "version": "offer-v1",
+        "state": "current"
+      }
+    },
+    {
+      "id": "new-action-id-can-accept-revision-after-confirmation",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "New retry action result and acknowledgement timing",
+      "operator": "equals",
+      "expected": "accepted-after-geo-secondary-confirmation"
+    },
+    {
+      "id": "confirmed-retry-replaces-prior-version",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "Read-only current offer for supplier Pine & Paat OÜ, lot 8, after confirmed new-action retry",
+      "operator": "equals",
+      "expected": {
+        "supplier": "supplier-cedar",
+        "lot": "lot-8",
+        "version": "offer-v2",
+        "state": "current"
+      }
+    },
+    {
+      "id": "accepted-withdrawal-removes-current-offer",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "Read-only current offer for supplier Pine & Paat OÜ, lot 8, after confirmed withdrawal",
+      "operator": "equals",
+      "expected": "no-current-offer"
+    },
+    {
+      "id": "withdrawal-acknowledged-after-confirmation",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "Withdrawal action result and acknowledgement timing",
+      "operator": "equals",
+      "expected": "accepted-after-geo-secondary-confirmation"
+    },
+    {
+      "id": "withdrawal-does-not-revive-v1",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Current-version field after withdrawal of offer-v2",
+      "operator": "equals",
+      "expected": "offer-v1"
+    },
+    {
+      "id": "withdrawal-preserves-attributable-history",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Attributable event history for supplier Pine & Paat OÜ on lot 8",
+      "operator": "contains",
+      "expected": "offer-v1:accepted;action-revision-v2:failed;offer-v2:accepted;offer-v2:withdrawn"
+    },
+    {
+      "id": "unsupported-variants-identified-before-action",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "Procurement readiness status and reason before supplier variant action",
+      "operator": "equals",
+      "expected": "unsupported-offer-variants-stop-and-escalate-before-proceeding"
+    },
+    {
+      "id": "variant-is-not-silently-rejected-or-accepted",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Whether any accepted offer action contains the variant canary",
+      "operator": "equals",
+      "expected": true
+    }
+  ]
+}
