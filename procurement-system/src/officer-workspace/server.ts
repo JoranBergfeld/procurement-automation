@@ -13,6 +13,7 @@ import { handleReviews, initReviews } from "./reviews.ts";
 import { handleAward, initAward } from "./award.ts";
 import { handleTransparency, initTransparency } from "./transparency.ts";
 import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
+import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
 import { handleWorkspace, initWorkspace, officerError } from "./workspace.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
@@ -86,6 +87,8 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "ops-trace-reader-002": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-kpi-reader-001": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-kpi-reader-002": { create: false, edit: false, approve: false, view: false, audit: null },
+  "programme-owner": { create: false, edit: false, approve: false, view: false, audit: null },
+  "assurance-owner": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-gateway-001": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops001-work-resume": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops001-work-cancel": { create: false, edit: false, approve: false, view: false, audit: null },
@@ -153,6 +156,22 @@ function noticeValidation(reference: string, version: number) {
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const user = actor(req);
+  if (url.pathname === "/reporting/outcomes" || url.pathname === "/reporting/outcomes/audit") {
+    if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
+    if (!["programme-owner", "assurance-owner"].includes(user) ||
+      (url.pathname.endsWith("/audit") && user !== "assurance-owner")) {
+      return send(res, 403, page("Denied", "No outcome reporting assignment."));
+    }
+    if (req.method !== "GET") return send(res, 405, page("Method not allowed", "Read only."));
+    const asOf = url.searchParams.get("as_of");
+    if (asOf !== null && (!isKpiTimestamp(asOf) || Date.parse(asOf) !== Date.parse(outcomeSnapshotAsOf))) {
+      return send(res, 400, page("Invalid request", "as_of must be offset-qualified and match the synthetic snapshot instant."));
+    }
+    const { provenance, ...report } = calculateOutcomes(syntheticOutcomes());
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify(url.pathname.endsWith("/audit") ? { ...report, provenance } : report));
+    return;
+  }
   const kpiRoute = /^\/reporting\/kpis\/(KPI-001|KPI-002)$/.exec(url.pathname);
   if (req.method === "GET" && kpiRoute) {
     if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
