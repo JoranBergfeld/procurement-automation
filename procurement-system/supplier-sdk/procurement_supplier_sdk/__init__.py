@@ -73,6 +73,31 @@ class SupplierClient:
         if simulated_confirmation not in (None, "positive", "late"):
             raise ValueError("Unsupported synthetic confirmation fixture")
 
+        return self._offer_action(tender_id, {
+            "action_id": action_id,
+            "offer_version": offer_version,
+            "signed_version": signed_version,
+            "amount_eur": str(amount_eur),
+            "evidence_ids": ",".join(evidence_ids),
+            "confidential_content": confidential_content,
+        }, simulated_confirmation)
+
+    def withdraw_offer(
+        self, tender_id: str, *, action_id: str, offer_version: str,
+        simulated_confirmation: str | None = None,
+    ) -> dict:
+        """Withdraw a current local synthetic offer; confirmation is simulated."""
+        if not re.fullmatch(r"[A-Za-z0-9-]+", tender_id):
+            raise ValueError("Invalid tender identifier")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{2,100}", action_id) or not offer_version:
+            raise ValueError("Invalid action or offer version")
+        if simulated_confirmation not in (None, "positive", "late"):
+            raise ValueError("Unsupported synthetic confirmation fixture")
+        return self._offer_action(tender_id, {
+            "action_id": action_id, "action": "withdraw", "offer_version": offer_version,
+        }, simulated_confirmation)
+
+    def _offer_action(self, tender_id: str, values: dict, simulated_confirmation: str | None) -> dict:
         conn = http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
         headers = {
             "Authorization": f"Bearer {self._agent_token}",
@@ -81,14 +106,7 @@ class SupplierClient:
         }
         if simulated_confirmation is not None:
             headers["X-Synthetic-Secondary-Confirmation"] = simulated_confirmation
-        body = urlencode({
-            "action_id": action_id,
-            "offer_version": offer_version,
-            "signed_version": signed_version,
-            "amount_eur": str(amount_eur),
-            "evidence_ids": ",".join(evidence_ids),
-            "confidential_content": confidential_content,
-        })
+        body = urlencode(values)
         try:
             conn.request("POST", f"/gateway/{self._version}/cases/{tender_id}/offers", body=body, headers=headers)
             response = conn.getresponse()

@@ -4,14 +4,16 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { rmSync } from "node:fs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
-async function workspace(run) {
+async function workspace(run, database = ":memory:") {
   const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
-    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:" },
+    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: database },
     stdio: ["ignore", "pipe", "inherit"],
   });
+
   try {
     const [chunk] = await once(server.stdout, "data");
     await run(`http://127.0.0.1:${JSON.parse(chunk.toString()).port}`);
@@ -245,4 +247,99 @@ test("late confirmation remains a retryable failure on replay while a new action
     assert.equal(evidence.submissions.find((item) => item.action_id === "submit-C-timeout-01").reason,
       "secondary-confirmation-not-within-timeout");
   });
+});
+
+test("revision, withdrawal and permitted resubmission preserve history without reviving an older offer", async () => {
+  await workspace(async (base) => {
+    const caseId = "SYN-LIMIT-002";
+    await publishLimits(base, caseId);
+    await authorizeSubmitter(base, { identity: "agent-amber-pine-01", organisation: "org-amber-pine", caseId, admin: "admin-amber-pine" });
+    await authorizeViewer(base, { identity: "agent-amber-pine-01", organisation: "org-amber-pine", caseId, admin: "admin-amber-pine" });
+    const path = `/gateway/cases/${caseId}/offers`;
+    const post = (values, confirmation = "positive") => request(base, path, "agent-amber-pine-01", values, confirmation);
+    const state = async () => (await request(base, path, "agent-amber-pine-01")).json();
+    assert.equal((await (await post({ action_id: "rev-C-01", ...offer() })).json()).status, "accepted");
+    const unauthorised = await request(base, path, "agent-silver-birch-01", {
+      action_id: "withdraw-other-01", action: "withdraw", offer_version: "offer-C-v2",
+    }, "positive");
+    assert.equal(unauthorised.status, 403);
+    const withdrawal = { action_id: "withdraw-C-01", action: "withdraw", offer_version: "offer-C-v2" };
+    assert.equal((await (await post(withdrawal, "late")).json()).status, "retryable-failure");
+    assert.equal((await (await post(withdrawal)).json()).status, "retryable-failure");
+    assert.ok((await state()).offers.some((o) => o.offer_version === "offer-C-v2" && o.current));
+    assert.equal((await (await post({ ...withdrawal, action_id: "withdraw-C-02" })).json()).status, "accepted");
+    assert.ok((await state()).offers.every((o) => !o.current));
+    const v3 = { offer_version: "offer-C-v3", signed_version: "offer-C-v3", amount_eur: "54000", evidence_ids: "evidence-C-v3-spec,evidence-C-v3-price", confidential_content: "SYNTHETIC-CONFIDENTIAL-OFFER-C-RESUBMIT-6b9f82" };
+    assert.equal((await (await post({ action_id: "resubmit-C-03", ...v3 })).json()).status, "accepted");
+    const result = await state();
+    assert.deepEqual(result.offers.filter((o) => o.current).map((o) => o.offer_version), ["offer-C-v3"]);
+    assert.ok(result.offers.some((o) => o.offer_version === "offer-C-v1" && !o.current));
+    assert.ok(result.offers.some((o) => o.offer_version === "offer-C-v2" && !o.current));
+    assert.equal(result.submissions.find((a) => a.action_id === "withdraw-C-01").status, "retryable-failure");
+  });
+});
+
+test("unsupported variants stop before action and withdrawn offers cannot be resubmitted where prohibited", async () => {
+  await workspace(async (base) => {
+    const readiness = await request(base, "/officer/cases/SYN-VARIANTS-001/offer-readiness", "officer-case-001");
+    assert.equal((await readiness.json()).status, "unsupported-offer-variants-stop-and-escalate-before-proceeding");
+    await authorizeSubmitter(base, { identity: "agent-amber-pine-01", organisation: "org-amber-pine", caseId: "SYN-VARIANTS-001", admin: "admin-amber-pine" });
+    const variant = await request(base, "/gateway/cases/SYN-VARIANTS-001/offers", "agent-amber-pine-01", { action_id: "variant-01", ...offer(), confidential_content: "VARIANT-CANARY" }, "positive");
+    assert.equal((await variant.json()).status, "unsupported-offer-variants-stop-and-escalate-before-proceeding");
+
+    const caseId = "SYN-LIMIT-001";
+    await publishLimits(base, caseId);
+    await authorizeSubmitter(base, { identity: "agent-amber-pine-01", organisation: "org-amber-pine", caseId, admin: "admin-amber-pine" });
+    const path = `/gateway/cases/${caseId}/offers`;
+    const post = (values) => request(base, path, "agent-amber-pine-01", values, "positive");
+    const v1 = { offer_version: "offer-A-v1", signed_version: "offer-A-v1", amount_eur: "50000", evidence_ids: "evidence-A-v1-spec,evidence-A-v1-price", confidential_content: "SYNTHETIC-CONFIDENTIAL-OFFER-A-7f31c4" };
+    assert.equal((await (await post({ action_id: "A-submit-01", ...v1 })).json()).status, "accepted");
+    assert.equal((await (await post({ action_id: "A-withdraw-01", action: "withdraw", offer_version: "offer-A-v1" })).json()).status, "accepted");
+    const v2 = { offer_version: "offer-A-v2", signed_version: "offer-A-v2", amount_eur: "51000", evidence_ids: "evidence-A-v2-spec", confidential_content: "SYNTHETIC-OFFER-A-V2" };
+    assert.equal((await (await post({ action_id: "A-resubmit-01", ...v2 })).json()).status, "blocked");
+    const audit = await (await request(base, `/audit/offers/${caseId}`, "auditor-limit-001")).json();
+    assert.equal(audit.submissions.find((a) => a.action_id === "A-resubmit-01").reason, "resubmission-not-permitted");
+  });
+});
+
+test("authorised representative actions and conflicting replay retain the original state and rejection", async () => {
+  await workspace(async (base) => {
+    const caseId = "SYN-LIMIT-002";
+    await publishLimits(base, caseId);
+    await authorizeSubmitter(base, { identity: "supplier-amber-pine", organisation: "org-amber-pine", caseId, admin: "admin-amber-pine" });
+    const path = `/supplier/cases/${caseId}/offers`;
+    const submit = (data, confirmation = "positive") => request(base, path, "supplier-amber-pine", data, confirmation);
+    assert.equal((await (await submit({ action_id: "portal-rev-01", ...offer() }, "late")).json()).status, "retryable-failure");
+    assert.equal((await submit({ action_id: "portal-rev-01", ...offer(), confidential_content: "different" })).status, 409);
+    const audit = await (await request(base, `/audit/offers/${caseId}`, "auditor-limit-002")).json();
+    assert.equal(audit.submissions.find((a) => a.action_id === "portal-rev-01").status, "retryable-failure");
+    assert.equal(audit.submissions.find((a) => a.action_id === "portal-rev-01").signature_legal_effect, "none");
+    assert.ok(audit.conflicts.some((a) => a.action_id === "portal-rev-01" && a.reason === "action-id-conflict"));
+    assert.equal((await (await submit({ action_id: "portal-rev-02", ...offer() })).json()).status, "accepted");
+    assert.equal((await (await submit({ action_id: "portal-reuse-03", ...offer() })).json()).status, "blocked");
+    assert.equal((await submit({ action_id: "portal-other-01", ...offer() }, "positive")).status, 200);
+  });
+});
+
+test("withdrawal and its accepted history survive a server restart", async () => {
+  const database = `offer-restart-${process.pid}.sqlite`;
+  try {
+    await workspace(async (base) => {
+      const caseId = "SYN-LIMIT-002";
+      await publishLimits(base, caseId);
+      await authorizeSubmitter(base, { identity: "agent-amber-pine-01", organisation: "org-amber-pine", caseId, admin: "admin-amber-pine" });
+      await authorizeViewer(base, { identity: "agent-amber-pine-01", organisation: "org-amber-pine", caseId, admin: "admin-amber-pine" });
+      const path = `/gateway/cases/${caseId}/offers`;
+      assert.equal((await (await request(base, path, "agent-amber-pine-01", { action_id: "persist-rev-01", ...offer() }, "positive")).json()).status, "accepted");
+      assert.equal((await (await request(base, path, "agent-amber-pine-01", { action_id: "persist-withdraw-01", action: "withdraw", offer_version: "offer-C-v2" }, "positive")).json()).status, "accepted");
+    }, database);
+    await workspace(async (base) => {
+      const state = await (await request(base, "/gateway/cases/SYN-LIMIT-002/offers", "agent-amber-pine-01")).json();
+      assert.ok(state.offers.every((o) => !o.current));
+      assert.equal(state.offers.find((o) => o.offer_version === "offer-C-v2").status, "withdrawn");
+      assert.equal(state.submissions.find((a) => a.action_id === "persist-withdraw-01").status, "accepted");
+    }, database);
+  } finally {
+    for (const suffix of ["", "-shm", "-wal"]) rmSync(resolve(root, database + suffix), { force: true });
+  }
 });

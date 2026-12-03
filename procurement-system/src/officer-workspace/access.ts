@@ -212,7 +212,7 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
     const target = lookup(db, subject);
     const validKind = target && (target.kind === "agent"
       ? ["view-case", "submit-offer"].includes(action)
-      : target.kind === "representative" ? action === "view-case" : true);
+      : target.kind === "representative" ? ["view-case", "submit-offer"].includes(action) : true);
     const valid = person?.kind === "administrator" && person.organisation === organisation &&
       target?.organisation === organisation && !!validKind && caseOrganisationAllowed(db, caseId, organisation, action) &&
       ["view-case", "edit-case", "approve-case", "sign-case", "submit-offer", "reviewer", "award-approver"].includes(action) &&

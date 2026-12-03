@@ -259,6 +259,42 @@ journeys, and do not establish contract approval or acceptance. No live X-Road,
 Azure, external confirmation service, real signature, or real procurement data
 is used.
 
+## Synthetic offer revision and withdrawal for ticket #95
+
+The existing local offer endpoint also accepts a revision or resubmission using
+`submit_offer` and a **new registered draft version**, and accepts
+`action=withdraw`, `action_id`, and the current `offer_version` for withdrawal.
+`SupplierClient.withdraw_offer` provides the gateway operation. An authorised
+representative may POST the same forms to `/supplier/cases/<tender>/offers`;
+both surfaces require an explicit organisation- and tender-scoped `submit-offer`
+assignment. Reads remain supplier-scoped. Reusing an accepted or withdrawn
+version is blocked. Withdrawal leaves no current offer, never revives a prior
+version, and a later submission is allowed only by the fixture's procedure and
+within its deadline. `SYN-LIMIT-002` permits resubmission; `SYN-LIMIT-001`
+does not. Submission and revision still require the exact registered content,
+simulated version binding, accessible evidence and published case limits.
+
+The fixture `SYN-VARIANTS-001` requires separately evaluated variants, which
+are unsupported. The officer readiness endpoint
+`/officer/cases/SYN-VARIANTS-001/offer-readiness` and supplier gateway report
+stop-and-escalate before processing an offer. This reports a readiness block,
+not an actual escalation workflow.
+
+Confirmation is conditional on the tender configuration for submissions,
+revisions and withdrawals. When required, a missing or late simulated
+confirmation produces a retryable failure, never an acknowledgement or state
+change. Replay returns the original outcome; a retry must use a distinct action
+ID. Conflicting replays are retained separately in the case-scoped audit.
+Accepted actions, evidence snapshots and state transitions commit together;
+the local audit also exposes version status, signer identity and simulated
+signature legal effect `none`. Withdrawals are not represented as signed.
+
+These are local fixture checks, **not actual geo-secondary receipt or a
+cryptographic or legal signature**. Draft `REV-001` and `REV-002` were not
+modified or approved. Local scripted tests are not independent evidence,
+model-driven journeys, or real-environment validation; no live X-Road, Azure,
+real recovery system, or production supplier data is involved.
+
 ## Deployment and recovery implementation for ticket #86
 
 Ticket #86 adds the azd/Bicep implementation shell and local synthetic evidence
