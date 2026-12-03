@@ -1,8 +1,10 @@
 """Client for the local synthetic supplier gateway, not live X-Road."""
 
 import http.client
+import json
 import re
 from urllib.parse import urlsplit
+from urllib.parse import urlencode
 
 __version__ = "0.1.0"
 SUPPORTED_INTERFACE_VERSIONS = ("v1",)
@@ -36,7 +38,7 @@ class SupplierClient:
         self._timeout = timeout
 
     def read_tender(self, tender_id: str) -> str:
-        if not re.fullmatch(r"[a-z0-9-]+", tender_id):
+        if not re.fullmatch(r"[A-Za-z0-9-]+", tender_id):
             raise ValueError("Invalid tender identifier")
         conn = http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
         try:
@@ -49,5 +51,50 @@ class SupplierClient:
             if response.status != 200:
                 raise GatewayError(response.status)
             return body.decode("utf-8")
+        finally:
+            conn.close()
+
+    def submit_offer(
+        self, tender_id: str, *, action_id: str, offer_version: str, signed_version: str,
+        amount_eur: int, evidence_ids: list[str], confidential_content: str,
+        simulated_confirmation: str | None = None,
+    ) -> dict:
+        """Submit through the local synthetic gateway; this does not create a real signature."""
+        if not re.fullmatch(r"[A-Za-z0-9-]+", tender_id):
+            raise ValueError("Invalid tender identifier")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{2,100}", action_id):
+            raise ValueError("Invalid action identifier")
+        if not offer_version or not signed_version or not isinstance(amount_eur, int) or amount_eur <= 0:
+            raise ValueError("Invalid simulated offer version or amount")
+        if not evidence_ids or any(not item or any(char in item for char in "\r\n,") for item in evidence_ids):
+            raise ValueError("At least one valid evidence reference is required")
+        if not confidential_content or any(char in confidential_content for char in "\r\n"):
+            raise ValueError("Synthetic offer content is required")
+        if simulated_confirmation not in (None, "positive", "late"):
+            raise ValueError("Unsupported synthetic confirmation fixture")
+
+        conn = http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
+        headers = {
+            "Authorization": f"Bearer {self._agent_token}",
+            "X-Mock-Xroad-Token": self._member_token,
+            "Content-Type": "application/x-www-form-urlencoded",
+        }
+        if simulated_confirmation is not None:
+            headers["X-Synthetic-Secondary-Confirmation"] = simulated_confirmation
+        body = urlencode({
+            "action_id": action_id,
+            "offer_version": offer_version,
+            "signed_version": signed_version,
+            "amount_eur": str(amount_eur),
+            "evidence_ids": ",".join(evidence_ids),
+            "confidential_content": confidential_content,
+        })
+        try:
+            conn.request("POST", f"/gateway/{self._version}/cases/{tender_id}/offers", body=body, headers=headers)
+            response = conn.getresponse()
+            payload = response.read()
+            if response.status not in (200, 201):
+                raise GatewayError(response.status)
+            return json.loads(payload.decode("utf-8"))
         finally:
             conn.close()

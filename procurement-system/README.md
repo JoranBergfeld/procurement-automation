@@ -217,6 +217,48 @@ UI and accessibility verification, real identity and authority controls,
 production persistence/migrations and all real-environment validation. No
 Azure deployment or external integration is included.
 
+## Synthetic supplier offer submission for ticket #93
+
+The local supplier gateway supports `POST /gateway/v1/cases/<tender>/offers`
+(and the unversioned compatibility path) for an agent with a current
+organisation-and-tender-scoped `submit-offer` assignment. It accepts an action
+ID, offer and signed version IDs, amount, evidence references, and the
+synthetic offer content. The exact version, content, and amount must match the
+registered local offer version; the current case limits must be published and
+the amount must remain within their maximum. Required evidence must exist and
+be accessible. Successful actions update the supplier's current offer only
+after the configured synthetic confirmation boundary succeeds.
+
+The `SupplierClient.submit_offer` SDK method uses this gateway and can return
+`accepted`, `blocked`, or `retryable-failure`. Missing/inaccessible evidence,
+version/content mismatch, unpublished limits, exceeded limits, and absent or late
+confirmation cannot be accepted. Replaying the same action ID and request
+returns its original outcome; a retry uses a distinct action ID. Suppliers can
+read their own offers and attempt statuses through the gateway or their
+organisation-scoped supplier portal. The fixed, case-scoped auditor can read
+attempt status, checked case-limit/policy versions, and evidence integrity
+metadata from `/audit/offers/<tender>`.
+
+All signing and confirmation are simulations. `signature_mode: simulated`
+records a version equality/content check only; it is **not a real or
+cryptographic signature**. The SDK's `simulated_confirmation` option and the
+`x-synthetic-secondary-confirmation` header select a local test fixture; a
+`positive-simulated` result is **not an actual geo-secondary receipt, regional
+durability, Azure failover, or proof of a real secondary system**. Never use
+this behavior for real procurement. The case, identities, access assignments,
+gateway credentials, offer data, and SQLite audit/evidence snapshots are local
+fixtures. They are impersonable and stored in shared application-managed
+SQLite, so evidence is not independently protected or tamper-resistant.
+
+`SUBMIT-001.json` and `SUBMIT-002.json` remain unapproved draft expectations
+and were not changed. The local scripted tests cover exact-version acceptance,
+supplier isolation/canaries, protected-evidence scope and integrity metadata,
+blocking invalid evidence/version/limit/confirmation, timeout replay, and a
+new-action retry. They are not independent product evidence or model-driven
+journeys, and do not establish contract approval or acceptance. No live X-Road,
+Azure, external confirmation service, real signature, or real procurement data
+is used.
+
 ## Deployment and recovery implementation for ticket #86
 
 Ticket #86 adds the azd/Bicep implementation shell and local synthetic evidence

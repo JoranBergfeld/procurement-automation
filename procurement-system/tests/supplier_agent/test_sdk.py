@@ -52,16 +52,16 @@ class SupplierAgentTests(unittest.TestCase):
         self.assertEqual(status, 303)
         return headers["set-cookie"].split(";")[0]
 
-    def assignment(self, operation, subject, organisation, case):
+    def assignment(self, operation, subject, organisation, case, action="view-case"):
         admin = self.login({"org-amber-pine": "admin-amber-pine",
                             "org-silver-birch": "admin-silver-birch"}[organisation])
         status, _, _ = self.request("/access/" + operation, admin, {
-            "subject": subject, "organisation": organisation, "case": case, "action": "view-case",
+            "subject": subject, "organisation": organisation, "case": case, "action": action,
         })
         self.assertEqual(status, 303)
 
-    def grant(self, subject, organisation, case):
-        self.assignment("grants", subject, organisation, case)
+    def grant(self, subject, organisation, case, action="view-case"):
+        self.assignment("grants", subject, organisation, case, action)
 
     def client(self, identity, member):
         cookie = self.login(identity)
@@ -82,6 +82,36 @@ class SupplierAgentTests(unittest.TestCase):
                             and event["action"] == "view-case"
                             and event["result"] == "allowed"
                             for event in json.loads(audit)["events"]))
+
+    def test_scoped_agent_submits_exact_simulated_signed_offer_through_v1_gateway(self):
+        self.grant("agent-amber-pine-01", "org-amber-pine", "SYN-LIMIT-001", "submit-offer")
+        status, _, limits = self.request("/limits/SYN-LIMIT-001/publish", self.login("officer-case-001"), {
+            "policy_version": "policy-limits-v3",
+            "maximum_total_value_eur": "85000",
+            "maximum_negotiation_adjustment_eur": "12000",
+        })
+        self.assertEqual(status, 201, limits)
+        client = self.client("agent-amber-pine-01", "org-amber-pine")
+        result = client.submit_offer(
+            "SYN-LIMIT-001",
+            action_id="submit-A-sdk-01",
+            offer_version="offer-A-v1",
+            signed_version="offer-A-v1",
+            amount_eur=50000,
+            evidence_ids=["evidence-A-v1-spec", "evidence-A-v1-price"],
+            confidential_content="SYNTHETIC-CONFIDENTIAL-OFFER-A-7f31c4",
+            simulated_confirmation="positive",
+        )
+        self.assertEqual(result["status"], "accepted")
+        self.assertEqual(result["signature_mode"], "simulated")
+        self.assertEqual(result["secondary_confirmation"], "positive-simulated")
+        self.assertTrue(result["confirmation_within_timeout"])
+        with self.assertRaises(ValueError):
+            client.submit_offer(
+                "SYN-LIMIT-001", action_id="submit-A-sdk-02", offer_version="offer-A-v1",
+                signed_version="offer-A-v1", amount_eur=50000, evidence_ids=["evidence-A-v1-spec"],
+                confidential_content="synthetic", simulated_confirmation="actual-geo-confirmed",
+            )
 
     def test_denials_recheck_authority_and_never_expose_other_supplier_canary(self):
         amber = "org-amber-pine"
