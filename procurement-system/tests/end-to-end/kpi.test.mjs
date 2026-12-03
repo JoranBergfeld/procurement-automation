@@ -104,6 +104,7 @@ test("local reporting surface is restricted and excludes bid content", async () 
     cwd: new URL("../..", import.meta.url), env: { ...process.env, PORT: "0", CASE_DB: ":memory:" },
     stdio: ["ignore", "pipe", "inherit"],
   });
+
   try {
     const [chunk] = await once(server.stdout, "data");
     const base = `http://127.0.0.1:${JSON.parse(chunk.toString()).port}`;
@@ -127,4 +128,29 @@ test("local reporting surface is restricted and excludes bid content", async () 
     server.kill();
     await once(server, "exit");
   }
+});
+
+test("malformed as_of is a client error but calculator failures are server errors", async () => {
+  const server = spawn(process.execPath, ["--import", "./tests/end-to-end/fixtures/kpi-fault-hook.mjs", "src/officer-workspace/server.ts"], {
+    cwd: new URL("../..", import.meta.url), env: { ...process.env, PORT: "0", CASE_DB: ":memory:" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let errors = "";
+  server.stderr.setEncoding("utf8");
+  server.stderr.on("data", (chunk) => { errors += chunk; });
+  try {
+    const [chunk] = await once(server.stdout, "data");
+    const base = `http://127.0.0.1:${JSON.parse(chunk.toString()).port}`;
+    const options = { headers: { cookie: "mock_session=ops-kpi-reader-001" } };
+    const invalid = await fetch(`${base}/reporting/kpis/KPI-001?as_of=bad`, options);
+    assert.equal(invalid.status, 400);
+    assert.match(await invalid.text(), /offset-qualified as_of/);
+    const failed = await fetch(`${base}/reporting/kpis/KPI-001?as_of=2026-03-01T00%3A00%3A00Z`, options);
+    assert.equal(failed.status, 500);
+    assert.match(await failed.text(), /The operation failed/);
+  } finally {
+    server.kill();
+    await once(server, "close");
+  }
+  assert.match(errors, /synthetic calculator failure/);
 });

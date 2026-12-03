@@ -8,8 +8,11 @@ type Unit = { id: string; workflow: string; unit: "procedure" | "call-off"; crea
   initiation: Instant[]; publications: Instant[]; signatures: Instant[];
   responses: Response[]; effort: Effort[] };
 
+export function isKpiTimestamp(value: string): boolean {
+  return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value));
+}
 const timestamp = (value: string): number => {
-  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) || !Number.isFinite(Date.parse(value))) {
+  if (!isKpiTimestamp(value)) {
     throw new Error("An offset-qualified timestamp is required");
   }
   return Date.parse(value);
@@ -95,13 +98,12 @@ export function calculateKpis(evidence: Unit[], asOf: string) {
       responses, fullFlow: elapsed(initiation, signature, true),
       publicationToSignature: elapsed(publication, signature, u.publicationApplicable) };
   });
-  const workflows: Record<string, any> = {};
+  const groups: Record<string, typeof units> = {};
   for (const u of units) {
     const key = u.unit === "procedure" ? u.workflow : `${u.workflow} / call-off`;
-    (workflows[key] ??= []).push(u);
+    (groups[key] ??= []).push(u);
   }
-  for (const key of Object.keys(workflows)) {
-    const group: typeof units = workflows[key];
+  const workflows = Object.fromEntries(Object.entries(groups).map(([key, group]) => {
     const buyer = group.map((u) => u.buyer);
     const responses = group.flatMap((u) => u.responses);
     const aggregate = (items: typeof buyer) => {
@@ -116,7 +118,7 @@ export function calculateKpis(evidence: Unit[], asOf: string) {
         withEstimates: valid.filter((x) => x.reports.some((r) => r.active && r.kind === "stubbed-estimate")).length };
     };
     const full = group.map((u) => u.fullFlow), pub = group.map((u) => u.publicationToSignature);
-    workflows[key] = { unit: group[0].unit, units: group.length, buyer: aggregate(buyer),
+    return [key, { unit: group[0].unit, units: group.length, buyer: aggregate(buyer),
       supplier: { ...aggregate(responses.map((r) => r.effort)), started: responses.length,
         submitted: responses.filter((r) => r.submitted).length, unsubmitted: responses.filter((r) => !r.submitted).length },
       fullFlow: { ...stats(full.flatMap((x) => x.hours === null ? [] : [x.hours])),
@@ -130,8 +132,8 @@ export function calculateKpis(evidence: Unit[], asOf: string) {
         unknownApplicability: pub.filter((x) => x.status === "unknown-applicability").length,
         missingPublication: pub.filter((x) => x.status === "missing-start").length,
         missingSignature: pub.filter((x) => x.status === "missing-signature").length,
-        invalidOrder: pub.filter((x) => x.status === "invalid-order").length } };
-  }
+        invalidOrder: pub.filter((x) => x.status === "invalid-order").length } }] as const;
+  }));
   return { asOf, calculationVersion: "synthetic-kpi-v1", scope: "synthetic-local-only", workflows, units };
 }
 

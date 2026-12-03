@@ -11,7 +11,7 @@ import { handleOffers, initOffers } from "./offers.ts";
 import { handleClarifications, initClarifications } from "./clarifications.ts";
 import { handleReviews, initReviews } from "./reviews.ts";
 import { handleTransparency, initTransparency } from "./transparency.ts";
-import { calculateKpis, syntheticKpiEvidence } from "./kpis.ts";
+import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const db = new DatabaseSync(process.env.CASE_DB ?? "cases.sqlite");
@@ -153,13 +153,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
     if (!["ops-kpi-reader-001", "ops-kpi-reader-002"].includes(user)) return send(res, 403, page("Denied", "No reporting access."));
     const asOf = url.searchParams.get("as_of") ?? new Date().toISOString();
-    try {
-      const report = calculateKpis(syntheticKpiEvidence(kpiRoute[1] as "KPI-001" | "KPI-002"), asOf);
-      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify(report));
-    } catch {
-      return send(res, 400, page("Invalid request", "An offset-qualified as_of timestamp is required."));
-    }
+    if (!isKpiTimestamp(asOf)) return send(res, 400, page("Invalid request", "An offset-qualified as_of timestamp is required."));
+    const report = calculateKpis(syntheticKpiEvidence(kpiRoute[1] as "KPI-001" | "KPI-002"), asOf);
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify(report));
     return;
   }
   if (req.method === "GET" && url.pathname === "/") {
