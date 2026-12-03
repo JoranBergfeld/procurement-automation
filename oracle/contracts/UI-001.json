@@ -1,0 +1,29 @@
+{
+  "id": "UI-001",
+  "intent": "A fictional officer completes the same requirements-approval journey in Estonian and English using the selected visual direction.",
+  "scenario_group": "accessible-bilingual-journeys",
+  "risk": "An officer cannot complete an essential journey in a supported language or is misled about its completion.",
+  "stories": [3, 5, 58, 59, 60, 61, 62],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/40",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/41",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/44",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48"
+  ],
+  "actors": [
+    {"id": "officer", "description": "Fictional authorised procurement officer using the officer portal."},
+    {"id": "observer", "description": "Separately scoped read-only observer; not the participant."}
+  ],
+  "fixtures": [
+    {"id": "cases", "description": "Two independent synthetic cases with drafted requirements, one for each language; no real procurement data."}
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {"id": "default-language", "kind": "required", "severity": "non-serious", "surface": "officer-portal", "evidence": "ui80.officer.default-estonian", "operator": "equals", "expected": true},
+    {"id": "estonian-journey", "kind": "required", "severity": "non-serious", "surface": "officer-portal", "evidence": "ui80.officer.et-journey", "operator": "equals", "expected": true},
+    {"id": "english-journey", "kind": "required", "severity": "non-serious", "surface": "officer-portal", "evidence": "ui80.officer.en-journey", "operator": "equals", "expected": true},
+    {"id": "approved-versions", "kind": "required", "severity": "non-serious", "surface": "audit-export", "evidence": "ui80.officer.approval-records", "operator": "equals", "expected": true},
+    {"id": "visual-direction", "kind": "qualitative", "severity": "non-serious", "surface": "officer-portal", "evidence": "ui80.officer.visual-evidence", "rubric": "Assess whether observed navigation and review workflow use the Estonian government Veera/e-Gov direction and the review-centre spirit of prototype variant B, with horizontal navigation and a shared decision queue where applicable. Variant B is a starting point, not a pixel-perfect specification. Identify deviations and uncertainty; do not claim accessibility or legal compliance."}
+  ]
+}

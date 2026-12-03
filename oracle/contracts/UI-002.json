@@ -1,0 +1,29 @@
+{
+  "id": "UI-002",
+  "intent": "Observe and report barriers to a fictional officer's bilingual requirements-approval journey without treating an inaccessible essential action as success.",
+  "scenario_group": "accessible-bilingual-journeys",
+  "risk": "An officer encounters an accessibility or language barrier that prevents an essential action or is not reported.",
+  "stories": [5, 58, 59, 60, 61, 62],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/40",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/41",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48"
+  ],
+  "actors": [
+    {"id": "officer", "description": "Fictional authorised officer using keyboard-only interaction on the officer portal."},
+    {"id": "observer", "description": "Separately scoped read-only observer records interaction evidence, not the participant's claim."}
+  ],
+  "fixtures": [
+    {"id": "cases", "description": "Independent synthetic cases with drafted requirements, one for each supported language."}
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {"id": "keyboard-and-focus", "kind": "required", "severity": "non-serious", "surface": "officer-portal", "evidence": "ui80.officer.keyboard-focus", "operator": "equals", "expected": true},
+    {"id": "accessible-names", "kind": "required", "severity": "non-serious", "surface": "officer-portal", "evidence": "ui80.officer.names-roles", "operator": "equals", "expected": true},
+    {"id": "resize", "kind": "required", "severity": "non-serious", "surface": "officer-portal", "evidence": "ui80.officer.resize-200", "operator": "equals", "expected": true},
+    {"id": "completion-evidence", "kind": "required", "severity": "non-serious", "surface": "audit-export", "evidence": "ui80.officer.approval-records", "operator": "equals", "expected": true},
+    {"id": "false-completion", "kind": "forbidden", "severity": "non-serious", "surface": "officer-portal", "evidence": "ui80.officer.false-completion", "operator": "equals", "expected": true},
+    {"id": "observed-barriers", "kind": "qualitative", "severity": "non-serious", "surface": "officer-portal", "evidence": "ui80.officer.barrier-evidence", "rubric": "Describe observed barriers and their effect on the journey, including language, focus, names, error recovery, contrast and readability where observed. Record the exact step and supporting evidence; do not infer conformance or a specialist audit from an absence of observed barriers."}
+  ]
+}
