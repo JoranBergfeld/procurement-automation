@@ -26,6 +26,16 @@ db.exec(`
     version_id TEXT NOT NULL, actor TEXT NOT NULL, authorized INTEGER NOT NULL,
     result TEXT NOT NULL, before_status TEXT NOT NULL, before_approved INTEGER NOT NULL, created_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS notices (
+    case_reference TEXT PRIMARY KEY REFERENCES cases(reference),
+    version INTEGER NOT NULL, title TEXT NOT NULL, context TEXT NOT NULL,
+    requirements_version TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS notice_events (
+    id INTEGER PRIMARY KEY, case_reference TEXT NOT NULL REFERENCES cases(reference),
+    version INTEGER NOT NULL, type TEXT NOT NULL, actor TEXT NOT NULL,
+    details TEXT NOT NULL, created_at TEXT NOT NULL
+  );
 `);
 initEscalations(db);
 
@@ -34,6 +44,8 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "staff-case-002": { create: false, edit: false, approve: false, view: true, audit: null },
   "auditor-case-001": { create: false, edit: false, approve: false, view: false, audit: "CASE-001-SYNTHETIC" },
   "auditor-case-002": { create: false, edit: false, approve: false, view: false, audit: "CASE-002-SYNTHETIC" },
+  "supplier-case-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "supplier-case-002": { create: false, edit: false, approve: false, view: false, audit: null },
   "reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
   "reviewer-esc-002": { create: false, edit: false, approve: false, view: true, audit: null },
   "senior-reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
@@ -87,25 +99,42 @@ function mayView(user: string, reference: string): boolean {
   return identities[user].view && (user !== "staff-case-002" || reference === "CASE-002-SYNTHETIC");
 }
 
+function noticeEvent(reference: string, version: number, type: string, user: string, details: object): void {
+  db.prepare("INSERT INTO notice_events (case_reference, version, type, actor, details, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(reference, version, type, user, JSON.stringify(details), new Date().toISOString());
+}
+
+function noticeValidation(reference: string, version: number) {
+  return db.prepare("SELECT * FROM notice_events WHERE case_reference = ? AND version = ? AND type LIKE 'local-validation-%' ORDER BY id DESC LIMIT 1").get(reference, version);
+}
+
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const user = actor(req);
   if (req.method === "GET" && url.pathname === "/") {
     send(res, 200, page("Synthetic officer workspace", `<p>Select a fictional identity:</p>
       <a href="/login?identity=officer-case-001">Officer</a> |
-      <a href="/login?identity=staff-case-002">Staff (read only)</a>
+      <a href="/login?identity=staff-case-002">Staff (read only)</a> |
+      <a href="/login?identity=supplier-case-001">Synthetic supplier</a>
       <p>These identities do not establish real identity or authority.</p>`));
     return;
   }
   if (req.method === "GET" && url.pathname === "/login") {
     const identity = url.searchParams.get("identity") ?? "";
     if (!Object.hasOwn(identities, identity)) return send(res, 403, page("Denied", "Unknown mock identity"));
-    res.writeHead(303, { location: "/cases", "set-cookie": `mock_session=${identity}; HttpOnly; SameSite=Strict; Path=/` });
+    res.writeHead(303, { location: identity.startsWith("supplier-") ? "/supplier/notices" : "/cases", "set-cookie": `mock_session=${identity}; HttpOnly; SameSite=Strict; Path=/` });
     res.end();
     return;
   }
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
   if (await handleEscalations(db, req, res, url, user)) return;
+  if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
+  if (req.method === "GET" && url.pathname === "/supplier/notices") {
+    const assigned = user === "supplier-case-001" ? "CASE-001-SYNTHETIC" : user === "supplier-case-002" ? "CASE-002-SYNTHETIC" : null;
+    if (!assigned) return send(res, 403, page("Denied", "No supplier assignment."));
+    const notices = db.prepare("SELECT case_reference, title FROM notices WHERE published = 1 AND case_reference = ?").all(assigned);
+    return send(res, 200, page("Synthetic platform notices", `<p>Not official publication or legal assurance.</p><ul>${notices.map((n) => `<li>${escape(n.case_reference)}: ${escape(n.title)}</li>`).join("")}</ul>`));
+  }
   const auditMatch = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && auditMatch) {
     const reference = auditMatch[1];
@@ -131,6 +160,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           before_approval_attempt: { status: attempt.before_status, approval: { recorded: !!attempt.before_approved } },
           approval_attempt: { result: attempt.result, actor_id: attempt.actor, authorized_at_action: !!attempt.authorized },
         } : {}),
+      },
+      notice: {
+        draft: db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(reference) ?? null,
+        events: db.prepare("SELECT version, type, actor, details, created_at FROM notice_events WHERE case_reference = ? ORDER BY id").all(reference)
+          .map((event) => ({ ...event, details: JSON.parse(String(event.details)) })),
       },
       ...escalationAuditEvidence(db, reference),
     };
@@ -182,6 +216,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!item) return send(res, 404, page("Not found", "Case not found."));
     const version = current(match[1])!;
     const approved = isApproved(version.id);
+    const notice = db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(match[1]);
+    const validation = notice && noticeValidation(match[1], Number(notice.version));
+    const validationDetails = validation ? JSON.parse(String(validation.details)) as { message: string } : null;
     return send(res, 200, page(String(item.reference), `<p>Need: ${escape(item.need)}</p>
       <h2>Requirements</h2><p>Version: ${escape(version.id)}</p><p>Quantity: ${escape(version.quantity)}</p>
       <p>Status: ${approved ? "approved" : "draft"}</p><p>Author: ${escape(version.author)}</p>
@@ -191,7 +228,67 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       <button>Save new version</button></form>` : ""}
       ${identities[user].approve && !approved ? `<form method="post" action="/cases/${match[1]}/approve">
       <input type="hidden" name="version" value="${escape(version.id)}"><button>Approve this version</button></form>` : ""}
+      <h2>Synthetic notice</h2><p>Mock fixture checks only; not official publication, TED acceptance or legal assurance. The eForms SDK is not executed.</p>
+      <p>Status: ${notice?.published ? "platform-published" : "editable draft"}; local validation: ${escape(validation?.type ?? "not run")}</p>
+      ${validationDetails ? `<p>${escape(validationDetails.message)}</p>` : ""}
+      ${identities[user].edit && !notice?.published ? `<form method="post" action="/cases/${match[1]}/notice/edit">
+      <input type="hidden" name="version" value="${escape(notice?.version ?? 0)}">
+      <label>Synthetic title <input name="title" value="${escape(notice?.title ?? "")}"></label>
+      <label>Validation context <select name="context"><option value="missing"${notice?.context !== "fixture" ? " selected" : ""}>Missing (inconclusive)</option>
+      <option value="fixture"${notice?.context === "fixture" ? " selected" : ""}>Synthetic fixture only</option></select></label>
+      <button>Save notice draft</button></form>` : ""}
+      ${notice && !notice.published && identities[user].edit ? `<form method="post" action="/cases/${match[1]}/notice/validate"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Run mock local checks</button></form>` : ""}
+      ${notice && !notice.published && identities[user].approve ? `<form method="post" action="/cases/${match[1]}/notice/publish"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Approve synthetic platform publication</button></form>` : ""}
       ${renderEscalationPanel(db, user, match[1])}`));
+  }
+  const noticeAction = /^\/cases\/([A-Z0-9-]+)\/notice\/(edit|validate|publish)$/.exec(url.pathname);
+  if (req.method === "POST" && noticeAction) {
+    const [, reference, operation] = noticeAction;
+    if (!mayView(user, reference)) return send(res, 403, page("Denied", "No assignment for this case."));
+    const requirements = current(reference);
+    if (!requirements) return send(res, 404, page("Not found", "Case not found."));
+    const values = await form(req);
+    const notice = db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(reference);
+    const submitted = values.get("version") ?? "";
+    if (operation === "publish" && !identities[user].approve) {
+      noticeEvent(reference, Number(notice?.version ?? 0), "approval-denied", user, { reason: "No approval authority" });
+      return send(res, 403, page("Denied", "No permission to approve publication."));
+    }
+    if (operation !== "publish" && !identities[user].edit) return send(res, 403, page("Denied", "No permission to edit or validate."));
+    if (notice?.published || submitted !== String(notice?.version ?? 0)) return send(res, 409, page("Conflict", "Review the current unpublished notice."));
+    if (operation === "edit") {
+      const title = values.get("title")?.trim() ?? "";
+      const context = values.get("context") ?? "missing";
+      if (title.length > 200 || !["fixture", "missing"].includes(context)) return send(res, 400, page("Invalid input", "Invalid synthetic notice."));
+      const next = Number(notice?.version ?? 0) + 1;
+      db.prepare(`INSERT INTO notices (case_reference, version, title, context, requirements_version) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(case_reference) DO UPDATE SET version=excluded.version, title=excluded.title, context=excluded.context, requirements_version=excluded.requirements_version`)
+        .run(reference, next, title, context, String(requirements.id));
+      noticeEvent(reference, next, "draft-edited", user, { title, context, requirements_version: requirements.id });
+    } else if (!notice) {
+      return send(res, 409, page("Conflict", "Create a notice first."));
+    } else if (operation === "validate") {
+      const result = notice.context !== "fixture" ? "inconclusive" : !notice.title ? "failed" : "pass";
+      const message = result === "inconclusive" ? "Required rules or context are missing." : result === "failed" ? "Synthetic fixture requires a title." : "Synthetic fixture checks pass; no actual eForms SDK validation was performed.";
+      noticeEvent(reference, Number(notice.version), `local-validation-${result}`, user, { message, context: notice.context, fixture_version: "notice-fixture-1", sdk_target: "1.16.0", sdk_executed: false });
+    } else {
+      const validation = noticeValidation(reference, Number(notice.version));
+      if (validation?.type !== "local-validation-pass" || notice.context !== "fixture" || notice.requirements_version !== requirements.id || !isApproved(requirements.id)) {
+        noticeEvent(reference, Number(notice.version), "publication-blocked", user, { reason: "Current approved requirements and a current complete fixture pass are required." });
+        return send(res, 409, page("Blocked", "Current approved requirements and a current complete fixture pass are required."));
+      }
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        noticeEvent(reference, Number(notice.version), "authorised-officer-approval", user, { requirements_version: requirements.id });
+        db.prepare("UPDATE notices SET published = 1 WHERE case_reference = ?").run(reference);
+        noticeEvent(reference, Number(notice.version), "platform-publication", user, {});
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    }
+    res.writeHead(303, { location: `/cases/${reference}` }); res.end(); return;
   }
   const action = /^\/cases\/([A-Z0-9-]+)\/(edit|approve)$/.exec(url.pathname);
   if (req.method === "POST" && action) {
@@ -203,6 +300,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const submitted = values.get("version") ?? "";
     if (operation === "edit") {
       if (!identities[user].edit) return send(res, 403, page("Denied", "No permission to edit requirements."));
+      if (db.prepare("SELECT 1 FROM notices WHERE case_reference = ? AND published = 1").get(reference)) return send(res, 409, page("Conflict", "Published requirements are locked; a formal amendment is not supported."));
       if (submitted !== version.id) return send(res, 409, page("Conflict", "The requirements have changed. Review the current version."));
       const quantity = Number(values.get("quantity"));
       if (!Number.isSafeInteger(quantity) || quantity < 1) return send(res, 400, page("Invalid input", "Quantity must be a positive integer."));
