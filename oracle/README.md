@@ -40,3 +40,42 @@ There is no second judge configured: qualitative checks are always inconclusive,
 The maintainer and assurance owner must still choose visible/held-out counts and approve the scenario list and qualification settings. The existing minimum remains **five distinct visible cases per applicable non-serious scenario group and serious risk**, with more where required. Because held-out protection is unavailable, no held-out cases are currently provided. A partial visible run, or these harness tests, does not satisfy full qualification. The provisional 95% target applies separately per non-serious group; any serious failure is flagged separately. All qualification results are advisory under #27, with missing, incomparable, untested and inconclusive evidence visible. Do not claim production reliability, live-system readiness or legal compliance.
 
 Later work must implement and validate real product adapters, isolated execution, independently protected evidence retention, environment lifecycle, matched run metadata, case coverage, seeded defects, KPI reconciliation and any approved second judge. This foundation does not claim those capabilities exist.
+
+## Matched synthetic journey reporting (#84)
+
+`oracle.run_matched_journey` records one scripted or model-driven synthetic
+journey. The scripted adapter receives `(surface, steps)`; the model-driven
+adapter receives only `(surface, persona, goal)`, never the contract checks or
+expected outcomes. A separate read-only `observe(surface, evidence)` adapter
+provides evidence after the actor finishes. Actor return values are not outcome
+evidence; a reported job exit code is retained only as execution metadata.
+
+Supply `environment_profile`, `application_version`, `policy_version`,
+`input_profile`, and `evidence_requirements` in the run metadata. Each result
+keeps deterministic and qualitative findings separate from the actor's return,
+per-check independent evidence availability/references, evidence coverage,
+journey and evidence-collection timings, separate measurable cost fields
+(currency, amount, token counts and compute seconds), model identity/settings,
+and execution conditions.
+`oracle.compare_runs` preserves those mode-specific fields, reports known
+precondition mismatches as `not-comparable`, and keeps incomplete,
+infrastructure-failed and evidence-inconclusive runs distinct. Different
+execution conditions and model settings are reported rather than silently
+discarded.
+
+The runner accepts unapproved contracts for exploratory work without creating
+an approval assertion. In that case it labels expectations
+`draft-unapproved`; even when draft checks happen to match, the qualification
+outcome remains `inconclusive`. An approval record is still only an assertion
+under the custody limitations above; it is not an authenticated approval.
+
+**Current #84 limits:** `MATCH-001.json` and `MATCH-002.json` remain unapproved
+drafts and were not edited. This repository has no supplier-portal adapter, no
+independently protected MATCH evidence adapter, and no configured model/runtime
+adapter. The existing local case-approval prototype exercises an officer
+workspace, not the supplier journey in these contracts. Therefore this change
+provides run-control/reporting primitives and their synthetic adapter tests,
+not actual MATCH product journeys or qualification evidence. Reports mark
+unconfigured adapters and unknown provider-served model identity explicitly.
+No Azure testing, deployment, live identity, procurement or signing integration
+is involved.
