@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 
 test("qualification retains attempts, flags shortfalls and never treats assertions as independent evidence", async () => {
   const db = `qualification-test-${randomUUID()}.sqlite`;
@@ -60,6 +61,21 @@ test("qualification retains attempts, flags shortfalls and never treats assertio
     assert.notEqual(read.id, "fake");
     server.kill();
     await once(server, "close");
+    const storedDb = new DatabaseSync(new URL(`../../${db}`, import.meta.url).pathname);
+    const saved = storedDb.prepare("SELECT report FROM qualification_runs WHERE id = ?").get(id);
+    const legacy = JSON.parse(saved.report);
+    for (const section of [...legacy.groups, ...legacy.seriousRisks]) {
+      for (const path of section.paths) {
+        path.independent = path.claimedIndependentCompletion;
+        path.independentPercent = path.claimedIndependentCompletionPercent;
+        delete path.claimedIndependentCompletion;
+        delete path.claimedIndependentCompletionPercent;
+        delete path.verifiedIndependentCompletion;
+        delete path.verifiedIndependentCompletionPercent;
+      }
+    }
+    storedDb.prepare("UPDATE qualification_runs SET report = ? WHERE id = ?").run(JSON.stringify(legacy), id);
+    storedDb.close();
     server = start();
     const [restarted] = await once(server.stdout, "data");
     const restartBase = `http://127.0.0.1:${JSON.parse(restarted.toString()).port}`;
@@ -67,6 +83,9 @@ test("qualification retains attempts, flags shortfalls and never treats assertio
     assert.equal(restored.attempts.length, 10);
     assert.equal(restored.decisions.length, 2);
     assert.equal(restored.qualified, false);
+    assert.equal(restored.groups[0].paths[0].claimedIndependentCompletion, 4);
+    assert.equal(restored.groups[0].paths[0].verifiedIndependentCompletion, null);
+    assert.equal(restored.groups[0].paths[0].independent, undefined);
   } finally {
     server.kill();
     await once(server, "close");
@@ -86,6 +105,15 @@ test("apparently complete synthetic assertions remain inconclusive and expose ve
     evaluator: "e", environment: "env", tool: "t", policy: "p", cases, attempts });
   assert.equal(report.status, "inconclusive");
   assert.equal(report.qualified, false);
+  for (const path of report.groups[0].paths) {
+    assert.equal(path.claimedIndependentCompletion, 4);
+    assert.equal(path.claimedIndependentCompletionPercent, 100);
+    assert.equal(path.verifiedIndependentCompletion, null);
+    assert.equal(path.verifiedIndependentCompletionPercent, null);
+    assert.equal(path.independent, undefined);
+    assert.equal(path.independentPercent, undefined);
+  }
+  assert.equal(report.seriousRisks[0].paths[0].verifiedIndependentCompletion, null);
   assert.ok(report.gaps.some((gap) => gap.includes("fewer than five")));
   assert.ok(report.gaps.some((gap) => gap.includes("same exact contract hash")));
   assert.ok(report.gaps.some((gap) => gap.includes("model judge")));

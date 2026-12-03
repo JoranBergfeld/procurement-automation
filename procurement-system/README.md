@@ -680,7 +680,11 @@ server-assigned IDs and recording time; a later successful assertion does not
 erase an earlier failure. Reports show separate path/group denominators,
 coverage, asserted outcomes, failure counts, and time/cost including missing
 measurements, plus serious-risk coverage. Counts are **unverified assertions**,
-not independent findings. Five cases per group and risk and 95% per ordinary
+not independent findings. `claimedIndependentCompletion` and its percentage
+reflect client claims only; verified independent completion and its percentage
+are `null` (unavailable), not zero or a verified finding. Previously stored
+reports are presented with the same labels without changing their records.
+Five cases per group and risk and 95% per ordinary
 group are provisional minima, not approved agent-specific settings; this is
 not a statistical reliability claim. A mismatch or absence of exact path hashes,
 missing evidence or measurements, and insufficient coverage are surfaced.

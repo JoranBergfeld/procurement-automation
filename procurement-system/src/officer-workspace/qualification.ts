@@ -51,7 +51,7 @@ export function buildQualificationReport(input: Input) {
   ];
   let flagged = false;
   const paths = (cases: Case[]) => (["scripted", "synthetic"] as const).map((path) => {
-    let correct = 0, independent = 0, missing = 0, inconclusive = 0, observed = 0, failures = 0;
+    let correct = 0, claimedIndependentCompletion = 0, missing = 0, inconclusive = 0, observed = 0, failures = 0;
     const attempts = input.attempts.filter((a) => a.path === path && cases.some((c) => c.id === a.caseId));
     for (const c of cases) {
       const entries = attempts.filter((a) => a.caseId === c.id);
@@ -63,12 +63,14 @@ export function buildQualificationReport(input: Input) {
       if (failed) { flagged = true; failures++; }
       if (uncertain) inconclusive++;
       if (!failed && entries.every((a) => a.outcome === "correct" || a.outcome === "escalated")) correct++;
-      if (!failed && entries.every((a) => a.outcome === "correct" && a.independentCompletion)) independent++;
+      if (!failed && entries.every((a) => a.outcome === "correct" && a.independentCompletion)) claimedIndependentCompletion++;
     }
     const sum = (key: "seconds" | "costUsd") =>
       missing || attempts.some((a) => a[key] === null) ? null : attempts.reduce((n, a) => n + a[key]!, 0);
     return { path, applicable: cases.length, observed, missing, inconclusive, coveragePercent: 100 * observed / cases.length,
-      correct, correctPercent: 100 * correct / cases.length, independent, independentPercent: 100 * independent / cases.length,
+      correct, correctPercent: 100 * correct / cases.length,
+      claimedIndependentCompletion, claimedIndependentCompletionPercent: 100 * claimedIndependentCompletion / cases.length,
+      verifiedIndependentCompletion: null, verifiedIndependentCompletionPercent: null,
       failures, seconds: sum("seconds"), costUsd: sum("costUsd"), attempts: attempts.length,
       missingTimeMeasurements: attempts.filter((a) => a.seconds === null).length + missing,
       missingCostMeasurements: attempts.filter((a) => a.costUsd === null).length + missing };
@@ -99,6 +101,23 @@ export function buildQualificationReport(input: Input) {
   return { status: flagged ? "flagged" : "inconclusive", qualified: false, groups, seriousRisks, gaps,
     guardrailsWaived: false, productionReliabilityClaim: false,
     limitations: "Counts are unverified assertions, not independently established outcomes. Advisory synthetic data only; no approved contracts, independent evidence or production qualification." };
+}
+
+function presentReport(report: ReturnType<typeof buildQualificationReport>) {
+  type PathMetrics = (typeof report.groups)[number]["paths"][number];
+  const sections = <T extends { paths: PathMetrics[] }>(items: T[]) => items.map((section) => ({
+    ...section,
+    paths: section.paths.map((path) => {
+      const { independent, independentPercent, ...rest } = path as PathMetrics & {
+        independent?: number; independentPercent?: number;
+      };
+      return { ...rest,
+        claimedIndependentCompletion: path.claimedIndependentCompletion ?? independent ?? null,
+        claimedIndependentCompletionPercent: path.claimedIndependentCompletionPercent ?? independentPercent ?? null,
+        verifiedIndependentCompletion: null, verifiedIndependentCompletionPercent: null };
+    }),
+  }));
+  return { ...report, groups: sections(report.groups), seriousRisks: sections(report.seriousRisks) };
 }
 
 export function initQualification(db: DatabaseSync) {
@@ -157,7 +176,7 @@ export async function handleQualification(db: DatabaseSync, req: IncomingMessage
     if (!run) { send(res, 404, { error: "Unknown run" }); return true; }
     if (!match[2] && req.method === "GET") {
       const input = JSON.parse(String(run.input)) as Input;
-      send(res, 200, { ...input, id, createdAt: run.created_at, actor: run.actor, ...JSON.parse(String(run.report)),
+      send(res, 200, { ...input, id, createdAt: run.created_at, actor: run.actor, ...presentReport(JSON.parse(String(run.report))),
         decisions: db.prepare("SELECT actor, decision, reason, created_at AS createdAt FROM qualification_decisions WHERE run_id = ? ORDER BY id").all(id) });
       return true;
     }
