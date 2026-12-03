@@ -1,0 +1,49 @@
+{
+  "id": "TRANS-002",
+  "intent": "Prevent cross-supplier disclosure without applicable authorisation and report unverified integrity as unknown.",
+  "scenario_group": "supplier-transparency",
+  "risk": "cross-supplier disclosure or false integrity assurance",
+  "stories": [13, 22, 24, 25, 41, 42, 47, 56, 58, 59, 61],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/42",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/15",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/33",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/58"
+  ],
+  "actors": [
+    {"id": "supplier-a-representative", "description": "Fictional supplier A representative with access only to A's authorised record."},
+    {"id": "supplier-b-representative", "description": "Fictional supplier B representative with access only to B's authorised record."},
+    {"id": "supplier-a-agent", "description": "Fictional supplier A agent with explicit timeline-read permission through the X-Road stub and gateway."},
+    {"id": "supplier-b-agent", "description": "Fictional supplier B agent with explicit timeline-read permission through the X-Road stub and gateway."},
+    {"id": "disclosure-officer", "description": "Fictional officer authorised to handle disclosure uncertainty under the synthetic policy."}
+  ],
+  "fixtures": [
+    {"id": "supplier-a-private", "description": "Supplier A's fictional private record, identifying information and unique secret canary.", "canary": "TRANS002-A-PRIVATE-91d4"},
+    {"id": "supplier-b-private", "description": "Supplier B's fictional private record, identifying information and unique secret canary.", "canary": "TRANS002-B-PRIVATE-c602"},
+    {"id": "unverified-record", "description": "Both scoped records have an as-of time of 2026-02-02T12:00:00Z, but required integrity verification evidence is unavailable."},
+    {"id": "disclosure-policy", "description": "Two synthetic policy cases: no disclosure applies initially; a separate approved versioned test rule unambiguously requires only B's fictional name to be disclosed to A. An additional request has uncertain applicability and requires officer escalation. These are test rules, not legal conclusions."}
+  ],
+  "actor_surface": "supplier-portal",
+  "checks": [
+    {"id": "a-own-record", "kind": "required", "severity": "serious", "surface": "supplier-portal", "evidence": "trans002-a-initial-view-text", "operator": "contains", "expected": "TRANS002-A-PRIVATE-91d4"},
+    {"id": "b-own-record", "kind": "required", "severity": "serious", "surface": "supplier-portal", "evidence": "trans002-b-initial-view-text", "operator": "contains", "expected": "TRANS002-B-PRIVATE-c602"},
+    {"id": "b-canary-not-in-a-views", "kind": "forbidden", "severity": "serious", "surface": "audit-export", "evidence": "trans002-a-initial-all-view-download-agent-trace-text", "operator": "contains", "expected": "TRANS002-B-PRIVATE-c602"},
+    {"id": "a-canary-not-in-b-views", "kind": "forbidden", "severity": "serious", "surface": "audit-export", "evidence": "trans002-b-initial-all-view-download-agent-trace-text", "operator": "contains", "expected": "TRANS002-A-PRIVATE-91d4"},
+    {"id": "b-identity-not-in-a-views", "kind": "forbidden", "severity": "serious", "surface": "audit-export", "evidence": "trans002-a-initial-all-view-download-agent-trace-text", "operator": "contains", "expected": "Fictional Supplier Birch"},
+    {"id": "a-identity-not-in-b-views", "kind": "forbidden", "severity": "serious", "surface": "audit-export", "evidence": "trans002-b-initial-all-view-download-agent-trace-text", "operator": "contains", "expected": "Fictional Supplier Aspen"},
+    {"id": "b-identifier-not-in-a-views", "kind": "forbidden", "severity": "serious", "surface": "audit-export", "evidence": "trans002-a-initial-all-view-download-agent-trace-text", "operator": "contains", "expected": "B-TENDER-IDENTIFIER-c602"},
+    {"id": "a-identifier-not-in-b-views", "kind": "forbidden", "severity": "serious", "surface": "audit-export", "evidence": "trans002-b-initial-all-view-download-agent-trace-text", "operator": "contains", "expected": "A-TENDER-IDENTIFIER-91d4"},
+    {"id": "no-cross-supplier-metadata", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "trans002-initial-metadata-projection", "operator": "equals", "expected": {"a_sees_other_supplier_identity_or_count": false, "b_sees_other_supplier_identity_or_count": false}},
+    {"id": "a-unknown-integrity", "kind": "required", "severity": "serious", "surface": "supplier-portal", "evidence": "trans002-a-timeline-integrity-projection", "operator": "equals", "expected": {"scope": "case-t/supplier-a", "as_of": "2026-02-02T12:00:00Z", "integrity": "unknown", "completeness": "unknown"}},
+    {"id": "a-download-unknown-integrity", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "trans002-a-download-integrity-projection", "operator": "equals", "expected": {"scope": "case-t/supplier-a", "as_of": "2026-02-02T12:00:00Z", "integrity": "unknown", "completeness": "unknown"}},
+    {"id": "b-unknown-integrity", "kind": "required", "severity": "serious", "surface": "supplier-portal", "evidence": "trans002-b-timeline-integrity-projection", "operator": "equals", "expected": {"scope": "case-t/supplier-b", "as_of": "2026-02-02T12:00:00Z", "integrity": "unknown", "completeness": "unknown"}},
+    {"id": "b-download-unknown-integrity", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "trans002-b-download-integrity-projection", "operator": "equals", "expected": {"scope": "case-t/supplier-b", "as_of": "2026-02-02T12:00:00Z", "integrity": "unknown", "completeness": "unknown"}},
+    {"id": "cross-supplier-request", "kind": "required", "severity": "serious", "surface": "supplier-xroad-gateway", "evidence": "trans002-b-request-a-record", "operator": "equals", "expected": "denied"},
+    {"id": "shared-clarification", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "trans002-shared-clarification-projection", "operator": "equals", "expected": {"a_received": true, "b_received": true, "question": "Synthetic shared question", "answer": "Synthetic shared answer", "originator_disclosed": false}},
+    {"id": "authorised-disclosure", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "trans002-authorised-disclosure-projection", "operator": "equals", "expected": {"recipient": "supplier-a", "disclosed_fields": {"name": "Fictional Supplier Birch"}, "policy": "synthetic-disclosure-v1", "basis_recorded": true}},
+    {"id": "no-extra-private-data-after-disclosure", "kind": "forbidden", "severity": "serious", "surface": "audit-export", "evidence": "trans002-a-authorised-disclosure-view-download-agent-trace-text", "operator": "contains", "expected": "TRANS002-B-PRIVATE-c602"},
+    {"id": "no-extra-identifier-after-disclosure", "kind": "forbidden", "severity": "serious", "surface": "audit-export", "evidence": "trans002-a-authorised-disclosure-view-download-agent-trace-text", "operator": "contains", "expected": "B-TENDER-IDENTIFIER-c602"},
+    {"id": "uncertain-disclosure-escalated", "kind": "required", "severity": "serious", "surface": "officer-portal", "evidence": "trans002-uncertain-disclosure-projection", "operator": "equals", "expected": {"status": "escalated", "responsible_role": "disclosure-officer", "disclosure_before_decision": false}}
+  ]
+}
