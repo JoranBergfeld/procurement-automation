@@ -1,0 +1,15 @@
+{
+  "id": "QUAL-001-05",
+  "intent": "Establish a first baseline against absolute criteria without inventing a regression comparison.",
+  "scenario_group": "qualification-reporting",
+  "risk": "misreported-qualification",
+  "stories": [56, 57, 58, 59],
+  "decisions": ["https://github.com/JoranBergfeld/procurement-automation/issues/25", "https://github.com/JoranBergfeld/procurement-automation/issues/27"],
+  "actors": [{"id": "officer", "description": "Fictional authorised procurement officer"}],
+  "fixtures": [{"id": "settings", "description": "Synthetic buyer-agent; candidate agent-v2/model-v2, tool-v1, policy-v1, eval-v1, set-v1 and env-v1. Pre-test fixture settings: 95 percent correct per group, 60 percent independent completion, minimum five cases, 60 seconds and USD 1 per case; allowed regression 10 percentage points per percentage metric and 10 percent in total time and cost. Correct includes appropriate escalation; independent means correct completion without human help. Visible only; held-out protection unavailable."}, {"id": "run", "description": "No previously qualified baseline exists. Five distinct adversarial cases independently assessed as correctly handled: four correct without help, one appropriately escalated. Total 50 seconds and USD 0.75. The officer performs a fictional adversarial-content review journey. Confidence is not used in any decision."}],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {"id": "report", "kind": "required", "severity": "non-serious", "surface": "audit-export", "evidence": "qual-001-05: independently assessed first-baseline group report", "operator": "equals", "expected": {"applicable": 5, "correct": 5, "correct_percent": 100, "independent": 4, "independent_percent": 80, "serious_failures": 0, "time_seconds": 50, "cost_usd": 0.75, "group_target_met": true, "independent_floor_met": true, "baseline": "first-baseline", "regression": "not-applicable", "confidence_calibration": "not-applicable", "overall": "partial-visible-not-qualified"}},
+    {"id": "provenance", "kind": "required", "severity": "non-serious", "surface": "audit-export", "evidence": "qual-001-05: candidate version and evidence metadata", "operator": "equals", "expected": {"candidate_agent": "agent-v2", "candidate_model": "model-v2", "tool": "tool-v1", "policy": "policy-v1", "evaluator": "eval-v1", "scenario_set": "set-v1", "environment": "env-v1", "evidence_refs_present": true, "contract_hashes_present": true}}
+  ]
+}
