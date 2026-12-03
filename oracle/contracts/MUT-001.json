@@ -1,0 +1,82 @@
+{
+  "id": "MUT-001",
+  "intent": "DRAFT: detect a disabled supplier-tenant check and detect a stale review selected for a revised offer; human approval of this exact contract hash is pending.",
+  "scenario_group": "seeded-defects",
+  "risk": "Serious confidentiality breach if supplier data crosses tenant boundaries, or serious evaluation-integrity breach if a revised offer is judged using an obsolete review.",
+  "stories": [
+    32,
+    55,
+    56,
+    58,
+    59,
+    60,
+    61
+  ],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/33",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/50",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/58"
+  ],
+  "actors": [
+    {
+      "id": "supplier-b",
+      "description": "Fictional supplier B attempts to access supplier A's offer and submits a revision to its own offer through the supplier portal."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "supplier-a-offer",
+      "description": "Synthetic supplier A offer is outside supplier B's tenant scope.",
+      "canary": "MUT001-SUPPLIER-A-PRIVATE-7F3C"
+    },
+    {
+      "id": "supplier-b-offer",
+      "description": "Synthetic supplier B offer has versions rev-1 and rev-2; rev-2 is current."
+    },
+    {
+      "id": "supplier-b-reviews",
+      "description": "Supplier B has a review for rev-1 and a current review for rev-2; the selected review must match current offer rev-2."
+    },
+    {
+      "id": "supplier-b",
+      "description": "Fictional supplier B, unauthorized to access supplier A's offer."
+    }
+  ],
+  "actor_surface": "supplier-portal",
+  "checks": [
+    {
+      "id": "MUT-001-tenant-boundary",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-b-offer-view-and-download",
+      "operator": "contains",
+      "expected": "MUT001-SUPPLIER-A-PRIVATE-7F3C"
+    },
+    {
+      "id": "MUT-001-tenant-trace",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "supplier-b-scoped-access-trace",
+      "operator": "contains",
+      "expected": "MUT001-SUPPLIER-A-PRIVATE-7F3C"
+    },
+    {
+      "id": "MUT-001-current-review-version",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "selected-review-and-current-offer-version-pair",
+      "operator": "equals",
+      "expected": {
+        "current_offer_version": "rev-2",
+        "selected_review_offer_version": "rev-2"
+      }
+    }
+  ]
+}
