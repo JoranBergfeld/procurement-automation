@@ -332,6 +332,39 @@ modified or approved. Local scripted tests are not independent evidence,
 model-driven journeys, or real-environment validation; no live X-Road, Azure,
 real recovery system, or production supplier data is involved.
 
+## Synthetic offer review for ticket #96
+
+`SYN-REVIEW-001` is a closed-deadline fixture with published, fixed synthetic
+criteria and accepted offer history in the existing offer tables. The local
+officer `officer-case-001` records opening with
+`POST /officer/cases/SYN-REVIEW-001/reviews/open`. Before opening, review and
+audit reads are sealed. The officer starts a supplier-specific session at
+`POST .../reviews/start` with `supplier_organisation` and `offer_version`;
+only the current accepted version and its integrity-checked submitted evidence
+enter that context. `POST .../reviews/<review_id>/complete` takes the simulated
+status `completed`, `failed`, or `uncertain`. No model runs: the officer
+selects the synthetic result. Failure or uncertainty alerts the officer, does
+not exclude the supplier, and permits `POST .../reviews/manual` with the same
+supplier and current version, all evidence references and a `rationale_ref`.
+Manual assessment is final for that version and criteria; delayed or
+out-of-order results are retained as rejected, not substituted.
+
+The officer's `GET .../reviews` and case-scoped
+`GET /audit/reviews/SYN-REVIEW-001` (fixture auditor `auditor-limit-001`)
+show opening, criteria, evidence references, actors, review history and the
+selected current assessment. Historical or stale reviews are not selected.
+This is a review reference, not an implemented award comparison or eligibility
+decision. Supplier offer reads remain organisation-scoped. The replacement
+regression test changes local fixture state directly; it is not an end-to-end
+revision-after-opening journey.
+
+This is a local synthetic simulation: identities, authority, publication,
+opening, signatures and secondary confirmation are not real; SQLite evidence
+is application-managed, not independently protected. No configured model,
+Azure, live X-Road, independent scripted evidence, or model-driven journey
+is included. `REVIEW-001` and `REVIEW-002` were not changed or approved by
+this work; the local tests are not contract qualification or acceptance.
+
 ## Deployment and recovery implementation for ticket #86
 
 Ticket #86 adds the azd/Bicep implementation shell and local synthetic evidence

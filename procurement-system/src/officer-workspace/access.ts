@@ -23,6 +23,7 @@ const cases: Record<string, { organisation: string; private: string }> = {
   "case-cedar-41": { organisation: "org-cedar", private: "Synthetic Cedar case" },
   "SYN-LIMIT-001": { organisation: "org-amber-pine", private: "Synthetic limited case" },
   "SYN-LIMIT-002": { organisation: "org-silver-birch", private: "Synthetic limited case" },
+  "SYN-REVIEW-001": { organisation: "org-review-authority", private: "Synthetic review case" },
 };
 const mockMembers = new Map<string, string>();
 

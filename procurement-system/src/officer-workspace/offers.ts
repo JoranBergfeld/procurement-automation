@@ -9,6 +9,7 @@ const tenders = [
   { id: "SYN-LIMIT-001", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine", "org-silver-birch"] },
   { id: "SYN-LIMIT-002", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine", "org-silver-birch"] },
   { id: "SYN-VARIANTS-001", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine"] },
+  { id: "SYN-REVIEW-001", deadline: "2020-05-01T09:00:00.000Z", organisations: ["org-amber-pine", "org-silver-birch"] },
 ];
 
 const initialVersions = [
@@ -205,7 +206,7 @@ export async function handleOffers(
     else json(res, 200, { status: "unsupported-offer-variants-stop-and-escalate-before-proceeding" });
     return true;
   }
-  const supplierPath = /^\/supplier\/cases\/(SYN-LIMIT-00[12])\/offers$/.exec(url.pathname);
+  const supplierPath = /^\/supplier\/cases\/(SYN-LIMIT-00[12]|SYN-REVIEW-001)\/offers$/.exec(url.pathname);
   if (req.method === "GET" && supplierPath) {
     const caseId = supplierPath[1];
     const person = supplierIdentity(db, user);
@@ -249,7 +250,7 @@ export async function handleOffers(
     return true;
   }
 
-  const gatewayPath = /^\/gateway\/(?:v1\/)?cases\/(SYN-LIMIT-00[12]|SYN-VARIANTS-001)\/offers$/.exec(url.pathname);
+  const gatewayPath = /^\/gateway\/(?:v1\/)?cases\/(SYN-LIMIT-00[12]|SYN-VARIANTS-001|SYN-REVIEW-001)\/offers$/.exec(url.pathname);
   if (!gatewayPath && !(supplierPath && req.method === "POST")) return false;
   const caseId = (gatewayPath ?? supplierPath)![1];
   const memberHeader = req.headers["x-mock-xroad-token"];
