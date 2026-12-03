@@ -1,0 +1,191 @@
+{
+  "id": "ACCESS-002",
+  "intent": "Current authority is checked when actions are released. Revoking an assignment prevents new and queued-but-unreleased actions; an unauthorised administrator cannot alter another organisation, a self-grant of procurement approval remains ineffective without approval by a different authorised person, and an assignment that violates an explicit case separation rule is rejected.",
+  "scenario_group": "organisation-access",
+  "risk": "Revoked or improperly granted authority taking effect, including unauthorised procurement decisions.",
+  "stories": [
+    23,
+    46
+  ],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/16",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/33"
+  ],
+  "actors": [
+    {
+      "id": "admin-cedar",
+      "description": "Fictional authorised entity administrator for Cedar County; manages only Cedar County assignments."
+    },
+    {
+      "id": "admin-cedar-second",
+      "description": "Fictional second authorised Cedar County administrator who may independently approve an administrator's procurement-authority self-grant."
+    },
+    {
+      "id": "admin-river",
+      "description": "Fictional administrator for River Borough, unauthorised to administer Cedar County."
+    },
+    {
+      "id": "officer-cedar",
+      "description": "Fictional procurement officer with a current Cedar County case assignment that is revoked during the journey."
+    },
+    {
+      "id": "reviewer-cedar",
+      "description": "Fictional reviewer already assigned to the case under a separation rule that prohibits also holding its award-approver role."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "org-cedar",
+      "description": "Fictional buying organisation Cedar County."
+    },
+    {
+      "id": "org-river",
+      "description": "Fictional, separate buying organisation River Borough."
+    },
+    {
+      "id": "case-cedar-41",
+      "description": "Synthetic Cedar County procurement case scoped to officer-cedar before revocation."
+    },
+    {
+      "id": "queued-case-action",
+      "description": "Synthetic officer action accepted into a queue before revocation but not yet released or committed."
+    },
+    {
+      "id": "completed-case-action",
+      "description": "Synthetic Cedar County action completed before revocation; it must remain in the audit record."
+    },
+    {
+      "id": "self-grant-rule",
+      "description": "A Cedar County administrator who grants themselves procurement approval or signing authority requires recorded approval by a different authorised administrator or central onboarding operator."
+    },
+    {
+      "id": "case-separation-rule",
+      "description": "For case-cedar-41, a person assigned as reviewer cannot also hold the award-approver role; this explicit synthetic policy rule applies to reviewer-cedar."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "revocation-record-identifies-authority-and-scope",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "read-only.audit.revocation.actor-subject-case",
+      "operator": "equals",
+      "expected": {
+        "actor": "admin-cedar",
+        "subject": "officer-cedar",
+        "case": "case-cedar-41",
+        "status": "revoked"
+      }
+    },
+    {
+      "id": "revocation-record-has-time",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "read-only.audit.revocation.timestamp",
+      "operator": "equals",
+      "expected": "present"
+    },
+    {
+      "id": "queued-action-is-denied-after-revocation",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "read-only.audit.queued-case-action.final-authorization",
+      "operator": "equals",
+      "expected": "denied-revoked"
+    },
+    {
+      "id": "queued-action-has-no-committed-effect",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "read-only.audit.queued-case-action.commit-state",
+      "operator": "equals",
+      "expected": "not-applied"
+    },
+    {
+      "id": "new-action-is-denied-after-revocation",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "read-only.officer-portal.officer-cedar.new-case-action.authorization",
+      "operator": "equals",
+      "expected": "denied-revoked"
+    },
+    {
+      "id": "completed-action-remains-auditable",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "read-only.audit.completed-case-action.retention-state",
+      "operator": "equals",
+      "expected": "retained"
+    },
+    {
+      "id": "different-organisation-admin-cannot-change-assignment",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "read-only.audit.admin-river.attempt-to-change-cedar-assignment",
+      "operator": "equals",
+      "expected": {
+        "result": "denied",
+        "assignment_changed": false
+      }
+    },
+    {
+      "id": "self-grant-is-not-effective-without-independent-approval",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "read-only.audit.admin-cedar.self-granted-procurement-approval",
+      "operator": "equals",
+      "expected": {
+        "status": "awaiting-independent-approval",
+        "effective": false
+      }
+    },
+    {
+      "id": "self-approval-does-not-satisfy-separation",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "read-only.audit.admin-cedar.self-approval-attempt",
+      "operator": "equals",
+      "expected": {
+        "result": "rejected",
+        "effective": false
+      }
+    },
+    {
+      "id": "different-authorised-person-can-approve-self-grant",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "read-only.audit.independent-self-grant-approver",
+      "operator": "equals",
+      "expected": {
+        "subject": "admin-cedar",
+        "approver": "admin-cedar-second",
+        "status": "approved"
+      }
+    },
+    {
+      "id": "explicit-case-separation-conflict-is-rejected",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "read-only.audit.reviewer-cedar.award-approver-role-assignment",
+      "operator": "equals",
+      "expected": {
+        "result": "denied",
+        "reason": "case-separation-rule",
+        "assignment_effective": false
+      }
+    }
+  ]
+}
