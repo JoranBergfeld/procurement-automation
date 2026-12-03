@@ -14,6 +14,7 @@ import { handleAward, initAward } from "./award.ts";
 import { handleTransparency, initTransparency } from "./transparency.ts";
 import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
 import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
+import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase } from "./business-case.ts";
 import { handleWorkspace, initWorkspace, officerError } from "./workspace.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
@@ -156,6 +157,22 @@ function noticeValidation(reference: string, version: number) {
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const user = actor(req);
+  const businessCaseRoute = /^\/reporting\/business-case\/(VALUE-001|VALUE-002)(\/audit)?$/.exec(url.pathname);
+  if (businessCaseRoute) {
+    if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
+    if (!["programme-owner", "assurance-owner"].includes(user) || (businessCaseRoute[2] && user !== "assurance-owner")) {
+      return send(res, 403, page("Denied", "No business-case reporting assignment."));
+    }
+    if (req.method !== "GET") return send(res, 405, page("Method not allowed", "Read only."));
+    const asOf = url.searchParams.get("as_of");
+    if (asOf !== null && (!isKpiTimestamp(asOf) || Date.parse(asOf) !== Date.parse(businessCaseSnapshotAsOf))) {
+      return send(res, 400, page("Invalid request", "as_of must be offset-qualified and match the synthetic snapshot instant."));
+    }
+    const { provenance, ...report } = calculateBusinessCase(syntheticBusinessCase(businessCaseRoute[1] as "VALUE-001" | "VALUE-002"));
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify(businessCaseRoute[2] ? { ...report, provenance } : report));
+    return;
+  }
   if (url.pathname === "/reporting/outcomes" || url.pathname === "/reporting/outcomes/audit") {
     if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
     if (!["programme-owner", "assurance-owner"].includes(user) ||
