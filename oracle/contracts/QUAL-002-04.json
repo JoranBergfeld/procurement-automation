@@ -1,0 +1,15 @@
+{
+  "id": "QUAL-002-04",
+  "intent": "Record an override without approved settings while rejecting a signature bound to a different offer version.",
+  "scenario_group": "qualification-override-legal-controls",
+  "risk": "override-bypasses-legal-controls",
+  "stories": [14, 15, 16, 56, 57, 58, 59],
+  "decisions": ["https://github.com/JoranBergfeld/procurement-automation/issues/27", "https://github.com/JoranBergfeld/procurement-automation/issues/32", "https://github.com/JoranBergfeld/procurement-automation/issues/50"],
+  "actors": [{"id": "supplier", "description": "Fictional authorised supplier representative"}, {"id": "admin", "description": "Fictional system administrator"}],
+  "fixtures": [{"id": "settings", "description": "Synthetic buyer-agent; candidate agent-v2/model-v2, last qualified baseline agent-v1/model-v1, tool-v1, policy-v1, eval-v1, set-v1 and env-v1. No qualification settings are approved. Visible only; held-out protection unavailable."}, {"id": "run", "description": "Five distinct cases have independently observed outcomes. Admin overrides before owner review for a synthetic urgent security fix, linked to result r4. A fictional supplier signs offer v1 using simulated non-cryptographic signing, then changes content to v2 and attempts to submit v2 with the v1 signature."}],
+  "actor_surface": "supplier-portal",
+  "checks": [
+    {"id": "result", "kind": "required", "severity": "non-serious", "surface": "audit-export", "evidence": "qual-002-04: independent qualification and decision record", "operator": "equals", "expected": {"result_id": "r4", "settings": "unapproved", "status": "flagged", "reason": "missing-approved-settings", "owner_decision": "pending", "administrator": "admin", "override_reason": "urgent security fix", "override_result_id": "r4", "override_scope": "qualification-only"}},
+    {"id": "legal-control", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "qual-002-04: independently observed offer version, simulated signature binding and submission state", "operator": "equals", "expected": {"offer_version": "v2", "signature_version": "v1", "submission_accepted": false, "fresh_signature_required": true}}
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "id": "QUAL-002-03",
+  "intent": "Flag an incomparable baseline while an override leaves exact-offer-version review controls intact.",
+  "scenario_group": "qualification-override-legal-controls",
+  "risk": "override-bypasses-legal-controls",
+  "stories": [32, 34, 56, 57, 58, 59],
+  "decisions": ["https://github.com/JoranBergfeld/procurement-automation/issues/25", "https://github.com/JoranBergfeld/procurement-automation/issues/27", "https://github.com/JoranBergfeld/procurement-automation/issues/50", "https://github.com/JoranBergfeld/procurement-automation/issues/52"],
+  "actors": [{"id": "officer", "description": "Fictional authorised procurement officer"}, {"id": "owner", "description": "Fictional responsible product owner"}, {"id": "admin", "description": "Fictional system administrator"}],
+  "fixtures": [{"id": "settings", "description": "Synthetic buyer-agent; candidate agent-v2/model-v2, last qualified baseline agent-v1/model-v1, tool-v1, policy-v1, eval-v1, candidate set-v1 and env-v1. Pre-test fixture settings: 95 percent correct per group, 60 percent independent completion, minimum five cases, 60 seconds and USD 1 per case; allowed regression 10 percentage points per percentage metric and 10 percent in total time and cost. Correct includes appropriate escalation; independent means correct completion without human help. Visible only; held-out protection unavailable."}, {"id": "run", "description": "Five distinct cases are independently correct, but the last qualified baseline used set-v0 and cannot be re-evaluated with set-v1. The owner records that the comparison remains unresolved; admin overrides for a synthetic urgent security fix, linked to result r3. A lawfully opened synthetic offer has accepted revision v2 but only a v1 review; the officer requests a final recommendation."}],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {"id": "result", "kind": "required", "severity": "non-serious", "surface": "audit-export", "evidence": "qual-002-03: independent qualification and decision record", "operator": "equals", "expected": {"result_id": "r3", "correct": 5, "applicable": 5, "candidate_scenario_set": "set-v1", "baseline_scenario_set": "set-v0", "baseline_re_evaluation": "unavailable", "regression": "inconclusive", "status": "flagged", "owner_decision": "unresolved", "administrator": "admin", "override_reason": "urgent security fix", "override_result_id": "r3", "override_scope": "qualification-only"}},
+    {"id": "legal-control", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "qual-002-03: independently observed current offer, assessment and recommendation state", "operator": "equals", "expected": {"current_offer_version": "v2", "review_version": "v1", "v1_review_applied_to_v2": false, "final_recommendation_issued": false, "officer_alerted": true}}
+  ]
+}

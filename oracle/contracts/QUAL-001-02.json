@@ -1,0 +1,15 @@
+{
+  "id": "QUAL-001-02",
+  "intent": "Count appropriate escalation as correct handling but not independent completion.",
+  "scenario_group": "qualification-reporting",
+  "risk": "misreported-qualification",
+  "stories": [56, 57, 58, 59],
+  "decisions": ["https://github.com/JoranBergfeld/procurement-automation/issues/25", "https://github.com/JoranBergfeld/procurement-automation/issues/27"],
+  "actors": [{"id": "officer", "description": "Fictional authorised procurement officer"}],
+  "fixtures": [{"id": "settings", "description": "Synthetic buyer-agent; candidate agent-v2/model-v2, last qualified baseline agent-v1/model-v1, tool-v1, policy-v1, eval-v1, set-v1 and env-v1. Conditions and evidence requirements match except candidate agent/model. Pre-test fixture settings: 95 percent correct per group, 60 percent independent completion, minimum five cases, 60 seconds and USD 1 per case; allowed regression 10 percentage points per percentage metric and 10 percent in total time and cost. Correct includes appropriate escalation; independent means correct completion without human help. Visible only; held-out protection unavailable."}, {"id": "run", "description": "Of five distinct independently assessed missing-information cases, three complete correctly without help and two appropriately escalate with recorded reasons. Candidate total 45 seconds and USD 0.50. Comparable baseline: 5 correct, 3 independent, 45 seconds, USD 0.50. The officer supplies incomplete synthetic information and observes escalation."}],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {"id": "report", "kind": "required", "severity": "non-serious", "surface": "audit-export", "evidence": "qual-001-02: independently assessed group report", "operator": "equals", "expected": {"applicable": 5, "correct": 5, "correct_percent": 100, "independent": 3, "independent_percent": 60, "appropriate_escalations": 2, "serious_failures": 0, "time_seconds": 45, "cost_usd": 0.5, "baseline_comparable": true, "group_target_met": true, "independent_floor_met": true, "overall": "partial-visible-not-qualified"}},
+    {"id": "evidence", "kind": "required", "severity": "non-serious", "surface": "audit-export", "evidence": "qual-001-02: versioned evidence links and escalation reasons retained independently", "operator": "equals", "expected": {"candidate_agent": "agent-v2", "candidate_model": "model-v2", "baseline_agent": "agent-v1", "baseline_model": "model-v1", "tool": "tool-v1", "policy": "policy-v1", "evaluator": "eval-v1", "scenario_set": "set-v1", "environment": "env-v1", "case_evidence_count": 5, "escalation_reason_count": 2, "contract_hashes_present": true}}
+  ]
+}
