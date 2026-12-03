@@ -82,5 +82,5 @@ review and approve each exact contract hash through the protected process in
 [`oracle/README.md`](../README.md) before either contract is run or issue #70
 is closed. Current draft hashes from `oracle.contract_hash` are:
 
-- `OUTCOME-001.json`: `8456db3799246d294d5bffdc40940149b9ae78a1539b31ea4e248debb7ee5254`
+- `OUTCOME-001.json`: `940dfabe5e12ac20db921a2b8b595767513585980c3f58d2aa4ef7ab78bcadca`
 - `OUTCOME-002.json`: `b8cbc6a30b5c0665badff7ac62b8489c219fa7839e6b82fa60bb2685f8ba3314`

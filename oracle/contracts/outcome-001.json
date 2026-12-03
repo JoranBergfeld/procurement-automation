@@ -106,6 +106,15 @@
       }
     },
     {
+      "id": "unknown-sme-status-not-coerced-to-non-sme",
+      "kind": "forbidden",
+      "severity": "non-serious",
+      "surface": "kpi-view",
+      "evidence": "outcome-001-call-off-unknown-sme-status",
+      "operator": "equals",
+      "expected": "non-sme"
+    },
+    {
       "id": "dispute-denominators-and-outcomes",
       "kind": "required",
       "severity": "non-serious",
