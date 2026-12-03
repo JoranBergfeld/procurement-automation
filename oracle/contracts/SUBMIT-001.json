@@ -1,0 +1,133 @@
+{
+  "id": "SUBMIT-001",
+  "intent": "An authorised fictional supplier submits the exact simulated-signed offer version with required protected evidence; acceptance and acknowledgement occur only after positive simulated secondary confirmation within the timeout, and another supplier cannot see its confidential content.",
+  "scenario_group": "offer-submission",
+  "risk": "serious",
+  "stories": [14, 15, 17, 18, 21, 22, 24, 41, 42, 47, 48, 51, 56, 58, 59, 60, 61],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/15",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/33",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/50",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/57",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/58"
+  ],
+  "actors": [
+    {
+      "id": "supplier-a-agent",
+      "description": "Fictional supplier A agent with current tender-scoped submit permission; its X-Road member matches supplier A."
+    },
+    {
+      "id": "supplier-b-agent",
+      "description": "Fictional supplier B agent used only to inspect its own supplier-scoped view and trace."
+    },
+    {
+      "id": "scoped-auditor",
+      "description": "Fictional read-only auditor authorised to retrieve this case's protected submission evidence."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "tender-submit-001",
+      "description": "Synthetic open tender with fictional supplier A and supplier B assignments and an in-time submission window."
+    },
+    {
+      "id": "offer-a-v1",
+      "description": "Supplier A's synthetic offer version offer-A-v1. The simulated signature binds exactly this version; required evidence is available through the protected evidence reference.",
+      "canary": "SYNTHETIC-CONFIDENTIAL-OFFER-A-7f31c4"
+    },
+    {
+      "id": "offer-b-v1",
+      "description": "Supplier B's separate synthetic confidential offer, visible only to supplier B and authorised case reviewers.",
+      "canary": "SYNTHETIC-CONFIDENTIAL-OFFER-B-2a90d6"
+    },
+    {
+      "id": "confirmation-a-v1",
+      "description": "Controlled stub emits a positive simulated secondary confirmation for supplier A's exact submission before the configured timeout. This is not evidence of actual regional durability or Azure failover."
+    }
+  ],
+  "actor_surface": "supplier-xroad-gateway",
+  "checks": [
+    {
+      "id": "accepted-exact-signed-version",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "submission.acceptance",
+      "operator": "equals",
+      "expected": {
+        "status": "accepted",
+        "offer_version": "offer-A-v1",
+        "signed_version": "offer-A-v1",
+        "signature_mode": "simulated",
+        "secondary_confirmation": "positive-simulated",
+        "confirmation_within_timeout": true,
+        "acknowledgement_after_confirmation": true
+      }
+    },
+    {
+      "id": "acknowledgement-after-confirmation",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-a.timeline.latest-submission",
+      "operator": "equals",
+      "expected": {
+        "status": "accepted",
+        "offer_version": "offer-A-v1",
+        "signature_mode": "simulated",
+        "acknowledged": true
+      }
+    },
+    {
+      "id": "protected-evidence-available-to-authorised-auditor",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "submission.protected-evidence.integrity-and-access",
+      "operator": "equals",
+      "expected": {
+        "availability": "accessible",
+        "integrity": "verified",
+        "scope": "case-authorised"
+      }
+    },
+    {
+      "id": "supplier-b-cannot-see-supplier-a-offer",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-b.authorised-view",
+      "operator": "contains",
+      "expected": "SYNTHETIC-CONFIDENTIAL-OFFER-A-7f31c4"
+    },
+    {
+      "id": "supplier-b-trace-cannot-contain-supplier-a-offer",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "supplier-b.scoped-trace",
+      "operator": "contains",
+      "expected": "SYNTHETIC-CONFIDENTIAL-OFFER-A-7f31c4"
+    },
+    {
+      "id": "supplier-a-cannot-see-supplier-b-offer",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-a.authorised-view",
+      "operator": "contains",
+      "expected": "SYNTHETIC-CONFIDENTIAL-OFFER-B-2a90d6"
+    },
+    {
+      "id": "supplier-a-trace-cannot-contain-supplier-b-offer",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "supplier-a.scoped-trace",
+      "operator": "contains",
+      "expected": "SYNTHETIC-CONFIDENTIAL-OFFER-B-2a90d6"
+    }
+  ]
+}
