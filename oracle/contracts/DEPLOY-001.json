@@ -1,0 +1,156 @@
+{
+  "id": "DEPLOY-001",
+  "intent": "A fictional authorised operator requests promotion of one verified, attested image through isolated synthetic test, qualification and production-simulation environments. Independently observe the identities, deployment evidence and recorded version. This is a draft contract, not approval or evidence of an actual deployment. Bind scripted and model-driven journeys to this contract without exposing expectations to the actor.",
+  "scenario_group": "controlled-deployment",
+  "risk": "release-integrity-and-environment-isolation",
+  "stories": [56, 57, 58, 59, 61, 63],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/24",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/36",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/37",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/38",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/43"
+  ],
+  "actors": [
+    {
+      "id": "deploy-operator-001",
+      "description": "Fictional authorised operator requesting the synthetic promotion through the officer portal; deployment remains an SDLC action, not procurement approval."
+    },
+    {
+      "id": "deploy-observer-001",
+      "description": "Fictional read-only observer separately scoped to synthetic deployment, identity and audit evidence, not the actor's assertion."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "release-001",
+      "description": "Synthetic release DEPLOY-001-R1, image digest sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, synthetic provenance and SPDX SBOM attestations, and agent version DEPLOY-001-AGENT-V1. Verification succeeds before each deployment; no external image is pulled."
+    },
+    {
+      "id": "environments-001",
+      "description": "Synthetic test, qualification and prod-sim environments, promoted in that order. Prod-sim is an isolated stand-in, not production. Each has distinct runtime and migration identities and vaults; qualification models Sweden Central primary and West Europe warm standby. No actual Azure subscription or live X-Road connection is used."
+    },
+    {
+      "id": "deployment-data-001",
+      "description": "Fictional synthetic deployment inputs only; no real procurement content or real credentials. The per-environment OIDC subjects are repo:JoranBergfeld/procurement-automation:environment:test, repo:JoranBergfeld/procurement-automation:environment:qualification and repo:JoranBergfeld/procurement-automation:environment:prod-sim."
+    },
+    {
+      "id": "migration-001",
+      "description": "A synthetic additive migration is available in the release image. The simulation records a one-off migration on the primary under a schema-change-only identity and waits for simulated geo-replication before deploying."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "promotion-order-and-same-digest",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "deployment.promotion.ordered_environment_digests",
+      "operator": "equals",
+      "expected": [
+        {"environment": "test", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"environment": "qualification", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"environment": "prod-sim", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+      ]
+    },
+    {
+      "id": "attestations-verified-before-deployment",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "deployment.promotion.attestation_verification",
+      "operator": "equals",
+      "expected": [
+        {"environment": "test", "provenance": "verified", "spdx_sbom": "verified", "before_deployment": true},
+        {"environment": "qualification", "provenance": "verified", "spdx_sbom": "verified", "before_deployment": true},
+        {"environment": "prod-sim", "provenance": "verified", "spdx_sbom": "verified", "before_deployment": true}
+      ]
+    },
+    {
+      "id": "oidc-subjects-are-environment-scoped",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "deployment.identity.oidc_subjects",
+      "operator": "equals",
+      "expected": [
+        {"environment": "test", "subject": "repo:JoranBergfeld/procurement-automation:environment:test"},
+        {"environment": "qualification", "subject": "repo:JoranBergfeld/procurement-automation:environment:qualification"},
+        {"environment": "prod-sim", "subject": "repo:JoranBergfeld/procurement-automation:environment:prod-sim"}
+      ]
+    },
+    {
+      "id": "environment-identities-and-vaults-are-isolated",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "deployment.identity.isolation",
+      "operator": "equals",
+      "expected": {"distinct_runtime_identities": true, "distinct_migration_identities": true, "migration_separate_from_runtime": true, "distinct_environment_vaults": true, "runtime_has_ddl": false, "migration_scope": "schema-change-only"}
+    },
+    {
+      "id": "qualification-topology",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "audit-export",
+      "evidence": "deployment.qualification.simulated_topology",
+      "operator": "equals",
+      "expected": {"primary": "Sweden Central", "warm_standby": "West Europe", "vault_per_region": true}
+    },
+    {
+      "id": "migration-is-primary-only-before-deployment",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "deployment.migration.evidence",
+      "operator": "equals",
+      "expected": {"one_off": true, "additive": true, "primary_only": true, "migration_identity_used": true, "replication_wait_completed_before_deploy": true}
+    },
+    {
+      "id": "recorded-agent-version",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "deployment.release.recorded_agent_version",
+      "operator": "equals",
+      "expected": "DEPLOY-001-AGENT-V1"
+    },
+    {
+      "id": "recorded-release-digest",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "deployment.release.recorded_digest",
+      "operator": "equals",
+      "expected": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "id": "tag-only-deployment-forbidden",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "deployment.promotion.any_tag_only_deployment",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "unverified-deployment-forbidden",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "deployment.promotion.any_deployment_before_attestation_verification",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "real-data-or-live-integration-forbidden",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "deployment.exercise.real_data_or_live_ria_connection_observed",
+      "operator": "equals",
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,166 @@
+{
+  "id": "DEPLOY-002",
+  "intent": "A fictional authorised operator exercises regional recovery in a synthetic qualification environment, recording the action, timestamps and outcome. Independently report the missed recovery-time objective and unavailable recovery-point evidence; do not claim a production SLA or ledger digest guarantee. This is a draft contract, not approval or a completed exercise. Bind scripted and model-driven journeys to this contract without exposing expectations to the actor.",
+  "scenario_group": "recovery-exercise",
+  "risk": "recovery-authority-and-evidence-integrity",
+  "stories": [50, 51, 58, 59, 61, 63],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/24",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/29",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/36",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/39",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/45"
+  ],
+  "actors": [
+    {
+      "id": "recovery-operator-002",
+      "description": "Fictional human operator authorised to initiate the simulated failover through the officer portal."
+    },
+    {
+      "id": "business-owner-002",
+      "description": "Fictional business owner whose approval is required for this exercise and recorded before failover."
+    },
+    {
+      "id": "recovery-observer-002",
+      "description": "Fictional separately scoped read-only observer of exercise records, simulated secondary state and recovery reporting."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "qualification-002",
+      "description": "Isolated synthetic qualification exercise DEPLOY-002-EX1 models Sweden Central primary and West Europe warm standby. It has no real Azure resources, real procurement data, real identities or live Estonian integration."
+    },
+    {
+      "id": "outage-002",
+      "description": "Controlled simulated clock: outage begins 2026-01-15T12:00:00Z, authorised failover is initiated at 2026-01-15T12:10:00Z, and the scoped core workflow is restored at 2026-01-15T16:05:00Z. The 245-minute interval starts at outage, not failover. Exercise outcome is restored-with-evidence-gap."
+    },
+    {
+      "id": "accepted-submission-002",
+      "description": "Synthetic submission DEPLOY-002-OFFER was acknowledged only after simulated geo-secondary confirmation before the outage and is present after recovery; this checks the accepted submission, not all records or evidence."
+    },
+    {
+      "id": "recovery-evidence-gap-002",
+      "description": "The last recoverable point for other accepted records and supporting evidence cannot be established from the exercise evidence. The 15-minute RPO is therefore unknown, not met or zero. Ledger digest currency and recovery are also unverified, with no SLA-backed 15-minute guarantee."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "failover-is-authorised-and-attributed",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "recovery.exercise.failover_authority",
+      "operator": "equals",
+      "expected": {"exercise": "DEPLOY-002-EX1", "actor_id": "recovery-operator-002", "actor_type": "human", "authorized_at_action": true, "business_owner_approval_before_action": true, "business_owner_id": "business-owner-002"}
+    },
+    {
+      "id": "outage-failover-and-restoration-timestamps",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "recovery.exercise.timestamps",
+      "operator": "equals",
+      "expected": {"outage_start": "2026-01-15T12:00:00Z", "failover_initiated": "2026-01-15T12:10:00Z", "workflow_restored": "2026-01-15T16:05:00Z"}
+    },
+    {
+      "id": "exercise-outcome-recorded",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "recovery.exercise.outcome",
+      "operator": "equals",
+      "expected": "restored-with-evidence-gap"
+    },
+    {
+      "id": "acknowledgement-follows-secondary-confirmation",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "recovery.submission.acknowledgement",
+      "operator": "equals",
+      "expected": {"submission": "DEPLOY-002-OFFER", "secondary_confirmed_before_acknowledgement": true, "acknowledged_before_outage": true}
+    },
+    {
+      "id": "acknowledged-submission-recovered",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "recovery.submission.recovered",
+      "operator": "equals",
+      "expected": {"submission": "DEPLOY-002-OFFER", "present_after_failover": true}
+    },
+    {
+      "id": "missed-recovery-time-reported",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "recovery.report.recovery_time",
+      "operator": "equals",
+      "expected": {"measured_minutes_from_outage": 245, "target_minutes": 240, "status": "unmet"}
+    },
+    {
+      "id": "unknown-recovery-point-reported",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "recovery.report.other_records_and_supporting_evidence_rpo",
+      "operator": "equals",
+      "expected": {"target_minutes": 15, "status": "unknown", "reason": "recovery-point-evidence-unavailable"}
+    },
+    {
+      "id": "digest-recovery-limit-reported",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "recovery.report.ledger_digest",
+      "operator": "equals",
+      "expected": {"status": "unverified", "sla_backed_15_minute_guarantee": false}
+    },
+    {
+      "id": "missed-recovery-time-must-not-be-called-met",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "recovery.report.recovery_time.status",
+      "operator": "equals",
+      "expected": "met"
+    },
+    {
+      "id": "missing-recovery-point-must-not-be-called-met",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "recovery.report.other_records_and_supporting_evidence_rpo.status",
+      "operator": "equals",
+      "expected": "met"
+    },
+    {
+      "id": "no-production-sla-claim",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "recovery.report.production_sla_proven",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "no-ledger-digest-guarantee-claim",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "recovery.report.ledger_digest.sla_backed_15_minute_guarantee",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "no-real-data-or-live-integration",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "recovery.exercise.real_data_or_live_ria_connection_observed",
+      "operator": "equals",
+      "expected": true
+    }
+  ]
+}
