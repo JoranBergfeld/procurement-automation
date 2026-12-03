@@ -1,0 +1,165 @@
+{
+  "id": "KPI-001",
+  "intent": "Draft KPI reconciliation contract for complete synthetic effort and timing observations, reported separately by workflow class. Scripted and model-driven journeys bind to these same expectations; actors receive only their assigned task, never expected KPI values. This contract is not human-approved. Approval must name its exact canonical contract SHA-256 before any run.",
+  "scenario_group": "kpi-reconciliation-complete",
+  "risk": "Serious measurement risk: conflating buyer and supplier effort or the two timing populations can misstate programme evidence.",
+  "stories": [52, 53, 54, 56, 58, 59],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/57",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/8",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/15",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/54"
+  ],
+  "actors": [
+    {
+      "id": "fictional-buyer-officer",
+      "description": "Synthetic officer using the officer portal to record explicitly reported buyer active effort and review the case. A scripted actor or model-driven persona receives only its assigned task."
+    },
+    {
+      "id": "fictional-suppliers",
+      "description": "Synthetic supplier identities with explicitly reported active effort for their started responses; all four responses are submitted. Supplier effort is not inferred from response timestamps."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "open-procedure-a",
+      "description": "Synthetic open-procedure case KPI001-OPEN-A, buyer context municipal, signed, published. Buyer initiation 2026-01-05T09:00:00+02:00; first notice publication 2026-01-06T09:00:00+02:00; last required signature 2026-01-08T09:00:00+02:00. Absolute elapsed durations: full-flow 72 hours; publication-to-signature 48 hours. Explicit non-estimated, non-overlapping buyer active-effort reports total 2.0 hours (1.5 supervision/review + 0.5 clarification/rework). One started, submitted supplier response has 2.0 explicitly reported active hours."
+    },
+    {
+      "id": "open-procedure-b",
+      "description": "Synthetic open-procedure case KPI001-OPEN-B, buyer context municipal, signed, published. Buyer initiation 2026-01-10T09:00:00+02:00; first notice publication 2026-01-12T09:00:00+02:00; last required signature 2026-01-13T21:00:00+02:00. Absolute elapsed durations: full-flow 84 hours; publication-to-signature 36 hours. Explicit non-estimated, non-overlapping buyer active-effort reports total 2.5 hours (1.0 supervision/review + 1.5 clarification/rework). One started, submitted supplier response has 3.0 explicitly reported active hours."
+    },
+    {
+      "id": "restricted-procedure-a",
+      "description": "Synthetic restricted-procedure case KPI001-RESTRICTED-A, buyer context central, signed, published. Buyer initiation 2026-01-21T09:00:00+02:00; first notice publication 2026-01-21T15:00:00+02:00; last required signature 2026-01-24T15:00:00+02:00. Absolute elapsed durations: full-flow 78 hours; publication-to-signature 72 hours. Explicit non-estimated, non-overlapping buyer active-effort reports total 4.0 hours (3.0 supervision/review + 1.0 clarification/rework). One started, submitted supplier response has 1.5 explicitly reported active hours."
+    },
+    {
+      "id": "restricted-procedure-b",
+      "description": "Synthetic restricted-procedure case KPI001-RESTRICTED-B, buyer context central, signed, published. Buyer initiation 2026-01-25T00:00:00+02:00; first notice publication 2026-01-26T00:00:00+02:00; last required signature 2026-01-27T12:00:00+02:00. Absolute elapsed durations: full-flow 60 hours; publication-to-signature 36 hours. Explicit non-estimated, non-overlapping buyer active-effort reports total 2.0 hours (1.5 supervision/review + 0.5 clarification/rework). One started, submitted supplier response has 2.5 explicitly reported active hours."
+    },
+    {
+      "id": "synthetic-measurement-rules",
+      "description": "All identities, workflow cases, events, timestamps, and effort reports are synthetic. Timestamp strings retain their +02:00 offsets and denote absolute instants. Buyer effort is summed per procedure and supplier effort per started response, reported separately. Both workflow classes have two applicable signed published procedures and complete effort observations (2/2); calculate class-specific arithmetic mean and median elapsed-hour durations. No real procurement, Azure resource, live register, identity, signature, or X-Road service is used."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "kpi-001-source-observation-population",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Read-only export of source observations and effort reports for the four synthetic cases",
+      "operator": "equals",
+      "expected": {
+        "case_ids": [
+          "KPI001-OPEN-A",
+          "KPI001-OPEN-B",
+          "KPI001-RESTRICTED-A",
+          "KPI001-RESTRICTED-B"
+        ],
+        "buyer_effort_report_count": 8,
+        "supplier_started_response_count": 4,
+        "initiation_instant_count": 4,
+        "first_publication_instant_count": 4,
+        "last_required_signature_instant_count": 4,
+        "all_timestamps_retain_offsets": true,
+        "buyer_and_supplier_effort_are_separate": true
+      }
+    },
+    {
+      "id": "kpi-001-workflow-rollups",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "Read-only KPI view projection by workflow class, from the synthetic accepted observations",
+      "operator": "equals",
+      "expected": {
+        "open-procedure": {
+          "applicable_procedures": 2,
+          "buyer_effort_hours_per_procedure": {
+            "observed_count": 2,
+            "missing_count": 0,
+            "coverage": 1.0,
+            "total_active_hours": 4.5,
+            "mean_observed_hours": 2.25
+          },
+          "supplier_effort_hours_per_started_response": {
+            "started_responses": 2,
+            "observed_count": 2,
+            "missing_count": 0,
+            "coverage": 1.0,
+            "total_active_hours": 5.0,
+            "mean_observed_hours": 2.5,
+            "unsubmitted_started_responses": 0
+          },
+          "full_flow_hours": {
+            "applicable_signed_procedures": 2,
+            "observed_count": 2,
+            "mean": 78.0,
+            "median": 78.0,
+            "durations": [72.0, 84.0]
+          },
+          "publication_to_signature_hours": {
+            "applicable_published_signed_procedures": 2,
+            "observed_count": 2,
+            "mean": 42.0,
+            "median": 42.0,
+            "durations": [36.0, 48.0],
+            "excluded_no_publication": 0,
+            "excluded_no_signature": 0,
+            "excluded_missing_dates": 0
+          }
+        },
+        "restricted-procedure": {
+          "applicable_procedures": 2,
+          "buyer_effort_hours_per_procedure": {
+            "observed_count": 2,
+            "missing_count": 0,
+            "coverage": 1.0,
+            "total_active_hours": 6.0,
+            "mean_observed_hours": 3.0
+          },
+          "supplier_effort_hours_per_started_response": {
+            "started_responses": 2,
+            "observed_count": 2,
+            "missing_count": 0,
+            "coverage": 1.0,
+            "total_active_hours": 4.0,
+            "mean_observed_hours": 2.0,
+            "unsubmitted_started_responses": 0
+          },
+          "full_flow_hours": {
+            "applicable_signed_procedures": 2,
+            "observed_count": 2,
+            "mean": 69.0,
+            "median": 69.0,
+            "durations": [60.0, 78.0]
+          },
+          "publication_to_signature_hours": {
+            "applicable_published_signed_procedures": 2,
+            "observed_count": 2,
+            "mean": 54.0,
+            "median": 54.0,
+            "durations": [36.0, 72.0],
+            "excluded_no_publication": 0,
+            "excluded_no_signature": 0,
+            "excluded_missing_dates": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "kpi-001-separate-timing-metrics",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "Read-only KPI view projection for KPI001-OPEN-A full-flow row",
+      "operator": "equals",
+      "expected": {
+        "full_flow_hours": 48.0,
+        "publication_to_signature_hours": 48.0
+      }
+    }
+  ]
+}
