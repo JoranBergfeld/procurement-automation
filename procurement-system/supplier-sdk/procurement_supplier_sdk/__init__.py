@@ -54,6 +54,24 @@ class SupplierClient:
         finally:
             conn.close()
 
+    def read_record(self, tender_id: str) -> dict:
+        """Read the agent's authorised supplier record through the synthetic gateway."""
+        if not re.fullmatch(r"[A-Za-z0-9-]+", tender_id):
+            raise ValueError("Invalid tender identifier")
+        conn = http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
+        try:
+            conn.request("GET", f"/gateway/{self._version}/cases/{tender_id}/record", headers={
+                "Authorization": f"Bearer {self._agent_token}",
+                "X-Mock-Xroad-Token": self._member_token,
+            })
+            response = conn.getresponse()
+            body = response.read()
+            if response.status != 200:
+                raise GatewayError(response.status)
+            return json.loads(body.decode("utf-8"))
+        finally:
+            conn.close()
+
     def submit_offer(
         self, tender_id: str, *, action_id: str, offer_version: str, signed_version: str,
         amount_eur: int, evidence_ids: list[str], confidential_content: str,

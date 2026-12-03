@@ -416,3 +416,45 @@ npm run deploy:evidence DEPLOY-002
 Do not run `azd up`, `azd provision`, `azd deploy`, `az login`, `az deployment`
 or registry pushes in this environment. Those commands require cloud
 authentication and resources and stop at the real-environment boundary.
+
+## Synthetic supplier records (#97)
+
+An organisation administrator may grant or revoke `view-timeline` separately
+from other actions. The assigned representative can follow the link on
+`/access` to `/supplier/cases/<case>/timeline` and download JSON at
+`/supplier/cases/<case>/record/download`. The local v1 gateway exposes the
+same supplier-scoped record at `/gateway/v1/cases/<case>/record`; the Python
+SDK provides `read_record`. Agents need their own assignment and a matching
+mock member token. Membership and authority are checked on every request.
+These are mock identities and credentials, not production access controls.
+
+The fixed `case-a` fixture contains attributed observations, a self-report, a
+failed action with a permitted reason, and linked original and correction.
+Its `verified`/`complete` result is confined to the fixed fixture manifest,
+whose digest is checked by the same application; it is not independent
+verification or proof of a real complete case. The `case-t` fixture has
+separate supplier records and an originator-free common clarification.
+Its integrity and completeness are `unknown`. A current export for
+`SYN-LIMIT-001` or `SYN-LIMIT-002` projects only that organisation's
+recorded offer actions, own questions and delivered common clarifications.
+Those projections are not a complete case history: integrity and completeness
+are `unknown`, and unreviewed failure reasons and protected evidence are not
+exported. Each export states its snapshot as-of time. A supplier report is
+labelled as such, not verified as a platform observation.
+
+The separate mock reviewers `reviewer-trans-a` and `reviewer-trans-t` can
+read their respective fixture's `/audit/transparency/<case>` protected
+evidence; the existing `/audit/offers/<case>` is the case-scoped offer evidence
+seam. No external tenant access or delivery is created or asserted; fixture
+delivery is explicitly `not-observed`. On `case-t` only, the mock
+`disclosure-officer` can exercise the exact `synthetic-disclosure-v1` rule at
+`/officer/transparency/case-t/disclosure`: it discloses only Birch's fictional
+name to Aspen and records the basis. Other policy inputs are blocked and
+escalated. This is a hypothetical test rule, not legal approval or advice.
+
+The TRANS contracts remain drafts; no approval or ticket closure is claimed.
+The tests are scripted local checks and the application, fixture manifest,
+mock identities and audit output share a trust boundary. No independently
+retained multi-identity evidence or matched model-driven journey on an approved
+contract version was collected. Those acceptance-evidence gaps remain open.
+There is no live X-Road, Azure, real evidence delivery or legal assurance.

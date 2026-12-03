@@ -10,6 +10,7 @@ import { handleOperations, initOperations } from "./operations.ts";
 import { handleOffers, initOffers } from "./offers.ts";
 import { handleClarifications, initClarifications } from "./clarifications.ts";
 import { handleReviews, initReviews } from "./reviews.ts";
+import { handleTransparency, initTransparency } from "./transparency.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const db = new DatabaseSync(process.env.CASE_DB ?? "cases.sqlite");
@@ -51,6 +52,7 @@ initLimits(db);
 initOffers(db);
 initReviews(db);
 initClarifications(db);
+initTransparency(db);
 initOperations(db);
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
@@ -62,6 +64,9 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "supplier-case-002": { create: false, edit: false, approve: false, view: false, audit: null },
   "auditor-limit-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-001" },
   "auditor-limit-002": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-002" },
+  "reviewer-trans-a": { create: false, edit: false, approve: false, view: false, audit: null },
+  "reviewer-trans-t": { create: false, edit: false, approve: false, view: false, audit: null },
+  "disclosure-officer": { create: false, edit: false, approve: false, view: false, audit: null },
   "reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
   "reviewer-esc-002": { create: false, edit: false, approve: false, view: true, audit: null },
   "senior-reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
@@ -170,6 +175,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
   if (await handleLimits(db, req, res, url, user)) return;
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
+  if (await handleTransparency(db, req, res, url, user)) return;
   if (await handleAccess(db, req, res, url, user)) return;
   if (await handleOffers(db, req, res, url, user)) return;
   if (await handleReviews(db, req, res, url, user)) return;

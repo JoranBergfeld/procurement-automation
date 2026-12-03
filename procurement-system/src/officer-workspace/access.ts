@@ -99,7 +99,7 @@ export function authorization(db: DatabaseSync, subject: string, caseId: string,
 
 function caseOrganisationAllowed(db: DatabaseSync, caseId: string, organisation: string, action: string): boolean {
   if (cases[caseId]?.organisation === organisation) return true;
-  if (!["view-case", "submit-offer"].includes(action)) return false;
+  if (!["view-case", "view-timeline", "submit-offer"].includes(action)) return false;
   return !!db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
     .get(caseId, organisation);
 }
@@ -149,7 +149,10 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
     const organisation = escape(person.organisation);
     if (person.kind !== "administrator") {
       const queue = db.prepare("SELECT id, case_id, result FROM queued_case_edits WHERE subject = ? ORDER BY id").all(user);
+      const records = person.kind === "representative" ? db.prepare(`SELECT case_id FROM access_assignments
+        WHERE subject = ? AND organisation = ? AND action = 'view-timeline' AND status = 'active' ORDER BY case_id`).all(user, person.organisation) : [];
       response(res, 200, `<h1>Synthetic access</h1><p>${escape(user)} — ${organisation}</p><a href="/cases/case-cedar-41">Cedar case</a>
+        <h2>Supplier records</h2>${records.map((item) => `<p><a href="/supplier/cases/${encodeURIComponent(String(item.case_id))}/timeline">${escape(item.case_id)} timeline</a></p>`).join("")}
         <h2>Queued edits</h2>${queue.map((item) => `<p>${escape(item.case_id)}: ${escape(item.result)}</p>
         ${item.result === "queued" ? `<form method="post" action="/access/release"><input type="hidden" name="id" value="${escape(item.id)}"><button>Release edit</button></form>` : ""}`).join("")}`);
       return true;
@@ -158,7 +161,7 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
     const assignments = db.prepare("SELECT * FROM access_assignments WHERE organisation = ? ORDER BY subject, case_id, action").all(person.organisation);
     const fields = `<label>Subject <input name="subject" required></label><input type="hidden" name="organisation" value="${organisation}">
       <label>Case or tender <input name="case" required></label><label>Action <select name="action">
-      ${["view-case", "edit-case", "approve-case", "sign-case", "submit-offer", "reviewer", "award-approver"].map((item) => `<option>${item}</option>`).join("")}</select></label>`;
+      ${["view-case", "view-timeline", "edit-case", "approve-case", "sign-case", "submit-offer", "reviewer", "award-approver"].map((item) => `<option>${item}</option>`).join("")}</select></label>`;
     response(res, 200, `<!doctype html><html lang="en"><title>Organisation access</title><h1>Organisation access — ${organisation}</h1>
       <p>Fictional identities only; not a legal representation check.</p>
       <h2>People</h2><ul>${members.map((entry) => `<li>${escape(entry.identity)} (${escape(entry.kind)})</li>`).join("")}</ul>
@@ -212,11 +215,11 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
     const conflict = !!opposite && !!db.prepare("SELECT 1 FROM access_assignments WHERE subject = ? AND organisation = ? AND case_id = ? AND action = ? AND status IN ('active', 'pending')").get(subject, organisation, caseId, opposite);
     const target = lookup(db, subject);
     const validKind = target && (target.kind === "agent"
-      ? ["view-case", "submit-offer"].includes(action)
-      : target.kind === "representative" ? ["view-case", "submit-offer"].includes(action) : true);
+      ? ["view-case", "view-timeline", "submit-offer"].includes(action)
+      : target.kind === "representative" ? ["view-case", "view-timeline", "submit-offer"].includes(action) : true);
     const valid = person?.kind === "administrator" && person.organisation === organisation &&
       target?.organisation === organisation && !!validKind && caseOrganisationAllowed(db, caseId, organisation, action) &&
-      ["view-case", "edit-case", "approve-case", "sign-case", "submit-offer", "reviewer", "award-approver"].includes(action) &&
+      ["view-case", "view-timeline", "edit-case", "approve-case", "sign-case", "submit-offer", "reviewer", "award-approver"].includes(action) &&
       !conflict && (!revoke || !!existing) && (!approve || (existing?.status === "pending" && user !== subject && user !== existing.granted_by)) &&
       (revoke || approve || existing?.status !== "pending");
     const pending = !revoke && !approve && subject === user && ["approve-case", "sign-case", "award-approver"].includes(action);
