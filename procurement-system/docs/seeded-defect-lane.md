@@ -14,6 +14,8 @@ The directory must be empty and directly under `procurement-system`. The ignored
 
 The launcher fails closed if bubblewrap or namespace isolation is unavailable; an infrastructure error is inconclusive, never a detection. Each baseline or single mutation has a fresh namespace, no network, no host write mount, a read-only source mount, and a disposable tmpfs `/lane`. The lane copies source into tmpfs and applies exactly one anchored mutation there. It has no deployment credentials, container socket, host repository write mount, Azure or real geo connection; there is no promotion or deployment step. After each child exits the build disappears. Do not copy or deploy lane code. Root/host administrators and a compromised host are outside this local isolation boundary.
 
+The standalone launcher exits nonzero for an inconclusive run and retains its report. The product test marks a well-formed inconclusive baseline with no detections and all mutations unattempted as skipped, not passed; an isolated passing baseline still requires all four detections.
+
 `verify.mjs` contains hand-specified expectations separate from the mutation definitions. The baseline must pass available checks before mutations run. A mutation counts only when its named serious check fails with complete observations; incomplete runs are inconclusive, and not-detected or unattempted runs are not counted. `null` check results mean inconclusive, not pass. The baseline `pass` means only that the available scripted checks passed. The report's four-defect denominator is a deliberately small seeded sample.
 
 ## What is exercised and what remains open
