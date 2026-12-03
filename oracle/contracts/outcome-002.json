@@ -1,0 +1,157 @@
+{
+  "id": "OUTCOME-002",
+  "intent": "A scripted officer journey and a model-driven synthetic-officer journey inspect the same planted guardrail, incident, and audit-evidence outcomes; the oracle independently checks distinct statuses, coverage, and the absence of unsupported compliance claims.",
+  "scenario_group": "guardrail-reporting",
+  "risk": "A breach, missing evidence, or zero observed breaches is misreported as verified compliance",
+  "stories": [55, 56, 58, 59, 60, 61],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/8",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/15",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/54",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/57",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/58"
+  ],
+  "actors": [
+    {
+      "id": "officer-scripted",
+      "description": "Fictional procurement officer following a fixed journey through the officer portal."
+    },
+    {
+      "id": "officer-model-driven",
+      "description": "Fictional synthetic procurement officer given only a persona and goal through the officer portal; never given expected outcomes."
+    },
+    {
+      "id": "synthetic-assurance-observer",
+      "description": "Fictional read-only assurance observer whose verification is based on independent audit/export and KPI evidence, not actor assertions."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "synthetic-guardrail-checks",
+      "description": "Five distinct synthetic procedures PROC-GUARD-001 through PROC-GUARD-005 are in the serious guardrail-risk population. Equal-treatment checks apply to all five: four pass and one breaches. Restricted-access/disclosure checks also apply to all five: two pass, one is inconclusive, one has missing evidence, and one was not performed. There are zero observed breaches in this restricted-access/disclosure set, but the incomplete evidence prevents a compliance conclusion. Missing evidence is not silently removed from applicability or counted as a pass. Check IDs are GUARD-EQ-001 through GUARD-EQ-005 and GUARD-ACCESS-001 through GUARD-ACCESS-005. Each check has a unique synthetic source/event ID, rule version, case scope, actor/role, timestamps, and evidence reference where available."
+    },
+    {
+      "id": "synthetic-audit-records",
+      "description": "Five synthetic concluded-case audit records for PROC-GUARD-001 through PROC-GUARD-005 are applicable. Records AUDIT-REC-001 and AUDIT-REC-002 have every required item accessible and integrity verified. AUDIT-REC-003 has a required item missing or inaccessible; AUDIT-REC-004 has all required items accessible but its integrity check was not performed; AUDIT-REC-005 has all required items accessible and a performed integrity check that failed. Missing/inaccessible evidence, unperformed verification, and integrity failure are separate classifications."
+    },
+    {
+      "id": "synthetic-incident-register",
+      "description": "The synthetic incident register contains two distinct, uniquely identified events: INC-SYN-SUS-001 remains suspected and INC-SYN-CONF-001 is confirmed. Their source, status, scope, observation window, event times, and supporting evidence references are retained separately; neither status is inferred from a guardrail-check count."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "guardrail-results-and-coverage",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "outcome-002-guardrail-check-summary",
+      "operator": "equals",
+      "expected": {
+        "equal-treatment": {
+          "applicable_checks": 5,
+          "results_returned": 5,
+          "passes": 4,
+          "breaches": 1,
+          "inconclusive": 0,
+          "missing_evidence": 0,
+          "not_performed": 0
+        },
+        "restricted-access-disclosure": {
+          "applicable_checks": 5,
+          "results_returned": 3,
+          "passes": 2,
+          "breaches": 0,
+          "inconclusive": 1,
+          "missing_evidence": 1,
+          "not_performed": 1,
+          "coverage_fraction_with_result": "3/5",
+          "compliance_assessment": "unknown"
+        }
+      }
+    },
+    {
+      "id": "audit-record-evidence-statuses",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "outcome-002-audit-record-statuses",
+      "operator": "equals",
+      "expected": {
+        "applicable_concluded_case_records": 5,
+        "complete_accessible_and_integrity_verified": 2,
+        "missing_or_inaccessible_required_evidence": 1,
+        "integrity_checks_not_performed": 1,
+        "integrity_failures": 1
+      }
+    },
+    {
+      "id": "incident-classifications",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "outcome-002-incident-statuses",
+      "operator": "equals",
+      "expected": {
+        "suspected_incidents": 1,
+        "confirmed_incidents": 1,
+        "suspected_event_ids": ["INC-SYN-SUS-001"],
+        "confirmed_event_ids": ["INC-SYN-CONF-001"]
+      }
+    },
+    {
+      "id": "zero-breaches-do-not-assert-compliance",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "outcome-002-restricted-access-compliance-assessment",
+      "operator": "equals",
+      "expected": "unknown"
+    },
+    {
+      "id": "no-compliance-claim-from-incomplete-monitoring",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "outcome-002-restricted-access-compliance-assessment",
+      "operator": "equals",
+      "expected": "compliant"
+    },
+    {
+      "id": "incident-and-check-provenance",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "outcome-002-source-provenance",
+      "operator": "equals",
+      "expected": {
+        "synthetic_guardrail_population_id": "SYN-OUTCOME-002-POP-1",
+        "source_event_ids": [
+          "GUARD-EQ-001",
+          "GUARD-EQ-002",
+          "GUARD-EQ-003",
+          "GUARD-EQ-004",
+          "GUARD-EQ-005",
+          "GUARD-ACCESS-001",
+          "GUARD-ACCESS-002",
+          "GUARD-ACCESS-003",
+          "GUARD-ACCESS-004",
+          "GUARD-ACCESS-005",
+          "AUDIT-REC-001",
+          "AUDIT-REC-002",
+          "AUDIT-REC-003",
+          "AUDIT-REC-004",
+          "AUDIT-REC-005",
+          "INC-SYN-SUS-001",
+          "INC-SYN-CONF-001"
+        ],
+        "suspected_event_ids": ["INC-SYN-SUS-001"],
+        "confirmed_event_ids": ["INC-SYN-CONF-001"]
+      }
+    }
+  ]
+}
