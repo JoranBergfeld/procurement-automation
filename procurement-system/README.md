@@ -144,6 +144,43 @@ not contract acceptance, legal assurance, qualification evidence, or proof of
 real publication, X-Road interoperability, or Azure behavior. No real Azure
 service is used.
 
+## Synthetic clarifications for ticket #94
+
+For `SYN-LIMIT-001` and `SYN-LIMIT-002`, a currently assigned eligible
+supplier representative can submit a question at
+`POST /supplier/cases/{case}/questions` after case limits are published, and
+read their organisation's own questions there. The
+officer can inspect questions and post a common clarification at
+`/cases/{case}/clarifications`. Distribution atomically snapshots all eligible
+organisations; supplier representatives and scoped, authorised supplier agents
+can read the same common text at their respective `/supplier/cases/{case}/clarifications`
+and `/gateway/cases/{case}/clarifications` endpoints. The gateway is read-only;
+agents cannot submit or approve clarifications through it.
+
+This is deliberately a **narrow synthetic fixture**, not general-purpose
+disclosure approval: only the fixed delivery-window question and answer in
+`synthetic-fixed-clarification-v1` can be distributed, in response to a
+question beginning with that wording. The officer must
+explicitly select that text and cite the current published case-limit version.
+All other proposed text, stale versions and unavailable questions are blocked
+and escalated without exposing their contents to other suppliers. Original
+questions, proposed disclosures, recipients, actors and policy/case versions
+are retained in case-scoped mock audit at `/audit/clarifications/{case}`.
+The fixed fixture is not legal authority, a confidentiality classifier, or an
+approval workflow suitable for real procurement.
+
+Negotiation remains blocked, including where a fixture appears to provide
+limits: [issue #56](https://github.com/JoranBergfeld/procurement-automation/issues/56)
+is unresolved and no action is represented as legally permitted. Existing
+case-limit guardrails block and escalate negotiation without blocking unrelated
+actions. The proposed permitted-action portion of draft `NEG-001` is therefore
+intentionally **not implemented**. `NEG-001` and `NEG-002` are unapproved drafts;
+the contracts and oracle are unchanged. Tests use local synthetic identities,
+SQLite and the project-owned gateway stub, not Azure or live X-Road. The mock
+audit is not independent evidence, and no independent observer or model-driven
+journey on the same approved contract/version exists; the tests do not establish
+contract acceptance, legal compliance or production security.
+
 ## Synthetic incident containment for ticket #90
 
 The local incident console (`/operations/incidents/OPS-001`) restricts pause

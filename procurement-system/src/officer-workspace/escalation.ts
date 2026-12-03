@@ -105,15 +105,15 @@ function ensureWorkflow(db: DatabaseSync, reference: string): void {
 
 export function raisePolicyEscalation(
   db: DatabaseSync, reference: string, user: string, reason: string, policyVersion: string,
-  action: string, details: Record<string, unknown>,
+  action: string, details: Record<string, unknown>, explicitScope?: string[],
 ): string {
   ensureWorkflow(db, reference);
   const count = Number(row(db,
     "SELECT COUNT(*) AS count FROM escalations WHERE case_reference = ?", reference)?.count ?? 0);
   const id = `${reference}-ESC-${count + 1}`;
   const at = new Date().toISOString();
-  const scope = action === "amend-case-limits" || action === "publish-case-limits"
-    ? ["case-limit-amendment"] : ["consequential-action"];
+  const scope = explicitScope ?? (action === "amend-case-limits" || action === "publish-case-limits"
+    ? ["case-limit-amendment"] : ["consequential-action"]);
   db.prepare(`INSERT INTO escalations
     (id, case_reference, related_escalation_id, reason, kind, mandatory_guardrail, policy_version,
      responsible_role, status, blocking_scope, raised_by, raised_role, raised_at, decision_record)

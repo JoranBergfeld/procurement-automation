@@ -8,6 +8,7 @@ import {
 import { handleLimits, initLimits } from "./limits.ts";
 import { handleOperations, initOperations } from "./operations.ts";
 import { handleOffers, initOffers } from "./offers.ts";
+import { handleClarifications, initClarifications } from "./clarifications.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const db = new DatabaseSync(process.env.CASE_DB ?? "cases.sqlite");
@@ -47,6 +48,7 @@ initAccess(db);
 initEscalations(db);
 initLimits(db);
 initOffers(db);
+initClarifications(db);
 initOperations(db);
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
@@ -168,6 +170,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleAccess(db, req, res, url, user)) return;
   if (await handleOffers(db, req, res, url, user)) return;
+  if (await handleClarifications(db, req, res, url, user)) return;
   if (await handleEscalations(db, req, res, url, user)) return;
   if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
   if (req.method === "GET" && url.pathname === "/supplier/notices") {
