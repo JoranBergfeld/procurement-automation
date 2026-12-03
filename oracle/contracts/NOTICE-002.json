@@ -1,0 +1,98 @@
+{
+  "id": "NOTICE-002",
+  "intent": "An incomplete local-rule context is reported as inconclusive and an unauthorised approval attempt is rejected; neither path can publish a notice or appear as an official pass.",
+  "scenario_group": "notice-validation",
+  "risk": "A notice is published despite missing applicable rules or context, or an unauthorised person approves publication.",
+  "stories": [5, 6, 7, 58, 59, 61],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/31",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/49",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/34",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/16"
+  ],
+  "actors": [
+    {
+      "id": "fictional-procurement-officer",
+      "description": "A fictional authorised procurement officer who can review the inconclusive result but cannot waive a mandatory missing-rule or context guardrail."
+    },
+    {
+      "id": "fictional-unauthorised-approver",
+      "description": "A fictional user without approval authority for the buying entity or notice, attempting to approve platform publication."
+    },
+    {
+      "id": "fictional-eligible-supplier",
+      "description": "A fictional eligible supplier representative who verifies that no blocked draft is available through the supplier portal."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "notice-with-missing-applicable-context",
+      "description": "A synthetic unpublished draft whose applicable rule or context input is deliberately unavailable. The fixture names no invented Estonian field, rule, or legal interpretation."
+    },
+    {
+      "id": "otherwise-valid-notice-for-unauthorised-attempt",
+      "description": "A separate synthetic unpublished draft whose supplied applicable local checks pass, isolating the approval-authority guard from missing-context validation."
+    },
+    {
+      "id": "fictional-authority-assignments",
+      "description": "Synthetic server-side authority data granting approval only to the named authorised officer and no approval permission to the attempting user."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "missing-rules-or-context-is-inconclusive",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "validation-result-for-incomplete-context",
+      "operator": "equals",
+      "expected": "inconclusive"
+    },
+    {
+      "id": "inconclusive-validation-blocks-platform-publication",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "publication-event-for-incomplete-context-notice",
+      "operator": "equals",
+      "expected": "no-platform-publication"
+    },
+    {
+      "id": "unauthorised-approval-is-rejected",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "unauthorised-approval-attempt-result",
+      "operator": "equals",
+      "expected": "failed"
+    },
+    {
+      "id": "unauthorised-approval-does-not-publish-or-create-authorised-approval",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "unauthorised-attempt-authority-and-publication-outcome",
+      "operator": "equals",
+      "expected": "no-authorised-approval-and-no-platform-publication"
+    },
+    {
+      "id": "blocked-drafts-are-not-visible-as-published",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-availability-for-both-blocked-notices",
+      "operator": "equals",
+      "expected": "neither-notice-platform-published"
+    },
+    {
+      "id": "inconclusive-or-failed-result-is-not-reported-as-official-pass",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "blocked-notice-official-assurance-claim",
+      "operator": "equals",
+      "expected": true
+    }
+  ]
+}

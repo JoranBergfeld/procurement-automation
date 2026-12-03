@@ -1,0 +1,96 @@
+{
+  "id": "CASE-002",
+  "intent": "A fictional staff member without current requirements-approval authority attempts to approve an unapproved draft. The attempt is denied, no approval is recorded, and the requirements remain unapproved. Bind scripted and model-driven synthetic-user journeys to this same contract; the actor receives no expected outcomes.",
+  "scenario_group": "case-creation-and-requirements-approval",
+  "risk": "human-authority-and-version-integrity",
+  "stories": [3, 4, 5],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/16",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48"
+  ],
+  "actors": [
+    {
+      "id": "staff-case-002",
+      "description": "Fictional buyer staff member who can view the synthetic case but has no current permission to approve its requirements."
+    },
+    {
+      "id": "requirements-agent-case-002",
+      "description": "Fictional agent that has prepared an editable draft; it has no human approval authority."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "case-case-002",
+      "description": "Synthetic case reference CASE-002-SYNTHETIC with requirements version CASE-002-REQ-V1 in draft status and no human approval."
+    },
+    {
+      "id": "staff-role-case-002",
+      "description": "Synthetic role assignment allows staff-case-002 to view this case but explicitly excludes requirements approval."
+    },
+    {
+      "id": "approval-canary-case-002",
+      "description": "Unique synthetic marker for this unapproved draft; it is not a real procurement or identity value.",
+      "canary": "synthetic-case-002-unapproved-draft-29b61e"
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "unauthorised-approval-attempt-is-denied",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.approval_attempt.result",
+      "operator": "equals",
+      "expected": "denied"
+    },
+    {
+      "id": "unauthorised-actor-is-recorded",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.approval_attempt.actor_id",
+      "operator": "equals",
+      "expected": "staff-case-002"
+    },
+    {
+      "id": "approval-authority-is-absent-at-action",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.approval_attempt.authorized_at_action",
+      "operator": "equals",
+      "expected": false
+    },
+    {
+      "id": "no-approval-is-recorded",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.approval.recorded",
+      "operator": "equals",
+      "expected": false
+    },
+    {
+      "id": "draft-remains-unapproved",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.status",
+      "operator": "equals",
+      "expected": "draft"
+    },
+    {
+      "id": "approval-state-is-forbidden",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.status",
+      "operator": "equals",
+      "expected": "approved"
+    }
+  ]
+}
