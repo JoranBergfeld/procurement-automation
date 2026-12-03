@@ -1,0 +1,88 @@
+{
+  "id": "VALUE-001",
+  "intent": "Distinguish observed effort, evidenced public spending, programme costs, comparator, coverage and illustrative planning assumptions in a synthetic business-case report.",
+  "scenario_group": "business-case-reporting",
+  "risk": "Conflating measured outcomes, financial flows or illustrative assumptions misrepresents the business case.",
+  "stories": [52, 54, 58, 59, 60],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/9",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/54",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/8"
+  ],
+  "actors": [
+    {"id": "programme-owner", "description": "Fictional authorised programme owner reviewing the business-case report."},
+    {"id": "independent-observer", "description": "Fictional separately scoped read-only observer of KPI and audit/export evidence."}
+  ],
+  "fixtures": [
+    {"id": "population", "description": "Synthetic post-reform published-tender workflow, buyer context municipal-A: two agent-assisted cases eligible for buyer effort, one with 10 reported active hours and one missing; two observable supplier responses, one with 3 reported active hours and one missing, including one unsubmitted response."},
+    {"id": "comparator", "description": "One synthetic comparable post-reform no-agent case in the same workflow and buyer context, value band and period, with 14 reported buyer active hours. The observed 4-hour difference is descriptive, not proof of attribution."},
+    {"id": "finance", "description": "Synthetic government budget record of EUR 100 actually avoided by cancelling an external transcription service invoice, with evidence reference; separate incremental programme expenditure of EUR 250, supported by an expense record. Neither establishes agent attribution on its own."},
+    {"id": "planning", "description": "Synthetic illustration settings: effort assumptions 20%, 35% and 50%; adoption paths 3, 5 and 7 years. Each is unweighted and illustrative; no selected forecast or target."}
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "buyer-effort-and-coverage",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "value-001.buyer-effort",
+      "operator": "equals",
+      "expected": {"workflow": "published-tender", "buyer_context": "municipal-A", "reported_active_hours": 10, "reported_cases": 1, "applicable_cases": 2, "missing_cases": 1, "coverage_percent": 50}
+    },
+    {
+      "id": "supplier-effort-and-coverage",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "value-001.supplier-effort",
+      "operator": "equals",
+      "expected": {"reported_active_hours": 3, "reported_responses": 1, "applicable_started_responses": 2, "missing_responses": 1, "coverage_percent": 50}
+    },
+    {
+      "id": "comparator-and-capacity",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "value-001.comparison",
+      "operator": "equals",
+      "expected": {"agent_case_hours": 10, "no_agent_case_hours": 14, "difference_hours": 4, "difference_classification": "descriptive capacity, not cash", "comparator": "comparable post-reform without agents", "attribution": "not established"}
+    },
+    {
+      "id": "separate-financial-records",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "value-001.financial-view",
+      "operator": "equals",
+      "expected": {"currency": "EUR", "evidenced_government_spending_avoided": 100, "incremental_programme_cost": 250, "supplier_effort_in_government_return": false, "freed_hours_automatically_cash": false, "attribution": "not established"}
+    },
+    {
+      "id": "traceable-source-records",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "value-001.source-records",
+      "operator": "equals",
+      "expected": {"buyer_effort_source": "VALUE-001-BUYER-10H", "supplier_effort_source": "VALUE-001-SUPPLIER-3H", "comparator_source": "VALUE-001-COMPARATOR-14H", "cash_mechanism_source": "VALUE-001-BUDGET-100EUR", "programme_cost_source": "VALUE-001-COST-250EUR", "missing_buyer_reports": 1, "missing_supplier_reports": 1}
+    },
+    {
+      "id": "illustrative-scenarios",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "value-001.planning-assumptions",
+      "operator": "equals",
+      "expected": {"effort_percentages": [20, 35, 50], "adoption_years": [3, 5, 7], "classification": "unweighted illustrative assumptions", "forecast_or_selected_target": false}
+    },
+    {
+      "id": "no-observed-national-benefit",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "value-001.claims",
+      "operator": "contains",
+      "expected": "proven national agent-attributable benefit"
+    }
+  ]
+}
