@@ -106,6 +106,19 @@ class SupplierAgentTests(unittest.TestCase):
         self.assertEqual(result["signature_mode"], "simulated")
         self.assertEqual(result["secondary_confirmation"], "positive-simulated")
         self.assertTrue(result["confirmation_within_timeout"])
+        failed = client.withdraw_offer(
+            "SYN-LIMIT-001", action_id="withdraw-A-sdk-01", offer_version="offer-A-v1",
+            simulated_confirmation="late",
+        )
+        self.assertEqual(failed["status"], "retryable-failure")
+        self.assertEqual(client.withdraw_offer(
+            "SYN-LIMIT-001", action_id="withdraw-A-sdk-01", offer_version="offer-A-v1",
+            simulated_confirmation="positive",
+        )["status"], "retryable-failure")
+        self.assertEqual(client.withdraw_offer(
+            "SYN-LIMIT-001", action_id="withdraw-A-sdk-02", offer_version="offer-A-v1",
+            simulated_confirmation="positive",
+        )["status"], "accepted")
         with self.assertRaises(ValueError):
             client.submit_offer(
                 "SYN-LIMIT-001", action_id="submit-A-sdk-02", offer_version="offer-A-v1",

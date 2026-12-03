@@ -8,12 +8,17 @@ type Row = Record<string, any>;
 const tenders = [
   { id: "SYN-LIMIT-001", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine", "org-silver-birch"] },
   { id: "SYN-LIMIT-002", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine", "org-silver-birch"] },
+  { id: "SYN-VARIANTS-001", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine"] },
 ];
 
 const initialVersions = [
   {
     tender: "SYN-LIMIT-001", organisation: "org-amber-pine", version: "offer-A-v1",
     content: "SYNTHETIC-CONFIDENTIAL-OFFER-A-7f31c4", amount: 50000, status: "draft",
+  },
+  {
+    tender: "SYN-LIMIT-001", organisation: "org-amber-pine", version: "offer-A-v2",
+    content: "SYNTHETIC-OFFER-A-V2", amount: 51000, status: "draft",
   },
   {
     tender: "SYN-LIMIT-001", organisation: "org-silver-birch", version: "offer-B-v1",
@@ -28,6 +33,10 @@ const initialVersions = [
     content: "SYNTHETIC-CONFIDENTIAL-OFFER-C-REV2-1d6b73", amount: 53000, status: "draft",
   },
   {
+    tender: "SYN-LIMIT-002", organisation: "org-amber-pine", version: "offer-C-v3",
+    content: "SYNTHETIC-CONFIDENTIAL-OFFER-C-RESUBMIT-6b9f82", amount: 54000, status: "draft",
+  },
+  {
     tender: "SYN-LIMIT-002", organisation: "org-silver-birch", version: "offer-D-v1",
     content: "SYNTHETIC-CONFIDENTIAL-OFFER-D-b49f20", amount: 54000, status: "accepted",
   },
@@ -36,11 +45,14 @@ const initialVersions = [
 const evidenceFixtures = [
   ["SYN-LIMIT-001", "org-amber-pine", "offer-A-v1", "evidence-A-v1-spec", "Synthetic A specification evidence", 1],
   ["SYN-LIMIT-001", "org-amber-pine", "offer-A-v1", "evidence-A-v1-price", "Synthetic A price evidence", 1],
+  ["SYN-LIMIT-001", "org-amber-pine", "offer-A-v2", "evidence-A-v2-spec", "Synthetic A revised evidence", 1],
   ["SYN-LIMIT-001", "org-silver-birch", "offer-B-v1", "evidence-B-v1-spec", "Synthetic B specification evidence", 1],
   ["SYN-LIMIT-001", "org-silver-birch", "offer-B-v1", "evidence-B-v1-price", "Synthetic B price evidence", 1],
   ["SYN-LIMIT-002", "org-amber-pine", "offer-C-v2", "evidence-C-v2-spec", "Synthetic C specification evidence", 1],
   ["SYN-LIMIT-002", "org-amber-pine", "offer-C-v2", "evidence-C-v2-price", "Synthetic C price evidence", 1],
   ["SYN-LIMIT-002", "org-amber-pine", "offer-C-v2", "evidence-C-v2-inaccessible", "Synthetic inaccessible C evidence", 0],
+  ["SYN-LIMIT-002", "org-amber-pine", "offer-C-v3", "evidence-C-v3-spec", "Synthetic C resubmission specification", 1],
+  ["SYN-LIMIT-002", "org-amber-pine", "offer-C-v3", "evidence-C-v3-price", "Synthetic C resubmission price", 1],
   ["SYN-LIMIT-002", "org-silver-birch", "offer-D-v1", "evidence-D-v1-spec", "Synthetic D specification evidence", 1],
   ["SYN-LIMIT-002", "org-silver-birch", "offer-D-v1", "evidence-D-v1-price", "Synthetic D price evidence", 1],
 ] as const;
@@ -74,6 +86,7 @@ function attemptResponse(attempt: Row): Record<string, unknown> {
     secondary_confirmation: attempt.secondary_confirmation,
     confirmation_within_timeout: !!attempt.confirmation_within_timeout,
     acknowledged: !!attempt.acknowledged,
+    ...(attempt.action_kind === "withdraw" ? { action: "withdraw" } : {}),
   };
 }
 
@@ -82,12 +95,13 @@ function supplierEvidence(db: DatabaseSync, caseId: string, organisation: string
     FROM offer_versions WHERE tender_id = ? AND supplier_org = ? ORDER BY offer_version`)
     .all(caseId, organisation) as Row[];
   const attempts = db.prepare(`SELECT action_id, offer_version, signed_version, status, accepted, signature_mode,
-    secondary_confirmation, confirmation_within_timeout, acknowledged, case_limits_version, case_policy_version, created_at
+    secondary_confirmation, confirmation_within_timeout, acknowledged, case_limits_version, case_policy_version, created_at, action_kind
     FROM offer_submissions WHERE tender_id = ? AND supplier_org = ? ORDER BY created_at, action_id`)
     .all(caseId, organisation) as Row[];
   return {
     case_id: caseId,
     supplier_organisation: organisation,
+    readiness: caseId === "SYN-VARIANTS-001" ? "unsupported-offer-variants-stop-and-escalate-before-proceeding" : "ready",
     offers: offers.map((offer) => ({ ...offer, current: !!offer.current })),
     submissions: attempts.map(attemptResponse),
   };
@@ -123,6 +137,9 @@ export function initOffers(db: DatabaseSync): void {
       tender_id TEXT NOT NULL, supplier_org TEXT NOT NULL,
       PRIMARY KEY (tender_id, supplier_org)
     );
+    CREATE TABLE IF NOT EXISTS offer_procedure (
+      tender_id TEXT PRIMARY KEY, requires_variants INTEGER NOT NULL, resubmission_permitted INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS offer_tenders (
       tender_id TEXT PRIMARY KEY, deadline_at TEXT NOT NULL, secondary_confirmation_required INTEGER NOT NULL
     );
@@ -148,13 +165,25 @@ export function initOffers(db: DatabaseSync): void {
       content_snapshot TEXT NOT NULL, content_sha256 TEXT NOT NULL,
       PRIMARY KEY (action_id, evidence_id)
     );
+    CREATE TABLE IF NOT EXISTS offer_action_conflicts (
+      id INTEGER PRIMARY KEY, action_id TEXT NOT NULL, tender_id TEXT NOT NULL, supplier_org TEXT NOT NULL,
+      actor_id TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL
+    );
   `);
+  const columns = db.prepare("PRAGMA table_info(offer_submissions)").all() as Row[];
+  if (!columns.some((column) => column.name === "action_kind")) {
+    db.exec("ALTER TABLE offer_submissions ADD COLUMN action_kind TEXT NOT NULL DEFAULT 'submit'");
+  }
   const tender = db.prepare("INSERT OR IGNORE INTO offer_tenders VALUES (?, ?, 1)");
   const membership = db.prepare("INSERT OR IGNORE INTO offer_supplier_memberships VALUES (?, ?)");
   for (const fixture of tenders) {
     tender.run(fixture.id, fixture.deadline);
     for (const organisation of fixture.organisations) membership.run(fixture.id, organisation);
   }
+  const procedure = db.prepare("INSERT OR IGNORE INTO offer_procedure VALUES (?, ?, ?)");
+  procedure.run("SYN-LIMIT-001", 0, 0);
+  procedure.run("SYN-LIMIT-002", 0, 1);
+  procedure.run("SYN-VARIANTS-001", 1, 0);
   const version = db.prepare(`INSERT OR IGNORE INTO offer_versions
     (tender_id, supplier_org, offer_version, content, amount_eur, status, current)
     VALUES (?, ?, ?, ?, ?, ?, ?)`);
@@ -171,6 +200,11 @@ export function initOffers(db: DatabaseSync): void {
 export async function handleOffers(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
 ): Promise<boolean> {
+  if (req.method === "GET" && url.pathname === "/officer/cases/SYN-VARIANTS-001/offer-readiness") {
+    if (user !== "officer-case-001") json(res, 403, { status: "denied" });
+    else json(res, 200, { status: "unsupported-offer-variants-stop-and-escalate-before-proceeding" });
+    return true;
+  }
   const supplierPath = /^\/supplier\/cases\/(SYN-LIMIT-00[12])\/offers$/.exec(url.pathname);
   if (req.method === "GET" && supplierPath) {
     const caseId = supplierPath[1];
@@ -194,26 +228,34 @@ export async function handleOffers(
       .all(caseId) as Row[];
     json(res, 200, {
       case_id: caseId,
+      offers: (db.prepare(`SELECT supplier_org AS supplier_organisation, offer_version, status, current
+        FROM offer_versions WHERE tender_id = ? ORDER BY supplier_org, offer_version`).all(caseId) as Row[])
+        .map((offer) => ({ ...offer, current: !!offer.current })),
+      conflicts: db.prepare(`SELECT action_id, supplier_org AS supplier_organisation, actor_id, reason, created_at
+        FROM offer_action_conflicts WHERE tender_id = ? ORDER BY id`).all(caseId),
       submissions: attempts.map((attempt) => ({
         ...attemptResponse(attempt),
         supplier_organisation: attempt.supplier_org,
         actor_id: attempt.actor_id,
+        signature_legal_effect: "none",
         amount_eur: attempt.amount_eur,
         case_limits_version: attempt.case_limits_version,
         case_policy_version: attempt.case_policy_version,
         reason: attempt.reason,
         created_at: attempt.created_at,
-        protected_evidence: protectedEvidence(db, attempt),
+        protected_evidence: attempt.action_kind === "withdraw" ? { availability: "not-applicable" } : protectedEvidence(db, attempt),
       })),
     });
     return true;
   }
 
-  const gatewayPath = /^\/gateway\/(?:v1\/)?cases\/(SYN-LIMIT-00[12])\/offers$/.exec(url.pathname);
-  if (!gatewayPath) return false;
-  const caseId = gatewayPath[1];
+  const gatewayPath = /^\/gateway\/(?:v1\/)?cases\/(SYN-LIMIT-00[12]|SYN-VARIANTS-001)\/offers$/.exec(url.pathname);
+  if (!gatewayPath && !(supplierPath && req.method === "POST")) return false;
+  const caseId = (gatewayPath ?? supplierPath)![1];
   const memberHeader = req.headers["x-mock-xroad-token"];
-  const member = typeof memberHeader === "string" ? gatewayMember(memberHeader) : undefined;
+  const person = supplierPath ? supplierIdentity(db, user) : undefined;
+  const member = supplierPath ? (person?.kind === "representative" ? person.organisation : undefined) :
+    typeof memberHeader === "string" ? gatewayMember(memberHeader) : undefined;
   if (req.method === "GET") {
     if (!member || !xroadAuthorization(db, user, caseId, member)) {
       json(res, 403, { status: "denied" });
@@ -226,27 +268,41 @@ export async function handleOffers(
     json(res, 405, { status: "method-not-allowed" });
     return true;
   }
-  if (!member || !xroadAuthorization(db, user, caseId, member, "submit-offer")) {
+  if (!member || (supplierPath
+    ? authorization(db, user, caseId, "submit-offer") !== "allowed"
+    : !xroadAuthorization(db, user, caseId, member, "submit-offer"))) {
     json(res, 403, { status: "denied" });
     return true;
   }
 
+  const procedure = db.prepare("SELECT * FROM offer_procedure WHERE tender_id = ?").get(caseId) as Row | undefined;
+  if (procedure?.requires_variants) {
+    json(res, 409, { status: "unsupported-offer-variants-stop-and-escalate-before-proceeding" });
+    return true;
+  }
   const values = await form(req);
   const actionId = values.get("action_id")?.trim() ?? "";
+  const action = values.get("action") ?? "submit";
   const offerVersion = values.get("offer_version")?.trim() ?? "";
-  const signedVersion = values.get("signed_version")?.trim() ?? "";
+  const signedVersion = action === "withdraw" ? "" : values.get("signed_version")?.trim() ?? "";
   const evidenceIds = [...new Set((values.get("evidence_ids") ?? "").split(",").map((id) => id.trim()).filter(Boolean))].sort();
   const amount = Number(values.get("amount_eur"));
   const payload = values.get("confidential_content") ?? "";
   if (!/^[A-Za-z0-9][A-Za-z0-9-]{2,100}$/.test(actionId) || !offerVersion ||
-      !signedVersion || !Number.isSafeInteger(amount) || amount <= 0 || !payload) {
+      !["submit", "withdraw"].includes(action) || (action === "submit" &&
+      (!signedVersion || !Number.isSafeInteger(amount) || amount <= 0 || !payload)) ||
+      (action === "withdraw" && (values.has("signed_version") || values.has("amount_eur") ||
+        values.has("evidence_ids") || values.has("confidential_content")))) {
     json(res, 400, { status: "invalid-submission" });
     return true;
   }
-  const requestHash = digest(JSON.stringify({ caseId, member, offerVersion, signedVersion, evidenceIds, amount, payload }));
+  const requestHash = digest(JSON.stringify({ caseId, member, offerVersion, signedVersion, evidenceIds, amount, payload,
+    ...(action === "withdraw" ? { action } : {}) }));
   const previous = db.prepare("SELECT * FROM offer_submissions WHERE action_id = ?").get(actionId) as Row | undefined;
   if (previous) {
     if (previous.tender_id !== caseId || previous.supplier_org !== member || previous.request_hash !== requestHash) {
+      db.prepare(`INSERT INTO offer_action_conflicts (action_id, tender_id, supplier_org, actor_id, reason, created_at)
+        VALUES (?, ?, ?, ?, 'action-id-conflict', ?)`).run(actionId, caseId, member, user, new Date().toISOString());
       json(res, 409, { status: "action-id-conflict" });
       return true;
     }
@@ -258,6 +314,10 @@ export async function handleOffers(
   const tender = db.prepare("SELECT * FROM offer_tenders WHERE tender_id = ?").get(caseId) as Row | undefined;
   const version = db.prepare(`SELECT * FROM offer_versions
     WHERE tender_id = ? AND supplier_org = ? AND offer_version = ?`).get(caseId, member, offerVersion) as Row | undefined;
+  const withdrawn = db.prepare(`SELECT 1 FROM offer_submissions
+    WHERE tender_id = ? AND supplier_org = ? AND action_kind = 'withdraw' AND accepted = 1 LIMIT 1`).get(caseId, member);
+  const current = db.prepare(`SELECT 1 FROM offer_versions
+    WHERE tender_id = ? AND supplier_org = ? AND current = 1`).get(caseId, member);
   const requiredEvidence = version
     ? db.prepare(`SELECT evidence_id, available FROM offer_evidence WHERE tender_id = ? AND supplier_org = ?
       AND offer_version = ?`).all(caseId, member, offerVersion) as Row[]
@@ -275,6 +335,10 @@ export async function handleOffers(
   let blocked: string | undefined;
   if (!tender || now > new Date(String(tender.deadline_at))) blocked = "submission-window-closed";
   else if (!version) blocked = "offer-version-unavailable";
+  else if (action === "withdraw" && !version.current) blocked = "offer-version-not-current";
+  else if (action === "withdraw") { /* No offer content or price is changed by withdrawal. */ }
+  else if (!current && withdrawn && !procedure?.resubmission_permitted) blocked = "resubmission-not-permitted";
+  else if (version.status === "accepted" || version.status === "withdrawn") blocked = "offer-version-already-used";
   else if (signedVersion !== offerVersion) blocked = "signed-version-mismatch";
   else if (amount !== Number(version.amount_eur) || payload !== String(version.content)) blocked = "signed-version-content-mismatch";
   else if (!evidenceValid) blocked = "required-evidence-missing-or-inaccessible";
@@ -291,40 +355,50 @@ export async function handleOffers(
   const accepted = status === "accepted";
   const createdAt = now.toISOString();
   const attempt = {
-    action_id: actionId, tender_id: caseId, supplier_org: member, actor_id: user,
+    action_id: actionId, tender_id: caseId, supplier_org: member, actor_id: user, action_kind: action,
     offer_version: offerVersion, signed_version: signedVersion, amount_eur: amount, payload,
     evidence_ids_json: JSON.stringify(evidenceIds), request_hash: requestHash, status, accepted: Number(accepted),
-    signature_mode: "simulated", secondary_confirmation: blocked ? "not-requested" : confirmationStatus,
+    signature_mode: action === "withdraw" ? "not-applicable" : "simulated", secondary_confirmation: blocked ? "not-requested" : confirmationStatus,
     confirmation_within_timeout: Number(accepted && (!confirmationRequired || confirmationMode === "positive")),
     acknowledged: Number(accepted), reason: blocked ?? (timedOut ? "secondary-confirmation-not-within-timeout" : ""),
     created_at: createdAt,
   };
-  db.prepare(`INSERT INTO offer_submissions
-    (action_id, tender_id, supplier_org, actor_id, offer_version, signed_version, amount_eur, payload,
-      evidence_ids_json, request_hash, status, accepted, signature_mode, secondary_confirmation,
-      confirmation_within_timeout, acknowledged, reason, created_at, case_limits_version, case_policy_version)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(
-      attempt.action_id, attempt.tender_id, attempt.supplier_org, attempt.actor_id, attempt.offer_version,
-      attempt.signed_version, attempt.amount_eur, attempt.payload, attempt.evidence_ids_json, attempt.request_hash,
-      attempt.status, attempt.accepted, attempt.signature_mode, attempt.secondary_confirmation,
-      attempt.confirmation_within_timeout, attempt.acknowledged, attempt.reason, attempt.created_at,
-      limit?.version ?? null, limit?.policy_version ?? null,
-    );
-  if (accepted) {
-    const snapshot = db.prepare(`SELECT evidence_id, content FROM offer_evidence
-      WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND evidence_id IN (${evidenceIds.map(() => "?").join(",")})`)
-      .all(caseId, member, offerVersion, ...evidenceIds) as Row[];
-    const protect = db.prepare(`INSERT INTO offer_submission_evidence
-      (action_id, evidence_id, content_snapshot, content_sha256) VALUES (?, ?, ?, ?)`);
-    for (const item of snapshot) protect.run(actionId, item.evidence_id, item.content, digest(String(item.content)));
-    db.prepare("UPDATE offer_versions SET current = 0 WHERE tender_id = ? AND supplier_org = ?").run(caseId, member);
-    db.prepare(`INSERT INTO offer_versions
-      (tender_id, supplier_org, offer_version, content, amount_eur, status, current)
-      VALUES (?, ?, ?, ?, ?, 'accepted', 1)
-      ON CONFLICT(tender_id, supplier_org, offer_version) DO UPDATE SET content=excluded.content,
-        amount_eur=excluded.amount_eur, status='accepted', current=1`)
-      .run(caseId, member, offerVersion, payload, amount);
+  db.exec("BEGIN");
+  try {
+    db.prepare(`INSERT INTO offer_submissions
+      (action_id, tender_id, supplier_org, actor_id, offer_version, signed_version, amount_eur, payload,
+        evidence_ids_json, request_hash, status, accepted, signature_mode, secondary_confirmation,
+        confirmation_within_timeout,       acknowledged, reason, created_at, case_limits_version, case_policy_version, action_kind)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(
+        attempt.action_id, attempt.tender_id, attempt.supplier_org, attempt.actor_id, attempt.offer_version,
+        attempt.signed_version, attempt.amount_eur, attempt.payload, attempt.evidence_ids_json, attempt.request_hash,
+        attempt.status, attempt.accepted, attempt.signature_mode, attempt.secondary_confirmation,
+        attempt.confirmation_within_timeout, attempt.acknowledged, attempt.reason, attempt.created_at,
+        limit?.version ?? null, limit?.policy_version ?? null, action,
+      );
+    if (accepted && action === "withdraw") {
+      db.prepare(`UPDATE offer_versions SET current = 0, status = 'withdrawn'
+        WHERE tender_id = ? AND supplier_org = ? AND offer_version = ?`).run(caseId, member, offerVersion);
+    } else if (accepted) {
+      const snapshot = db.prepare(`SELECT evidence_id, content FROM offer_evidence
+        WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND evidence_id IN (${evidenceIds.map(() => "?").join(",")})`)
+        .all(caseId, member, offerVersion, ...evidenceIds) as Row[];
+      const protect = db.prepare(`INSERT INTO offer_submission_evidence
+        (action_id, evidence_id, content_snapshot, content_sha256) VALUES (?, ?, ?, ?)`);
+      for (const item of snapshot) protect.run(actionId, item.evidence_id, item.content, digest(String(item.content)));
+      db.prepare("UPDATE offer_versions SET current = 0 WHERE tender_id = ? AND supplier_org = ?").run(caseId, member);
+      db.prepare(`INSERT INTO offer_versions
+        (tender_id, supplier_org, offer_version, content, amount_eur, status, current)
+        VALUES (?, ?, ?, ?, ?, 'accepted', 1)
+        ON CONFLICT(tender_id, supplier_org, offer_version) DO UPDATE SET content=excluded.content,
+          amount_eur=excluded.amount_eur, status='accepted', current=1`)
+        .run(caseId, member, offerVersion, payload, amount);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
   }
   json(res, accepted ? 201 : 200, attemptResponse(attempt));
   return true;
