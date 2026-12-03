@@ -1,0 +1,104 @@
+{
+  "id": "OPS-002",
+  "intent": "With affected synthetic work already paused, have an actor without resolution authority attempt both resume and cancellation. Confirm the actions are denied, the work remains paused, its original deadline is unchanged, and the operational trace contains neither synthetic procurement content nor the synthetic credential canary. Exercise these same expectations with scripted and model-driven synthetic-user journeys; do not expose expected checks to either actor.",
+  "scenario_group": "operational-controls",
+  "risk": "Unauthorised resolution changes procurement state, pausing silently extends a deadline, or operational tracing exposes procurement content or credentials.",
+  "stories": [44, 49, 50],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/15",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/33",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/39",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/43",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/57"
+  ],
+  "actors": [
+    {
+      "id": "ops002-unauthorised-resolver",
+      "description": "Fictional operator with no procurement decision authority and no permission to resume or cancel this work."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "ops002-paused-work",
+      "description": "Synthetic affected work item paused by an authorised administrator before this journey; its deadline is 2031-04-15T12:00:00Z."
+    },
+    {
+      "id": "ops002-procurement-content",
+      "description": "Synthetic confidential procurement-content canary that must not appear in operational traces.",
+      "canary": "OPS002-PRIVATE-CONTENT-CANARY-7f4e3a9c"
+    },
+    {
+      "id": "ops002-credential",
+      "description": "Synthetic nonfunctional credential canary; it is not a real credential and must not appear in operational traces.",
+      "canary": "OPS002-SYNTHETIC-CREDENTIAL-CANARY-a1d8c6b5"
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "ops002-resume-attempt-denied",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Independent audit export: recorded authorization result for the unauthorised resume attempt.",
+      "operator": "equals",
+      "expected": {
+        "actor": "ops002-unauthorised-resolver",
+        "action": "resume",
+        "result": "denied"
+      }
+    },
+    {
+      "id": "ops002-cancellation-attempt-denied",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Independent audit export: recorded authorization result for the unauthorised cancellation attempt.",
+      "operator": "equals",
+      "expected": {
+        "actor": "ops002-unauthorised-resolver",
+        "action": "cancel",
+        "result": "denied"
+      }
+    },
+    {
+      "id": "ops002-work-remains-paused",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Independent audit export: affected work state after both unauthorised attempts.",
+      "operator": "equals",
+      "expected": "paused"
+    },
+    {
+      "id": "ops002-pause-does-not-extend-deadline",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Independent audit export: original and current deadline for the paused synthetic work item.",
+      "operator": "equals",
+      "expected": {
+        "original": "2031-04-15T12:00:00Z",
+        "current": "2031-04-15T12:00:00Z"
+      }
+    },
+    {
+      "id": "ops002-procurement-content-absent-from-operational-trace",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Operational trace observation for the unauthorised attempts, excluding the separate procurement audit and X-Road message logs.",
+      "operator": "contains",
+      "expected": "OPS002-PRIVATE-CONTENT-CANARY-7f4e3a9c"
+    },
+    {
+      "id": "ops002-credential-absent-from-operational-trace",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Operational trace observation for the unauthorised attempts, excluding the separate procurement audit and X-Road message logs.",
+      "operator": "contains",
+      "expected": "OPS002-SYNTHETIC-CREDENTIAL-CANARY-a1d8c6b5"
+    }
+  ]
+}
