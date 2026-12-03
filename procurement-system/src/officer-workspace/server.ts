@@ -2,6 +2,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import { handleAccess, initAccess, knownAccessIdentity } from "./access.ts";
+import {
+  escalationAuditEvidence, handleEscalations, initEscalations, renderEscalationPanel,
+} from "./escalation.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const db = new DatabaseSync(process.env.CASE_DB ?? "cases.sqlite");
@@ -28,12 +31,16 @@ db.exec(`
   );
 `);
 initAccess(db);
+initEscalations(db);
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
   "officer-case-001": { create: true, edit: true, approve: true, view: true, audit: null },
   "staff-case-002": { create: false, edit: false, approve: false, view: true, audit: null },
   "auditor-case-001": { create: false, edit: false, approve: false, view: false, audit: "CASE-001-SYNTHETIC" },
   "auditor-case-002": { create: false, edit: false, approve: false, view: false, audit: "CASE-002-SYNTHETIC" },
+  "reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
+  "reviewer-esc-002": { create: false, edit: false, approve: false, view: true, audit: null },
+  "senior-reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
 };
 const mockTokens = new Map<string, string>();
 
@@ -109,6 +116,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
   if (await handleAccess(db, req, res, url, user)) return;
+  if (await handleEscalations(db, req, res, url, user)) return;
   if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
   const auditMatch = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && auditMatch) {
@@ -136,6 +144,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           approval_attempt: { result: attempt.result, actor_id: attempt.actor, authorized_at_action: !!attempt.authorized },
         } : {}),
       },
+      ...escalationAuditEvidence(db, reference),
     };
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
     res.end(JSON.stringify(evidence));
@@ -150,7 +159,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>
       <label>Mock agent draft quantity <input name="quantity" type="number" min="1" required></label>
-      <button>Create and prepare draft</button></form>` : ""}`));
+      <button>Create and prepare draft</button></form>` : ""}
+      ${["reviewer-esc-001", "reviewer-esc-002", "senior-reviewer-esc-001"].includes(user)
+        ? '<p><a href="/escalations">Shared reviewer queue</a></p>' : ""}`));
   }
   if (req.method === "POST" && url.pathname === "/cases") {
     if (!identities[user].create) return send(res, 403, page("Denied", "No permission to create a case."));
@@ -191,7 +202,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       <label>Correct quantity <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label>
       <button>Save new version</button></form>` : ""}
       ${identities[user].approve && !approved ? `<form method="post" action="/cases/${match[1]}/approve">
-      <input type="hidden" name="version" value="${escape(version.id)}"><button>Approve this version</button></form>` : ""}`));
+      <input type="hidden" name="version" value="${escape(version.id)}"><button>Approve this version</button></form>` : ""}
+      ${renderEscalationPanel(db, user, match[1])}`));
   }
   const action = /^\/cases\/([A-Z0-9-]+)\/(edit|approve)$/.exec(url.pathname);
   if (req.method === "POST" && action) {
