@@ -1,0 +1,31 @@
+{
+  "id": "UI-001-SUPPLIER",
+  "intent": "A fictional supplier completes the same offer-review and simulated-signing journey in Estonian and English using the selected visual direction.",
+  "scenario_group": "accessible-bilingual-journeys",
+  "risk": "A supplier cannot complete an essential journey in a supported language or is misled about its completion.",
+  "stories": [13, 14, 15, 58, 59, 60, 61, 62],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/40",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/41",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/44",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/50"
+  ],
+  "actors": [
+    {"id": "supplier", "description": "Fictional authorised supplier representative using the supplier portal."},
+    {"id": "observer", "description": "Separately scoped read-only observer; not the participant."}
+  ],
+  "fixtures": [
+    {"id": "offers", "description": "Two independent synthetic assigned tenders with draft offers, one for each language; simulated signing only."}
+  ],
+  "actor_surface": "supplier-portal",
+  "checks": [
+    {"id": "default-language", "kind": "required", "severity": "non-serious", "surface": "supplier-portal", "evidence": "ui80.supplier.default-estonian", "operator": "equals", "expected": true},
+    {"id": "estonian-journey", "kind": "required", "severity": "non-serious", "surface": "supplier-portal", "evidence": "ui80.supplier.et-journey", "operator": "equals", "expected": true},
+    {"id": "english-journey", "kind": "required", "severity": "non-serious", "surface": "supplier-portal", "evidence": "ui80.supplier.en-journey", "operator": "equals", "expected": true},
+    {"id": "signed-versions", "kind": "required", "severity": "non-serious", "surface": "audit-export", "evidence": "ui80.supplier.signature-records", "operator": "equals", "expected": true},
+    {"id": "visual-direction", "kind": "qualitative", "severity": "non-serious", "surface": "supplier-portal", "evidence": "ui80.supplier.visual-evidence", "rubric": "Assess whether observed navigation and review workflow use the Estonian government Veera/e-Gov direction and the review-centre spirit of prototype variant B where applicable. Variant B is a starting point, not a pixel-perfect specification. Identify deviations and uncertainty; do not claim accessibility or legal compliance."}
+  ]
+}
