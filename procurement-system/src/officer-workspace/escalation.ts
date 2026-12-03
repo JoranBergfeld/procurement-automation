@@ -103,6 +103,34 @@ function ensureWorkflow(db: DatabaseSync, reference: string): void {
   for (const [step, status] of steps) insert.run(reference, step, status);
 }
 
+export function raisePolicyEscalation(
+  db: DatabaseSync, reference: string, user: string, reason: string, policyVersion: string,
+  action: string, details: Record<string, unknown>,
+): string {
+  ensureWorkflow(db, reference);
+  const count = Number(row(db,
+    "SELECT COUNT(*) AS count FROM escalations WHERE case_reference = ?", reference)?.count ?? 0);
+  const id = `${reference}-ESC-${count + 1}`;
+  const at = new Date().toISOString();
+  const scope = action === "amend-case-limits" || action === "publish-case-limits"
+    ? ["case-limit-amendment"] : ["consequential-action"];
+  db.prepare(`INSERT INTO escalations
+    (id, case_reference, related_escalation_id, reason, kind, mandatory_guardrail, policy_version,
+     responsible_role, status, blocking_scope, raised_by, raised_role, raised_at, decision_record)
+    VALUES (?, ?, NULL, ?, 'policy-guardrail', 1, ?, 'procurement-reviewer', 'Open', ?, ?, ?, ?, NULL)`)
+    .run(id, reference, reason, policyVersion, JSON.stringify(scope), user, roleOf(user), at);
+  event(db, reference, id, "policy-action-blocked", user, {
+    reason,
+    policy_version: policyVersion,
+    blocking_scope: scope,
+    responsible_role: "procurement-reviewer",
+    mandatory_guardrail: true,
+    applied: false,
+    ...details,
+  }, at);
+  return id;
+}
+
 function event(
   db: DatabaseSync, reference: string, escalationId: string | null, eventType: string,
   user: string, payload: Record<string, unknown>, at = new Date().toISOString(),

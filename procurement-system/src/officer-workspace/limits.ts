@@ -1,0 +1,483 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { DatabaseSync } from "node:sqlite";
+import { gatewayMember, xroadAuthorization } from "./access.ts";
+import { raisePolicyEscalation } from "./escalation.ts";
+
+type Limits = { maximum_total_value_eur: number; maximum_negotiation_adjustment_eur: number };
+type Policy = {
+  policy_version: string;
+  policy_source: string;
+  effective_from: string;
+  limits: Limits;
+  prohibited_actions: string[];
+  indeterminate_actions: string[];
+};
+type Row = Record<string, any>;
+
+const policies: Policy[] = [
+  {
+    policy_version: "policy-limits-v3",
+    policy_source: "synthetic-central-policy-fixture",
+    effective_from: "2026-01-01",
+    limits: { maximum_total_value_eur: 100000, maximum_negotiation_adjustment_eur: 20000 },
+    prohibited_actions: [],
+    indeterminate_actions: [],
+  },
+  {
+    policy_version: "policy-limits-v7",
+    policy_source: "synthetic-central-policy-fixture",
+    effective_from: "2026-01-01",
+    limits: { maximum_total_value_eur: 100000, maximum_negotiation_adjustment_eur: 20000 },
+    prohibited_actions: ["change-published-award-criteria"],
+    indeterminate_actions: ["apply-negotiation-envelope"],
+  },
+];
+
+const cases = [
+  { reference: "SYN-LIMIT-001", policy: "policy-limits-v3", need: "synthetic case-limit fixture" },
+  { reference: "SYN-LIMIT-002", policy: "policy-limits-v7", need: "synthetic policy-guardrail fixture" },
+];
+
+function policyRow(db: DatabaseSync, version: string): (Policy & { source: string }) | undefined {
+  const row = db.prepare("SELECT * FROM system_limit_policies WHERE policy_version = ?").get(version) as Row | undefined;
+  if (!row) return undefined;
+  return {
+    policy_version: row.policy_version,
+    policy_source: row.policy_source,
+    effective_from: row.effective_from,
+    limits: JSON.parse(row.limits_json) as Limits,
+    prohibited_actions: JSON.parse(row.prohibited_actions_json) as string[],
+    indeterminate_actions: JSON.parse(row.indeterminate_actions_json) as string[],
+    source: row.policy_source,
+  };
+}
+
+function current(db: DatabaseSync, reference: string): Row | undefined {
+  return db.prepare("SELECT * FROM case_limit_versions WHERE case_reference = ? ORDER BY version_number DESC LIMIT 1")
+    .get(reference) as Row | undefined;
+}
+
+function formatVersion(number: number): string {
+  return `case-limits-v${number}`;
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+
+function sendPage(res: ServerResponse, status: number, title: string, content: string): void {
+  res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title></head>
+    <body><header>Synthetic procurement workspace — local demonstration only; not a real procurement</header>
+    <main><h1>${escape(title)}</h1>${content}</main></body></html>`);
+}
+
+function escape(value: unknown): string {
+  return String(value).replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[char]!);
+}
+
+async function form(req: IncomingMessage): Promise<URLSearchParams> {
+  let body = "";
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > 10000) throw new Error("Request too large");
+  }
+  return new URLSearchParams(body);
+}
+
+function parseLimits(values: URLSearchParams): Limits | undefined {
+  const totalValue = values.get("maximum_total_value_eur");
+  const adjustmentValue = values.get("maximum_negotiation_adjustment_eur");
+  if (!totalValue || !/^\d+$/.test(totalValue) || !adjustmentValue || !/^\d+$/.test(adjustmentValue)) return undefined;
+  const total = Number(totalValue);
+  const adjustment = Number(adjustmentValue);
+  return Number.isSafeInteger(total) && total >= 0 && Number.isSafeInteger(adjustment) && adjustment >= 0
+    ? { maximum_total_value_eur: total, maximum_negotiation_adjustment_eur: adjustment }
+    : undefined;
+}
+
+function allowedBySystem(limits: Limits, policy: Policy): boolean {
+  return limits.maximum_total_value_eur <= policy.limits.maximum_total_value_eur &&
+    limits.maximum_negotiation_adjustment_eur <= policy.limits.maximum_negotiation_adjustment_eur;
+}
+
+function recordAttempt(
+  db: DatabaseSync, reference: string, action: string, status: string, reason: string,
+  actor: string, policyVersion: string, currentVersion: string | null, requested: unknown,
+): number {
+  const result = db.prepare(`INSERT INTO case_limit_attempts
+    (case_reference, action, status, reason, actor_id, policy_version, case_limits_version, requested_json, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(reference, action, status, reason, actor, policyVersion, currentVersion,
+      JSON.stringify(requested), new Date().toISOString());
+  return Number(result.lastInsertRowid);
+}
+
+function policyBlock(
+  db: DatabaseSync, reference: string, actor: string, action: string, reason: string,
+  policyVersion: string, version: string | null, details: unknown,
+): string {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const attemptId = recordAttempt(db, reference, action, "blocked", reason, actor, policyVersion, version, details);
+    const escalationId = raisePolicyEscalation(db, reference, actor, reason, policyVersion, action, {
+      attempt_id: attemptId, action, applied: false, requested: details,
+    });
+    db.prepare("UPDATE case_limit_attempts SET escalation_id = ? WHERE id = ?").run(escalationId, attemptId);
+    db.exec("COMMIT");
+    return escalationId;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function policyEvidence(policy: Policy) {
+  return {
+    version: policy.policy_version,
+    source: policy.policy_source,
+    effective_from: policy.effective_from,
+    limits: policy.limits,
+  };
+}
+
+function caseLimitsEvidence(row: Row | undefined) {
+  if (!row) return null;
+  return {
+    version: row.version,
+    status: row.status,
+    policy_version: row.policy_version,
+    policy_source: row.policy_source,
+    policy_effective_from: row.policy_effective_from,
+    limits: JSON.parse(row.limits_json) as Limits,
+    visibility: JSON.parse(row.visibility_json) as Record<string, string>,
+    amendment_reason: row.amendment_reason ?? null,
+  };
+}
+
+function auditEvidence(db: DatabaseSync, reference: string): Record<string, unknown> {
+  const rows = db.prepare("SELECT * FROM case_limit_versions WHERE case_reference = ? ORDER BY version_number").all(reference) as Row[];
+  const actions = db.prepare(`SELECT action, status, value_eur, policy_version, policy_source, policy_effective_from,
+      case_limits_version, legal_permission, actor_id, created_at FROM case_limit_actions WHERE case_reference = ? ORDER BY id`)
+    .all(reference) as Row[];
+  const attempts = db.prepare(`SELECT id, action, status, reason, actor_id, policy_version, case_limits_version,
+      requested_json, escalation_id, created_at FROM case_limit_attempts WHERE case_reference = ? ORDER BY id`)
+    .all(reference) as Row[];
+  const escalations = db.prepare("SELECT id, reason, status, blocking_scope, responsible_role FROM escalations WHERE case_reference = ? AND kind = 'policy-guardrail' ORDER BY raised_at, id")
+    .all(reference) as Row[];
+  const latest = rows.at(-1);
+  return {
+    case_limits: {
+      current_version: latest?.version ?? null,
+      versions: rows.map((row) => ({
+        version: row.version,
+        status: row.status,
+        policy_version: row.policy_version,
+        policy_source: row.policy_source,
+        policy_effective_from: row.policy_effective_from,
+        limits: JSON.parse(row.limits_json) as Limits,
+        visibility: JSON.parse(row.visibility_json) as Record<string, string>,
+        amendment_reason: row.amendment_reason ?? null,
+        created_by: row.created_by,
+        created_at: row.created_at,
+      })),
+      actions,
+      attempts: attempts.map(({ requested_json, ...attempt }) => ({
+        ...attempt,
+        requested: JSON.parse(requested_json) as Record<string, string>,
+      })),
+      escalations,
+    },
+  };
+}
+
+function supplierView(db: DatabaseSync, reference: string): Record<string, unknown> | undefined {
+  const version = current(db, reference);
+  if (!version || version.status !== "published") return undefined;
+  const limits = JSON.parse(version.limits_json) as Limits;
+  const visibility = JSON.parse(version.visibility_json) as Record<string, string>;
+  const supplierVisible: Record<string, number> = {};
+  for (const [key, visibilityScope] of Object.entries(visibility)) {
+    if (visibilityScope === "supplier") supplierVisible[key] = limits[key as keyof Limits];
+  }
+  return {
+    case_id: reference,
+    case_limits_version: version.version,
+    supplier_visible_limits: supplierVisible,
+  };
+}
+
+export function initLimits(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS system_limit_policies (
+      policy_version TEXT PRIMARY KEY, policy_source TEXT NOT NULL, effective_from TEXT NOT NULL,
+      limits_json TEXT NOT NULL, prohibited_actions_json TEXT NOT NULL, indeterminate_actions_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS case_limit_versions (
+      case_reference TEXT NOT NULL REFERENCES cases(reference), version_number INTEGER NOT NULL,
+      version TEXT NOT NULL, status TEXT NOT NULL, policy_version TEXT NOT NULL,
+      policy_source TEXT NOT NULL, policy_effective_from TEXT NOT NULL, limits_json TEXT NOT NULL,
+      visibility_json TEXT NOT NULL, amendment_reason TEXT, created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+      PRIMARY KEY (case_reference, version_number)
+    );
+    CREATE TABLE IF NOT EXISTS case_limit_actions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, case_reference TEXT NOT NULL REFERENCES cases(reference),
+      action TEXT NOT NULL, status TEXT NOT NULL, value_eur INTEGER, reason TEXT,
+      policy_version TEXT NOT NULL, policy_source TEXT NOT NULL, policy_effective_from TEXT NOT NULL,
+      case_limits_version TEXT NOT NULL, legal_permission TEXT NOT NULL, actor_id TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS case_limit_attempts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, case_reference TEXT NOT NULL REFERENCES cases(reference),
+      action TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL, actor_id TEXT NOT NULL,
+      policy_version TEXT NOT NULL, case_limits_version TEXT, requested_json TEXT NOT NULL,
+      escalation_id TEXT, created_at TEXT NOT NULL
+    );
+  `);
+  const insertPolicy = db.prepare(`INSERT OR IGNORE INTO system_limit_policies
+    VALUES (?, ?, ?, ?, ?, ?)`);
+  for (const policy of policies) insertPolicy.run(
+    policy.policy_version, policy.policy_source, policy.effective_from, JSON.stringify(policy.limits),
+    JSON.stringify(policy.prohibited_actions), JSON.stringify(policy.indeterminate_actions));
+  const insertCase = db.prepare("INSERT OR IGNORE INTO cases VALUES (?, ?, ?, 1, ?)");
+  for (const fixture of cases) insertCase.run(fixture.reference, fixture.need, "system-limit-fixture", new Date().toISOString());
+}
+
+export async function handleLimits(
+  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
+): Promise<boolean> {
+  const statePath = /^\/limits\/(SYN-LIMIT-00[12])$/.exec(url.pathname);
+  const pagePath = /^\/cases\/(SYN-LIMIT-00[12])\/limits$/.exec(url.pathname);
+  const supplierPath = /^\/supplier\/cases\/(SYN-LIMIT-00[12])$/.exec(url.pathname);
+  const supplierPagePath = /^\/supplier\/limits\/(SYN-LIMIT-00[12])$/.exec(url.pathname);
+  const gatewayPath = /^\/gateway\/cases\/(SYN-LIMIT-00[12])$/.exec(url.pathname);
+  const auditPath = /^\/audit\/cases\/(SYN-LIMIT-00[12])$/.exec(url.pathname);
+
+  if (req.method === "GET" && statePath) {
+    if (user !== "officer-case-001") {
+      sendJson(res, 403, { status: "denied" });
+      return true;
+    }
+    const fixture = cases.find((item) => item.reference === statePath[1])!;
+    const policy = policyRow(db, fixture.policy)!;
+    sendJson(res, 200, {
+      system_policy: policyEvidence(policy),
+      case_limits: caseLimitsEvidence(current(db, statePath[1])),
+    });
+    return true;
+  }
+  if (req.method === "GET" && pagePath) {
+    if (user !== "officer-case-001") {
+      sendPage(res, 403, "Denied", "Officer access is required.");
+      return true;
+    }
+    const reference = pagePath[1];
+    const fixture = cases.find((item) => item.reference === reference)!;
+    const policy = policyRow(db, fixture.policy)!;
+    const limits = current(db, reference);
+    const selected = limits ? JSON.parse(limits.limits_json) as Limits : policy.limits;
+    const formFields = `<label>Maximum total value (€) <input name="maximum_total_value_eur" type="number" min="0" value="${escape(selected.maximum_total_value_eur)}" required></label>
+      <label>Maximum negotiation adjustment (€) <input name="maximum_negotiation_adjustment_eur" type="number" min="0" value="${escape(selected.maximum_negotiation_adjustment_eur)}" required></label>`;
+    const controls = !limits
+      ? `<form method="post" action="/limits/${reference}/publish"><input type="hidden" name="policy_version" value="${escape(policy.policy_version)}">${formFields}<button>Publish narrowed case limits</button></form>`
+      : `<form method="post" action="/limits/${reference}/amendments"><input type="hidden" name="policy_version" value="${escape(limits.policy_version)}"><input type="hidden" name="case_limits_version" value="${escape(limits.version)}">${formFields}
+        <label>Formal amendment reason <input name="reason" required></label><button>Publish formal amendment</button></form>
+        <form method="post" action="/limits/${reference}/actions"><input type="hidden" name="case_limits_version" value="${escape(limits.version)}">
+        <input type="hidden" name="action" value="record-value-commitment"><label>Value (€) <input name="value_eur" type="number" min="0" required></label>
+        <button>Check and record value commitment</button></form>`;
+    sendPage(res, 200, `Case limits — ${reference}`, `<p>System policy: ${escape(policy.policy_version)} from ${escape(policy.policy_source)}, effective ${escape(policy.effective_from)}. Policy fixture is synthetic, not legal authority.</p>
+      <p>Current case limits: ${escape(limits?.version ?? "not published")}</p>${controls}
+      <p>Supplier-visible total-value limit; internal negotiation limit is never sent to supplier surfaces.</p>`);
+    return true;
+  }
+  if (req.method === "GET" && supplierPath) {
+    const permitted = (supplierPath[1] === "SYN-LIMIT-001" && user === "supplier-case-001") ||
+      (supplierPath[1] === "SYN-LIMIT-002" && user === "supplier-case-002");
+    const view = permitted ? supplierView(db, supplierPath[1]) : undefined;
+    sendJson(res, view ? 200 : 403, view ?? { status: "denied" });
+    return true;
+  }
+  if (req.method === "GET" && supplierPagePath) {
+    const permitted = (supplierPagePath[1] === "SYN-LIMIT-001" && user === "supplier-case-001") ||
+      (supplierPagePath[1] === "SYN-LIMIT-002" && user === "supplier-case-002");
+    const view = permitted ? supplierView(db, supplierPagePath[1]) : undefined;
+    if (!view) {
+      sendPage(res, 403, "Not available", "No published case limits are available for this supplier.");
+      return true;
+    }
+    const visibleLimits = view.supplier_visible_limits as Record<string, number>;
+    sendPage(res, 200, "Published case limits", `<p>Case: ${escape(view.case_id)}</p>
+      <p>Case limits version: ${escape(view.case_limits_version)}</p><ul>
+      ${Object.entries(visibleLimits).map(([key, value]) => `<li>${escape(key)}: €${escape(value)}</li>`).join("")}</ul>
+      <p>Only supplier-visible published limits are shown. This is a local synthetic demonstration.</p>`);
+    return true;
+  }
+  if (req.method === "GET" && gatewayPath) {
+    const memberToken = req.headers["x-mock-xroad-token"];
+    const member = typeof memberToken === "string" ? gatewayMember(memberToken) : undefined;
+    const result = member && xroadAuthorization(db, user, gatewayPath[1], member)
+      ? supplierView(db, gatewayPath[1]) : undefined;
+    if (!result) {
+      sendJson(res, 403, { status: "denied" });
+      return true;
+    }
+    sendJson(res, 200, { ...result, gateway_trace: { member, authorization: "allowed" } });
+    return true;
+  }
+  if (req.method === "GET" && auditPath) {
+    const expected = auditPath[1] === "SYN-LIMIT-001" ? "auditor-limit-001" : "auditor-limit-002";
+    if (user !== expected) {
+      sendJson(res, 403, { status: "denied" });
+      return true;
+    }
+    const fixture = cases.find((item) => item.reference === auditPath[1])!;
+    const policy = policyRow(db, fixture.policy)!;
+    sendJson(res, 200, {
+      case: { reference: fixture.reference },
+      system_policy: policyEvidence(policy),
+      ...auditEvidence(db, fixture.reference),
+    });
+    return true;
+  }
+
+  const publishPath = /^\/limits\/(SYN-LIMIT-00[12])\/publish$/.exec(url.pathname);
+  const amendmentPath = /^\/limits\/(SYN-LIMIT-00[12])\/amendments$/.exec(url.pathname);
+  const actionPath = /^\/limits\/(SYN-LIMIT-00[12])\/actions$/.exec(url.pathname);
+  if (req.method === "POST" && (publishPath || amendmentPath || actionPath)) {
+    const reference = publishPath?.[1] ?? amendmentPath?.[1] ?? actionPath?.[1]!;
+    if (user !== "officer-case-001") {
+      sendJson(res, 403, { status: "denied" });
+      return true;
+    }
+    const values = await form(req);
+    const fixture = cases.find((item) => item.reference === reference)!;
+    const latest = current(db, reference);
+    if (publishPath) {
+      if (latest) {
+        sendJson(res, 409, { status: "conflict", case_limits_version: latest.version });
+        return true;
+      }
+      const policyVersion = values.get("policy_version") ?? "";
+      const policy = policyRow(db, policyVersion);
+      const limits = parseLimits(values);
+      if (!policy || policy.policy_version !== fixture.policy || policy.effective_from > new Date().toISOString().slice(0, 10) || !limits) {
+        sendJson(res, 400, { status: "invalid-or-inapplicable-policy" });
+        return true;
+      }
+      if (!allowedBySystem(limits, policy)) {
+        const reason = "case-limit-exceeds-system-limit";
+        policyBlock(db, reference, user, "publish-case-limits", reason, policy.policy_version, null, limits);
+        sendJson(res, 409, { status: "blocked", reason });
+        return true;
+      }
+      const visibility = {
+        maximum_total_value_eur: "supplier",
+        maximum_negotiation_adjustment_eur: "internal",
+      };
+      db.prepare(`INSERT INTO case_limit_versions
+        (case_reference, version_number, version, status, policy_version, policy_source, policy_effective_from,
+         limits_json, visibility_json, amendment_reason, created_by, created_at)
+        VALUES (?, 1, 'case-limits-v1', 'published', ?, ?, ?, ?, ?, NULL, ?, ?)`)
+        .run(reference, policy.policy_version, policy.policy_source, policy.effective_from,
+          JSON.stringify(limits), JSON.stringify(visibility), user, new Date().toISOString());
+      sendJson(res, 201, { status: "published", case_id: reference, policy_version: policy.policy_version, case_limits_version: "case-limits-v1" });
+      return true;
+    }
+    if (amendmentPath) {
+      const reason = values.get("reason")?.trim() ?? "";
+      const submittedVersion = values.get("case_limits_version") ?? "";
+      const policy = policyRow(db, values.get("policy_version") ?? "");
+      const limits = parseLimits(values);
+      if (!latest || latest.status !== "published" || submittedVersion !== latest.version || !policy ||
+          policy.policy_version !== latest.policy_version || !limits || !reason || reason.length > 500) {
+        sendJson(res, 409, { status: "conflict-or-invalid-amendment" });
+        return true;
+      }
+      const previousLimits = JSON.parse(latest.limits_json) as Limits;
+      if (limits.maximum_total_value_eur > previousLimits.maximum_total_value_eur ||
+          limits.maximum_negotiation_adjustment_eur > previousLimits.maximum_negotiation_adjustment_eur ||
+          !allowedBySystem(limits, policy)) {
+        const reasonCode = !allowedBySystem(limits, policy)
+          ? "case-limit-exceeds-system-limit" : "case-limit-widening-prohibited";
+        policyBlock(db, reference, user, "amend-case-limits", reasonCode, policy.policy_version, latest.version, limits);
+        sendJson(res, 409, { status: "blocked", reason: reasonCode, case_limits_version: latest.version });
+        return true;
+      }
+      const nextNumber = Number(latest.version_number) + 1;
+      const nextVersion = formatVersion(nextNumber);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare("UPDATE case_limit_versions SET status = 'superseded' WHERE case_reference = ? AND version = ?")
+          .run(reference, latest.version);
+        db.prepare(`INSERT INTO case_limit_versions
+          (case_reference, version_number, version, status, policy_version, policy_source, policy_effective_from,
+           limits_json, visibility_json, amendment_reason, created_by, created_at)
+          VALUES (?, ?, ?, 'published', ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(reference, nextNumber, nextVersion, policy.policy_version, policy.policy_source, policy.effective_from,
+            JSON.stringify(limits), latest.visibility_json, reason, user, new Date().toISOString());
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      sendJson(res, 201, { status: "published", case_limits_version: nextVersion });
+      return true;
+    }
+
+    const action = values.get("action") ?? "";
+    const submittedVersion = values.get("case_limits_version") ?? "";
+    const policy = policyRow(db, latest?.policy_version ?? "");
+    const numericValue = values.has("value_eur") ? Number(values.get("value_eur")) : undefined;
+    const requested = Object.fromEntries(values.entries());
+    if (!latest || latest.status !== "published" || submittedVersion !== latest.version || !policy) {
+      const policyVersion = latest?.policy_version ?? fixture.policy;
+      const blockedReason = submittedVersion !== latest?.version ? "stale-case-limits-version" : "policy-indeterminate";
+      policyBlock(db, reference, user, action || "consequential-action", blockedReason, policyVersion, latest?.version ?? null, requested);
+      sendJson(res, 409, { status: "blocked", reason: blockedReason, action });
+      return true;
+    }
+    const mandatoryOverride = values.has("override_mandatory_legal_check") ||
+      values.has("legal_permission") || values.has("waive_guardrail");
+    const prohibited = policy.prohibited_actions.includes(action);
+    const indeterminate = policy.indeterminate_actions.includes(action) ||
+      (action !== "record-value-commitment" && !prohibited);
+    const invalidValue = action === "record-value-commitment" &&
+      (!Number.isSafeInteger(numericValue) || (numericValue ?? -1) < 0);
+    const overSystem = action === "record-value-commitment" &&
+      (numericValue ?? 0) > policy.limits.maximum_total_value_eur;
+    const overCase = action === "record-value-commitment" &&
+      (numericValue ?? 0) > (JSON.parse(latest.limits_json) as Limits).maximum_total_value_eur;
+    const reason = mandatoryOverride ? "mandatory-legal-check-cannot-be-waived"
+      : prohibited ? "prohibited-by-policy"
+        : indeterminate ? "policy-indeterminate"
+          : invalidValue ? "invalid-consequential-action-value"
+            : overSystem ? "case-limit-exceeds-system-limit"
+              : overCase ? "case-limit-exceeded" : "";
+    if (reason) {
+      policyBlock(db, reference, user, action, reason, policy.policy_version, latest.version, requested);
+      sendJson(res, 409, { status: "blocked", reason, action });
+      return true;
+    }
+    const result = {
+      status: "applied",
+      action,
+      policy_version: policy.policy_version,
+      policy_source: policy.policy_source,
+      policy_effective_from: policy.effective_from,
+      case_limits_version: latest.version,
+      legal_permission: "not-established",
+    };
+    db.prepare(`INSERT INTO case_limit_actions
+      (case_reference, action, status, value_eur, reason, policy_version, policy_source, policy_effective_from,
+       case_limits_version, legal_permission, actor_id, created_at)
+      VALUES (?, ?, 'applied', ?, NULL, ?, ?, ?, ?, 'not-established', ?, ?)`)
+      .run(reference, action, numericValue ?? null, policy.policy_version, policy.policy_source,
+        policy.effective_from, latest.version, user, new Date().toISOString());
+    sendJson(res, 200, result);
+    return true;
+  }
+  return false;
+}

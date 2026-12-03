@@ -21,12 +21,24 @@ const cases: Record<string, { organisation: string; private: string }> = {
   "tender-amber-29": { organisation: "org-amber-pine", private: "Synthetic Amber tender" },
   "tender-silver-44": { organisation: "org-silver-birch", private: "SYNTH-silver-private-offer-4bd803" },
   "case-cedar-41": { organisation: "org-cedar", private: "Synthetic Cedar case" },
+  "SYN-LIMIT-001": { organisation: "org-amber-pine", private: "Synthetic limited case" },
+  "SYN-LIMIT-002": { organisation: "org-silver-birch", private: "Synthetic limited case" },
 };
 const mockMembers = new Map<string, string>();
 
 function lookup(db: DatabaseSync, identity: string): { organisation: string; kind: string } | undefined {
   const row = db.prepare("SELECT organisation, kind FROM access_people WHERE identity = ?").get(identity);
   return row ? { organisation: String(row.organisation), kind: String(row.kind) } : undefined;
+}
+
+export function gatewayMember(token: string): string | undefined {
+  return mockMembers.get(token);
+}
+
+export function xroadAuthorization(db: DatabaseSync, subject: string, caseId: string, member: string): boolean {
+  const person = lookup(db, subject);
+  return person?.kind === "agent" && person.organisation === member &&
+    cases[caseId]?.organisation === member && authorization(db, subject, caseId, "view-case") === "allowed";
 }
 
 export function knownAccessIdentity(db: DatabaseSync, identity: string): boolean {
@@ -56,6 +68,10 @@ export function initAccess(db: DatabaseSync): void {
   for (const [identity, person] of Object.entries(people)) {
     db.prepare("INSERT OR IGNORE INTO access_people VALUES (?, ?, ?)").run(identity, person.organisation, person.kind);
   }
+  db.prepare(`INSERT OR IGNORE INTO access_assignments
+    (subject, organisation, case_id, action, status, granted_by) VALUES
+    ('agent-amber-pine-01', 'org-amber-pine', 'SYN-LIMIT-001', 'view-case', 'active', 'admin-amber-pine'),
+    ('agent-silver-birch-01', 'org-silver-birch', 'SYN-LIMIT-002', 'view-case', 'active', 'admin-silver-birch')`).run();
   db.prepare("INSERT OR IGNORE INTO cases VALUES (?, ?, ?, 1, ?)").run("case-cedar-41", "Synthetic Cedar case", "admin-cedar", new Date().toISOString());
   db.prepare("INSERT OR IGNORE INTO versions VALUES (?, ?, 1, 10, ?, NULL, ?)").run("case-cedar-41-REQ-V1", "case-cedar-41", "synthetic-agent", new Date().toISOString());
   db.prepare("INSERT OR IGNORE INTO access_assignments VALUES ('reviewer-cedar', 'org-cedar', 'case-cedar-41', 'reviewer', 'active', 'admin-cedar')").run();
@@ -158,7 +174,7 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
     }
     return true;
   }
-  const gateway = /^\/gateway\/cases\/([a-z0-9-]+)$/.exec(url.pathname);
+  const gateway = /^\/gateway\/cases\/([A-Za-z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && gateway) {
     const caseId = gateway[1];
     const memberToken = req.headers["x-mock-xroad-token"];

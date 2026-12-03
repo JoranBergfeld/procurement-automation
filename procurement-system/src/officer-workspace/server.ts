@@ -5,6 +5,7 @@ import { handleAccess, initAccess, knownAccessIdentity } from "./access.ts";
 import {
   escalationAuditEvidence, handleEscalations, initEscalations, renderEscalationPanel,
 } from "./escalation.ts";
+import { handleLimits, initLimits } from "./limits.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const db = new DatabaseSync(process.env.CASE_DB ?? "cases.sqlite");
@@ -42,6 +43,7 @@ db.exec(`
 `);
 initAccess(db);
 initEscalations(db);
+initLimits(db);
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
   "officer-case-001": { create: true, edit: true, approve: true, view: true, audit: null },
@@ -50,6 +52,8 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "auditor-case-002": { create: false, edit: false, approve: false, view: false, audit: "CASE-002-SYNTHETIC" },
   "supplier-case-001": { create: false, edit: false, approve: false, view: false, audit: null },
   "supplier-case-002": { create: false, edit: false, approve: false, view: false, audit: null },
+  "auditor-limit-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-001" },
+  "auditor-limit-002": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-002" },
   "reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
   "reviewer-esc-002": { create: false, edit: false, approve: false, view: true, audit: null },
   "senior-reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
@@ -121,6 +125,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       <a href="/login?identity=officer-case-001">Officer</a> |
       <a href="/login?identity=staff-case-002">Staff (read only)</a> |
       <a href="/login?identity=supplier-case-001">Synthetic supplier</a> |
+      <a href="/login?identity=supplier-case-002">Other synthetic supplier</a> |
       <a href="/login?identity=admin-cedar">Cedar administrator</a> |
       <a href="/login?identity=admin-amber-pine">Amber Pine administrator</a> |
       <a href="/login?identity=officer-cedar">Cedar officer</a>
@@ -139,6 +144,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
+  if (await handleLimits(db, req, res, url, user)) return;
   if (await handleAccess(db, req, res, url, user)) return;
   if (await handleEscalations(db, req, res, url, user)) return;
   if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
@@ -146,7 +152,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const assigned = user === "supplier-case-001" ? "CASE-001-SYNTHETIC" : user === "supplier-case-002" ? "CASE-002-SYNTHETIC" : null;
     if (!assigned) return send(res, 403, page("Denied", "No supplier assignment."));
     const notices = db.prepare("SELECT case_reference, title FROM notices WHERE published = 1 AND case_reference = ?").all(assigned);
-    return send(res, 200, page("Synthetic platform notices", `<p>Not official publication or legal assurance.</p><ul>${notices.map((n) => `<li>${escape(n.case_reference)}: ${escape(n.title)}</li>`).join("")}</ul>`));
+    const limitCase = user === "supplier-case-001" ? "SYN-LIMIT-001" : "SYN-LIMIT-002";
+    return send(res, 200, page("Synthetic platform notices", `<p>Not official publication or legal assurance.</p>
+      <p><a href="/supplier/limits/${limitCase}">View published case limits</a></p>
+      <ul>${notices.map((n) => `<li>${escape(n.case_reference)}: ${escape(n.title)}</li>`).join("")}</ul>`));
   }
   const auditMatch = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && auditMatch) {
@@ -190,6 +199,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const cases = db.prepare("SELECT reference FROM cases ORDER BY created_at DESC").all().filter((item) => mayView(user, String(item.reference)));
     return send(res, 200, page("Cases", `<p>Signed in as ${escape(user)}</p>
       <ul>${cases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.reference))}">${escape(item.reference)}</a></li>`).join("")}</ul>
+      ${user === "officer-case-001" ? `<h2>Case limits</h2><ul><li><a href="/cases/SYN-LIMIT-001/limits">SYN-LIMIT-001</a></li><li><a href="/cases/SYN-LIMIT-002/limits">SYN-LIMIT-002</a></li></ul>` : ""}
       ${identities[user].create ? `<h2>Create a synthetic case</h2><form method="post" action="/cases">
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>

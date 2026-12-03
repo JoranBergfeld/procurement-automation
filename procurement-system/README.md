@@ -77,6 +77,41 @@ qualification evidence. The UI, identities, SQLite history and audit export
 are local mock surfaces only; they do not establish real identity, legal
 authority, procurement compliance or protected audit integrity.
 
+## Synthetic case limits for ticket #88
+
+The officer workspace at `/cases/SYN-LIMIT-001/limits` and
+`/cases/SYN-LIMIT-002/limits` demonstrates policy-bounded limits, supplier
+visibility, consequential-action checks, blocked attempts, escalations and
+formal narrowing amendments. The fixture policy versions are immutable through
+the application; only a human policy owner could change system-level rules
+after the required legal review. Case limits are versioned and immutable in
+content once published. Amendments must cite the current version and policy,
+include a reason, and may only narrow both bounds.
+
+The deterministic local rules are intentionally small: numeric value
+commitments are bounded by the exact published case and policy versions;
+published award-criteria changes are prohibited under the v7 fixture; and the
+negotiation action remains indeterminate and blocked. Unsupported actions and
+attempts to waive a mandatory legal check are also blocked and escalated.
+Every action record identifies the policy source, effective date and case-limit
+version. The action result explicitly says `legal_permission: not-established`;
+these fixtures do not grant, imply or determine legal permission.
+
+Suppliers see only the published supplier-visible limit through the portal.
+Supplier-agent traces pass through the local X-Road mock and return the same
+sanitized view. Scoped read-only audit endpoints expose policy/case versions,
+amendment history, action evidence and blocked attempts.
+
+This is synthetic local product code only. `LIMIT-001.json` and
+`LIMIT-002.json` remain unapproved draft expectations; no approval is claimed,
+and the contracts and oracle were not changed. The current mock identity,
+SQLite storage, gateway token and audit surfaces are not independently secured
+or independently observed, and no separate model-driven journey or
+independent-evidence adapter is configured. Therefore passing local tests is
+not contract acceptance, legal assurance, qualification evidence, or proof of
+real publication, X-Road interoperability, or Azure behavior. No real Azure
+service is used.
+
 ## Exploratory oracle runs
 
 From the repository root, install `oracle/requirements.txt` in a Python virtual
