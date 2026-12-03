@@ -77,6 +77,44 @@ qualification evidence. The UI, identities, SQLite history and audit export
 are local mock surfaces only; they do not establish real identity, legal
 authority, procurement compliance or protected audit integrity.
 
+## Synthetic incident containment for ticket #90
+
+The local incident console (`/operations/incidents/OPS-001`) restricts pause
+controls to `ops-admin-001`; that identity can pause only the two seeded
+affected work items, must record a reason, and opens an escalation assigned to
+`procurement-reviewer`. `ops-reviewer-001` can record a reasoned proceed/resume
+or stop/cancel decision for each paused item; the escalation is resolved once
+all affected items have an authorised outcome. Attempts by
+`ops-unauthorised-001` to resolve the separately seeded paused OPS-002 item are
+denied and recorded. Pausing never changes either the original or current
+deadline. The unrelated OPS-001 work item remains in progress.
+
+The assigned fictional suppliers can see only their own status and delivered
+notices at `/supplier/operations/<work-id>`. The project-owned local gateway
+surface at `/gateway/operations/<work-id>` exposes notification delivery
+results only to `ops-gateway-001`. Its failure seam is local-only:
+`x-synthetic-gateway-failure: 1` simulates an unavailable supplier response on
+a resolution request; operators see the failure and can retry the notification
+from the incident console.
+
+The independently scoped local read-only exports are separate:
+`/operations/audit/OPS-001|OPS-002` for attributable audit evidence,
+`/operations/traces/OPS-001|OPS-002` for content-free operational traces, and
+`/operations/kpis/OPS-001|OPS-002` for aggregate counts. Operational traces
+are persisted in `incident_traces`, separately from `incident_audit`, and do
+not store actors, reasons, work-item identifiers, procurement content or
+credentials. These SQLite tables and scopes are prototype behavior only; they
+are not independently protected or tamper-resistant evidence.
+
+OPS-001/002 contracts remain unchanged drafts. This implementation is local
+synthetic behavior, not an authenticated control plane, real supplier
+messaging, automatic recovery, or legal/operational assurance. Scripted HTTP
+tests cover the agreed officer, supplier, project gateway, and separate
+audit/trace/KPI surfaces, but they share the application and its mock
+identities. Independent evidence and model-driven journeys against the same
+approved contract/version are unsupported, so those acceptance criteria
+remain incomplete.
+
 ## Exploratory oracle runs
 
 From the repository root, install `oracle/requirements.txt` in a Python virtual

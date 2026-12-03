@@ -5,6 +5,7 @@ import { handleAccess, initAccess, knownAccessIdentity } from "./access.ts";
 import {
   escalationAuditEvidence, handleEscalations, initEscalations, renderEscalationPanel,
 } from "./escalation.ts";
+import { handleOperations, initOperations } from "./operations.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const db = new DatabaseSync(process.env.CASE_DB ?? "cases.sqlite");
@@ -42,6 +43,7 @@ db.exec(`
 `);
 initAccess(db);
 initEscalations(db);
+initOperations(db);
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
   "officer-case-001": { create: true, edit: true, approve: true, view: true, audit: null },
@@ -53,6 +55,20 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
   "reviewer-esc-002": { create: false, edit: false, approve: false, view: true, audit: null },
   "senior-reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
+  "ops-admin-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-admin-002": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-reviewer-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-unauthorised-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-auditor-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-auditor-002": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-trace-reader-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-trace-reader-002": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-kpi-reader-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-kpi-reader-002": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-gateway-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-supplier-ops001-work-resume": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-supplier-ops001-work-cancel": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-supplier-ops002-paused-work": { create: false, edit: false, approve: false, view: false, audit: null },
 };
 const mockTokens = new Map<string, string>();
 
@@ -124,6 +140,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       <a href="/login?identity=admin-cedar">Cedar administrator</a> |
       <a href="/login?identity=admin-amber-pine">Amber Pine administrator</a> |
       <a href="/login?identity=officer-cedar">Cedar officer</a>
+      <p>Incident exercise: <a href="/login?identity=ops-admin-001">incident administrator</a> |
+      <a href="/login?identity=ops-reviewer-001">incident reviewer</a></p>
       <p>These identities do not establish real identity or authority.</p>`));
     return;
   }
@@ -139,6 +157,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
+  if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleAccess(db, req, res, url, user)) return;
   if (await handleEscalations(db, req, res, url, user)) return;
   if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
