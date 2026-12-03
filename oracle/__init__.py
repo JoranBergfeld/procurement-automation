@@ -103,3 +103,6 @@ def run_scripted(contract, journey, actor, observe, *, approval):
 def run_model_driven(contract, journey, actor, observe, *, approval):
     return _run(contract, approval, "model-driven",
                 lambda: actor(contract["actor_surface"], journey["persona"], journey["goal"]), observe)
+
+
+from .matched import compare_runs, run_matched_journey  # noqa: E402
