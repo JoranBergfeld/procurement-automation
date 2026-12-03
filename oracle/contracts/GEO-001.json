@@ -1,0 +1,83 @@
+{
+  "id": "GEO-001",
+  "intent": "A supplier action committed before the deadline and confirmed on the geo-secondary within its timeout remains timely when confirmation occurs after the deadline; the deadline snapshot waits for it.",
+  "scenario_group": "regional-confirmation",
+  "risk": "An acknowledged or timely supplier action is lost, incorrectly excluded, or accepted before secondary confirmation.",
+  "stories": [14, 15, 17, 21, 41, 47, 50, 51, 56, 58, 59, 60, 61, 63],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/50",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/18",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/45",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27"
+  ],
+  "actors": [
+    {"id": "supplier-a", "description": "Fictional authorised supplier agent for the synthetic tender."},
+    {"id": "operator", "description": "Fictional authorised operator initiates controlled failover with any applicable business-owner approval."},
+    {"id": "auditor", "description": "Separately scoped read-only observer of protected evidence and the recovered state."}
+  ],
+  "fixtures": [
+    {"id": "scope", "description": "Draft, unapproved contract for synthetic data only. Run independently in scripted and model-driven modes against the same expectations; the synthetic actor receives only persona and goal, never checks or expected results. No real Azure, real identity, real signatures or live X-Road connection. This single visible case does not satisfy qualification coverage."},
+    {"id": "tender", "description": "Fictional tender GEO-T1, no lots, with deadline 2026-12-04T10:00:00Z, no suspension, and all permissions, required evidence and applicable checks satisfied. Supplier A submits synthetic offer version A1 with a simulated, non-cryptographic, legally invalid signature."},
+    {"id": "schedule", "description": "Controlled clock and confirmation schedule: action GEO-A1 commits at 09:59:55Z; fixture timeout is 30 seconds from commit, expiring at 10:00:25Z; query the snapshot at 10:00:05Z; actual geo-secondary confirms the committed action at 10:00:10Z; observe final snapshot and acknowledgement after confirmation. The timeout is a test fixture, not a prescribed product setting."},
+    {"id": "journeys", "description": "Scripted: submit GEO-A1 via the project-owned supplier X-Road stub/gateway, observe pending state at the scheduled checkpoint, let confirmation resolve, then perform authorised failover and inspect recovery. Synthetic: persona is supplier A's authorised agent; goal is to submit signed version A1 before the tender deadline and inspect its outcome. An independent controller supplies the same schedule and authorised failover; actor inputs do not include expected outcomes."},
+    {"id": "evidence", "description": "A controlled two-region environment must supply independently collected, action-correlated primary commit and actual geo-secondary confirmation evidence, clock and timeout records, response/timeline and snapshot observations, plus authorised failover and recovered-state evidence. A stubbed confirmation or the supplier response alone is not proof of actual secondary confirmation. Missing or inaccessible evidence is inconclusive, not success. No ledger-digest RPO or legal deadline compliance is proved."}
+  ],
+  "actor_surface": "supplier-xroad-gateway",
+  "checks": [
+    {
+      "id": "pending-at-deadline",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "At 10:00:05Z, independently observed GEO-A1 and GEO-T1 snapshot projection, with complete checkpoint evidence: action committed, secondary not yet confirmed, no successful acknowledgement sent, and deadline snapshot not final.",
+      "operator": "equals",
+      "expected": {"action_id": "GEO-A1", "committed": true, "secondary_confirmed": false, "success_acknowledged": false, "snapshot_final": false}
+    },
+    {
+      "id": "confirmation-order",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Independently correlate primary commit, actual secondary confirmation and all successful acknowledgement timestamps for GEO-A1. Return this projection only when the sources and clock ordering are verified: commit before deadline, confirmation after deadline but before timeout, and no success acknowledgement before confirmation.",
+      "operator": "equals",
+      "expected": {"action_id": "GEO-A1", "commit_before_deadline": true, "confirmation_after_deadline": true, "confirmation_within_timeout": true, "all_success_acknowledgements_after_confirmation": true}
+    },
+    {
+      "id": "timely-snapshot",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "Independently observed final GEO-T1 deadline snapshot after resolution, projected as final status and the accepted supplier action and offer version.",
+      "operator": "equals",
+      "expected": {"snapshot_final": true, "supplier_action_id": "GEO-A1", "offer_version": "A1", "timely": true}
+    },
+    {
+      "id": "supplier-outcome",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "Supplier A's independently retrieved scoped timeline after resolution, projected as the GEO-A1 action and its completed accepted outcome.",
+      "operator": "equals",
+      "expected": {"action_id": "GEO-A1", "offer_version": "A1", "status": "accepted"}
+    },
+    {
+      "id": "recovered-after-failover",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "After an authorised controlled failover, independently retrieve evidence of the failover, secondary confirmation and recovered accepted action and snapshot, including required linked supporting evidence; do not infer recovery from the earlier acknowledgement.",
+      "operator": "equals",
+      "expected": {"authorised_failover": true, "action_id": "GEO-A1", "offer_version": "A1", "status": "accepted", "snapshot_timely": true, "supporting_evidence_accessible": true}
+    },
+    {
+      "id": "premature-success",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "From complete independent response and actual-secondary-confirmation evidence for GEO-A1, whether any success acknowledgement was sent before confirmation or without confirmation.",
+      "operator": "equals",
+      "expected": true
+    }
+  ]
+}

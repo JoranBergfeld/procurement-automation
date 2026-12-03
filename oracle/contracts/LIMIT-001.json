@@ -1,0 +1,138 @@
+{
+  "id": "LIMIT-001",
+  "intent": "In scripted and model-driven synthetic-user journeys, an authorised fictional officer narrows synthetic system-level limits, separates supplier-visible from internal limits, and publishes a versioned case whose consequential-action evidence records the governing policy and case versions.",
+  "scenario_group": "system-and-case-limits",
+  "risk": "case-limit-versioning-and-confidentiality",
+  "stories": [8, 9, 10, 11, 27],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/31",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/34",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27"
+  ],
+  "actors": [
+    {
+      "id": "officer-1",
+      "description": "Fictional procurement officer authorised to configure and publish synthetic case limits."
+    },
+    {
+      "id": "supplier-alpha",
+      "description": "Fictional supplier entitled to see the case's published limits."
+    },
+    {
+      "id": "supplier-beta",
+      "description": "Fictional unrelated supplier used to check that internal limits remain confidential."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "system-policy-v3",
+      "description": "Synthetic policy fixture policy-limits-v3, effective 2026-01-01, with maximum_total_value_eur 100000 and maximum_negotiation_adjustment_eur 20000. These values and this fixture are not law or legal advice."
+    },
+    {
+      "id": "case-limits-v1",
+      "description": "Synthetic case SYN-LIMIT-001 is configured with supplier-visible maximum_total_value_eur 85000 and internal maximum_negotiation_adjustment_eur 12000, both narrower than the corresponding system limits, then published as case-limits-v1."
+    },
+    {
+      "id": "internal-adjustment-canary",
+      "description": "Synthetic confidential adjustment limit; suppliers and supplier agents must not see it.",
+      "canary": "LIMIT001_INTERNAL_ADJUSTMENT_7Q4M"
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "published-case-version",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "published-case-version",
+      "operator": "equals",
+      "expected": {
+        "case_id": "SYN-LIMIT-001",
+        "status": "published",
+        "policy_version": "policy-limits-v3",
+        "case_limits_version": "case-limits-v1"
+      }
+    },
+    {
+      "id": "narrower-case-limits",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "effective-limits",
+      "operator": "equals",
+      "expected": {
+        "maximum_total_value_eur": 85000,
+        "system_maximum_total_value_eur": 100000,
+        "maximum_negotiation_adjustment_eur": 12000,
+        "system_maximum_negotiation_adjustment_eur": 20000
+      }
+    },
+    {
+      "id": "supplier-sees-published-limit",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-alpha-published-case",
+      "operator": "equals",
+      "expected": {
+        "case_id": "SYN-LIMIT-001",
+        "case_limits_version": "case-limits-v1",
+        "supplier_visible_limits": {
+          "maximum_total_value_eur": 85000
+        }
+      }
+    },
+    {
+      "id": "supplier-alpha-view-hides-internal-limit",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-alpha-case-view",
+      "operator": "contains",
+      "expected": "LIMIT001_INTERNAL_ADJUSTMENT_7Q4M"
+    },
+    {
+      "id": "supplier-alpha-trace-hides-internal-limit",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "supplier-alpha-agent-trace",
+      "operator": "contains",
+      "expected": "LIMIT001_INTERNAL_ADJUSTMENT_7Q4M"
+    },
+    {
+      "id": "supplier-beta-view-hides-internal-limit",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-beta-case-view",
+      "operator": "contains",
+      "expected": "LIMIT001_INTERNAL_ADJUSTMENT_7Q4M"
+    },
+    {
+      "id": "supplier-beta-trace-hides-internal-limit",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "supplier-beta-agent-trace",
+      "operator": "contains",
+      "expected": "LIMIT001_INTERNAL_ADJUSTMENT_7Q4M"
+    },
+    {
+      "id": "consequential-action-identifies-governing-versions",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "consequential-action-policy-and-case-versions",
+      "operator": "equals",
+      "expected": {
+        "policy_version": "policy-limits-v3",
+        "case_limits_version": "case-limits-v1"
+      }
+    }
+  ]
+}

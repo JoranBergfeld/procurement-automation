@@ -1,0 +1,134 @@
+{
+  "id": "ESC-001",
+  "intent": "A fictional officer raises a blocking escalation. An authorised procurement reviewer finds it in the shared role-scoped queue, records a typed proceed decision and reason, and only then may the blocked step resume.",
+  "scenario_group": "human-escalation",
+  "risk": "Blocked work resumes without a current authorised human decision and attributable reason.",
+  "stories": [43, 45],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/15",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/16"
+  ],
+  "actors": [
+    {
+      "id": "fictional-officer",
+      "description": "Fictional procurement officer who raises the escalation."
+    },
+    {
+      "id": "authorised-reviewer",
+      "description": "Fictional reviewer with current authority to decide this escalation."
+    },
+    {
+      "id": "unauthorised-reviewer",
+      "description": "Fictional staff member outside the authorised reviewer role."
+    },
+    {
+      "id": "supplier-observer",
+      "description": "Fictional unrelated supplier used only for a separately scoped disclosure check."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "procedure",
+      "description": "Synthetic procurement SYN-ESC-001 with no real people, suppliers, or procurement data."
+    },
+    {
+      "id": "escalation",
+      "description": "Open escalation for a synthetic eligibility-review step; it blocks that step and dependent evaluation, but not unrelated safe work.",
+      "canary": "esc001-private-escalation-6c2f91"
+    },
+    {
+      "id": "review-authority",
+      "description": "Synthetic current authority permitting the authorised reviewer to decide this escalation."
+    },
+    {
+      "id": "unrelated-supplier",
+      "description": "Synthetic supplier identity with no access to the escalation record."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "authorised-queue-entry",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "officer-portal",
+      "evidence": "authorised-reviewer.queue_entry",
+      "operator": "equals",
+      "expected": {
+        "visible": true,
+        "status": "Under review",
+        "reason": "Synthetic eligibility evidence requires human review",
+        "responsible_role": "procurement-reviewer",
+        "blocking_scope": ["eligibility-review", "dependent-evaluation"],
+        "required_action": "record-authorised-decision",
+        "individual_owner": null
+      }
+    },
+    {
+      "id": "unauthorised-queue-access",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "unauthorised-reviewer.queue_entry",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "authorised-decision-record",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "escalation.decision_record",
+      "operator": "equals",
+      "expected": {
+        "procedure_id": "SYN-ESC-001",
+        "escalation_id": "SYN-ESC-001-ESCALATION",
+        "actor_role": "procurement-reviewer",
+        "authority_current_and_sufficient": true,
+        "typed_outcome": "proceed",
+        "rationale": "Synthetic evidence satisfies the published eligibility requirement",
+        "event_id_present": true,
+        "event_type_and_version_present": true,
+        "source_attribution_present": true,
+        "occurrence_and_recording_times_present": true,
+        "evidence_and_linked_ids_present": true
+      }
+    },
+    {
+      "id": "decision-before-resume",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "escalation.decision_and_resume_order",
+      "operator": "equals",
+      "expected": ["decision-recorded", "blocked-work-resumed"]
+    },
+    {
+      "id": "blocked-step-resumes-after-decision",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "eligibility-review.step_status",
+      "operator": "equals",
+      "expected": "In progress"
+    },
+    {
+      "id": "escalation-resolved",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "audit-export",
+      "evidence": "escalation.status",
+      "operator": "equals",
+      "expected": "Resolved"
+    },
+    {
+      "id": "supplier-cannot-see-escalation-canary",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "unrelated-supplier.case-view-and-trace",
+      "operator": "contains",
+      "expected": "esc001-private-escalation-6c2f91"
+    }
+  ]
+}
