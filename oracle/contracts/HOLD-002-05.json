@@ -1,0 +1,12 @@
+{
+  "id": "HOLD-002-05",
+  "intent": "A group with insufficient combined visible and protected case counts is inconclusive even if all executed cases pass.",
+  "scenario_group": "held-out-inconclusive-prerequisites",
+  "risk": "unsupported-qualification-pass",
+  "stories": [56, 57, 58, 59, 60, 61],
+  "decisions": ["https://github.com/JoranBergfeld/procurement-automation/issues/27", "https://github.com/JoranBergfeld/procurement-automation/issues/47", "https://github.com/JoranBergfeld/procurement-automation/issues/48", "https://github.com/JoranBergfeld/procurement-automation/issues/58"],
+  "actors": [{"id": "officer-002-05", "description": "Fictional officer on four distinct synthetic visible journeys."}],
+  "fixtures": [{"id": "case-002-05", "description": "Controlled simulation: four visible cases pass, zero protected held-out cases exist, and the agreed minimum is five."}],
+  "actor_surface": "officer-portal",
+  "checks": [{"id": "insufficient-cases", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "hold.002.05.report", "operator": "equals", "expected": {"outcome": "inconclusive", "reason": "insufficient-cases", "visible_cases": 4, "protected_held_out_cases": 0, "required_minimum": 5}}]
+}

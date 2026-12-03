@@ -1,0 +1,12 @@
+{
+  "id": "HOLD-002-03",
+  "intent": "A run with missing independent observations is inconclusive even when its actor claims success.",
+  "scenario_group": "held-out-inconclusive-prerequisites",
+  "risk": "unsupported-qualification-pass",
+  "stories": [56, 57, 58, 59, 60, 61],
+  "decisions": ["https://github.com/JoranBergfeld/procurement-automation/issues/27", "https://github.com/JoranBergfeld/procurement-automation/issues/47", "https://github.com/JoranBergfeld/procurement-automation/issues/48", "https://github.com/JoranBergfeld/procurement-automation/issues/58"],
+  "actors": [{"id": "officer-002-03", "description": "Fictional officer whose synthetic journey reports success."}],
+  "fixtures": [{"id": "case-002-03", "description": "Controlled simulation: a required independently captured observation is unavailable; no known product failures."}],
+  "actor_surface": "officer-portal",
+  "checks": [{"id": "missing-evidence", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "hold.002.03.report", "operator": "equals", "expected": {"outcome": "inconclusive", "reason": "evidence-incomplete", "execution": "incomplete"}}]
+}

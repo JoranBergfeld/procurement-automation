@@ -1,0 +1,12 @@
+{
+  "id": "HOLD-002-02",
+  "intent": "An unavailable protected runner cannot be counted as a passing held-out evaluation.",
+  "scenario_group": "held-out-inconclusive-prerequisites",
+  "risk": "unsupported-qualification-pass",
+  "stories": [56, 57, 58, 59, 60, 61],
+  "decisions": ["https://github.com/JoranBergfeld/procurement-automation/issues/27", "https://github.com/JoranBergfeld/procurement-automation/issues/47", "https://github.com/JoranBergfeld/procurement-automation/issues/48", "https://github.com/JoranBergfeld/procurement-automation/issues/58"],
+  "actors": [{"id": "officer-002-02", "description": "Fictional officer on a synthetic journey."}],
+  "fixtures": [{"id": "case-002-02", "description": "Controlled simulation: private custody is accessible but the authorised isolated runner cannot start; no known product failures."}],
+  "actor_surface": "officer-portal",
+  "checks": [{"id": "runner-unavailable", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "hold.002.02.report", "operator": "equals", "expected": {"outcome": "inconclusive", "reason": "runner-unavailable", "execution": "infrastructure-failure"}}]
+}
