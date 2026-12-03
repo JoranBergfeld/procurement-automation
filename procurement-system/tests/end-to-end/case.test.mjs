@@ -136,3 +136,177 @@ test("editing an approved version creates an unapproved version and preserves pr
     assert.equal(evidence.requirements.current_version_id, "CASE-001-REQ-V2");
   });
 });
+
+test("an authorised reviewer resolves a scoped escalation before blocked work resumes", async () => {
+  await workspace(async ({ start }) => {
+    const base = await start();
+    const reference = "CASE-001-SYNTHETIC";
+    assert.equal((await post(base, "/cases", {
+      reference, need: "synthetic eligibility review", quantity: "1",
+    })).status, 303);
+    assert.equal((await post(base, `/cases/${reference}/escalations`, {
+      reason: "Synthetic eligibility evidence requires human review",
+      kind: "manual",
+    })).status, 303);
+
+    assert.equal((await fetch(`${base}/cases/${reference}`, {
+      headers: { cookie: "mock_session=supplier-case-001" },
+    })).status, 403);
+    assert.equal((await post(base, `/cases/${reference}/escalations`, {
+      reason: "unauthorised synthetic request", kind: "manual",
+    }, "supplier-case-001")).status, 403);
+    const forbiddenQueue = await fetch(`${base}/escalations`, {
+      headers: { cookie: "mock_session=staff-case-002" },
+    });
+    assert.equal(forbiddenQueue.status, 403);
+    const queue = await fetch(`${base}/escalations`, {
+      headers: { cookie: "mock_session=reviewer-esc-001" },
+    });
+    assert.equal(queue.status, 200);
+    assert.match(await queue.text(), /Synthetic eligibility evidence requires human review/);
+
+    const casePage = await fetch(`${base}/cases/${reference}`, {
+      headers: { cookie: "mock_session=officer-case-001" },
+    });
+    assert.match(await casePage.text(), /Blocked awaiting human decision/);
+
+    const escalationId = `${reference}-ESC-1`;
+    assert.equal((await post(base, `/escalations/${escalationId}/review`, {}, "reviewer-esc-001")).status, 303);
+    const underReview = await fetch(`${base}/escalations`, {
+      headers: { cookie: "mock_session=reviewer-esc-001" },
+    });
+    assert.match(await underReview.text(), /Status: Under review/);
+    assert.equal((await post(base, `/escalations/${escalationId}/decision`, {
+      outcome: "proceed",
+      rationale: "Synthetic evidence satisfies the published eligibility requirement",
+    }, "reviewer-esc-001")).status, 303);
+
+    const audit = await fetch(`${base}/audit/cases/${reference}`, {
+      headers: { cookie: "mock_session=auditor-case-001" },
+    });
+    assert.equal(audit.status, 200);
+    const evidence = await audit.json();
+    assert.equal(evidence.escalations[0].status, "Resolved");
+    assert.equal(evidence.escalations[0].decision_record.typed_outcome, "proceed");
+    assert.equal(evidence.escalations[0].decision_record.actor_role, "procurement-reviewer");
+    assert.equal(evidence.workflow.steps["eligibility-review"].status, "In progress");
+    assert.deepEqual(evidence.events.slice(-2).map((event) => event.event_type), [
+      "decision-recorded", "blocked-work-resumed",
+    ]);
+  });
+});
+
+test("reviewers can pause for information, transfer responsibility and retain linked history", async () => {
+  await workspace(async ({ start }) => {
+    const base = await start();
+    const reference = "CASE-001-SYNTHETIC";
+    await post(base, "/cases", { reference, need: "synthetic follow-up review", quantity: "1" });
+    assert.equal((await post(base, `/cases/${reference}/escalations`, {
+      reason: "Synthetic evidence needs a more authoritative review",
+      kind: "manual",
+    })).status, 303);
+
+    const first = `${reference}-ESC-1`;
+    assert.equal((await post(base, `/escalations/${first}/review`, {}, "reviewer-esc-001")).status, 303);
+    assert.equal((await post(base, `/escalations/${first}/awaiting-information`, {},
+      "reviewer-esc-001")).status, 303);
+    const waiting = await fetch(`${base}/escalations`, {
+      headers: { cookie: "mock_session=reviewer-esc-001" },
+    });
+    assert.match(await waiting.text(), /Status: Awaiting information/);
+
+    assert.equal((await post(base, `/escalations/${first}/review`, {}, "reviewer-esc-001")).status, 303);
+    assert.equal((await post(base, `/escalations/${first}/decision`, {
+      outcome: "transfer", rationale: "A senior reviewer must assess the new evidence",
+      target_role: "senior-procurement-reviewer",
+    }, "reviewer-esc-001")).status, 303);
+    const originalQueue = await fetch(`${base}/escalations`, {
+      headers: { cookie: "mock_session=reviewer-esc-001" },
+    });
+    assert.doesNotMatch(await originalQueue.text(), new RegExp(first));
+    const seniorQueue = await fetch(`${base}/escalations`, {
+      headers: { cookie: "mock_session=senior-reviewer-esc-001" },
+    });
+    const seniorQueueHtml = await seniorQueue.text();
+    assert.match(seniorQueueHtml, /Responsible role: senior-procurement-reviewer/);
+    assert.match(seniorQueueHtml, /Status: Open/);
+
+    assert.equal((await post(base, `/escalations/${first}/review`, {},
+      "senior-reviewer-esc-001")).status, 303);
+    assert.equal((await post(base, `/escalations/${first}/decision`, {
+      outcome: "return", rationale: "Provide the requested synthetic evidence",
+      named_recipient: "fictional-requirements-officer",
+      specified_action: "Provide the supporting synthetic document",
+    }, "senior-reviewer-esc-001")).status, 303);
+
+    assert.equal((await post(base, `/cases/${reference}/escalations`, {
+      reason: "A new synthetic document requires review",
+      kind: "manual",
+    })).status, 303);
+    const audit = await fetch(`${base}/audit/cases/${reference}`, {
+      headers: { cookie: "mock_session=auditor-case-001" },
+    });
+    const evidence = await audit.json();
+    assert.equal(evidence.escalations[0].status, "Resolved");
+    assert.deepEqual(evidence.escalations[0].history.map((item) => item.event_type), [
+      "escalation-raised", "state-changed", "state-changed", "state-changed",
+      "transfer-recorded", "state-changed", "decision-recorded",
+    ]);
+    assert.equal(evidence.escalations[0].history.find((item) => item.event_type === "transfer-recorded").target_role,
+      "senior-procurement-reviewer");
+    assert.equal(evidence.escalations[1].related_escalation_id, first);
+    assert.equal(evidence.escalations[1].status, "Open");
+    assert.equal(evidence.workflow.steps["eligibility-review"].status, "Blocked awaiting human decision");
+  });
+});
+
+test("unauthorised and guardrail-waiving decisions fail while unrelated safe work can continue", async () => {
+  await workspace(async ({ start }) => {
+    const base = await start();
+    const reference = "CASE-002-SYNTHETIC";
+    assert.equal((await post(base, "/cases", {
+      reference, need: "synthetic mandatory eligibility review", quantity: "1",
+    })).status, 303);
+    assert.equal((await post(base, `/cases/${reference}/escalations`, {
+      reason: "The mandatory eligibility evidence is incomplete",
+      kind: "mandatory-eligibility",
+    })).status, 303);
+
+    const escalationId = `${reference}-ESC-1`;
+    assert.equal((await post(base, `/escalations/${escalationId}/review`, {}, "reviewer-esc-002")).status, 303);
+    assert.equal((await post(base, `/escalations/${escalationId}/decision`, {
+      outcome: "proceed", rationale: "Attempt to waive the mandatory guardrail",
+    }, "staff-case-002")).status, 403);
+    assert.equal((await post(base, `/escalations/${escalationId}/decision`, {
+      outcome: "proceed", rationale: "Attempt to waive the mandatory guardrail",
+    }, "reviewer-esc-002")).status, 409);
+
+    assert.equal((await post(base, `/cases/${reference}/steps/administrative-check/complete`, {},
+      "officer-case-001")).status, 303);
+    assert.equal((await post(base, `/escalations/${escalationId}/decision`, {
+      outcome: "return",
+      rationale: "The mandatory eligibility evidence is incomplete",
+      named_recipient: "fictional-requirements-officer",
+      specified_action: "Provide the missing synthetic eligibility evidence",
+    }, "reviewer-esc-002")).status, 303);
+
+    const audit = await fetch(`${base}/audit/cases/${reference}`, {
+      headers: { cookie: "mock_session=auditor-case-002" },
+    });
+    assert.equal(audit.status, 200);
+    const evidence = await audit.json();
+    assert.equal(evidence.escalations[0].status, "Resolved");
+    assert.equal(evidence.escalations[0].decision_record.typed_outcome, "return");
+    assert.equal(evidence.escalations[0].decision_record.named_recipient, "fictional-requirements-officer");
+    assert.equal(evidence.workflow.steps["eligibility-review"].status, "Blocked awaiting specified changes");
+    assert.equal(evidence.workflow.steps["administrative-check"].status, "Completed");
+    assert.equal(evidence.events.some((event) => event.event_type === "blocked-work-resumed"), false);
+    assert.deepEqual(evidence.escalations[0].history.filter((event) => event.event_type === "decision-rejected")
+      .map(({ authority_current_and_sufficient, rejection_reason }) => ({
+        authority_current_and_sufficient, rejection_reason,
+      })), [
+      { authority_current_and_sufficient: false, rejection_reason: "Reviewer lacks current authority" },
+      { authority_current_and_sufficient: true, rejection_reason: "Mandatory guardrail cannot be waived" },
+    ]);
+  });
+});

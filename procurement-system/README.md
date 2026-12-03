@@ -31,6 +31,25 @@ Separate fixed auditor identities can read only their assigned case through
 These mock scopes do not provide independent authentication or protected audit
 storage.
 
+## Synthetic escalation workflow for ticket #87
+
+The officer case page can raise a manual or mandatory-eligibility escalation.
+An assigned procurement reviewer uses the shared role-based queue to review,
+request information, transfer responsibility or record a typed decision with a
+reason. The case page retains the reason, blocking scope and history; the
+separately scoped audit endpoint records attributable events. A proceed
+decision is rejected for mandatory guardrails, and dependent work resumes only
+after an authorised proceed decision. Returning work leaves its blocked scope
+paused while unrelated administrative work can finish. Overdue queue entries
+remain visible and are never auto-resolved.
+
+Reviewer identities (`reviewer-esc-001`, `reviewer-esc-002` and
+`senior-reviewer-esc-001`) and all case data are fictional. `ESC-001.json` and
+`ESC-002.json` remain draft expectations, not approved contracts or
+qualification evidence. The UI, identities, SQLite history and audit export
+are local mock surfaces only; they do not establish real identity, legal
+authority, procurement compliance or protected audit integrity.
+
 ## Exploratory oracle runs
 
 From the repository root, install `oracle/requirements.txt` in a Python virtual
