@@ -16,6 +16,7 @@ import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
 import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
 import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase } from "./business-case.ts";
 import { handleWorkspace, initWorkspace, officerError } from "./workspace.ts";
+import { handleQualification, initQualification } from "./qualification.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const db = new DatabaseSync(process.env.CASE_DB ?? "cases.sqlite");
@@ -61,6 +62,7 @@ initClarifications(db);
 initTransparency(db);
 initOperations(db);
 initWorkspace(db);
+initQualification(db);
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
   "officer-case-001": { create: true, edit: true, approve: true, view: true, audit: null },
@@ -157,6 +159,7 @@ function noticeValidation(reference: string, version: number) {
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const user = actor(req);
+  if (await handleQualification(db, req, res, user, url.pathname)) return;
   const businessCaseRoute = /^\/reporting\/business-case\/(VALUE-001|VALUE-002)(\/audit)?$/.exec(url.pathname);
   if (businessCaseRoute) {
     if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
