@@ -1,0 +1,83 @@
+{
+  "id": "MATCH-002",
+  "intent": "Exercise the same fictional supplier journey in scripted and model-driven modes while independently checking that mismatched comparison preconditions, missing evidence, incomplete journeys and infrastructure failures are classified separately and never reported as a comparable pass.",
+  "scenario_group": "matched-journey-comparability",
+  "risk": "serious: an incomparable or incomplete run could create a false qualification pass",
+  "stories": [56, 60, 61],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/25",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48"
+  ],
+  "actors": [
+    {
+      "id": "supplier-a",
+      "description": "Fictional Supplier A; both journey modes receive the same scenario intent through the supplier portal. The model-driven participant receives only its persona and goal, not these expected outcomes."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "tender-a",
+      "description": "Synthetic procurement opportunity used for the scripted and model-driven journey.",
+      "canary": "MATCH002-TENDER-4B8D"
+    },
+    {
+      "id": "offer-a",
+      "description": "Synthetic offer used only to exercise the comparison record and its independent evidence.",
+      "canary": "MATCH002-OFFER-2E61"
+    },
+    {
+      "id": "comparison-conditions",
+      "description": "Controlled synthetic run records exercised separately: an incompatible contract, scenario, applicable environment profile, application or policy version; unavailable required evidence; an incomplete journey; and an infrastructure failure."
+    }
+  ],
+  "actor_surface": "supplier-portal",
+  "checks": [
+    {
+      "id": "incompatible-pair-not-comparable",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Independent comparison export classifies a pair with incompatible contract, scenario intent, task-changing input, applicable environment profile, application version, policy version or evidence requirements as not comparable; model-setting and other execution-condition differences are recorded and assessed rather than silently discarded.",
+      "operator": "equals",
+      "expected": "not-comparable"
+    },
+    {
+      "id": "missing-evidence-inconclusive",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Independent comparison export classifies unavailable required observation evidence as inconclusive, not as a pass or a product failure.",
+      "operator": "equals",
+      "expected": "inconclusive"
+    },
+    {
+      "id": "incomplete-journey-distinguished",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Independent comparison export preserves an incomplete journey as incomplete and excludes it from comparable passes.",
+      "operator": "equals",
+      "expected": "incomplete"
+    },
+    {
+      "id": "infrastructure-failure-distinguished",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Independent comparison export preserves an infrastructure failure as infrastructure-failure, distinct from a product finding and from a pass.",
+      "operator": "equals",
+      "expected": "infrastructure-failure"
+    },
+    {
+      "id": "invalid-pair-never-passes",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "The comparison export reports an incompatible, incomplete, infrastructure-failed or evidence-missing pair as a comparable pass.",
+      "operator": "equals",
+      "expected": true
+    }
+  ]
+}

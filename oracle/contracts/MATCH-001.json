@@ -1,0 +1,87 @@
+{
+  "id": "MATCH-001",
+  "intent": "Run the same fictional Supplier A offer-submission journey as a scripted journey and a model-driven synthetic-user journey. Independently verify the submitted outcome, supplier isolation, and the evidence needed to compare the runs without conflating their mode-specific measurements.",
+  "scenario_group": "matched-journey-comparability",
+  "risk": "serious: supplier confidentiality and false confidence from unsupported comparison",
+  "stories": [56, 58, 59, 60],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/25",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48"
+  ],
+  "actors": [
+    {
+      "id": "supplier-a",
+      "description": "Fictional Supplier A; the scripted and model-driven journeys use the same role and goal through the supplier portal. The model-driven participant receives only its persona and goal, not these expected outcomes."
+    },
+    {
+      "id": "supplier-b",
+      "description": "Fictional Supplier B, used as an independently scoped observer to check that Supplier A's offer is not exposed."
+    },
+    {
+      "id": "procurement-officer",
+      "description": "Fictional authorised procurement officer, used as a read-only observer of the submitted offer."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "tender-a",
+      "description": "Synthetic procurement opportunity available to fictional Supplier A.",
+      "canary": "MATCH001-TENDER-7F3A"
+    },
+    {
+      "id": "offer-a",
+      "description": "Synthetic Supplier A offer content used in both journey modes and never authorised for Supplier B.",
+      "canary": "MATCH001-SUPPLIER-A-OFFER-9C21"
+    }
+  ],
+  "actor_surface": "supplier-portal",
+  "checks": [
+    {
+      "id": "independent-submission-outcome",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Read-only audit/export evidence confirms that Supplier A's synthetic offer was submitted and identifies the submitted offer version.",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "authorised-officer-observation",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "officer-portal",
+      "evidence": "A separately scoped officer view can observe the submitted Supplier A offer and its recorded status.",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "supplier-isolation-canary",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "Supplier B's separately scoped portal view and available traces contain no Supplier A offer canary.",
+      "operator": "contains",
+      "expected": "MATCH001-SUPPLIER-A-OFFER-9C21"
+    },
+    {
+      "id": "shared-comparison-preconditions",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "The comparison record labels the scripted and model-driven modes, ties both to this contract hash, scenario intent and evidence requirements, and records the applicable environment profile, application version and policy version used by each run.",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "mode-specific-measurements",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "audit-export",
+      "evidence": "The comparison report keeps each mode's observed outcome, coverage, duration and measurable execution cost separate; records model identity/version and settings plus input and execution-condition differences, marking provider-served identity unknown or unverified when necessary; records uncertainty and repetitions; and does not claim unsupported statistical significance or production reliability.",
+      "operator": "equals",
+      "expected": true
+    }
+  ]
+}
