@@ -1,6 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
+import { randomBytes } from "node:crypto";
+import { handleAccess, initAccess, knownAccessIdentity } from "./access.ts";
 
+if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const db = new DatabaseSync(process.env.CASE_DB ?? "cases.sqlite");
 db.exec(`
   PRAGMA foreign_keys = ON;
@@ -24,6 +27,7 @@ db.exec(`
     result TEXT NOT NULL, before_status TEXT NOT NULL, before_approved INTEGER NOT NULL, created_at TEXT NOT NULL
   );
 `);
+initAccess(db);
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
   "officer-case-001": { create: true, edit: true, approve: true, view: true, audit: null },
@@ -31,11 +35,12 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "auditor-case-001": { create: false, edit: false, approve: false, view: false, audit: "CASE-001-SYNTHETIC" },
   "auditor-case-002": { create: false, edit: false, approve: false, view: false, audit: "CASE-002-SYNTHETIC" },
 };
+const mockTokens = new Map<string, string>();
 
 function actor(req: IncomingMessage): string | undefined {
-  const token = req.headers.cookie?.split(";").map((part) => part.trim())
+  const token = req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7) : req.headers.cookie?.split(";").map((part) => part.trim())
     .find((part) => part.startsWith("mock_session="))?.slice("mock_session=".length);
-  return token && Object.hasOwn(identities, token) ? token : undefined;
+  return token ? mockTokens.get(token) ?? (Object.hasOwn(identities, token) ? token : undefined) : undefined;
 }
 
 function escape(value: unknown): string {
@@ -86,18 +91,25 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (req.method === "GET" && url.pathname === "/") {
     send(res, 200, page("Synthetic officer workspace", `<p>Select a fictional identity:</p>
       <a href="/login?identity=officer-case-001">Officer</a> |
-      <a href="/login?identity=staff-case-002">Staff (read only)</a>
+      <a href="/login?identity=staff-case-002">Staff (read only)</a> |
+      <a href="/login?identity=admin-cedar">Cedar administrator</a> |
+      <a href="/login?identity=admin-amber-pine">Amber Pine administrator</a> |
+      <a href="/login?identity=officer-cedar">Cedar officer</a>
       <p>These identities do not establish real identity or authority.</p>`));
     return;
   }
   if (req.method === "GET" && url.pathname === "/login") {
     const identity = url.searchParams.get("identity") ?? "";
-    if (!Object.hasOwn(identities, identity)) return send(res, 403, page("Denied", "Unknown mock identity"));
-    res.writeHead(303, { location: "/cases", "set-cookie": `mock_session=${identity}; HttpOnly; SameSite=Strict; Path=/` });
+    if (!Object.hasOwn(identities, identity) && !knownAccessIdentity(db, identity)) return send(res, 403, page("Denied", "Unknown mock identity"));
+    const token = knownAccessIdentity(db, identity) ? randomBytes(32).toString("base64url") : identity;
+    if (knownAccessIdentity(db, identity)) mockTokens.set(token, identity);
+    res.writeHead(303, { location: knownAccessIdentity(db, identity) ? "/access" : "/cases", "set-cookie": `mock_session=${token}; HttpOnly; SameSite=Strict; Path=/` });
     res.end();
     return;
   }
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
+  if (await handleAccess(db, req, res, url, user)) return;
+  if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
   const auditMatch = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && auditMatch) {
     const reference = auditMatch[1];

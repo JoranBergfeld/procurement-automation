@@ -31,6 +31,33 @@ Separate fixed auditor identities can read only their assigned case through
 These mock scopes do not provide independent authentication or protected audit
 storage.
 
+## Synthetic organisation access (#85)
+
+The local landing page links to fictional Cedar and Amber Pine administrators.
+They can add fictional people or agents, grant and revoke an action on a
+specific seeded case or tender, and inspect their organisation's audit export.
+The Cedar case demonstrates current-authority checks on edits and approvals,
+queued edits rechecked on release, independent approval of a self-grant, and a
+case-specific reviewer/award-approver separation rule. Revocation invalidates
+unreleased edits, including after a later regrant; completed edits remain.
+Supplier-agent access uses `/gateway/cases/<tender>` and requires both an
+opaque mock identity token and an `x-mock-xroad-token` obtained from
+`/mock/xroad-token?member=<fictional-organisation>`. Supplier representatives
+use `/supplier/cases/<tender>` with an explicit view assignment.
+
+The mock issuers deliberately let local users impersonate any fictional
+identity or member; tokens expire on server restart. This is not OAuth2,
+TARA, X-Road, legal identity or representation, and provides no production
+security. The server refuses to start with `NODE_ENV=production`. Access
+assignments and audit records persist in the local SQLite database but are not
+independently protected. The older case-demo identities remain fixed and
+impersonable; they are not migrated to the organisation assignment model.
+The draft ACCESS-001/002 expectations were used without modification.
+Local scripted tests are not independent evidence; no separate synthetic-model
+journey or independently protected evidence is configured, so contract
+acceptance remains inconclusive. No real identity provider, Azure testing or
+deployment is involved.
+
 ## Exploratory oracle runs
 
 From the repository root, install `oracle/requirements.txt` in a Python virtual
