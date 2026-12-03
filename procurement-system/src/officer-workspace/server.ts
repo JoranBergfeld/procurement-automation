@@ -66,6 +66,7 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "supplier-case-002": { create: false, edit: false, approve: false, view: false, audit: null },
   "auditor-limit-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-001" },
   "auditor-limit-002": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-002" },
+  "auditor-award-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-REVIEW-001" },
   "reviewer-trans-a": { create: false, edit: false, approve: false, view: false, audit: null },
   "reviewer-trans-t": { create: false, edit: false, approve: false, view: false, audit: null },
   "disclosure-officer": { create: false, edit: false, approve: false, view: false, audit: null },

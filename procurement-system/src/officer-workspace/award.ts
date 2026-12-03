@@ -192,7 +192,7 @@ function currentComparison(db: DatabaseSync, id: string): Row | undefined {
 export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string): Promise<boolean> {
   const audit = url.pathname === `/audit/awards/${caseId}`;
   if (!audit && url.pathname !== prefix && !url.pathname.startsWith(`${prefix}/`)) return false;
-  if (user !== (audit ? "auditor-limit-001" : officer)) {
+  if (user !== (audit ? "auditor-award-001" : officer)) {
     json(res, 403, { status: "denied" }); return true;
   }
   let review = reviewState(db);

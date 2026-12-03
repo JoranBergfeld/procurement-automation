@@ -395,12 +395,14 @@ current comparison. A signed award remains immutable; a subsequent decision
 must identify the last signed version and explain the formal correction.
 Delayed advisory results are retained as rejected results and cannot overwrite
 an officer correction. `GET .../award` and the case-scoped
-`GET /audit/awards/SYN-REVIEW-001` preserve the evidence and history. These
-are privileged views; supplier reads remain organisation-scoped.
+`GET /audit/awards/SYN-REVIEW-001` preserve the evidence and history. The
+award audit export uses the dedicated fixture identity `auditor-award-001`,
+scoped to `SYN-REVIEW-001`. These are privileged views; supplier reads remain
+organisation-scoped.
 
 Every signature is **simulated and legally invalid**, not cryptographic or
-legally effective. The fixed impersonable officer and auditor scopes reuse the
-review fixture, not real identity or current institutional authority. SQLite
+legally effective. The fixed impersonable officer and auditor identities are
+not real identity or current institutional authority. SQLite
 is application-managed and not independent evidence. These scripted tests do
 not constitute independent contract judging; no model-driven journey or
 independently protected evidence was run. AWARD-001/002 remain unapproved

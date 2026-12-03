@@ -66,6 +66,15 @@ test("comparison, inspection, correction and exact-version simulated signatures 
     assert.equal(state.assessments.filter((r) => r.supplier_organisation === "org-silver-birch").length, 2);
     assert.equal(state.awards[0].award_id, decision.award_id);
     assert.equal(state.awards[0].signature.award_id, decision.award_id);
+    const auditPath = "/audit/awards/SYN-REVIEW-001";
+    const audit = await request(auditPath, undefined, "auditor-award-001");
+    assert.equal(audit.status, 200);
+    assert.equal((await audit.json()).awards[0].signature.award_id, decision.award_id);
+    for (const identity of ["auditor-limit-001", "supplier-amber-pine", "supplier-silver-birch"]) {
+      const denied = await request(auditPath, undefined, identity);
+      assert.equal(denied.status, 403);
+      assert.doesNotMatch(await denied.text(), /SYNTH-CONFIDENTIAL/);
+    }
     for (const [admin, supplier, org, own, other] of [
       ["admin-amber-pine", "supplier-amber-pine", "org-amber-pine", "SYNTH-CONFIDENTIAL-A", "SYNTH-CONFIDENTIAL-B"],
       ["admin-silver-birch", "supplier-silver-birch", "org-silver-birch", "SYNTH-CONFIDENTIAL-B", "SYNTH-CONFIDENTIAL-A"],
