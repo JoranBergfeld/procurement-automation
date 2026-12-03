@@ -162,6 +162,23 @@ class SupplierAgentTests(unittest.TestCase):
         self.assertEqual([event["reason"] for event in decisions], ["member-mismatch", "revoked"])
         self.assertTrue(all(event["result"] == "denied" for event in decisions))
 
+    def test_scoped_record_uses_gateway_and_rechecks_assignment(self):
+        organisation = "org-amber-pine"
+        agent = "agent-amber-pine-01"
+        self.grant(agent, organisation, "case-a", "view-timeline")
+        client = self.client(agent, organisation)
+        record = client.read_record("case-a")
+        self.assertEqual(record["scope"], "case-a/supplier-a")
+        self.assertEqual(record["events"][-1]["corrects"], "original-a")
+        self.assertNotIn("TRANS001-C-PROTECTED-8f52", json.dumps(record))
+        with self.assertRaises(GatewayError):
+            client.read_record("case-t")
+        self.assignment("revoke", agent, organisation, "case-a", "view-timeline")
+        with self.assertRaises(GatewayError):
+            client.read_record("case-a")
+        with self.assertRaises(ValueError):
+            client.read_record("../case-a")
+
     def test_interface_versions_and_untrusted_identifiers_fail_closed(self):
         with self.assertRaises(ValueError):
             SupplierClient(self.base, "agent", "member", interface_version="v2")
