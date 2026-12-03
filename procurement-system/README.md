@@ -353,8 +353,7 @@ The officer's `GET .../reviews` and case-scoped
 `GET /audit/reviews/SYN-REVIEW-001` (fixture auditor `auditor-limit-001`)
 show opening, criteria, evidence references, actors, review history and the
 selected current assessment. Historical or stale reviews are not selected.
-This is a review reference, not an implemented award comparison or eligibility
-decision. Supplier offer reads remain organisation-scoped. The replacement
+Supplier offer reads remain organisation-scoped. The replacement
 regression test changes local fixture state directly; it is not an end-to-end
 revision-after-opening journey.
 
@@ -364,6 +363,51 @@ is application-managed, not independently protected. No configured model,
 Azure, live X-Road, independent scripted evidence, or model-driven journey
 is included. `REVIEW-001` and `REVIEW-002` were not changed or approved by
 this work; the local tests are not contract qualification or acceptance.
+
+## Synthetic award for ticket #99
+
+The officer's case page links to `/officer/cases/SYN-REVIEW-001/award/portal`.
+Open the offers and complete the existing version-specific reviews first. The
+page provides review, assessment, comparison, inspection, decision and
+signature forms; after each response, return and refresh the page. The fixed
+published fixture rubric is C1 officer eligibility and C2 specification/price
+value from 0 to 5, higher better. It is a separately versioned synthetic rubric,
+linked to the existing review criteria; unsupported rubrics fail closed.
+Previously opened databases without that rubric also fail closed; use a fresh
+local database rather than retroactively publishing criteria.
+
+The officer records a reasoned assessment and the complete submitted evidence
+references for each exact current accepted offer. Corrections append rather than
+overwrite. `unresolved` represents material eligibility **or outcome**
+uncertainty; an uncertain or failed advisory review cannot itself exclude an
+offer. An unresolved assessment escalates to the shared human reviewer queue;
+missing reviews or assessments block comparison. No eligible offers produce an
+escalation, not an invented comparison. Returned escalations require changed
+inputs before continuing; a stop remains blocking.
+
+`POST .../award/comparison` creates an immutable snapshot of all current offers,
+reviews, evidence, human determinations and criteria; its recommendation is
+the unique highest eligible score, or null on a tie. After explicit inspection,
+the officer may record a reasoned selection of an eligible supplier. An input
+change invalidates the comparison and any unsigned award; generate and inspect
+a new comparison. `POST .../award/sign` requires the exact latest award ID and
+current comparison. A signed award remains immutable; a subsequent decision
+must identify the last signed version and explain the formal correction.
+Delayed advisory results are retained as rejected results and cannot overwrite
+an officer correction. `GET .../award` and the case-scoped
+`GET /audit/awards/SYN-REVIEW-001` preserve the evidence and history. The
+award audit export uses the dedicated fixture identity `auditor-award-001`,
+scoped to `SYN-REVIEW-001`. These are privileged views; supplier reads remain
+organisation-scoped.
+
+Every signature is **simulated and legally invalid**, not cryptographic or
+legally effective. The fixed impersonable officer and auditor identities are
+not real identity or current institutional authority. SQLite
+is application-managed and not independent evidence. These scripted tests do
+not constitute independent contract judging; no model-driven journey or
+independently protected evidence was run. AWARD-001/002 remain unapproved
+drafts and were not changed; their acceptance remains inconclusive. The fixture
+is not a general procurement engine, and no Azure or live X-Road was used.
 
 ## Deployment and recovery implementation for ticket #86
 

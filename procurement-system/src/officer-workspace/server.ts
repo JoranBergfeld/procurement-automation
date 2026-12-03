@@ -10,6 +10,7 @@ import { handleOperations, initOperations } from "./operations.ts";
 import { handleOffers, initOffers } from "./offers.ts";
 import { handleClarifications, initClarifications } from "./clarifications.ts";
 import { handleReviews, initReviews } from "./reviews.ts";
+import { handleAward, initAward } from "./award.ts";
 import { handleTransparency, initTransparency } from "./transparency.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
@@ -51,6 +52,7 @@ initEscalations(db);
 initLimits(db);
 initOffers(db);
 initReviews(db);
+initAward(db);
 initClarifications(db);
 initTransparency(db);
 initOperations(db);
@@ -64,6 +66,7 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "supplier-case-002": { create: false, edit: false, approve: false, view: false, audit: null },
   "auditor-limit-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-001" },
   "auditor-limit-002": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-002" },
+  "auditor-award-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-REVIEW-001" },
   "reviewer-trans-a": { create: false, edit: false, approve: false, view: false, audit: null },
   "reviewer-trans-t": { create: false, edit: false, approve: false, view: false, audit: null },
   "disclosure-officer": { create: false, edit: false, approve: false, view: false, audit: null },
@@ -179,6 +182,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (await handleAccess(db, req, res, url, user)) return;
   if (await handleOffers(db, req, res, url, user)) return;
   if (await handleReviews(db, req, res, url, user)) return;
+  if (await handleAward(db, req, res, url, user)) return;
   if (await handleClarifications(db, req, res, url, user)) return;
   if (await handleEscalations(db, req, res, url, user)) return;
   if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
@@ -277,6 +281,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const validation = notice && noticeValidation(match[1], Number(notice.version));
     const validationDetails = validation ? JSON.parse(String(validation.details)) as { message: string } : null;
     return send(res, 200, page(String(item.reference), `<p>Need: ${escape(item.need)}</p>
+      ${match[1] === "SYN-REVIEW-001" && user === "officer-case-001" ? '<p><a href="/officer/cases/SYN-REVIEW-001/award/portal">Synthetic award workspace</a></p>' : ""}
       <h2>Requirements</h2><p>Version: ${escape(version.id)}</p><p>Quantity: ${escape(version.quantity)}</p>
       <p>Status: ${approved ? "approved" : "draft"}</p><p>Author: ${escape(version.author)}</p>
       ${identities[user].edit ? `<form method="post" action="/cases/${match[1]}/edit">

@@ -36,6 +36,10 @@ export function initReviews(db: DatabaseSync): void {
       started_by TEXT NOT NULL, completed_by TEXT
     );
   `);
+  const columns = db.prepare("PRAGMA table_info(offer_reviews)").all() as Row[];
+  if (!columns.some((column) => column.name === "rejected_result_status")) {
+    db.exec("ALTER TABLE offer_reviews ADD COLUMN rejected_result_status TEXT");
+  }
   db.prepare(`INSERT OR IGNORE INTO review_procedures VALUES
     (?, '2020-05-01T09:00:00.000Z', ?, 'Synthetic specification and price criteria',
      '2020-04-01T00:00:00.000Z', NULL, NULL)`).run(caseId, criteriaVersion);
@@ -97,12 +101,13 @@ function publicReview(row: Row, selectedId?: string): Row {
     started_at: row.started_at, completed_at: row.completed_at, rationale_ref: row.rationale_ref,
     started_by: row.started_by, completed_by: row.completed_by,
     prior_review_id: row.prior_review_id, prior_automated_review_status: row.prior_review_status,
+    rejected_result_status: row.rejected_result_status,
     assessment_outcome: row.status === "manual-assessment-completed" ? row.status : null,
     is_current: row.review_id === selectedId,
   };
 }
 
-function state(db: DatabaseSync): Row {
+export function reviewState(db: DatabaseSync): Row {
   const procedure = db.prepare("SELECT * FROM review_procedures WHERE tender_id = ?").get(caseId) as Row;
   const offers = db.prepare(`SELECT * FROM offer_versions
     WHERE tender_id = ? AND status = 'accepted' AND current = 1 ORDER BY supplier_org`).all(caseId) as Row[];
@@ -123,6 +128,7 @@ function state(db: DatabaseSync): Row {
       officer_alerted: !!latest && (!valid || ["failed", "uncertain"].includes(latest.status)),
       automatic_exclusion: false, eligibility_decider: "authorised-procurement-officer",
       selected_review: chosen ? publicReview(chosen, chosen.review_id) : null,
+      advisory_review: valid && latest ? publicReview(latest) : null,
     };
   });
   return { case_id: caseId, opening_authorized: !!procedure.opened_at, opened_at: procedure.opened_at,
@@ -152,7 +158,7 @@ export async function handleReviews(
   }
   if (!procedure.opened_at) { json(res, 409, { status: "sealed" }); return true; }
   if (req.method === "GET" && (audit || url.pathname === prefix)) {
-    json(res, 200, state(db)); return true;
+    json(res, 200, reviewState(db)); return true;
   }
   if (req.method !== "POST" || audit) { json(res, 405, { status: "method-not-allowed" }); return true; }
   const values = await form(req);
@@ -207,12 +213,15 @@ export async function handleReviews(
     const manual = db.prepare(`SELECT 1 FROM offer_reviews WHERE tender_id = ? AND supplier_org = ?
       AND offer_version = ? AND criteria_version = ? AND assessment_type = 'manual' LIMIT 1`)
       .get(caseId, review.supplier_org, review.offer_version, review.criteria_version);
+    const officerAssessment = db.prepare(`SELECT 1 FROM award_assessments
+      WHERE supplier_org = ? AND offer_version = ? AND review_cutoff >= ? LIMIT 1`)
+      .get(review.supplier_org, review.offer_version, review.id);
     const offer = currentOffer(db, review.supplier_org, review.offer_version);
     const evidence = evidenceFor(db, review.supplier_org, review.offer_version);
     const stale = !offer || !evidence || review.criteria_version !== procedure.criteria_version ||
-      !!later || !!manual || contextHash(offer, procedure, evidence) !== review.context_hash;
-    db.prepare("UPDATE offer_reviews SET status = ?, completed_at = ?, completed_by = ? WHERE review_id = ?")
-      .run(stale ? "rejected-stale" : status, now, user, review.review_id);
+      !!later || !!manual || !!officerAssessment || contextHash(offer, procedure, evidence) !== review.context_hash;
+    db.prepare("UPDATE offer_reviews SET status = ?, completed_at = ?, completed_by = ?, rejected_result_status = ? WHERE review_id = ?")
+      .run(stale ? "rejected-stale" : status, now, user, stale ? status : null, review.review_id);
     json(res, stale ? 409 : 201, { review_id: review.review_id, status: stale ? "rejected-stale" : status });
     return true;
   }
