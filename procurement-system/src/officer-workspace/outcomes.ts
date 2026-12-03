@@ -1,5 +1,5 @@
 // A closed synthetic snapshot, not an adapter to the operational case stores.
-const asOf = "2026-03-01T00:00:00Z";
+export const outcomeSnapshotAsOf = "2026-03-01T00:00:00Z";
 const sourceTime = "2026-02-01T00:00:00Z";
 const ratio = (n: number, d: number) => d ? `${n}/${d}` : "not-applicable";
 type Applicability = boolean | null;
@@ -165,7 +165,7 @@ export function calculateOutcomes(data: Evidence) {
   ].map(({ id, caseId, source, version, occurredAt, recordedAt, actorRole, evidenceRef }) =>
     ({ id, caseId, source, version, occurredAt, recordedAt, actorRole, evidenceRef }));
   return {
-    asOf, calculationVersion: "SYNTHETIC-OUTCOME-CALC-001", scope: "synthetic-local-only",
+    asOf: outcomeSnapshotAsOf, calculationVersion: "SYNTHETIC-OUTCOME-CALC-001", scope: "synthetic-local-only",
     source: "closed synthetic source registers",
     population: { id: "SYN-OUTCOME-001-POP-1", cutoffId: "SYN-CUTOFF-001", cases: data.cases.length,
       guardrailId: "SYN-OUTCOME-002-POP-1", guardrailCases: data.guardCases.length },

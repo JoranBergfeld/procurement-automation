@@ -100,6 +100,9 @@ test("HTTP surface restricts roles and avoids exposing source events in ordinary
     assert.ok((await audit.json()).provenance.events.some((e) => e.id === "INC-SYN-SUS-001"));
     assert.equal((await get("/reporting/outcomes?as_of=bad", "programme-owner")).status, 400);
     assert.equal((await get("/reporting/outcomes?as_of=2025-01-01T00:00:00Z", "programme-owner")).status, 400);
+    assert.equal((await get("/reporting/outcomes?as_of=2027-01-01T00:00:00Z", "programme-owner")).status, 400);
+    assert.equal((await get("/reporting/outcomes/audit?as_of=2027-01-01T00:00:00Z", "assurance-owner")).status, 400);
+    assert.equal((await get("/reporting/outcomes?as_of=2026-03-01T02:00:00%2B02:00", "programme-owner")).status, 200);
   } finally {
     server.kill();
     await once(server, "close");

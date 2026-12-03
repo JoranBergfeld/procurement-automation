@@ -13,7 +13,7 @@ import { handleReviews, initReviews } from "./reviews.ts";
 import { handleAward, initAward } from "./award.ts";
 import { handleTransparency, initTransparency } from "./transparency.ts";
 import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
-import { calculateOutcomes, syntheticOutcomes } from "./outcomes.ts";
+import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
 import { handleWorkspace, initWorkspace, officerError } from "./workspace.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
@@ -164,8 +164,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     if (req.method !== "GET") return send(res, 405, page("Method not allowed", "Read only."));
     const asOf = url.searchParams.get("as_of");
-    if (asOf !== null && (!isKpiTimestamp(asOf) || Date.parse(asOf) < Date.parse("2026-03-01T00:00:00Z"))) {
-      return send(res, 400, page("Invalid request", "as_of must be offset-qualified and not earlier than the synthetic snapshot."));
+    if (asOf !== null && (!isKpiTimestamp(asOf) || Date.parse(asOf) !== Date.parse(outcomeSnapshotAsOf))) {
+      return send(res, 400, page("Invalid request", "as_of must be offset-qualified and match the synthetic snapshot instant."));
     }
     const { provenance, ...report } = calculateOutcomes(syntheticOutcomes());
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });

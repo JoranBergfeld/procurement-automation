@@ -541,8 +541,8 @@ curl -H 'Cookie: mock_session=assurance-owner' http://127.0.0.1:3000/reporting/o
 
 The report uses a **closed fictional snapshot** as of 2026-03-01T00:00:00Z;
 the response always names that snapshot, not the current time. Optional
-`as_of` must be offset-qualified and cannot precede the snapshot. Later
-requests do not add later events or imply continued coverage. The populations,
+`as_of` must be offset-qualified and match the snapshot instant; earlier or
+later instants are rejected. The populations,
 buyer contexts, source register, calculation version and event provenance are
 synthetic. Competition counts distinct submitted bidders per case, and the
 SME participation fraction is unknown if any applicable case could still
