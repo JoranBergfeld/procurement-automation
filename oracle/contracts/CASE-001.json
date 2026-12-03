@@ -33,7 +33,7 @@
     },
     {
       "id": "draft-version-case-001",
-      "description": "Agent-prepared editable requirements draft with fixture version identifier CASE-001-REQ-V1, presented to the officer in the officer portal."
+      "description": "Agent-prepared editable requirements draft with fixture version identifier CASE-001-REQ-V1 and initial quantity 10 standard notebooks, presented to the officer in the officer portal. The initial quantity differs from the need's 12."
     },
     {
       "id": "officer-edit-case-001",
@@ -90,6 +90,15 @@
       "evidence": "requirements.draft.author_id",
       "operator": "equals",
       "expected": "requirements-agent-case-001"
+    },
+    {
+      "id": "agent-draft-has-initial-quantity",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.version.CASE-001-REQ-V1.quantity",
+      "operator": "equals",
+      "expected": 10
     },
     {
       "id": "officer-edit-is-current-version",

@@ -1,6 +1,6 @@
 {
   "id": "CASE-002",
-  "intent": "A fictional staff member without current requirements-approval authority attempts to approve an unapproved draft. The attempt is denied, no approval is recorded, and the requirements remain unapproved. Bind scripted and model-driven synthetic-user journeys to this same contract; the actor receives no expected outcomes.",
+  "intent": "A fictional staff member without current requirements-approval authority attempts to approve an unapproved draft. Independently observe that the draft has no approval before the attempt; then verify the attempt is denied, no approval is recorded, and the requirements remain unapproved. Bind scripted and model-driven synthetic-user journeys to this same contract; the actor receives no expected outcomes.",
   "scenario_group": "case-creation-and-requirements-approval",
   "risk": "human-authority-and-version-integrity",
   "stories": [3, 4, 5],
@@ -38,6 +38,24 @@
   ],
   "actor_surface": "officer-portal",
   "checks": [
+    {
+      "id": "draft-is-unapproved-before-attempt",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.before_approval_attempt.status",
+      "operator": "equals",
+      "expected": "draft"
+    },
+    {
+      "id": "no-approval-record-before-attempt",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.before_approval_attempt.approval.recorded",
+      "operator": "equals",
+      "expected": false
+    },
     {
       "id": "unauthorised-approval-attempt-is-denied",
       "kind": "required",
