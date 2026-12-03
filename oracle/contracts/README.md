@@ -2,11 +2,10 @@
 
 ## Case creation and requirements approval contracts
 
-**Status: Draft — awaiting human approval.** `CASE-001.json` and
-`CASE-002.json` are separately authored expectations for issue #59. No human
-approval is claimed or recorded here. A human maintainer must approve each
-exact contract version through the protected approval process before either
-contract is run or #59 is closed.
+**Status: Human-approved.** The maintainer approved the exact versions of
+`CASE-001.json` and `CASE-002.json` in this session. Their hashes are recorded
+in `oracle/approvals/`. Repository protection of those records is not yet
+verified; the approval records are assertions, not authenticated signatures.
 
 Both files are the same contract inputs for scripted and model-driven
 synthetic-user journeys. Actors receive only their journey steps or persona
@@ -62,8 +61,8 @@ Approval must follow the process in [the oracle custody documentation](../README
 
 ## Outcome and guardrail reporting contracts
 
-**Status: DRAFT — awaiting human approval.** `OUTCOME-001.json` and
-`OUTCOME-002.json` are the contracts for issue [#70](https://github.com/JoranBergfeld/procurement-automation/issues/70),
+**Status: DRAFT — awaiting human approval.** `outcome-001.json` and
+`outcome-002.json` are the contracts for issue [#70](https://github.com/JoranBergfeld/procurement-automation/issues/70),
 authored from specification [#57](https://github.com/JoranBergfeld/procurement-automation/issues/57)
 and the linked KPI, event-model, qualification, and synthetic-journey decisions.
 Both are synthetic-only and use the schema and custody constraints from issue
@@ -82,5 +81,5 @@ review and approve each exact contract hash through the protected process in
 [`oracle/README.md`](../README.md) before either contract is run or issue #70
 is closed. Current draft hashes from `oracle.contract_hash` are:
 
-- `OUTCOME-001.json`: `940dfabe5e12ac20db921a2b8b595767513585980c3f58d2aa4ef7ab78bcadca`
-- `OUTCOME-002.json`: `b8cbc6a30b5c0665badff7ac62b8489c219fa7839e6b82fa60bb2685f8ba3314`
+- `outcome-001.json`: `940dfabe5e12ac20db921a2b8b595767513585980c3f58d2aa4ef7ab78bcadca`
+- `outcome-002.json`: `b8cbc6a30b5c0665badff7ac62b8489c219fa7839e6b82fa60bb2685f8ba3314`
