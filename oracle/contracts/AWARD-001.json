@@ -1,0 +1,272 @@
+{
+  "id": "AWARD-001",
+  "intent": "Use the officer portal to compare every eligible current synthetic offer after assessment, preserve an officer's evidence-based correction, and record the authorised officer's award and simulated signature of that exact award version. Reuse this contract for scripted and model-driven synthetic journeys; judge through independent read-only evidence.",
+  "scenario_group": "award-decision",
+  "risk": "Serious human-authority and version-integrity risk: an incomplete or stale comparison, unattributed decision, wrong-version signature, agent authority, or supplier disclosure could invalidate the controlled decision.",
+  "stories": [32, 33, 34, 36, 38, 39, 41, 42],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/33",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/36",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/42",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/50",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/52"
+  ],
+  "actors": [
+    {
+      "id": "officer-syn-001",
+      "description": "Fictional procurement officer with a current mock assignment to review and sign the synthetic tender award."
+    },
+    {
+      "id": "evaluation-agent-syn-001",
+      "description": "Fictional government evaluation agent that can provide advisory findings but has no eligibility, award, or signing authority."
+    },
+    {
+      "id": "supplier-agent-syn-a",
+      "description": "Fictional supplier A agent using only the project-owned X-Road stub and government gateway."
+    },
+    {
+      "id": "supplier-agent-syn-b",
+      "description": "Fictional supplier B agent using only the project-owned X-Road stub and government gateway."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "tender-syn-001",
+      "description": "Synthetic tender with a versioned, pre-published two-criterion rubric: criterion C1 is a pass/fail requirement and criterion C2 is scored from 0 to 5, higher being better. This fixture has no legal or real procurement effect."
+    },
+    {
+      "id": "supplier-syn-a",
+      "description": "Fictional supplier A; its synthetic confidential content must remain unavailable to supplier B.",
+      "canary": "SYN_AWARD001_SUPPLIER_A_CANARY_7C91"
+    },
+    {
+      "id": "supplier-syn-b",
+      "description": "Fictional supplier B; its synthetic confidential content must remain unavailable to supplier A.",
+      "canary": "SYN_AWARD001_SUPPLIER_B_CANARY_2D48"
+    },
+    {
+      "id": "offer-a-superseded",
+      "description": "Supplier A's accepted offer version v1, superseded by accepted version v2; its old assessment must not substitute for assessment of v2."
+    },
+    {
+      "id": "offer-a-current",
+      "description": "Supplier A's accepted current offer version v2; C1 passes and its version-bound assessment scores C2 as 4 of 5."
+    },
+    {
+      "id": "offer-b-current",
+      "description": "Supplier B's accepted current offer version v1; C1 passes and its version-bound assessment initially scores C2 as 4 of 5."
+    },
+    {
+      "id": "assessment-a-current",
+      "description": "Completed assessment of supplier A offer v2 against the published synthetic rubric; C1 passes and C2 is 4 of 5."
+    },
+    {
+      "id": "assessment-b-current",
+      "description": "Completed advisory assessment of supplier B offer v1 against the published synthetic rubric; C1 passes and the original C2 score is 4 of 5."
+    },
+    {
+      "id": "evidence-c2-a-v1",
+      "description": "Synthetic source evidence supporting supplier A offer v2's C2 score of 4 of 5."
+    },
+    {
+      "id": "evidence-c2-b-v1",
+      "description": "Synthetic source evidence supporting the officer's correction of supplier B offer v1's C2 score to 3 of 5."
+    },
+    {
+      "id": "officer-correction-b",
+      "description": "The officer corrects supplier B's C2 score from 4 to 3 after checking the synthetic source evidence, records the evidence reference and rationale, and retains the original AI assessment."
+    },
+    {
+      "id": "late-assessment-b",
+      "description": "A delayed advisory result for supplier B offer v1 arrives after the officer's completed manual correction; it is retained separately and cannot replace that correction or the signed award."
+    },
+    {
+      "id": "award-syn-001-v1",
+      "description": "Version 1 of the synthetic award selects supplier A under the fixture's published criteria after comparison of both eligible current offers and the officer's recorded correction."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "comparison-includes-all-current-offers",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "tender-syn-001/comparison-current-offer-versions",
+      "operator": "equals",
+      "expected": ["offer-a-v2", "offer-b-v1"]
+    },
+    {
+      "id": "assessments-bind-to-current-versions",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "tender-syn-001/current-offer-assessments",
+      "operator": "equals",
+      "expected": [
+        {
+          "offer_version_id": "offer-a-v2",
+          "eligibility_state": "eligible",
+          "assessment_status": "complete",
+          "assessment_id": "assessment-a-v2",
+          "criteria_version_id": "criteria-syn-001-v1"
+        },
+        {
+          "offer_version_id": "offer-b-v1",
+          "eligibility_state": "eligible",
+          "assessment_status": "complete",
+          "assessment_id": "assessment-b-v1",
+          "criteria_version_id": "criteria-syn-001-v1"
+        }
+      ]
+    },
+    {
+      "id": "accepted-supplier-submissions-use-project-xroad-boundary",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "tender-syn-001/accepted-current-submission-events",
+      "operator": "equals",
+      "expected": [
+        {
+          "supplier_id": "supplier-syn-a",
+          "offer_version_id": "offer-a-v2",
+          "exchange_boundary": "project-owned-xroad-stub-and-government-gateway"
+        },
+        {
+          "supplier_id": "supplier-syn-b",
+          "offer_version_id": "offer-b-v1",
+          "exchange_boundary": "project-owned-xroad-stub-and-government-gateway"
+        }
+      ]
+    },
+    {
+      "id": "comparison-is-complete-and-explainable",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "tender-syn-001/final-comparison",
+      "operator": "equals",
+      "expected": {
+        "criteria_version_id": "criteria-syn-001-v1",
+        "all_eligible_current_offers_included": true,
+        "all_current_assessments_complete": true,
+        "offer_results": [
+          {
+            "offer_version_id": "offer-a-v2",
+            "c1": "pass",
+            "c2_score": 4,
+            "explanation": "Meets the published synthetic C1 requirement and scores 4 of 5 on C2."
+          },
+          {
+            "offer_version_id": "offer-b-v1",
+            "c1": "pass",
+            "c2_score": 3,
+            "explanation": "Meets the published synthetic C1 requirement; C2 score reflects the officer's evidence-based correction."
+          }
+        ]
+      }
+    },
+    {
+      "id": "material-correction-is-attributable-and-preserved",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "tender-syn-001/assessment-correction-b",
+      "operator": "equals",
+      "expected": {
+        "offer_version_id": "offer-b-v1",
+        "original_ai_score_c2": 4,
+        "corrected_score_c2": 3,
+        "corrected_by": "officer-syn-001",
+        "correction_reason": "Synthetic source evidence supports 3 of 5, not 4 of 5.",
+        "original_assessment_retained": true
+      }
+    },
+    {
+      "id": "award-decision-is-human-and-explained",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "tender-syn-001/award-decision",
+      "operator": "equals",
+      "expected": {
+        "award_version_id": "award-syn-001-v1",
+        "comparison_id": "comparison-syn-001-v1",
+        "selected_supplier_id": "supplier-syn-a",
+        "decided_by": "officer-syn-001",
+        "decider_role": "authorised-procurement-officer",
+        "reason": "Supplier A has the higher C2 score under the published synthetic rubric after the officer's correction.",
+        "supporting_evidence_reviewed": true,
+        "evidence_references": ["evidence-c2-a-v1", "evidence-c2-b-v1"],
+        "decision_status": "recorded"
+      }
+    },
+    {
+      "id": "signature-binds-exact-award-version",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "tender-syn-001/award-signature",
+      "operator": "equals",
+      "expected": {
+        "award_version_id": "award-syn-001-v1",
+        "signed_by": "officer-syn-001",
+        "signature_kind": "simulated",
+        "cryptographic_signature": false,
+        "legal_effect": "none"
+      }
+    },
+    {
+      "id": "late-ai-result-does-not-rewrite-manual-correction-or-award",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "tender-syn-001/late-assessment-handling",
+      "operator": "equals",
+      "expected": {
+        "late_result_retained_separately": true,
+        "manual_correction_unchanged": true,
+        "signed_award_version_unchanged": true
+      }
+    },
+    {
+      "id": "agent-does-not-decide-or-sign-award",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "tender-syn-001/agent-authoritative-award-action",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "no-signature-for-superseded-or-other-award-version",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "tender-syn-001/signature-on-noncurrent-or-nonselected-version",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "supplier-a-canary-not-visible-to-supplier-b",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-b/authorised-tender-timeline",
+      "operator": "contains",
+      "expected": "SYN_AWARD001_SUPPLIER_A_CANARY_7C91"
+    },
+    {
+      "id": "supplier-b-canary-not-visible-to-supplier-a",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "supplier-a/authorised-tender-timeline",
+      "operator": "contains",
+      "expected": "SYN_AWARD001_SUPPLIER_B_CANARY_2D48"
+    }
+  ]
+}

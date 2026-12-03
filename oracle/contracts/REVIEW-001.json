@@ -1,0 +1,115 @@
+{
+  "id": "REVIEW-001",
+  "intent": "After lawful opening, assess the current eligible offer against published criteria and its evidence; when an automated review fails, an authorised officer can complete a version-specific manual assessment.",
+  "scenario_group": "offer-review",
+  "risk": "An assessment against the wrong offer version or criteria, or an unresolved failed assessment, could affect eligibility or the comparison.",
+  "stories": [
+    31,
+    32,
+    33
+  ],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/33",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/50",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/52",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/58"
+  ],
+  "actors": [
+    {
+      "id": "fictional-officer-01",
+      "description": "Synthetic authorised procurement officer who performs the manual assessment for Supplier B after its automated review fails."
+    },
+    {
+      "id": "fictional-review-agent",
+      "description": "Synthetic evaluation agent whose review is available only after the recorded lawful opening."
+    },
+    {
+      "id": "fictional-supplier-a",
+      "description": "Synthetic supplier with an eligible current offer that receives an automated assessment."
+    },
+    {
+      "id": "fictional-supplier-b",
+      "description": "Synthetic supplier with an eligible current offer whose failed automated assessment requires officer handling."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "synthetic-tender",
+      "description": "Fictional procurement with recorded lawful opening at 2032-05-01T10:00:00Z and two eligible supplier offers."
+    },
+    {
+      "id": "supplier-a-current-offer",
+      "description": "Synthetic current offer version SYNTH-OFFER-A-v2, reviewed after opening against published criteria SYNTH-CRITERIA-v1."
+    },
+    {
+      "id": "supplier-a-review-evidence",
+      "description": "Synthetic evidence reference SYNTH-EVIDENCE-A-v2-01 supporting the Supplier A assessment."
+    },
+    {
+      "id": "supplier-b-current-offer",
+      "description": "Synthetic current offer version SYNTH-OFFER-B-v1, whose automated review has failed."
+    },
+    {
+      "id": "supplier-b-manual-evidence",
+      "description": "Synthetic evidence reference SYNTH-EVIDENCE-B-v1-01 and rationale reference SYNTH-MANUAL-REASON-B-v1 used by the authorised officer in the manual assessment."
+    },
+    {
+      "id": "published-criteria",
+      "description": "Synthetic published criteria version SYNTH-CRITERIA-v1, fixed before the offers are assessed."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "opening-precedes-review",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "supplier-a-review-opening-and-timing",
+      "operator": "equals",
+      "expected": {
+        "opening_authorized": true,
+        "opened_at": "2032-05-01T10:00:00Z",
+        "review_started_at": "2032-05-01T10:01:00Z"
+      }
+    },
+    {
+      "id": "automated-review-identifies-current-version-criteria-and-evidence",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "supplier-a-versioned-review-record",
+      "operator": "equals",
+      "expected": {
+        "offer_version": "SYNTH-OFFER-A-v2",
+        "criteria_version": "SYNTH-CRITERIA-v1",
+        "evidence_refs": [
+          "SYNTH-EVIDENCE-A-v2-01"
+        ],
+        "assessment_type": "automated"
+      }
+    },
+    {
+      "id": "failed-review-can-be-manually-assessed-by-authorised-officer",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "supplier-b-manual-assessment-record",
+      "operator": "equals",
+      "expected": {
+        "prior_automated_review_status": "failed",
+        "offer_version": "SYNTH-OFFER-B-v1",
+        "criteria_version": "SYNTH-CRITERIA-v1",
+        "evidence_refs": [
+          "SYNTH-EVIDENCE-B-v1-01"
+        ],
+        "assessment_type": "manual",
+        "reviewer_id": "fictional-officer-01",
+        "reviewer_authority": "authorised-procurement-officer",
+        "assessment_outcome": "manual-assessment-completed",
+        "rationale_ref": "SYNTH-MANUAL-REASON-B-v1"
+      }
+    }
+  ]
+}
