@@ -128,6 +128,21 @@ class MatchedJourneyTests(unittest.TestCase):
         self.assertEqual(sorted(pair_log), ["mode-specific-measurements", "shared-comparison-preconditions"])
 
     @needs_browser
+    def test_model_typing_into_a_checkbox_is_told_so_and_can_tick_it_instead(self):
+        model = CheckboxHuman()
+        report = run(self.evidence_dir, model)
+
+        run_record = report["comparison"]["runs"]["model-driven"]
+        self.assertEqual(run_record["execution_status"], "completed", run_record["outcome_reason"])
+        self.assertIn("checkbox", model.fill_result["error"])
+        self.assertIn({"action": "tick", "field": "evidence-A-match-spec", "checked": True,
+                       "page": "/workspace/supplier/SYN-LIMIT-001/offer-A-match-v1", "http_status": 200},
+                      transcript(report, "model-driven"))
+        _, submissions = observed_submission(report, "model-driven")
+        self.assertEqual(sorted(item["evidence_id"] for item in submissions[0]["protected_evidence"]["items"]),
+                         ["evidence-A-match-price", "evidence-A-match-spec"])
+
+    @needs_browser
     def test_missing_visible_control_ends_the_journey_as_unavailable_affordance_without_http_fallback(self):
         transcript_log = []
         with launch_browser(configured_channel()) as (browser, _), LocalEnvironment() as env:
@@ -246,6 +261,28 @@ class FakeHuman:
         call = {"id": f"call-{len(self.requests)}", "type": "function",
                 "function": {"name": name, "arguments": json.dumps(args)}}
         return {"message": {"content": None, "tool_calls": [call]}, "usage": usage, "model": "fake-served-model"}
+
+
+class CheckboxHuman(FakeHuman):
+    """Like a real model on its first live run: types into an evidence checkbox before ticking it."""
+
+    def __init__(self):
+        super().__init__()
+        self.fill_result = None
+
+    def complete(self, messages, tools):
+        results = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+        last_call = next((m["tool_calls"][0]["function"]["name"] for m in reversed(messages)
+                          if m["role"] == "assistant" and m.get("tool_calls")), None)
+        on_offer = results and SUBMIT_BUTTON in results[-1].get("buttons", [])
+        if on_offer and self.fill_result is None and last_call != "fill":
+            self.requests.append(messages)
+            return self._call("fill", {"field": "evidence-A-match-spec", "value": "yes"}, {})
+        if last_call == "fill":
+            self.fill_result = results[-1]
+            self.requests.append(messages)
+            return self._call("tick", {"field": "evidence-A-match-spec", "checked": True}, {})
+        return super().complete(messages, tools)
 
 
 class BrokenModel:

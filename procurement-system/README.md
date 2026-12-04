@@ -312,8 +312,9 @@ part of the human journey.
   to English, enter as supplier Amber Pine, open the draft, simulate
   signing, then press `Submit offer`. The model receives only a persona and
   a goal. Expected outcomes, check IDs, the canary and audit routes are
-  never in its prompt. Its tools are `view_page`, `click`, `choose`, `fill`
-  and `report_blocked`. A missing control is returned to the model as an
+  never in its prompt. Its tools are `view_page`, `click`, `choose`, `fill`,
+  `tick` and `report_blocked`. A missing control, or a control operated the
+  wrong way (such as typing into a checkbox), is returned to the model as an
   error, and the model decides what to do next.
 - **Unavailable affordances.** If a step needs a control the portal does
   not show, the journey stops as `incomplete` with

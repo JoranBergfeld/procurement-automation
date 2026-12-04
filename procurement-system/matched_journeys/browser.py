@@ -39,6 +39,10 @@ class BrowserUnavailable(Exception):
     """No browser could be launched, so no synthetic human can use the portal."""
 
 
+class WrongControl(Exception):
+    """The named control is visible but cannot be operated that way (for example typing into a checkbox)."""
+
+
 def configured_channel(environ=None):
     environ = os.environ if environ is None else environ
     return environ.get("MATCH_BROWSER_CHANNEL") or None
@@ -128,9 +132,22 @@ class PortalBrowser:
         control.select_option(label=option)
         return self._record("choose", field=field, option=option)
 
-    def fill(self, field, value):
+    def _field(self, field):
         control = self.page.get_by_label(field)
         if control.count() != 1 or not control.is_visible():
             raise self._missing("field", field)
+        return control, control.evaluate("(e) => e.type || e.tagName.toLowerCase()")
+
+    def fill(self, field, value):
+        control, kind = self._field(field)
+        if kind in ("checkbox", "radio"):
+            raise WrongControl(f"{field!r} is a {kind}; it cannot be typed into, use tick instead")
         control.fill(value)
         return self._record("fill", field=field)
+
+    def tick(self, field, checked):
+        control, kind = self._field(field)
+        if kind not in ("checkbox", "radio"):
+            raise WrongControl(f"{field!r} is a {kind} field, not a checkbox; use fill or choose instead")
+        control.set_checked(checked)
+        return self._record("tick", field=field, checked=checked)

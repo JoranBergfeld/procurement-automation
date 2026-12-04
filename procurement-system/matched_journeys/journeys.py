@@ -4,7 +4,7 @@ import json
 
 from oracle import InfrastructureFailure, JourneyIncomplete
 
-from .browser import START_PATH, PortalBrowser
+from .browser import START_PATH, PortalBrowser, WrongControl
 from .environment import sha256
 
 TENDER = "SYN-LIMIT-001"
@@ -107,7 +107,9 @@ TOOLS = [
     _tool("click", "Click a visible link or button by its exact visible label.", {"name": _TEXT}, ["name"]),
     _tool("choose", "Choose an option in a visible drop-down by the field's label.",
           {"field": _TEXT, "option": _TEXT}, ["field", "option"]),
-    _tool("fill", "Type into a visible field by its label.", {"field": _TEXT, "value": _TEXT}, ["field", "value"]),
+    _tool("fill", "Type into a visible text field by its label.", {"field": _TEXT, "value": _TEXT}, ["field", "value"]),
+    _tool("tick", "Tick or untick a visible checkbox by its label.",
+          {"field": _TEXT, "checked": {"type": "boolean"}}, ["field", "checked"]),
     _tool("report_blocked", "Stop because the portal does not let you continue, and say why.",
           {"reason": _TEXT}, ["reason"]),
 ]
@@ -130,8 +132,12 @@ def _operate(portal, name, args):
             return portal.choose(str(args.get("field", "")), str(args.get("option", "")))
         if name == "fill":
             return portal.fill(str(args.get("field", "")), str(args.get("value", "")))
+        if name == "tick":
+            return portal.tick(str(args.get("field", "")), args.get("checked") is not False)
     except JourneyIncomplete:
         return {"error": f"Nothing visible matches that for {name}", **portal.view()}
+    except WrongControl as error:
+        return {"error": str(error), **portal.view()}
     return {"error": f"Unknown tool {name}"}
 
 
