@@ -3,3 +3,8 @@ node_modules/
 *.sqlite-shm
 *.sqlite-wal
 .seeded-evidence-*/
+
+# Deployment ledgers and exercise logs are evidence artifacts, not source.
+*-ledger.jsonl
+recovery-exercise.jsonl
+.azure/
