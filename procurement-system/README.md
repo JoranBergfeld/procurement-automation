@@ -581,6 +581,8 @@ Executable paths (dry run unless `--execute`; every Azure call names `--subscrip
   stops at the first failure.
 - `npm run deploy:collect -- --subscription <id>` reads ARM state read-only and
   the ledger and prints DEPLOY-001 selectors. Unobserved values stay `null`.
+  `observation_gaps` reports missing or incomplete required stages (`test`,
+  `qualification`, `prod-sim`), including stages omitted by `--environments`.
 - `npm run deploy:recovery -- ...` records business-owner approval, deactivates
   the qualification primary revisions, runs the standby journey and prints
   DEPLOY-002 evidence. `--replay <log.jsonl>` rebuilds evidence from a recorded

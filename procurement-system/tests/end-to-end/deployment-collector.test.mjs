@@ -1,9 +1,82 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { collectEnvironment } from "../../src/deployment/collector.ts";
 
 const SUB = "00000000-0000-0000-0000-000000000001";
 const IMAGE = "cr.azurecr.io/procurement/officer-workspace@sha256:" + "b".repeat(64);
+
+function collectReport(environments, failures = {}) {
+  const hook = `import child from "node:child_process";
+    import { EventEmitter } from "node:events";
+    import { syncBuiltinESMExports } from "node:module";
+    const failures = ${JSON.stringify(failures)};
+    child.spawn = (command, args) => {
+      const call = [command, ...args].join(" ");
+      const process = new EventEmitter();
+      process.stdout = new EventEmitter();
+      process.stderr = new EventEmitter();
+      queueMicrotask(() => {
+        const environment = /rg-procurement-(.+?)-synthetic/.exec(call)?.[1];
+        const failure = failures[environment];
+        if (call.includes("account show")) {
+          process.stdout.emit("data", ${JSON.stringify(SUB)});
+        } else {
+          if (!environment || !/containerapp (list|revision list)|keyvault list|identity list/.test(call))
+            throw new Error("Unexpected Azure call: " + call);
+          if (failure === "denied") {
+            process.stderr.emit("data", "AuthorizationFailed");
+            process.emit("close", 3);
+            return;
+          }
+          process.stdout.emit("data", JSON.stringify(call.includes("containerapp list") && failure !== "empty"
+            ? [{ name: "primary", location: "swedencentral", tags: { "procurement-region-role": "primary" } }]
+            : []));
+        }
+        process.emit("close", 0);
+      });
+      return process;
+    };
+    syncBuiltinESMExports();`;
+  const result = spawnSync(process.execPath, [
+    "--import", `data:text/javascript,${encodeURIComponent(hook)}`,
+    fileURLToPath(new URL("../../scripts/collect-deployment-evidence.mjs", import.meta.url)),
+    "--subscription", SUB, "--environments", environments,
+    "--ledger", fileURLToPath(new URL("unused-collector-test-ledger.jsonl", import.meta.url)),
+  ], { encoding: "utf8", timeout: 10000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+test("collecting only test reports omitted promotion stages as missing prerequisites", () => {
+  const report = collectReport("test");
+  assert.deepEqual(report.observation_gaps, [
+    { environment: "qualification", error: "required environment observation not collected" },
+    { environment: "prod-sim", error: "required environment observation not collected" },
+  ]);
+  assert.ok(Object.values(report.evidence).every((value) => value === null));
+  assert.equal(report.contract, "DEPLOY-001");
+  assert.equal(report.synthetic_only, true);
+  assert.equal(report.contract_approved, false);
+});
+
+test("requested failed and empty observations retain their diagnostic gaps", () => {
+  const report = collectReport("test,qualification,prod-sim", { qualification: "denied", "prod-sim": "empty" });
+  assert.deepEqual(report.observation_gaps, [
+    { environment: "qualification", error: "az containerapp list failed: AuthorizationFailed" },
+    { environment: "prod-sim", error: "no regional apps observed" },
+  ]);
+  assert.ok(Object.values(report.evidence).every((value) => value === null));
+});
+
+test("complete observations for every promotion stage have no observation gaps", () => {
+  const report = collectReport("test,qualification,prod-sim");
+  assert.deepEqual(report.observation_gaps, []);
+  assert.deepEqual(report.evidence["deployment.promotion.ordered_environment_digests"].map((stage) => stage.environment),
+    ["test", "qualification", "prod-sim"]);
+});
 
 function fakeAzure() {
   const calls = [];

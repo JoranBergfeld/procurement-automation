@@ -12,7 +12,14 @@ try {
   const environments = {};
   for (const environment of options.environments.split(",")) environments[environment] = await collectEnvironment({ runner, subscriptionId: options.subscription, environment });
   const evidence = deriveDeploymentEvidence({ ledger, environments });
-  const gaps = Object.entries(environments).filter(([, e]) => !e.complete).map(([name, e]) => ({ environment: name, error: e.error ?? "no regional apps observed" }));
+  const gaps = [...new Set([...PROMOTION_ORDER, ...Object.keys(environments)])]
+    .filter((name) => !environments[name]?.complete || environments[name].regions.length === 0)
+    .map((name) => ({
+      environment: name,
+      error: environments[name]
+        ? environments[name].error ?? "no regional apps observed"
+        : "required environment observation not collected",
+    }));
   process.stdout.write(`${JSON.stringify({ contract: "DEPLOY-001", evidence, observation_gaps: gaps, synthetic_only: true, contract_approved: false }, null, 2)}\n`);
 } catch (error) {
   fail(error);
