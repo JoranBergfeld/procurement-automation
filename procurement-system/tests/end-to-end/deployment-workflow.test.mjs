@@ -1,0 +1,106 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { parse } from "yaml";
+
+const workflow = (name) => parse(readFileSync(new URL(`../../../.github/workflows/${name}.yml`, import.meta.url), "utf8"));
+
+test("release builds and attests a digest before sequential environment promotion", () => {
+  const release = workflow("attested-promotion");
+  assert.deepEqual(Object.keys(release.on), ["workflow_dispatch"]);
+  assert.deepEqual(release.permissions, { contents: "read" });
+  assert.equal(release.concurrency["cancel-in-progress"], false);
+  const build = release.jobs.build;
+  assert.equal(build.environment, "build");
+  assert.deepEqual(build.permissions, { contents: "read", "id-token": "write", attestations: "write" });
+  assert.equal(build.outputs.image, "${{ steps.image.outputs.reference }}");
+  const push = build.steps.find((s) => s.id === "push");
+  assert.equal(push.with.push, true);
+  assert.match(push.with.outputs, /push-by-digest=true/);
+  assert.match(push.with.outputs, /name-canonical=true/);
+  const reference = build.steps.find((s) => s.id === "image");
+  assert.match(reference.env.DIGEST, /steps\.push\.outputs\.digest/);
+  assert.match(reference.run, /reference=.*@\$\{DIGEST\}/);
+  const provenance = build.steps.find((s) => s.uses?.startsWith("actions/attest-build-provenance@"));
+  const sbom = build.steps.find((s) => s.uses?.startsWith("actions/attest-sbom@"));
+  for (const step of [provenance, sbom]) {
+    assert.equal(step.with["subject-digest"], "${{ steps.push.outputs.digest }}");
+    assert.equal(step.with["subject-name"], "${{ env.IMAGE_NAME }}");
+    assert.equal(step.with["push-to-registry"], true);
+  }
+  assert.equal(sbom.with["sbom-path"], "${{ runner.temp }}/sbom.spdx.json");
+  const scan = build.steps.find((s) => s.uses?.startsWith("anchore/sbom-action@"));
+  assert.equal(scan.with.image, "${{ steps.image.outputs.reference }}");
+  assert.equal(scan.with.format, "spdx-json");
+  const order = ["test", "qualification", "prod-sim"];
+  for (const [index, environment] of order.entries()) {
+    const job = release.jobs[environment];
+    assert.deepEqual(job.needs, index === 0 ? ["build"] : ["build", order[index - 1]]);
+    assert.equal(job.uses, "./.github/workflows/promote-environment.yml");
+    assert.equal(job.with.environment, environment);
+    assert.equal(job.with.image, "${{ needs.build.outputs.image }}");
+    assert.equal(job.with["agent-version"], "${{ github.sha }}");
+    assert.equal(job.if, undefined, "a failed prerequisite must block later promotion");
+    assert.deepEqual(job.permissions, { contents: "read", "id-token": "write", attestations: "read" });
+  }
+  for (const name of ["attested-promotion"]) {
+    const document = workflow(name);
+    for (const job of Object.values(document.jobs)) {
+      assert.equal(job["runs-on"] ?? "ubuntu-latest", "ubuntu-latest");
+      for (const step of job.steps ?? []) {
+        if (step.uses) assert.match(step.uses, /^[\w-]+\/[\w-]+@[0-9a-f]{40}$/);
+        assert.equal(step["continue-on-error"], undefined);
+        assert.ok(!JSON.stringify(step).includes("secrets."), "use OIDC, not stored credentials");
+      }
+    }
+  }
+});
+
+test("each protected environment uses OIDC and the existing verifying, ledger-writing promotion CLI", () => {
+  const promotion = workflow("promote-environment");
+  assert.deepEqual(Object.keys(promotion.on), ["workflow_call"]);
+  for (const name of ["environment", "image", "agent-version"]) {
+    assert.deepEqual(promotion.on.workflow_call.inputs[name], { required: true, type: "string" });
+  }
+  assert.deepEqual(promotion.permissions, { contents: "read", "id-token": "write", attestations: "read" });
+  const job = promotion.jobs.promote;
+  assert.equal(job.environment, "${{ inputs.environment }}");
+  assert.equal(job["runs-on"], "ubuntu-latest");
+  assert.equal(job.defaults.run["working-directory"], "procurement-system");
+  assert.equal(job.env.IMAGE_REFERENCE, "${{ inputs.image }}");
+  assert.equal(job.env.TARGET_ENVIRONMENT, "${{ inputs.environment }}");
+  assert.equal(job.env.GH_TOKEN, "${{ github.token }}");
+  for (const name of ["AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID"]) {
+    assert.equal(job.env[name], `\${{ vars.${name} }}`);
+  }
+  const login = job.steps.find((s) => s.uses?.startsWith("azure/login@"));
+  for (const name of ["client-id", "tenant-id", "subscription-id"]) {
+    assert.equal(login.with[name], `\${{ vars.AZURE_${name.replaceAll("-", "_").toUpperCase()} }}`);
+  }
+  const registryLogin = job.steps.find((s) => s.name === "Authenticate to the attestation registry");
+  assert.match(registryLogin.run, /az acr login.*--subscription "\$AZURE_SUBSCRIPTION_ID"/);
+  const auth = job.steps.find((s) => s.name === "Authenticate azd with OIDC");
+  assert.match(auth.run, /azd auth login/);
+  assert.match(auth.run, /--federated-credential-provider github/);
+  const initialize = job.steps.find((s) => s.name === "Initialize isolated azd environment");
+  assert.match(initialize.run, /azd env new "\$TARGET_ENVIRONMENT".*--subscription "\$AZURE_SUBSCRIPTION_ID"/);
+  for (const name of ["AZURE_RESOURCE_GROUP", "PROCUREMENT_REGISTRY_RESOURCE_ID"]) {
+    assert.match(initialize.run, new RegExp(`azd env set ${name} `));
+  }
+  const deploy = job.steps.find((s) => s.name === "Verify and promote the attested digest");
+  assert.match(deploy.run, /npm run deploy:promote --/);
+  for (const flag of ['--image "\\$IMAGE_REFERENCE"', '--agent-version "\\$AGENT_VERSION"', '--environments "\\$TARGET_ENVIRONMENT"', '--execute', '--subscription "\\$AZURE_SUBSCRIPTION_ID"', '--ledger promotion-ledger.jsonl']) {
+    assert.match(deploy.run, new RegExp(flag));
+  }
+  assert.ok(!job.steps.some((s) => /azd (provision|deploy)\b/.test(s.run ?? "")), "do not bypass attestation verification");
+  const ledger = job.steps.find((s) => s.uses?.startsWith("actions/upload-artifact@"));
+  assert.equal(ledger.if, "always()");
+  assert.equal(ledger.with.path, "procurement-system/promotion-ledger.jsonl");
+  assert.equal(ledger.with["if-no-files-found"], "error");
+  assert.equal(ledger.with.name, "promotion-ledger-${{ inputs.environment }}-${{ github.run_attempt }}");
+  for (const step of job.steps) {
+    if (step.uses) assert.match(step.uses, /^[\w-]+\/[\w-]+@[0-9a-f]{40}$/);
+    assert.equal(step["continue-on-error"], undefined);
+    assert.ok(!JSON.stringify(step).includes("secrets."));
+  }
+});
