@@ -107,7 +107,7 @@ test("the shared registry sets an explicit, provider-compatible public endpoint 
 
 test("the Docker build context excludes local state and secrets but keeps the Dockerfile's inputs", async () => {
   const patterns = (await readFile(resolve(root, ".dockerignore"), "utf8")).split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-  for (const required of [".azure", ".env", "node_modules", "*.sqlite", "*-ledger.jsonl", ".seeded-evidence-*"]) {
+  for (const required of [".azure", ".env", "node_modules", "*.sqlite", "*.sqlite3", "*.db", "*.db-wal", "*.sqlite3-wal", "*-journal", "*-ledger.jsonl", ".seeded-evidence-*"]) {
     assert.ok(patterns.some((p) => p === required || p === `**/${required}` || p.startsWith(`${required}`)), `missing ${required}`);
   }
   const dockerfile = await readFile(resolve(root, "Dockerfile"), "utf8");
