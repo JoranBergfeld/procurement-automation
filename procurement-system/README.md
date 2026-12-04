@@ -43,7 +43,9 @@ are neither independently protected nor real signatures.
 
 After signing, the same page shows `Esita pakkumus` / `Submit offer` (#93).
 It submits through the same offer lifecycle as the supplier API: current
-`submit-offer` authority, the signed version and content hash, the
+`submit-offer` authority, the submitting actor's own simulated signature
+over the signed version and content hash (another actor's signature does not
+count), the
 pre-selected available evidence, the deadline and the published case limit
 are all checked again. The page then reports `Vastu võetud` / `Accepted`,
 a retryable failure or `Tagasi lükatud` / `Rejected`, with the attempt ID.

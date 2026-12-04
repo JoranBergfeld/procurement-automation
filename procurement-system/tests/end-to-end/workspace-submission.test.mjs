@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const decode = (value) => value.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
@@ -135,6 +136,43 @@ test("mismatched, unevidenced, stale or unauthorised portal submissions never re
     assert.deepEqual(record.offers.filter((o) => o.supplier_organisation === "org-amber-pine" && o.current).map((o) => o.offer_version), ["offer-A-match-v1"]);
   } finally {
     await p.stop();
+  }
+});
+
+test("an authorised representative cannot submit on the strength of another actor's simulated signature", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "workspace-submission-"));
+  const database = join(dir, "cases.sqlite");
+  const p = await portal({ CASE_DB: database });
+  try {
+    const { supplier } = await prepare(p);
+    const path = "/workspace/supplier/SYN-LIMIT-001/offer-A-match-v1";
+    let html = await p.page(path, supplier, "en");
+    const contentHash = /name="content_hash" value="([0-9a-f]{64})"/.exec(html)[1];
+    const store = new DatabaseSync(database);
+    try {
+      store.prepare("INSERT INTO workspace_signatures VALUES (?, ?, ?, ?, ?, 'simulated', ?)")
+        .run("SYN-LIMIT-001", "org-amber-pine", "offer-A-match-v1", contentHash, "supplier-amber-pine-colleague", new Date().toISOString());
+    } finally {
+      store.close();
+    }
+    html = await p.page(path, supplier, "en");
+    assert.doesNotMatch(html, /Signing simulated/, "another actor's signature is not this actor's");
+    assert.doesNotMatch(html, /<button>Submit offer<\/button>/);
+    const forged = await p.request(`${path}/submit`, supplier, new URLSearchParams({
+      action_id: "portal-forged", version: "offer-A-match-v1", content_hash: contentHash,
+      evidence_id: "evidence-A-match-price",
+    }), "en");
+    assert.equal(forged.status, 409);
+    assert.match(await forged.text(), /Only this exact version with its simulated signature can be submitted/);
+    assert.deepEqual((await audit(p)).submissions, [], "no attempt is recorded for a borrowed signature");
+
+    html = (await p.press(html, "Simulate signing this version", supplier, "en")).html;
+    assert.match((await p.press(html, "Submit offer", supplier, "en")).html, /role="status"[^>]*>[^<]*Accepted/);
+    const record = await audit(p);
+    assert.deepEqual(record.submissions.map((s) => [s.actor_id, s.status]), [["supplier-amber-pine", "accepted"]]);
+  } finally {
+    await p.stop();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
