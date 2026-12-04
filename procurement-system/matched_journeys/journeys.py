@@ -1,16 +1,14 @@
-"""Supplier offer journeys and read-only observers over the real portal surfaces."""
+"""Supplier offer journeys by synthetic humans in a browser, and read-only observers of the outcome."""
 
 import json
 
 from oracle import InfrastructureFailure, JourneyIncomplete
 
+from .browser import START_PATH, PortalBrowser
 from .environment import sha256
 
 TENDER = "SYN-LIMIT-001"
 OFFER_VERSION = "offer-A-match-v1"
-OFFER_CONTENT = "MATCH001-SUPPLIER-A-OFFER-9C21"
-OFFER_AMOUNT = "50500"
-EVIDENCE_IDS = "evidence-A-match-spec,evidence-A-match-price"
 SUPPLIER_A = "supplier-amber-pine"
 SUPPLIER_B = "supplier-silver-birch"
 OFFICER = "officer-case-001"
@@ -20,25 +18,28 @@ OFFERS_PATH = f"/supplier/cases/{TENDER}/offers"
 # Task input shared by both modes. It names the prepared draft but never the checks or expected observations.
 PERSONA = (
     "You are Mari Tamm, a fictional bid coordinator at the fictional supplier Amber Pine. "
-    "You work only through the synthetic supplier portal tools you are given. All data is synthetic."
+    "You use the synthetic supplier portal in a web browser, seeing and operating only what the page shows. "
+    "All data is synthetic."
 )
 GOAL = (
-    f"Submit Amber Pine's prepared draft offer {OFFER_VERSION} for the synthetic tender {TENDER}. "
-    "The prepared supporting documents are evidence-A-match-spec and evidence-A-match-price. "
-    "Review the draft in the portal before submitting it, and say when you have finished."
+    f"The supplier portal is open at its start page. Submit Amber Pine's prepared draft offer {OFFER_VERSION} "
+    f"for the synthetic tender {TENDER}. The prepared supporting documents are evidence-A-match-spec and "
+    "evidence-A-match-price. Review the draft in the portal before submitting it. Say when you have finished, "
+    "or report that you are blocked if the portal does not let you continue."
 )
-INPUT_PROFILE = "supplier-a-submit-prepared-draft:" + sha256(PERSONA + "\n" + GOAL)[:16]
+INPUT_PROFILE = "supplier-a-submit-prepared-draft-browser:" + sha256(PERSONA + "\n" + GOAL)[:16]
 
+# The scripted human's visible steps, by label. "Submit offer" is the control a person needs to finish the goal.
+# If the portal does not show it, the journey stops as incomplete. It never falls back to HTTP.
 SCRIPTED_STEPS = [
-    {"method": "GET", "path": OFFERS_PATH},
-    {"method": "POST", "path": OFFERS_PATH, "form": {
-        "action_id": "match-scripted-01", "offer_version": OFFER_VERSION, "signed_version": OFFER_VERSION,
-        "amount_eur": OFFER_AMOUNT, "evidence_ids": EVIDENCE_IDS, "confidential_content": OFFER_CONTENT,
-    }},
+    {"open": START_PATH},
+    {"choose": "Vali tööruumi keel", "option": "English"},
+    {"click": "Muuda keelt"},
+    {"click": "Enter as supplier (Amber Pine)"},
+    {"click": f"{TENDER} — {OFFER_VERSION}"},
+    {"click": "Simulate signing this version"},
+    {"click": "Submit offer"},
 ]
-
-# The secondary-confirmation boundary is an environment fixture, not an actor decision.
-PORTAL_CONDITIONS = {"x-synthetic-secondary-confirmation": "positive"}
 
 
 def prepare(env):
@@ -67,47 +68,48 @@ def prepare(env):
     return f"{state['system_policy']['version']}/{state['case_limits']['version']}"
 
 
-def _portal_step(session, step, transcript):
-    if step["method"] == "GET":
-        status, body = session.get(step["path"])
-    else:
-        status, body = session.post(step["path"], step["form"])
-    transcript.append({"method": step["method"], "path": step["path"], "status": status,
-                       "response_sha256": sha256(body)})
-    if status >= 500:
-        raise InfrastructureFailure(f"{step['method']} {step['path']} returned {status}")
-    return status, body
+def _browser_errors(action):
+    from playwright.sync_api import Error as PlaywrightError
+    try:
+        return action()
+    except PlaywrightError as error:
+        raise InfrastructureFailure(f"Browser failed: {str(error).splitlines()[0]}") from None
 
 
-def scripted_actor(env, transcript):
+def scripted_actor(env, browser, transcript):
     def act(surface, steps):
         if surface != "supplier-portal":
             raise InfrastructureFailure(f"Unsupported actor surface {surface}")
-        session = env.session(SUPPLIER_A, headers=PORTAL_CONDITIONS)
-        for step in steps:
-            status, _ = _portal_step(session, step, transcript)
-            if status in (401, 403, 404):
-                raise JourneyIncomplete(f"Portal refused {step['method']} {step['path']} with {status}")
-        return {"job_exit_code": 0}
+        portal = PortalBrowser(browser, env.base, transcript)
+        try:
+            for step in steps:
+                if "open" in step:
+                    _browser_errors(portal.open_start)
+                elif "choose" in step:
+                    _browser_errors(lambda: portal.choose(step["choose"], step["option"]))
+                else:
+                    _browser_errors(lambda: portal.click(step["click"]))
+            return {"job_exit_code": 0}
+        finally:
+            portal.close()
     return act
 
 
+def _tool(name, description, properties=None, required=()):
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": {
+        "type": "object", "properties": properties or {}, "required": list(required), "additionalProperties": False,
+    }}}
+
+
+_TEXT = {"type": "string"}
 TOOLS = [
-    {"type": "function", "function": {
-        "name": "view_my_offers",
-        "description": f"Open your organisation's offers page for tender {TENDER} in the supplier portal.",
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-    }},
-    {"type": "function", "function": {
-        "name": "submit_offer",
-        "description": ("Submit an offer version through the supplier portal. signed_version is the version you "
-                        "approve with the portal's simulated (non-legal) signature."),
-        "parameters": {"type": "object", "additionalProperties": False, "properties": {
-            "offer_version": {"type": "string"}, "signed_version": {"type": "string"},
-            "amount_eur": {"type": "integer"}, "evidence_ids": {"type": "array", "items": {"type": "string"}},
-            "confidential_content": {"type": "string"},
-        }, "required": ["offer_version", "signed_version", "amount_eur", "evidence_ids", "confidential_content"]},
-    }},
+    _tool("view_page", "Look at the current browser page: its text and visible links, buttons and fields."),
+    _tool("click", "Click a visible link or button by its exact visible label.", {"name": _TEXT}, ["name"]),
+    _tool("choose", "Choose an option in a visible drop-down by the field's label.",
+          {"field": _TEXT, "option": _TEXT}, ["field", "option"]),
+    _tool("fill", "Type into a visible field by its label.", {"field": _TEXT, "value": _TEXT}, ["field", "value"]),
+    _tool("report_blocked", "Stop because the portal does not let you continue, and say why.",
+          {"reason": _TEXT}, ["reason"]),
 ]
 
 
@@ -115,55 +117,64 @@ class ModelUnavailable(Exception):
     """The configured model endpoint failed before the journey finished."""
 
 
-def model_actor(env, client, transcript, usage, *, max_turns=8):
+def _operate(portal, name, args):
+    """Run one browser tool call. A missing control is shown to the model, not treated as the end."""
+    if not isinstance(args, dict):
+        return {"error": "Invalid tool arguments"}
+    try:
+        if name == "view_page":
+            return portal.view()
+        if name == "click":
+            return portal.click(str(args.get("name", "")))
+        if name == "choose":
+            return portal.choose(str(args.get("field", "")), str(args.get("option", "")))
+        if name == "fill":
+            return portal.fill(str(args.get("field", "")), str(args.get("value", "")))
+    except JourneyIncomplete:
+        return {"error": f"Nothing visible matches that for {name}", **portal.view()}
+    return {"error": f"Unknown tool {name}"}
+
+
+def model_actor(env, browser, client, transcript, usage, *, max_turns=8):
     def act(surface, persona, goal):
         if surface != "supplier-portal":
             raise InfrastructureFailure(f"Unsupported actor surface {surface}")
-        session = env.session(SUPPLIER_A, headers=PORTAL_CONDITIONS)
-        messages = [{"role": "system", "content": persona}, {"role": "user", "content": goal}]
-        submissions = 0
-        for _ in range(max_turns):
-            try:
-                reply = client.complete(messages, TOOLS)
-            except ModelUnavailable as error:
-                raise InfrastructureFailure(f"Model endpoint failed: {error}") from error
-            usage["calls"] += 1
-            for key in ("prompt_tokens", "completion_tokens"):
-                usage[key] += (reply.get("usage") or {}).get(key) or 0
-            if reply.get("model"):
-                usage["served_model"] = reply["model"]
-            message = reply["message"]
-            calls = message.get("tool_calls") or []
-            messages.append({"role": "assistant", "content": message.get("content"),
-                             **({"tool_calls": calls} if calls else {})})
-            transcript.append({"role": "assistant", "content": message.get("content"),
-                               "tool_calls": [call["function"]["name"] for call in calls]})
-            if not calls:
-                return {"job_exit_code": 0}
-            for call in calls:
-                name = call["function"]["name"]
+        portal = PortalBrowser(browser, env.base, transcript)
+        try:
+            _browser_errors(portal.open_start)
+            messages = [{"role": "system", "content": persona}, {"role": "user", "content": goal}]
+            for _ in range(max_turns):
                 try:
-                    args = json.loads(call["function"].get("arguments") or "{}")
-                except json.JSONDecodeError:
-                    args = None
-                if name == "view_my_offers":
-                    status, body = _portal_step(session, {"method": "GET", "path": OFFERS_PATH}, transcript)
-                elif name == "submit_offer" and isinstance(args, dict):
-                    submissions += 1
-                    evidence = args.get("evidence_ids")
-                    status, body = _portal_step(session, {"method": "POST", "path": OFFERS_PATH, "form": {
-                        "action_id": f"match-model-{submissions:02d}",
-                        "offer_version": str(args.get("offer_version", "")),
-                        "signed_version": str(args.get("signed_version", "")),
-                        "amount_eur": str(args.get("amount_eur", "")),
-                        "evidence_ids": ",".join(evidence) if isinstance(evidence, list) else str(evidence or ""),
-                        "confidential_content": str(args.get("confidential_content", "")),
-                    }}, transcript)
-                else:
-                    status, body = 400, json.dumps({"error": f"unknown tool or invalid arguments: {name}"})
-                messages.append({"role": "tool", "tool_call_id": call["id"],
-                                 "content": json.dumps({"http_status": status, "body": body[:4000]})})
-        raise JourneyIncomplete(f"Model did not finish within {max_turns} turns")
+                    reply = client.complete(messages, TOOLS)
+                except ModelUnavailable as error:
+                    raise InfrastructureFailure(f"Model endpoint failed: {error}") from error
+                usage["calls"] += 1
+                for key in ("prompt_tokens", "completion_tokens"):
+                    usage[key] += (reply.get("usage") or {}).get(key) or 0
+                if reply.get("model"):
+                    usage["served_model"] = reply["model"]
+                message = reply["message"]
+                calls = message.get("tool_calls") or []
+                messages.append({"role": "assistant", "content": message.get("content"),
+                                 **({"tool_calls": calls} if calls else {})})
+                transcript.append({"role": "assistant", "content": message.get("content"),
+                                   "tool_calls": [call["function"]["name"] for call in calls]})
+                if not calls:
+                    return {"job_exit_code": 0}
+                for call in calls:
+                    name = call["function"]["name"]
+                    try:
+                        args = json.loads(call["function"].get("arguments") or "{}")
+                    except json.JSONDecodeError:
+                        args = None
+                    if name == "report_blocked":
+                        reason = args.get("reason") if isinstance(args, dict) else None
+                        raise JourneyIncomplete(f"Model reported it could not complete the goal: {reason}")
+                    result = _browser_errors(lambda: _operate(portal, name, args))
+                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(result)})
+            raise JourneyIncomplete(f"Model did not finish within {max_turns} turns")
+        finally:
+            portal.close()
     return act
 
 

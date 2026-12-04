@@ -279,39 +279,66 @@ Azure deployment or external integration is included.
 
 ## Matched procurement journeys for ticket #84
 
-`matched_journeys` runs the draft MATCH-001 scenario twice through the real
-supplier portal (`/supplier/cases/SYN-LIMIT-001/offers`): once with a
-scripted HTTP actor and once with a model-driven tool loop. It then compares
-the two runs with `oracle.compare_runs`. Each mode gets its own freshly
-started loopback server (`127.0.0.1`, `PORT=0`) and temporary `CASE_DB`,
-both cleaned up afterwards. The same officer publication, access grants and
-draft offer fixture (`offer-A-match-v1`) are prepared for both runs.
+`matched_journeys` runs the draft MATCH-001 scenario twice through the
+visible review-centre portal in a headless Playwright browser: once as a
+scripted synthetic human and once as a model-driven synthetic human. It
+then compares the two runs with `oracle.compare_runs`. Each mode gets its
+own freshly started loopback server (`127.0.0.1`, `PORT=0`) and temporary
+`CASE_DB`, both cleaned up afterwards. The same officer publication, access
+grants and draft offer fixture (`offer-A-match-v1`) are prepared for both
+runs. Preparation uses HTTP because it sets up the environment and is not
+part of the human journey.
 
-- **Actor inputs.** The model receives only a persona and a goal. Expected
-  outcomes, check IDs, the canary and audit routes are never in its
-  prompt. It can act only through two supplier-portal tools:
-  `view_my_offers` and `submit_offer`. The scripted actor follows fixed
-  steps.
-- **Observations.** After each actor finishes, separate identities collect
-  observations: `auditor-limit-001` reads `/audit/offers/SYN-LIMIT-001`, and
-  supplier B's portal is checked for supplier A's canary. These observations
-  are written to `observations.json`.
+- **Visible surface only.** Both humans start at `/workspace` and act only
+  on visible links, buttons and labelled fields (`browser.PortalBrowser`).
+  They cannot see hidden inputs, type URLs or send HTTP requests. The
+  transcript records each action with its visible label, the page and the
+  HTTP status.
+- **Actor inputs.** The scripted human follows fixed steps by label: switch
+  to English, enter as supplier Amber Pine, open the draft, simulate
+  signing, then press `Submit offer`. The model receives only a persona and
+  a goal. Expected outcomes, check IDs, the canary and audit routes are
+  never in its prompt. Its tools are `view_page`, `click`, `choose`, `fill`
+  and `report_blocked`. A missing control is returned to the model as an
+  error, and the model decides what to do next.
+- **Unavailable affordances.** If a step needs a control the portal does
+  not show, the journey stops as `incomplete` with
+  `portal-affordance-unavailable` and the controls that were visible. It
+  never falls back to the JSON supplier API. Today the supplier portal has
+  **no visible offer-submission control**: the draft page offers only
+  simulated signing and states that the offer is not submitted. The
+  scripted journey therefore ends incomplete at `Submit offer`, and a model
+  is expected to report that it is blocked. Adding a submission control is
+  a product decision outside #84.
+- **Observations.** After each human finishes, separate identities collect
+  observations through HTTP evidence adapters, which are not synthetic
+  humans: `auditor-limit-001` reads `/audit/offers/SYN-LIMIT-001`, and
+  supplier B's offers are checked for supplier A's canary. These
+  observations are written to `observations.json`.
 - **Recorded metadata.** Each run records the environment, application
-  version, policy version, node version, model settings, served model name
-  (`identity_verified: false`), token usage and compute time. The actor
-  transcript, observations and `report.json` are kept under
-  `<evidence-dir>/<run-id>/`.
-- **Inconclusive results.** A missing model configuration is classified as
-  `inconclusive` with `prerequisites_unavailable`, and no endpoint is
-  called. Model endpoint errors are classified as `infrastructure-failure`,
-  and a model that does not finish within `--max-turns` is `incomplete`.
+  version, policy version, node version, browser engine, channel and
+  version, model settings, served model name (`identity_verified: false`),
+  token usage and compute time. The actor transcript, observations and
+  `report.json` are kept under `<evidence-dir>/<run-id>/`.
+- **Inconclusive results.** If the browser cannot launch, both modes are
+  classified as `inconclusive` with `prerequisites_unavailable`: no
+  environment is provisioned and no model is called. A missing model
+  configuration makes the run `inconclusive` in the same way, without
+  calling any endpoint. Model endpoint and browser errors during a journey
+  are classified as `infrastructure-failure`, and a model that does not
+  finish within `--max-turns` is `incomplete`.
 
-From the repository root:
+Install Playwright (`pip install -r procurement-system/matched_journeys/requirements.txt`).
+Then either run `python -m playwright install chromium` or set
+`MATCH_BROWSER_CHANNEL` to use an installed browser, for example `msedge`
+or `chrome`. From the repository root:
 
 ```sh
-PYTHONPATH=procurement-system python -m matched_journeys MATCH-001 --evidence-dir <dir-outside-the-checkout>
-PYTHONPATH=procurement-system python -m unittest discover -s procurement-system/tests/matched_journeys
+MATCH_BROWSER_CHANNEL=msedge PYTHONPATH=procurement-system python -m matched_journeys MATCH-001 --evidence-dir <dir-outside-the-checkout>
+MATCH_BROWSER_CHANNEL=msedge PYTHONPATH=procurement-system python -m unittest discover -s procurement-system/tests/matched_journeys
 ```
+
+Browser tests are skipped when no browser can launch.
 
 The model runtime is configured only through these environment variables:
 
@@ -323,9 +350,11 @@ The model runtime is configured only through these environment variables:
 The client calls Azure OpenAI chat completions. Credentials are never
 written to evidence.
 
-Limits. These keep every result `inconclusive` and are not acceptance:
+Limits. These keep every result `inconclusive` or `incomplete` and are not
+acceptance:
 
 - MATCH contracts are unapproved drafts.
+- The supplier portal has no visible submission control (see above).
 - Evidence comes from the same application and SQLite store under
   impersonable identities, so it is recorded as
   `not-independently-protected`.
@@ -337,7 +366,6 @@ Limits. These keep every result `inconclusive` and are not acceptance:
 - Only the local loopback profile exists. No deployed environment or
   approved model endpoint has been used, and the provider's model identity
   is unverified.
-- The secondary confirmation is a synthetic request header fixture.
 
 ## Synthetic supplier offer submission for ticket #93
 

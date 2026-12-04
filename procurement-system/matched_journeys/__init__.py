@@ -13,6 +13,7 @@ import uuid
 from oracle import InfrastructureFailure, JourneyIncomplete, compare_runs, contract_hash, run_matched_journey
 
 from . import journeys
+from .browser import BrowserUnavailable, launch_browser
 from .environment import REPOSITORY_ROOT, LocalEnvironment, application_version
 
 __all__ = ["run_matched_pair", "SUPPORTED_SCENARIOS"]
@@ -47,50 +48,55 @@ def _metadata(contract, mode, policy_version, app_version, conditions, model):
     }
 
 
-def _run_mode(contract, approval, mode, *, model_client, app_version, evidence_dir, max_turns):
+def _run_mode(contract, approval, mode, *, model_client, browser_channel, app_version, evidence_dir, max_turns):
     transcript, evidence_log = [], {}
     usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "served_model": None}
     model = model_client.describe() if model_client is not None else None
-    conditions = {"actor": "scripted-http-supplier-portal" if mode == "scripted" else "model-tool-loop",
-                  "portal_conditions": dict(journeys.PORTAL_CONDITIONS),
+    conditions = {"actor": "scripted-browser-human" if mode == "scripted" else "model-driven-browser-human",
+                  "browser": {"engine": "chromium", "channel": browser_channel or "bundled", "launched": False},
                   **({"max_turns": max_turns, "model_settings": (model or {}).get("settings")}
                      if mode == "model-driven" else {})}
     journey = ({"steps": journeys.SCRIPTED_STEPS} if mode == "scripted"
                else {"persona": journeys.PERSONA, "goal": journeys.GOAL})
     environment = {"profile": LocalEnvironment.profile, "provisioned": False, "cleanup": "not-attempted"}
+
+    def run_without_environment(reason, error):
+        def actor(*_):
+            raise error(reason)
+        return run_matched_journey(contract, mode=mode, journey=journey, actor=actor,
+                                   observe=lambda *_: None, approval=approval,
+                                   metadata=_metadata(contract, mode, None, app_version, conditions, model))
+
+    started = time.perf_counter()
     prerequisite = None
     if mode == "model-driven" and model_client is None:
         prerequisite = "Model runtime is not configured; no model endpoint was called"
-
-    def unavailable(*_):
-        raise JourneyIncomplete(prerequisite)
-
-    started = time.perf_counter()
-    if prerequisite:
-        record = run_matched_journey(contract, mode=mode, journey=journey, actor=unavailable,
-                                     observe=lambda *_: None, approval=approval,
-                                     metadata=_metadata(contract, mode, None, app_version, conditions, model))
+        record = run_without_environment(prerequisite, JourneyIncomplete)
     else:
-        env = LocalEnvironment()
         try:
-            with env:
+            with launch_browser(browser_channel) as (browser, browser_description):
+                conditions["browser"] = {**browser_description, "launched": True}
+                env = LocalEnvironment()
+                try:
+                    with env:
+                        environment = env.record
+                        policy_version = journeys.prepare(env)
+                        actor = (journeys.scripted_actor(env, browser, transcript) if mode == "scripted"
+                                 else journeys.model_actor(env, browser, model_client, transcript, usage,
+                                                           max_turns=max_turns))
+                        record = run_matched_journey(
+                            contract, mode=mode, journey=journey, actor=actor, approval=approval,
+                            observe=journeys.observer(env, contract, evidence_log),
+                            metadata=_metadata(contract, mode, policy_version, app_version,
+                                               {**conditions, "node_version": env.record.get("node_version")},
+                                               model),
+                        )
+                except InfrastructureFailure as error:
+                    record = run_without_environment(str(error), InfrastructureFailure)
                 environment = env.record
-                policy_version = journeys.prepare(env)
-                actor = (journeys.scripted_actor(env, transcript) if mode == "scripted"
-                         else journeys.model_actor(env, model_client, transcript, usage, max_turns=max_turns))
-                record = run_matched_journey(
-                    contract, mode=mode, journey=journey, actor=actor, approval=approval,
-                    observe=journeys.observer(env, contract, evidence_log),
-                    metadata=_metadata(contract, mode, policy_version, app_version,
-                                       {**conditions, "node_version": env.record.get("node_version")}, model),
-                )
-        except InfrastructureFailure as error:
-            def failed(*_):
-                raise error
-            record = run_matched_journey(contract, mode=mode, journey=journey, actor=failed,
-                                         observe=lambda *_: None, approval=approval,
-                                         metadata=_metadata(contract, mode, None, app_version, conditions, model))
-        environment = env.record
+        except BrowserUnavailable as error:
+            prerequisite = f"Browser unavailable: {error}; no synthetic human could use the portal"
+            record = run_without_environment(prerequisite, JourneyIncomplete)
 
     record["cost"]["compute_seconds"] = time.perf_counter() - started
     if mode == "model-driven":
@@ -110,7 +116,7 @@ def _run_mode(contract, approval, mode, *, model_client, app_version, evidence_d
     return record
 
 
-def run_matched_pair(scenario, *, evidence_dir, model_client=None, max_turns=8):
+def run_matched_pair(scenario, *, evidence_dir, model_client=None, browser_channel=None, max_turns=8):
     """Run both modes, compare them, and preserve the report under evidence_dir (outside each environment)."""
     if scenario not in SUPPORTED_SCENARIOS:
         raise ValueError(f"{scenario} has no product journey fixture; supported: {', '.join(SUPPORTED_SCENARIOS)}")
@@ -119,7 +125,8 @@ def run_matched_pair(scenario, *, evidence_dir, model_client=None, max_turns=8):
     evidence_dir = Path(evidence_dir) / run_id
     app_version = application_version()
     runs = {
-        mode: _run_mode(contract, approval, mode, model_client=model_client, app_version=app_version,
+        mode: _run_mode(contract, approval, mode, model_client=model_client, browser_channel=browser_channel,
+                        app_version=app_version,
                         evidence_dir=evidence_dir, max_turns=max_turns)
         for mode in ("scripted", "model-driven")
     }
