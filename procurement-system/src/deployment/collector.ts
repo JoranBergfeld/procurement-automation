@@ -1,5 +1,5 @@
 import type { CommandRunner } from "./promotion.ts";
-import type { ObservedEnvironment, ObservedRegion } from "./observer.ts";
+import type { ObservedDatastore, ObservedEnvironment, ObservedRegion, SqlProbe } from "./observer.ts";
 
 type ArmApp = {
   name: string;
@@ -24,7 +24,7 @@ export async function collectEnvironment(input: { runner: CommandRunner; subscri
   try {
     const apps = await read<ArmApp[]>(["containerapp", "list"]);
     const vaults = await read<{ id: string; location: string }[]>(["keyvault", "list"]);
-    const identities = await read<{ name: string; principalId: string }[]>(["identity", "list"]);
+    const identities = await read<{ name: string; principalId: string; clientId: string }[]>(["identity", "list"]);
     const byRole = (role: string) => identities.filter((i) => i.name.endsWith(`-${role}`));
     const federated_subjects: string[] = [];
     for (const identity of byRole("deployment")) {
@@ -50,12 +50,78 @@ export async function collectEnvironment(input: { runner: CommandRunner; subscri
       });
     }
     regions.sort((a, b) => (a.role === "primary" ? -1 : b.role === "primary" ? 1 : 0));
+    let datastore: ObservedDatastore | undefined;
+    if (regions.some((region) => region.runtime_env.WORKSPACE_STORAGE === "azure-sql-checkpoint")) {
+      datastore = {};
+      try {
+        const jobs = await read<{
+          name: string; tags?: Record<string, string>;
+          identity?: { userAssignedIdentities?: Record<string, { principalId?: string }> };
+          properties?: { template?: { containers?: { name: string; image: string }[] } };
+        }[]>(["containerapp", "job", "list"]);
+        for (const role of ["runtime", "migration"] as const) {
+          const candidates = jobs.filter((job) => job.tags?.["procurement-store-job"] === `probe-${role}`);
+          if (candidates.length !== 1) throw new Error(`Expected one SQL ${role} probe job`);
+          const job = candidates[0], container = job.properties?.template?.containers?.[0];
+          const principalIds = byRole(role).map((identity) => identity.principalId);
+          const assigned = Object.values(job.identity?.userAssignedIdentities ?? {}).map((identity) => identity.principalId);
+          if (principalIds.length !== 1 || assigned.length !== 1 || assigned[0] !== principalIds[0] ||
+              !container || !regions.every((region) => region.revisions.some((revision) => revision.active) &&
+                region.revisions.filter((revision) => revision.active).every((revision) => revision.image === container.image))) {
+            throw new Error(`SQL ${role} probe identity or release does not match the deployed environment`);
+          }
+          const executions = await read<{ name: string; properties?: { status?: string; startTime?: string } }[]>(
+            ["containerapp", "job", "execution", "list", "--name", job.name],
+          );
+          const execution = executions.filter((e) => e.properties?.status === "Succeeded")
+            .sort((a, b) => (b.properties?.startTime ?? "").localeCompare(a.properties?.startTime ?? ""))[0];
+          if (!execution) throw new Error(`No successful SQL ${role} probe execution`);
+          if (!Number.isFinite(Date.parse(execution.properties?.startTime ?? ""))) throw new Error(`Missing SQL ${role} probe execution time`);
+          const logs = await input.runner("az", ["containerapp", "job", "logs", "show", "--name", job.name,
+            "--execution", execution.name, "--container", container.name, "--tail", "100", "--format", "json", ...scope]);
+          if (logs.exitCode !== 0) throw new Error(`SQL ${role} probe log read failed: ${logs.stderr.trim()}`);
+          const entries: { Log?: string; log?: string; source?: string }[] = [];
+          let chunks: string[];
+          try {
+            JSON.parse(logs.stdout);
+            chunks = [logs.stdout];
+          } catch {
+            chunks = logs.stdout.trim().split(/\r?\n/).filter(Boolean);
+          }
+          for (const chunk of chunks) {
+            const parsed = JSON.parse(chunk);
+            entries.push(...(Array.isArray(parsed) ? parsed : [parsed]));
+          }
+          const probes = entries.flatMap((entry) => {
+            const text = entry.Log ?? entry.log;
+            if (text?.startsWith('{"source":"azure-sql"')) return [JSON.parse(text) as SqlProbe];
+            return entry.source === "azure-sql" ? [entry as SqlProbe] : [];
+          });
+          const probe = probes.at(-1);
+          if (!probe || typeof probe.permissions?.client_id !== "string" ||
+              probe.permissions.client_id.toLowerCase() !== byRole(role)[0].clientId?.toLowerCase() ||
+              !Number.isFinite(Date.parse(probe.observed_at)) ||
+              Date.parse(probe.observed_at) < Date.parse(execution.properties?.startTime ?? "") ||
+              regions.some((region) => region.revisions.some((revision) => revision.active &&
+                (!Number.isFinite(Date.parse(revision.created)) || Date.parse(probe.observed_at) < Date.parse(revision.created))))) {
+            throw new Error(`Missing or stale SQL ${role} probe result`);
+          }
+          datastore[role] = probe;
+        }
+      } catch (error) {
+        // ARM completeness and SQL data-plane observation gaps are distinct.
+        datastore.error = (error as Error).message;
+      }
+    }
     return {
       complete: regions.length > 0,
       regions,
       federated_subjects,
       runtime_principal_ids: byRole("runtime").map((i) => i.principalId),
       migration_principal_ids: byRole("migration").map((i) => i.principalId),
+      runtime_client_ids: byRole("runtime").map((i) => i.clientId),
+      migration_client_ids: byRole("migration").map((i) => i.clientId),
+      ...(datastore ? { datastore } : {}),
     };
   } catch (error) {
     return { complete: false, regions: [], federated_subjects: [], runtime_principal_ids: [], migration_principal_ids: [], error: (error as Error).message };

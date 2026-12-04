@@ -12,6 +12,9 @@ param vaultDnsZoneId string
 param workspaceId string
 param runtimeIdentityId string
 param runtimePrincipalId string
+param runtimeClientId string
+param sqlServer string
+param sqlDatabase string
 param journeyIdentityId string
 param journeyPrincipalId string
 param imageReference string
@@ -70,6 +73,10 @@ module containerEnvironment 'br/public:avm/res/app/managed-environment:0.17.1' =
 var runtimeEnv = [
   { name: 'PORT', value: '3000' }
   { name: 'CASE_DB', value: '/tmp/cases.sqlite' }
+  { name: 'WORKSPACE_STORAGE', value: 'azure-sql-checkpoint' }
+  { name: 'AZURE_SQL_SERVER', value: sqlServer }
+  { name: 'AZURE_SQL_DATABASE', value: sqlDatabase }
+  { name: 'AZURE_CLIENT_ID', value: runtimeClientId }
   { name: 'SYNTHETIC_PRIVATE_DEPLOYMENT', value: 'internal-container-apps' }
   { name: 'SYNTHETIC_ONLY', value: 'true' }
   { name: 'REAL_RIA_CONNECTION', value: 'false' }
@@ -95,7 +102,7 @@ module app 'br/public:avm/res/app/container-app:0.23.1' = {
     managedIdentities: { userAssignedResourceIds: [runtimeIdentityId] }
     registries: [{ server: registryLoginServer, identity: runtimeIdentityId }]
     secrets: [{ name: accessKeySecret, keyVaultUrl: '${vault.outputs.uri}secrets/${accessKeySecret}', identity: runtimeIdentityId }]
-    // SQLite is per replica and ephemeral; a single replica keeps one consistent synthetic store.
+    // The whole-checkpoint adapter serializes work; CAS rejects stale writers across regions.
     scaleSettings: { minReplicas: minReplicas, maxReplicas: 1 }
     containers: [
       {
@@ -146,3 +153,4 @@ module journey 'br/public:avm/res/app/job:0.7.2' = {
 output appName string = app.outputs.name
 output journeyJobName string = journey.outputs.name
 output vaultId string = vault.outputs.resourceId
+output environmentId string = containerEnvironment.outputs.resourceId

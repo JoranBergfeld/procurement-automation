@@ -74,7 +74,7 @@ module registryAccess 'modules/registry-access.bicep' = {
   scope: resourceGroup(registrySubscription, registryResourceGroup)
   params: {
     registryName: registryName
-    pullPrincipalIds: [identities.outputs.runtimePrincipalId, identities.outputs.journeyPrincipalId, identities.outputs.deploymentPrincipalId]
+    pullPrincipalIds: [identities.outputs.runtimePrincipalId, identities.outputs.journeyPrincipalId, identities.outputs.deploymentPrincipalId, identities.outputs.migrationPrincipalId]
   }
 }
 
@@ -90,6 +90,12 @@ module environment 'modules/environment.bicep' = {
     minReplicas: minReplicas
     runtimeIdentityId: identities.outputs.runtimeIdentityId
     runtimePrincipalId: identities.outputs.runtimePrincipalId
+    runtimeClientId: identities.outputs.runtimeClientId
+    migrationIdentityId: identities.outputs.migrationIdentityId
+    migrationClientId: identities.outputs.migrationClientId
+    deploymentIdentityId: identities.outputs.deploymentIdentityId
+    deploymentClientId: identities.outputs.deploymentClientId
+    deploymentPrincipalId: identities.outputs.deploymentPrincipalId
     journeyIdentityId: identities.outputs.journeyIdentityId
     journeyPrincipalId: identities.outputs.journeyPrincipalId
     syntheticAccessKey: syntheticAccessKey
@@ -106,3 +112,9 @@ output STANDBY_APP_NAME string = deployStandby ? environment.outputs.appNames[1]
 output STANDBY_JOURNEY_JOB_NAME string = deployStandby ? environment.outputs.journeyJobNames[1] : ''
 output DEPLOYMENT_IDENTITY_CLIENT_ID string = identities.outputs.deploymentClientId
 output OIDC_SUBJECT string = identities.outputs.oidcSubject
+output SQL_SERVER string = environment.outputs.sqlServer
+output STORAGE_JOB_NAMES array = environment.outputs.storageJobNames
+output SQL_BOOTSTRAP_JOB_NAME string = environment.outputs.storageJobNames[0]
+output SQL_MIGRATION_JOB_NAME string = environment.outputs.storageJobNames[1]
+output SQL_RUNTIME_PROBE_JOB_NAME string = environment.outputs.storageJobNames[2]
+output SQL_MIGRATION_PROBE_JOB_NAME string = environment.outputs.storageJobNames[3]

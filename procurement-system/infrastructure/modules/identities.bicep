@@ -20,7 +20,7 @@ module runtimeIdentity 'br/public:avm/res/managed-identity/user-assigned-identit
   params: { name: 'id-procurement-${abbreviation}-runtime', location: location, tags: tags }
 }
 
-// Holds no data-plane rights: no durable datastore is deployed yet, so schema-change-only scope cannot be granted.
+// SQL bootstrap grants only the procurement schema's DDL and migration ledger access.
 module migrationIdentity 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = {
   name: 'id-migration'
   params: { name: 'id-procurement-${abbreviation}-migration', location: location, tags: tags }
@@ -76,3 +76,8 @@ output journeyPrincipalId string = journeyIdentity.outputs.principalId
 output deploymentPrincipalId string = deploymentIdentity.outputs.principalId
 output deploymentClientId string = deploymentIdentity.outputs.clientId
 output oidcSubject string = oidcSubject
+output runtimeClientId string = runtimeIdentity.outputs.clientId
+output migrationIdentityId string = migrationIdentity.outputs.resourceId
+output migrationPrincipalId string = migrationIdentity.outputs.principalId
+output migrationClientId string = migrationIdentity.outputs.clientId
+output deploymentIdentityId string = deploymentIdentity.outputs.resourceId

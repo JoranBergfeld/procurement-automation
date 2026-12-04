@@ -136,7 +136,7 @@ test("the preprovision hook refuses tag images, unknown environments and unexpec
   assert.notEqual(check({ ...valid, PROCUREMENT_AGENT_VERSION: "" }), 0);
 });
 
-test("the private journey job passes container cpu as the string the AVM job module requires", () => {
+test("the private journey and storage jobs pass container cpu as the string the AVM job module requires", () => {
   const jobs = [];
   (function walk(node) {
     if (Array.isArray(node)) return node.forEach(walk);
@@ -145,7 +145,28 @@ test("the private journey job passes container cpu as the string the AVM job mod
       JSON.stringify(node.properties.template ?? {}).includes('"Microsoft.App/jobs"')) jobs.push(node.properties.parameters.containers.value);
     Object.values(node).forEach(walk);
   })(template);
-  assert.equal(jobs.length, 1, "expected exactly one journey job deployment");
+  assert.equal(jobs.length, 2, "expected journey and looped storage job deployments");
   // A json() expression compiles to "[json('0.25')]" and reaches ARM as a Float, which the job module rejects.
-  for (const container of jobs[0]) assert.match(container.resources.cpu, /^\d+(\.\d+)?$/);
+  for (const containers of jobs) for (const container of containers) assert.match(container.resources.cpu, /^\d+(\.\d+)?$/);
+});
+
+test("the durable store uses private Entra-only Basic SQL with a manual geo failover group", () => {
+  const resources = [];
+  (function walk(node) {
+    if (!node || typeof node !== "object") return;
+    if (typeof node.type === "string") resources.push(node);
+    Object.values(node).forEach(walk);
+  })(template);
+  const servers = resources.filter((resource) => resource.type === "Microsoft.Sql/servers");
+  const databases = resources.filter((resource) => resource.type === "Microsoft.Sql/servers/databases");
+  assert.equal(servers.length, 1, "a loop declares the regional servers");
+  assert.equal(servers[0].properties.publicNetworkAccess, "Disabled");
+  assert.equal(servers[0].properties.administrators.azureADOnlyAuthentication, true);
+  assert.equal(servers[0].properties.administratorLoginPassword, undefined);
+  assert.equal(databases.length, 2);
+  for (const db of databases) assert.deepEqual(db.sku, { name: "Basic", tier: "Basic", capacity: 5 });
+  const [fog] = resources.filter((resource) => resource.type === "Microsoft.Sql/servers/failoverGroups");
+  assert.equal(fog.properties.readWriteEndpoint.failoverPolicy, "Manual");
+  assert.ok(resources.some((resource) => resource.type === "Microsoft.Network/privateEndpoints" &&
+    resource.properties.privateLinkServiceConnections.some((connection) => connection.properties.groupIds.includes("sqlServer"))));
 });

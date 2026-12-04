@@ -8,6 +8,12 @@ param agentVersion string
 param minReplicas int
 param runtimeIdentityId string
 param runtimePrincipalId string
+param runtimeClientId string
+param migrationIdentityId string
+param migrationClientId string
+param deploymentIdentityId string
+param deploymentClientId string
+param deploymentPrincipalId string
 param journeyIdentityId string
 param journeyPrincipalId string
 @secure()
@@ -54,6 +60,34 @@ module vaultDns 'br/public:avm/res/network/private-dns-zone:0.8.1' = {
   }
 }
 
+module datastore 'datastore.bicep' = {
+  name: 'sql-datastore'
+  params: {
+    locations: locations
+    namePrefix: 'sql-procurement-${abbreviation}'
+    privateEndpointSubnetIds: [for (location, i) in locations: networks[i].outputs.subnetResourceIds[1]]
+    virtualNetworkIds: [for (location, i) in locations: networks[i].outputs.resourceId]
+    administratorPrincipalId: deploymentPrincipalId
+    tags: tags
+  }
+}
+
+// Both regions must reach either private SQL endpoint after a manual failover.
+resource regionalVnets 'Microsoft.Network/virtualNetworks@2024-05-01' existing = [for location in locations: {
+  name: 'vnet-procurement-${abbreviation}-${location}'
+}]
+resource peerings 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2024-05-01' = [for (location, i) in locations: if (length(locations) > 1) {
+  name: '${regionalVnets[i].name}/sql-peer'
+  properties: {
+    allowVirtualNetworkAccess: true
+    allowForwardedTraffic: false
+    allowGatewayTransit: false
+    useRemoteGateways: false
+    remoteVirtualNetwork: { id: networks[1 - i].outputs.resourceId }
+  }
+  dependsOn: [networks]
+}]
+
 module regions 'region.bicep' = [
   for (location, i) in locations: {
     name: 'region-${location}'
@@ -69,6 +103,9 @@ module regions 'region.bicep' = [
       workspaceId: workspace.outputs.resourceId
       runtimeIdentityId: runtimeIdentityId
       runtimePrincipalId: runtimePrincipalId
+      runtimeClientId: runtimeClientId
+      sqlServer: datastore.outputs.server
+      sqlDatabase: datastore.outputs.database
       journeyIdentityId: journeyIdentityId
       journeyPrincipalId: journeyPrincipalId
       imageReference: imageReference
@@ -81,5 +118,28 @@ module regions 'region.bicep' = [
   }
 ]
 
+module storageJobs 'storage-jobs.bicep' = {
+  name: 'sql-jobs'
+  params: {
+    location: locations[0]
+    namePrefix: 'procurement-${abbreviation}'
+    environmentResourceId: regions[0].outputs.environmentId
+    imageReference: imageReference
+    registryLoginServer: registryLoginServer
+    primaryServer: datastore.outputs.primaryServer
+    secondaryServer: datastore.outputs.secondaryServer
+    database: datastore.outputs.database
+    runtimeIdentityId: runtimeIdentityId
+    runtimeClientId: runtimeClientId
+    migrationIdentityId: migrationIdentityId
+    migrationClientId: migrationClientId
+    deploymentIdentityId: deploymentIdentityId
+    deploymentClientId: deploymentClientId
+    tags: tags
+  }
+}
+
 output appNames string[] = [for (location, i) in locations: regions[i].outputs.appName]
 output journeyJobNames string[] = [for (location, i) in locations: regions[i].outputs.journeyJobName]
+output storageJobNames string[] = storageJobs.outputs.names
+output sqlServer string = datastore.outputs.server

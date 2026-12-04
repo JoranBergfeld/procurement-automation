@@ -1,0 +1,78 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import sql from "mssql";
+import { initializeWorkspace } from "./initialize.ts";
+
+export const bootstrapSchema = `
+IF SCHEMA_ID('procurement') IS NULL EXEC('CREATE SCHEMA procurement AUTHORIZATION dbo');
+IF OBJECT_ID('procurement.checkpoint') IS NULL
+  CREATE TABLE procurement.[checkpoint] (
+    id int NOT NULL PRIMARY KEY CHECK (id = 1),
+    version bigint NOT NULL, payload varbinary(max) NOT NULL,
+    sha256 char(64) NOT NULL, updated_at datetime2 NOT NULL,
+    CONSTRAINT CK_checkpoint_size CHECK (DATALENGTH(payload) <= 16777216)
+  );
+IF OBJECT_ID('procurement.schema_migrations') IS NULL
+  CREATE TABLE procurement.schema_migrations (
+    version int NOT NULL PRIMARY KEY, checksum char(64) NOT NULL,
+    applied_by sysname NOT NULL, applied_at datetime2 NOT NULL,
+    image nvarchar(512) NOT NULL, replication_confirmed_at datetime2 NULL
+  );`;
+
+function sid(clientId: string): string {
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(clientId)) throw new Error("Invalid managed identity client ID");
+  const [a, b, c, d, e] = clientId.split("-");
+  const littleEndian = (part: string) => part.match(/../g)!.reverse().join("");
+  return `0x${littleEndian(a)}${littleEndian(b)}${littleEndian(c)}${d}${e}`;
+}
+
+// WITH SID/TYPE E maps application identities by client ID, not ARM service-principal object ID.
+export async function bootstrapDatabase(pool: sql.ConnectionPool, runtimeClient: string, migrationClient: string, image: string) {
+  if (runtimeClient === migrationClient) throw new Error("Runtime and migration identities must differ");
+  const checksum = createHash("sha256").update(bootstrapSchema).digest("hex");
+  const history = await pool.request().query<{ checksum: string }>(
+    "IF OBJECT_ID('procurement.schema_migrations') IS NOT NULL SELECT checksum FROM procurement.schema_migrations WHERE version = 0",
+  );
+  if (history.recordset?.[0] && history.recordset[0].checksum !== checksum) throw new Error("Bootstrap schema checksum mismatch");
+  await pool.request().batch(bootstrapSchema);
+  await pool.request().input("checksum", sql.Char(64), checksum).input("image", sql.NVarChar(512), image)
+    .query(`IF EXISTS (SELECT 1 FROM procurement.schema_migrations WHERE version = 0 AND checksum <> @checksum)
+      THROW 51005, 'Bootstrap schema checksum mismatch', 1;
+      IF NOT EXISTS (SELECT 1 FROM procurement.schema_migrations WHERE version = 0)
+        INSERT INTO procurement.schema_migrations (version, checksum, applied_by, applied_at, image)
+        VALUES (0, @checksum, USER_NAME(), SYSUTCDATETIME(), @image);`);
+  const directory = await mkdtemp(join(tmpdir(), "procurement-seed-"));
+  try {
+    const path = join(directory, "seed.sqlite");
+    const db = new DatabaseSync(path);
+    try { initializeWorkspace(db); } finally { db.close(); }
+    const bytes = await readFile(path);
+    await pool.request().input("payload", sql.VarBinary(sql.MAX), bytes)
+      .input("sha256", sql.Char(64), createHash("sha256").update(bytes).digest("hex"))
+      .query(`IF NOT EXISTS (SELECT 1 FROM procurement.[checkpoint] WITH (UPDLOCK, HOLDLOCK) WHERE id = 1)
+        INSERT INTO procurement.[checkpoint] (id, version, payload, sha256, updated_at)
+        VALUES (1, 1, @payload, @sha256, SYSUTCDATETIME())`);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+  await pool.request().batch(`
+    IF DATABASE_PRINCIPAL_ID('procurement_runtime') IS NULL
+      CREATE USER procurement_runtime WITH SID = ${sid(runtimeClient)}, TYPE = E;
+    IF DATABASE_PRINCIPAL_ID('procurement_migration') IS NULL
+      CREATE USER procurement_migration WITH SID = ${sid(migrationClient)}, TYPE = E;
+    IF (SELECT sid FROM sys.database_principals WHERE name = 'procurement_runtime') <> ${sid(runtimeClient)}
+      THROW 51002, 'Runtime principal mismatch', 1;
+    IF (SELECT sid FROM sys.database_principals WHERE name = 'procurement_migration') <> ${sid(migrationClient)}
+      THROW 51003, 'Migration principal mismatch', 1;
+    GRANT SELECT, UPDATE ON OBJECT::procurement.[checkpoint] TO procurement_runtime;
+    DENY ALTER, TAKE OWNERSHIP ON SCHEMA::procurement TO procurement_runtime;
+    DENY CREATE TABLE, ALTER ANY SCHEMA, ALTER ANY USER, ALTER ANY ROLE TO procurement_runtime;
+    DENY SELECT, INSERT, UPDATE, DELETE ON OBJECT::procurement.schema_migrations TO procurement_runtime;
+    GRANT CREATE TABLE TO procurement_migration;
+    GRANT ALTER ON SCHEMA::procurement TO procurement_migration;
+    GRANT SELECT, INSERT, UPDATE ON OBJECT::procurement.schema_migrations TO procurement_migration;
+    DENY SELECT, INSERT, UPDATE, DELETE ON OBJECT::procurement.[checkpoint] TO procurement_migration;
+  `);
+  return { bootstrapped: true, store: "whole-sqlite-checkpoint-in-one-azure-sql-row" };
+}

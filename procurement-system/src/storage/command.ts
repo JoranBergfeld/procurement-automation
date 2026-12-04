@@ -1,0 +1,89 @@
+import sql from "mssql";
+import { connectSql, connectCheckpointRepository } from "./azure-sql.ts";
+import { bootstrapDatabase } from "./bootstrap.ts";
+import { migrateDatabase } from "./migrations.ts";
+import { openCheckpointWorkspace } from "./checkpoint.ts";
+import { rollbackSqlTransaction } from "./transaction.ts";
+
+const pool = await connectSql(process.env);
+try {
+  const mode = process.argv[2];
+  if (mode === "bootstrap") {
+    if (process.env.ALLOW_SQL_BOOTSTRAP !== "true") throw new Error("Explicit ALLOW_SQL_BOOTSTRAP is required");
+    console.log(JSON.stringify(await bootstrapDatabase(pool, process.env.RUNTIME_CLIENT_ID ?? "", process.env.MIGRATION_CLIENT_ID ?? "", process.env.RELEASE_IMAGE ?? "")));
+  } else if (mode === "migrate") {
+    const result = await migrateDatabase(pool, process.env.RELEASE_IMAGE ?? "");
+    let replicated = false;
+    if (process.env.AZURE_SQL_SECONDARY_SERVER) {
+      const request = pool.request()
+        .input("server", sql.NVarChar(128), process.env.AZURE_SQL_SECONDARY_SERVER)
+        .input("database", sql.NVarChar(128), process.env.AZURE_SQL_DATABASE);
+      await request.query(`DECLARE @result int;
+        EXEC @result = sys.sp_wait_for_database_copy_sync @target_server = @server, @target_database = @database;
+        IF @result <> 0 THROW 51004, 'Schema replication fence failed', 1;`);
+      await pool.request().query("UPDATE procurement.schema_migrations SET replication_confirmed_at = SYSUTCDATETIME() WHERE replication_confirmed_at IS NULL");
+      replicated = true;
+    }
+    console.log(JSON.stringify({ ...result, replication_wait_completed: replicated }));
+  } else if (mode === "probe") {
+    const permissions = await pool.request().query(`SELECT
+      CONVERT(varchar(36), CONVERT(uniqueidentifier, sid)) AS client_id,
+      USER_NAME() AS database_user,
+      HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'CREATE TABLE') AS create_table,
+      HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'CONTROL') AS control_database,
+      HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER ANY SCHEMA') AS alter_any_schema,
+      HAS_PERMS_BY_NAME('procurement', 'SCHEMA', 'ALTER') AS alter_schema,
+      HAS_PERMS_BY_NAME('procurement.checkpoint', 'OBJECT', 'SELECT') AS read_checkpoint,
+      HAS_PERMS_BY_NAME('procurement.checkpoint', 'OBJECT', 'UPDATE') AS update_checkpoint
+      FROM sys.database_principals WHERE name = USER_NAME()`);
+    const result: Record<string, unknown> = {
+      source: "azure-sql", observed_at: new Date().toISOString(), database: process.env.AZURE_SQL_DATABASE,
+      store: "whole-sqlite-checkpoint-in-one-azure-sql-row", permissions: permissions.recordset[0],
+      offer_secondary_confirmation: null,
+    };
+    if (permissions.recordset[0]?.database_user === "procurement_runtime") {
+      const transaction = new sql.Transaction(pool);
+      await transaction.begin();
+      try {
+        await new sql.Request(transaction).query("CREATE TABLE procurement.runtime_ddl_probe (id int)");
+        result.runtime_create_table_rejected = false;
+      } catch (error) {
+        if (!(error instanceof sql.RequestError && (error.number === 229 || error.number === 262))) throw error;
+        result.runtime_create_table_rejected = true;
+      } finally { await rollbackSqlTransaction(transaction); }
+    }
+    if (permissions.recordset[0]?.database_user === "procurement_migration") {
+      result.migrations = (await pool.request().query("SELECT version, checksum, applied_by, applied_at, image, replication_confirmed_at FROM procurement.schema_migrations ORDER BY version")).recordset;
+    }
+    console.log(JSON.stringify(result));
+  } else if (mode === "verify-cas") {
+    const repository = await connectCheckpointRepository(process.env);
+    try {
+      const checkpoint = await repository.load();
+      const outcomes = await Promise.allSettled([
+        repository.compareExchange(checkpoint.version, checkpoint.bytes),
+        repository.compareExchange(checkpoint.version, checkpoint.bytes),
+      ]);
+      const committed = outcomes.filter((outcome) => outcome.status === "fulfilled").length;
+      const conflicts = outcomes.filter((outcome) => outcome.status === "rejected" &&
+        outcome.reason instanceof sql.RequestError && outcome.reason.number === 51001).length;
+      if (committed !== 1 || conflicts !== 1) throw new Error("SQL CAS did not commit exactly one concurrent writer and reject its stale peer");
+      console.log(JSON.stringify({ source: "azure-sql", concurrent_writers: 2, committed, stale_rejected: conflicts }));
+    } finally { await repository.close(); }
+  } else if (mode === "verify-persistence") {
+    const store = await openCheckpointWorkspace(await connectCheckpointRepository(process.env));
+    try {
+      const reference = process.env.PERSISTENCE_PROBE_REFERENCE;
+      if (!reference || !/^DATASTORE-PROBE-[A-Za-z0-9-]+$/.test(reference)) throw new Error("Unique PERSISTENCE_PROBE_REFERENCE is required");
+      const before = await store.run((db) => Boolean(db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)));
+      if (!before) await store.run((db) => {
+        db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run(reference, "Synthetic durability probe", "synthetic-store-observer", new Date().toISOString());
+      });
+      console.log(JSON.stringify({ store: "whole-sqlite-checkpoint-in-one-azure-sql-row", reference, recovered_existing: before, persisted: true }));
+    } finally { await store.close(); }
+  } else {
+    throw new Error("Use bootstrap, migrate, probe, verify-cas or verify-persistence");
+  }
+} finally {
+  await pool.close();
+}

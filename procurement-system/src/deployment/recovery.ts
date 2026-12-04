@@ -43,7 +43,7 @@ export function buildRecoveryEvidence(log: ExerciseEvent[]) {
     "recovery.exercise.timestamps": timestamps,
     // Restoration of the stateless workflow cannot establish a recovery point, so a restored exercise always carries an evidence gap.
     "recovery.exercise.outcome": !opened || !outage ? null : restored ? "restored-with-evidence-gap" : "not-restored",
-    // No durable, geo-replicated datastore is deployed, so submission acknowledgement and recovery are unobservable.
+    // This workflow-only exercise does not observe an offer-specific geo fence or recovered checkpoint.
     "recovery.submission.acknowledgement": null,
     "recovery.submission.recovered": null,
     "recovery.report.recovery_time": minutes === null ? null : {
