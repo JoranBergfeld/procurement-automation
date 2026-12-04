@@ -281,13 +281,27 @@ export async function handleOffers(
     json(res, 403, { status: "denied" });
     return true;
   }
+  const values = await form(req);
+  const confirmation = req.headers["x-synthetic-secondary-confirmation"];
+  const result = recordOfferAction(db, caseId, member, user, values, typeof confirmation === "string" ? confirmation : "");
+  json(res, result.status, result.body);
+  return true;
+}
 
+export type OfferActionResult = { status: number; body: Record<string, unknown> };
+
+/**
+ * The single supplier offer lifecycle shared by every permitted surface. Callers must already have checked the
+ * actor's current authority. `confirmationMode` is the simulated secondary-confirmation result ("positive",
+ * "late" or anything else for missing); it is never proof of an actual geo-secondary receipt.
+ */
+export function recordOfferAction(
+  db: DatabaseSync, caseId: string, member: string, user: string, values: URLSearchParams, confirmationMode: string,
+): OfferActionResult {
   const procedure = db.prepare("SELECT * FROM offer_procedure WHERE tender_id = ?").get(caseId) as Row | undefined;
   if (procedure?.requires_variants) {
-    json(res, 409, { status: "unsupported-offer-variants-stop-and-escalate-before-proceeding" });
-    return true;
+    return { status: 409, body: { status: "unsupported-offer-variants-stop-and-escalate-before-proceeding" } };
   }
-  const values = await form(req);
   const actionId = values.get("action_id")?.trim() ?? "";
   const action = values.get("action") ?? "submit";
   const offerVersion = values.get("offer_version")?.trim() ?? "";
@@ -300,8 +314,7 @@ export async function handleOffers(
       (!signedVersion || !Number.isSafeInteger(amount) || amount <= 0 || !payload)) ||
       (action === "withdraw" && (values.has("signed_version") || values.has("amount_eur") ||
         values.has("evidence_ids") || values.has("confidential_content")))) {
-    json(res, 400, { status: "invalid-submission" });
-    return true;
+    return { status: 400, body: { status: "invalid-submission" } };
   }
   const requestHash = digest(JSON.stringify({ caseId, member, offerVersion, signedVersion, evidenceIds, amount, payload,
     ...(action === "withdraw" ? { action } : {}) }));
@@ -310,11 +323,9 @@ export async function handleOffers(
     if (previous.tender_id !== caseId || previous.supplier_org !== member || previous.request_hash !== requestHash) {
       db.prepare(`INSERT INTO offer_action_conflicts (action_id, tender_id, supplier_org, actor_id, reason, created_at)
         VALUES (?, ?, ?, ?, 'action-id-conflict', ?)`).run(actionId, caseId, member, user, new Date().toISOString());
-      json(res, 409, { status: "action-id-conflict" });
-      return true;
+      return { status: 409, body: { status: "action-id-conflict" } };
     }
-    json(res, 200, attemptResponse(previous));
-    return true;
+    return { status: 200, body: attemptResponse(previous) };
   }
 
   const now = new Date();
@@ -351,8 +362,6 @@ export async function handleOffers(
   else if (!evidenceValid) blocked = "required-evidence-missing-or-inaccessible";
   else if (limit?.status !== "published" || amount > maximum) blocked = "case-limit-not-satisfied";
 
-  const confirmation = req.headers["x-synthetic-secondary-confirmation"];
-  const confirmationMode = typeof confirmation === "string" ? confirmation : "";
   const confirmationRequired = !!tender?.secondary_confirmation_required;
   const confirmationStatus = !confirmationRequired ? "not-required" :
     confirmationMode === "positive" ? "positive-simulated" :
@@ -407,6 +416,5 @@ export async function handleOffers(
     db.exec("ROLLBACK");
     throw error;
   }
-  json(res, accepted ? 201 : 200, attemptResponse(attempt));
-  return true;
+  return { status: accepted ? 201 : 200, body: attemptResponse(attempt) };
 }
