@@ -524,56 +524,73 @@ is not a general procurement engine, and no Azure or live X-Road was used.
 
 ## Deployment and recovery implementation for ticket #86
 
-Ticket #86 adds the azd/Bicep implementation shell and local synthetic evidence
-generation for draft contracts `DEPLOY-001` and `DEPLOY-002`. It does not edit
-or approve either contract and does not provide qualification evidence.
+Ticket #86 adds a deployable azd/Bicep environment and executable deployment and
+recovery evidence paths for draft contracts `DEPLOY-001` and `DEPLOY-002`. It
+does not edit or approve either contract, has not been provisioned yet, and
+provides no qualification evidence until it runs against real resources.
 
-The selected approach is:
+The officer workspace remains an insecure, impersonable synthetic prototype. It
+listens on `127.0.0.1` unless `SYNTHETIC_PRIVATE_DEPLOYMENT=internal-container-apps`
+is set together with `SYNTHETIC_ONLY=true`, `REAL_RIA_CONNECTION=false`, a
+32+ character `SYNTHETIC_ACCESS_KEY`, a digest `RELEASE_IMAGE`, `AGENT_VERSION`
+and `DEPLOYMENT_ENVIRONMENT`. In that mode every request except `/healthz`
+needs the `x-synthetic-access-key` header. Never expose it publicly.
 
-- `azure.yaml` selects Bicep infrastructure under `procurement-system/infrastructure/`.
-- `infrastructure/main.bicep` models distinct test, qualification or prod-sim
-  resource groups, runtime and migration identities, and primary/standby Key Vault
-  locations. It does not model production or a live RIA integration.
-- Container Apps ingress is internal and the workload is synthetic-only.
-- Promotion is represented by digest evidence and must not use a tag.
-- `npm run deploy:validate` performs static local validation only.
-- `npm run deploy:evidence DEPLOY-001|DEPLOY-002` produces synthetic JSON.
+What is deployed (`infrastructure/main.bicep`, Azure Verified Modules):
 
-Platform prerequisites for real workstation execution:
+- One resource group per environment, `rg-procurement-<test|qualification|prod-sim>-synthetic`,
+  tagged synthetic-only. `test` deploys Sweden Central only; `qualification`
+  and `prod-sim` add a West Europe warm standby.
+- Per region: an internal Container Apps environment in its own VNet with public
+  network access disabled, an internal-ingress single-replica app, a manual
+  private journey job, and a Key Vault (RBAC, purge protection, private endpoint,
+  no public access) holding the azd-generated synthetic access key.
+- Runtime, journey, migration (no rights) and deployment managed identities.
+  The deployment identity trusts only `repo:JoranBergfeld/procurement-automation:environment:<env>`.
+- The image is referenced by digest only; `azure.yaml` has no `services` and its
+  preprovision hook (`scripts/preprovision-check.mjs`) refuses tags, unknown
+  environments and unexpected resource groups.
+- `infrastructure/shared-registry.bicep` bootstraps the Premium registry once.
 
-1. Node.js 24+, npm 11+, Docker or a compatible image builder.
-2. Azure Developer CLI (`azd`) and Azure CLI with Bicep support.
-3. An authenticated Azure identity and a subscription with permission to create
-   resource groups, managed identities, Key Vaults, Container Apps environments
-   and supporting resources.
-4. GitHub OIDC trust for `environment:test`,
-   `environment:qualification` and `environment:prod-sim`, plus an attested
-   provenance/SPDX image in an accessible registry.
-5. A qualified human approval of the exact draft contract hash before executing
-   as approved. This implementation makes no such approval.
+Executable paths (dry run unless `--execute`; every Azure call names `--subscription`):
 
-Local validation proves code, JSON shape and static infrastructure declarations.
-It does not prove Azure region availability, identity federation, vault isolation,
-real OIDC subjects, digest resolution, migration replication, recovery timing,
-RPO, ledger-digest recovery or any real region.
+- `npm run deploy:promote -- --image <registry>/<repo>@sha256:<digest> --agent-version <v> [--execute --subscription <id>]`
+  verifies provenance and SPDX attestations, provisions each environment in
+  order, runs its private journey job and appends `promotion-ledger.jsonl`. It
+  stops at the first failure.
+- `npm run deploy:collect -- --subscription <id>` reads ARM state read-only and
+  the ledger and prints DEPLOY-001 selectors. Unobserved values stay `null`.
+- `npm run deploy:recovery -- ...` records business-owner approval, deactivates
+  the qualification primary revisions, runs the standby journey and prints
+  DEPLOY-002 evidence. `--replay <log.jsonl>` rebuilds evidence from a recorded
+  or controlled-clock log. The primary is not reactivated automatically.
 
-Stop at this point until the workstation operator authenticates and supplies
-real resources:
+Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
+
+- There is no durable datastore: cases use ephemeral `/tmp` SQLite, so migration,
+  DDL-isolation, RPO, ledger-digest and submission-recovery evidence are unavailable.
+- The GitHub OIDC promotion workflow is not written; the first `azd provision`
+  per environment is run by a human with Owner or User Access Administrator.
+- Real recovery timing is wall-clock and is not a production SLA.
+
+Bootstrap order (only after an approved target subscription):
+
+1. Create `rg-procurement-shared-synthetic` and deploy `shared-registry.bicep`.
+2. Push an image built and attested by GitHub Actions; note its digest.
+3. Create `rg-procurement-test-synthetic`, then `azd env new test`, and set
+   `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP`, `AZURE_LOCATION`,
+   `PROCUREMENT_IMAGE_REFERENCE`, `PROCUREMENT_AGENT_VERSION` and
+   `PROCUREMENT_REGISTRY_RESOURCE_ID`.
+4. `azd provision -e test`, then `npm run deploy:collect -- --subscription <id> --environments test`.
+
+Local checks (no Azure access):
 
 ```sh
 cd procurement-system
 npm ci
 npm run typecheck
-npm test -- --test-name-pattern='DEPLOY-'
-npm run deploy:validate
-npm run deploy:evidence DEPLOY-001
-npm run deploy:evidence DEPLOY-002
+node --test tests/end-to-end/deployment-*.test.mjs
 ```
-
-Do not run `azd up`, `azd provision`, `azd deploy`, `az login`, `az deployment`
-or registry pushes in this environment. Those commands require cloud
-authentication and resources and stop at the real-environment boundary.
-
 ## Synthetic supplier records (#97)
 
 An organisation administrator may grant or revoke `view-timeline` separately

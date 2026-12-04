@@ -17,8 +17,10 @@ import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./out
 import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase } from "./business-case.ts";
 import { handleWorkspace, initWorkspace, officerError } from "./workspace.ts";
 import { handleQualification, initQualification } from "./qualification.ts";
+import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
+const runtimeMode = resolveRuntimeMode(process.env);
 const db = new DatabaseSync(process.env.CASE_DB ?? "cases.sqlite");
 db.exec(`
   PRAGMA foreign_keys = ON;
@@ -455,14 +457,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 }
 
 const server = createServer((req, res) => {
+  if (guardRequest(runtimeMode, req, res)) return;
   handle(req, res).catch((error: unknown) => {
     console.error(error);
     if (!res.headersSent) send(res, 500, page("Error", "The operation failed."));
     else res.destroy();
   });
 });
-server.listen(Number(process.env.PORT ?? 3000), "127.0.0.1", () => {
+server.listen(Number(process.env.PORT ?? 3000), runtimeMode.host, () => {
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");
-  console.log(JSON.stringify({ port: address.port }));
+  console.log(JSON.stringify({ port: address.port, host: runtimeMode.host }));
 });
