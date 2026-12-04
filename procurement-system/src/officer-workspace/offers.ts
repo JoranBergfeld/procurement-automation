@@ -22,6 +22,10 @@ const initialVersions = [
     content: "SYNTHETIC-OFFER-A-V2", amount: 51000, status: "draft",
   },
   {
+    tender: "SYN-LIMIT-001", organisation: "org-amber-pine", version: "offer-A-match-v1",
+    content: "MATCH001-SUPPLIER-A-OFFER-9C21", amount: 50500, status: "draft",
+  },
+  {
     tender: "SYN-LIMIT-001", organisation: "org-silver-birch", version: "offer-B-v1",
     content: "SYNTHETIC-CONFIDENTIAL-OFFER-B-2a90d6", amount: 51000, status: "accepted",
   },
@@ -47,6 +51,8 @@ const evidenceFixtures = [
   ["SYN-LIMIT-001", "org-amber-pine", "offer-A-v1", "evidence-A-v1-spec", "Synthetic A specification evidence", 1],
   ["SYN-LIMIT-001", "org-amber-pine", "offer-A-v1", "evidence-A-v1-price", "Synthetic A price evidence", 1],
   ["SYN-LIMIT-001", "org-amber-pine", "offer-A-v2", "evidence-A-v2-spec", "Synthetic A revised evidence", 1],
+  ["SYN-LIMIT-001", "org-amber-pine", "offer-A-match-v1", "evidence-A-match-spec", "Synthetic matched-journey specification", 1],
+  ["SYN-LIMIT-001", "org-amber-pine", "offer-A-match-v1", "evidence-A-match-price", "Synthetic matched-journey price", 1],
   ["SYN-LIMIT-001", "org-silver-birch", "offer-B-v1", "evidence-B-v1-spec", "Synthetic B specification evidence", 1],
   ["SYN-LIMIT-001", "org-silver-birch", "offer-B-v1", "evidence-B-v1-price", "Synthetic B price evidence", 1],
   ["SYN-LIMIT-002", "org-amber-pine", "offer-C-v2", "evidence-C-v2-spec", "Synthetic C specification evidence", 1],
