@@ -22,6 +22,12 @@ module registry 'br/public:avm/res/container-registry/registry:0.13.3' = {
     acrSku: 'Premium'
     acrAdminUserEnabled: false
     anonymousPullEnabled: false
+    // Decision: authenticated (Entra/RBAC-only) public endpoint. ARM rejects disabled exports while public
+    // network access is enabled, and AVM defaults exports to disabled, so all three are set explicitly.
+    // Exports remain gated by RBAC; a Deny default with no IP rules would block every push and pull.
+    publicNetworkAccess: 'Enabled'
+    networkRuleSetDefaultAction: 'Allow'
+    exportPolicyStatus: 'enabled'
     tags: {
       'data-classification': 'synthetic-only'
       'not-production': 'true'

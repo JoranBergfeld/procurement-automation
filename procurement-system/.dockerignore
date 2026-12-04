@@ -1,0 +1,29 @@
+# The image needs only package.json, package-lock.json and src/ (see Dockerfile).
+# Keep local state, credentials and evidence out of the build context.
+.azure
+**/.azure
+.env
+.env.*
+**/.env
+**/.env.*
+*.pem
+*.pfx
+*.key
+**/credentials*
+node_modules
+**/node_modules
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+**/*.sqlite
+**/*.sqlite-shm
+**/*.sqlite-wal
+*-ledger.jsonl
+**/*-ledger.jsonl
+recovery-exercise.jsonl
+.seeded-evidence-*
+**/.seeded-evidence-*
+**/__pycache__
+**/.pytest_cache
+**/.venv
+.git
