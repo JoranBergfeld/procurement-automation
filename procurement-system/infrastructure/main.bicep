@@ -25,9 +25,9 @@ param containerRegistryResourceId string
 @description('GitHub repository trusted for OIDC deployment, as owner/name.')
 param githubRepository string = 'JoranBergfeld/procurement-automation'
 
-@description('Minimum replicas per region. 1 keeps the warm standby running; 0 makes it cold.')
+@description('Minimum replicas per region. Defaults to 0 for the single-region test environment and 1 where a warm standby must stay running.')
 @minValue(0)
-param minReplicas int = 1
+param minReplicas int = environmentName == 'test' ? 0 : 1
 
 @secure()
 @minLength(32)
@@ -58,27 +58,42 @@ var tags = {
   'not-production': 'true'
 }
 
+module identities 'modules/identities.bicep' = {
+  name: 'procurement-${environmentName}-identities'
+  params: {
+    environmentName: environmentName
+    location: primaryLocation
+    githubRepository: githubRepository
+    tags: tags
+  }
+}
+
+// AcrPull must exist before any app or job revision pulls the image, so grants use the pre-created identities.
+module registryAccess 'modules/registry-access.bicep' = {
+  name: 'procurement-${environmentName}-registry-access'
+  scope: resourceGroup(registrySubscription, registryResourceGroup)
+  params: {
+    registryName: registryName
+    pullPrincipalIds: [identities.outputs.runtimePrincipalId, identities.outputs.journeyPrincipalId, identities.outputs.deploymentPrincipalId]
+  }
+}
+
 module environment 'modules/environment.bicep' = {
   name: 'procurement-${environmentName}'
+  dependsOn: [registryAccess]
   params: {
     environmentName: environmentName
     locations: deployStandby ? [primaryLocation, standbyLocation] : [primaryLocation]
     imageReference: imageIsDigestOnly ? imageReference : fail('imageReference must be <registry>/<repository>@sha256:<64 hex> without a tag')
     registryLoginServer: imageRegistry == registry.properties.loginServer ? registry.properties.loginServer : fail('imageReference must come from the configured container registry')
     agentVersion: agentVersion
-    githubRepository: githubRepository
     minReplicas: minReplicas
+    runtimeIdentityId: identities.outputs.runtimeIdentityId
+    runtimePrincipalId: identities.outputs.runtimePrincipalId
+    journeyIdentityId: identities.outputs.journeyIdentityId
+    journeyPrincipalId: identities.outputs.journeyPrincipalId
     syntheticAccessKey: syntheticAccessKey
     tags: tags
-  }
-}
-
-module registryAccess 'modules/registry-access.bicep' = {
-  name: 'procurement-${environmentName}-registry-access'
-  scope: resourceGroup(registrySubscription, registryResourceGroup)
-  params: {
-    registryName: registryName
-    pullPrincipalIds: [environment.outputs.runtimePrincipalId, environment.outputs.journeyPrincipalId, environment.outputs.deploymentPrincipalId]
   }
 }
 
@@ -89,5 +104,5 @@ output PRIMARY_APP_NAME string = environment.outputs.appNames[0]
 output JOURNEY_JOB_NAME string = environment.outputs.journeyJobNames[0]
 output STANDBY_APP_NAME string = deployStandby ? environment.outputs.appNames[1] : ''
 output STANDBY_JOURNEY_JOB_NAME string = deployStandby ? environment.outputs.journeyJobNames[1] : ''
-output DEPLOYMENT_IDENTITY_CLIENT_ID string = environment.outputs.deploymentClientId
-output OIDC_SUBJECT string = environment.outputs.oidcSubject
+output DEPLOYMENT_IDENTITY_CLIENT_ID string = identities.outputs.deploymentClientId
+output OIDC_SUBJECT string = identities.outputs.oidcSubject

@@ -493,6 +493,13 @@ Bootstrap order (only after an approved target subscription):
    `PROCUREMENT_REGISTRY_RESOURCE_ID`.
 4. `azd provision -e test`, then `npm run deploy:collect -- --subscription <id> --environments test`.
 
+Registry pull grants are created before the Container Apps environment and its
+app and job, so the first pull by managed identity does not race the grant.
+`minReplicas` defaults to 0 for `test` (scale to zero) and 1 elsewhere. Without
+Docker, `az acr build` builds remotely and never puts registry credentials on the
+local machine; such an image has no GitHub attestation, so DEPLOY-001 evidence
+reports its attestation as unverified and `deploy:promote` refuses it.
+
 Local checks (no Azure access):
 
 ```sh

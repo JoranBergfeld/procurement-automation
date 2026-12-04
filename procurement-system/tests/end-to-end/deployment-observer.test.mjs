@@ -73,6 +73,22 @@ test("missing or incomplete environment observations are inconclusive, not false
   ]) assert.equal(evidence[selector], null, selector);
 });
 
+test("attestation verification counts only for the exact deployed digest", () => {
+  const otherImage = `crsynthetic.azurecr.io/procurement/officer-workspace@sha256:${"b".repeat(64)}`;
+  const observed = snapshot();
+  // test: the only verification is for an unrelated image, so the deployed digest is unverified.
+  observed.ledger[0].image = otherImage;
+  // qualification: an unrelated verification precedes the matching one; only the matching one counts.
+  observed.ledger.unshift({ ...observed.ledger[1], image: otherImage, at: "2026-12-04T12:00:00Z", details: { provenance: "unrelated", spdx_sbom: "unrelated" } });
+  const evidence = deriveDeploymentEvidence(observed);
+  assert.deepEqual(evidence["deployment.promotion.attestation_verification"], [
+    { environment: "test", provenance: null, spdx_sbom: null, before_deployment: false },
+    { environment: "qualification", provenance: "verified", spdx_sbom: "verified", before_deployment: true },
+    { environment: "prod-sim", provenance: "verified", spdx_sbom: "verified", before_deployment: true },
+  ]);
+  assert.equal(evidence["deployment.promotion.any_deployment_before_attestation_verification"], true);
+});
+
 test("a tag deployment, a revision older than verification, or live-integration config is observed", () => {
   const observed = snapshot();
   observed.environments.test.regions[0].revisions.push({ name: "rev-tag", image: "crsynthetic.azurecr.io/procurement/officer-workspace:latest", created: "2026-12-04T12:05:00Z", active: false });
