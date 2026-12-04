@@ -710,6 +710,28 @@ claimed. SQLite-schema upgrades inside an existing checkpoint require a future
 explicit data-upgrade migration; runtime initialization is not used to mutate
 Azure checkpoints.
 
+**Live sandbox validation (2026-12-04):** the isolated
+`rg-procurement-datastore-synthetic` has a Sweden Central Basic 5-DTU, 2-GB
+primary, Entra-only authentication, TLS 1.2 minimum, disabled public SQL access
+and an approved private endpoint. Private ACI runners observed runtime
+checkpoint `SELECT`/`UPDATE`, no database/schema DDL, and a rejected
+`CREATE TABLE`; the separate migrator observed schema-scoped DDL and denied
+checkpoint DML. Migration version 1 committed under `procurement_migration`;
+a separate invocation applied no migrations, with both version/checksum
+records retained. Two real concurrent SQL CAS writes produced exactly one
+commit and one stale-version rejection. A synthetic case written through the
+adapter was recovered by a separate container process.
+
+The requested West Europe SQL server returned Azure `ProvisioningDisabled`
+(regional provisioning restriction). **No geo-secondary or failover group
+was provisioned or verified**, and the schema replication wait remained false.
+The primary remains provisioned at the single-region cost estimate below.
+These were standalone private-runner checks using unattested validation images,
+not a promoted Container Apps release or all-environment collector evidence.
+The shared test environment was not reprovisioned. Offer-specific geo fences,
+SQL failover/recovery, RPO and migration-before-application rollout remain
+unproven; there is no GEO-001/002 or DEPLOY-001/002 acceptance claim.
+
 **Recurring cost estimate (public USD retail, 2026-12-04):** the Azure Retail
 Prices API lists `SQL Database Single Basic`, `B DTU` and `B Secondary Active DTU`,
 at **$0.161/day each** in Sweden Central and West Europe. At 730 hours/month the
