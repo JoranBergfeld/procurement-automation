@@ -114,11 +114,21 @@ function hash(offer: Row): string {
 }
 
 export function initWorkspace(db: DatabaseSync): void {
+  const columns = db.prepare("PRAGMA table_info(workspace_signatures)").all() as Row[];
+  // Signatures belong to the signing actor; older databases keyed them per organisation only.
+  const legacy = columns.length > 0 && !columns.some((c) => c.name === "actor" && Number(c.pk) > 0);
+  if (legacy) {
+    db.exec("ALTER TABLE workspace_signatures RENAME TO workspace_signatures_legacy");
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS workspace_signatures (
     tender_id TEXT NOT NULL, supplier_org TEXT NOT NULL, offer_version TEXT NOT NULL,
     content_hash TEXT NOT NULL, actor TEXT NOT NULL, mode TEXT NOT NULL, created_at TEXT NOT NULL,
-    PRIMARY KEY (tender_id, supplier_org, offer_version, content_hash)
+    PRIMARY KEY (tender_id, supplier_org, offer_version, content_hash, actor)
   )`);
+  if (legacy) {
+    db.exec(`INSERT INTO workspace_signatures SELECT tender_id, supplier_org, offer_version, content_hash, actor, mode, created_at
+      FROM workspace_signatures_legacy; DROP TABLE workspace_signatures_legacy;`);
+  }
 }
 
 export async function handleWorkspace(
@@ -201,7 +211,7 @@ export async function handleWorkspace(
       if (authorization(db, user, caseId, "submit-offer") !== "allowed") { page(req, res, 403, t.denied, "", "supplier"); return true; }
       const signedHash = values.get("content_hash") ?? "";
       const signature = db.prepare(`SELECT 1 FROM workspace_signatures WHERE tender_id = ? AND supplier_org = ? AND offer_version = ?
-        AND content_hash = ?`).get(caseId, person.organisation, version, signedHash);
+        AND content_hash = ? AND actor = ?`).get(caseId, person.organisation, version, signedHash, user);
       if (signedHash !== hash(offer) || !signature) {
         page(req, res, 409, t.notSigned, `<p><a href="${path}">${t.return}</a></p>`, "supplier"); return true;
       }
@@ -215,7 +225,7 @@ export async function handleWorkspace(
       redirect(res, `${path}?action=${encodeURIComponent(actionId)}`); return true;
     }
     if (!step && req.method === "GET") {
-      const signed = !!db.prepare("SELECT 1 FROM workspace_signatures WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND content_hash = ?").get(caseId, person.organisation, version, hash(offer));
+      const signed = !!db.prepare("SELECT 1 FROM workspace_signatures WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND content_hash = ? AND actor = ?").get(caseId, person.organisation, version, hash(offer), user);
       const mayAct = authorization(db, user, caseId, "submit-offer") === "allowed";
       const attempts = db.prepare(`SELECT action_id, status, reason FROM offer_submissions WHERE tender_id = ? AND supplier_org = ?
         AND offer_version = ? AND action_kind = 'submit' ORDER BY created_at DESC, action_id DESC`).all(caseId, person.organisation, version) as Row[];
