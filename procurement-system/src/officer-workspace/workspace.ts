@@ -1,7 +1,15 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { authorization, supplierIdentity } from "./access.ts";
+import { recordOfferAction } from "./offers.ts";
+
+// The portal's secondary-confirmation boundary is a local simulator only; it never receives a real geo-secondary
+// receipt. SYNTHETIC_SECONDARY_CONFIRMATION=late or missing simulates a confirmation that misses the timeout.
+function simulatedSecondaryConfirmation(): string {
+  const mode = process.env.SYNTHETIC_SECONDARY_CONFIRMATION ?? "positive";
+  return ["positive", "late"].includes(mode) ? mode : "missing";
+}
 
 type Locale = "et" | "en";
 type Permissions = { view: boolean; edit: boolean; approve: boolean };
@@ -16,8 +24,13 @@ const words = {
     status: "Olek", draft: "Mustand", approved: "Kinnitatud", correct: "Paranda kogust",
     save: "Salvesta uus versioon", approve: "Kinnita see versioon", back: "Tagasi nimekirja",
     offers: "Määratud hangete pakkumuste mustandid", offer: "Pakkumuse ülevaade", content: "Sisu", amount: "Summa",
-    disclaimer: "Allkirjastamine on simuleeritud ja mittekrüptograafiline. Õiguslikult kehtetu. Pakkumust ei esitata.",
+    disclaimer: "Allkirjastamine on simuleeritud ja mittekrüptograafiline. Õiguslikult kehtetu. Allkirjastamine üksi pakkumust ei esita.",
     sign: "Simuleeri selle versiooni allkirjastamist", signed: "Allkirjastamine simuleeritud",
+    confirmationNotice: "Teisene geograafiline kinnitus on simuleeritud ja ei tõenda tegelikku piirkondlikku püsivust.",
+    evidence: "Lisatavad tõendid", unavailable: "kättesaamatu", submit: "Esita pakkumus",
+    submission: "Esitamise tulemus", accepted: "Vastu võetud",
+    retryable: "Ebaõnnestus: teisene kinnitus ei saabunud tähtaja jooksul. Proovi uuesti uue toiminguna.",
+    rejected: "Tagasi lükatud", notSigned: "Esitada saab ainult selle täpse versiooni simuleeritud allkirjaga. Ava pakkumus uuesti.",
     denied: "Ligipääs puudub", missing: "Andmeid ei leitud", conflict: "Versioon on muutunud või ei ole enam mustand. Ava pakkumus uuesti.",
     requirementConflict: "Nõudeid on muudetud, need on juba kinnitatud või avaldatud. Vaata kehtiv versioon üle.",
     invalidQuantity: "Kogus peab olema positiivne täisarv.",
@@ -32,8 +45,13 @@ const words = {
     status: "Status", draft: "Draft", approved: "Approved", correct: "Correct quantity",
     save: "Save new version", approve: "Approve this version", back: "Back to list",
     offers: "Draft offers for assigned tenders", offer: "Review offer", content: "Content", amount: "Amount",
-    disclaimer: "Signing is simulated and non-cryptographic. Legally invalid. The offer is not submitted.",
+    disclaimer: "Signing is simulated and non-cryptographic. Legally invalid. Signing alone does not submit the offer.",
     sign: "Simulate signing this version", signed: "Signing simulated",
+    confirmationNotice: "Secondary geo-confirmation is simulated and is not proof of actual regional durability.",
+    evidence: "Evidence to include", unavailable: "not accessible", submit: "Submit offer",
+    submission: "Submission outcome", accepted: "Accepted",
+    retryable: "Failed: secondary confirmation did not arrive within the timeout. Retry as a new action.",
+    rejected: "Rejected", notSigned: "Only this exact version with its simulated signature can be submitted. Open the offer again.",
     denied: "Access denied", missing: "Not found", conflict: "The version has changed or is no longer a draft. Open the offer again.",
     requirementConflict: "Requirements have changed, are already approved or published. Review the current version.",
     invalidQuantity: "Quantity must be a positive whole number.",
@@ -96,11 +114,21 @@ function hash(offer: Row): string {
 }
 
 export function initWorkspace(db: DatabaseSync): void {
+  const columns = db.prepare("PRAGMA table_info(workspace_signatures)").all() as Row[];
+  // Signatures belong to the signing actor; older databases keyed them per organisation only.
+  const legacy = columns.length > 0 && !columns.some((c) => c.name === "actor" && Number(c.pk) > 0);
+  if (legacy) {
+    db.exec("ALTER TABLE workspace_signatures RENAME TO workspace_signatures_legacy");
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS workspace_signatures (
     tender_id TEXT NOT NULL, supplier_org TEXT NOT NULL, offer_version TEXT NOT NULL,
     content_hash TEXT NOT NULL, actor TEXT NOT NULL, mode TEXT NOT NULL, created_at TEXT NOT NULL,
-    PRIMARY KEY (tender_id, supplier_org, offer_version, content_hash)
+    PRIMARY KEY (tender_id, supplier_org, offer_version, content_hash, actor)
   )`);
+  if (legacy) {
+    db.exec(`INSERT INTO workspace_signatures SELECT tender_id, supplier_org, offer_version, content_hash, actor, mode, created_at
+      FROM workspace_signatures_legacy; DROP TABLE workspace_signatures_legacy;`);
+  }
 }
 
 export async function handleWorkspace(
@@ -153,11 +181,12 @@ export async function handleWorkspace(
       ${permissions.edit ? `<form method="post" action="/cases/${reference}/edit">${hidden}<label>${t.correct} <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label><button>${t.save}</button></form>` : ""}
       ${permissions.approve && !approved ? `<form method="post" action="/cases/${reference}/approve">${hidden}<button>${t.approve}</button></form>` : ""}</section>`, "officer"); return true;
   }
-  const supplier = /^\/workspace\/supplier(?:\/(SYN-LIMIT-00[12])\/([A-Za-z0-9-]+)(\/sign)?)?$/.exec(url.pathname);
+  const supplier = /^\/workspace\/supplier(?:\/(SYN-LIMIT-00[12])\/([A-Za-z0-9-]+)(\/sign|\/submit)?)?$/.exec(url.pathname);
   if (supplier) {
     const person = supplierIdentity(db, user);
     if (person?.kind !== "representative") { page(req, res, 403, t.denied, "", "supplier"); return true; }
-    const [, caseId, version, sign] = supplier;
+    const [, caseId, version, step] = supplier;
+    const sign = step === "/sign";
     if (!caseId && req.method === "GET") {
       const rows = db.prepare("SELECT tender_id, offer_version FROM offer_versions WHERE supplier_org = ? AND status = 'draft' AND tender_id IN ('SYN-LIMIT-001', 'SYN-LIMIT-002') ORDER BY tender_id, offer_version").all(person.organisation) as Row[];
       const links = rows.filter((row) => authorization(db, user, row.tender_id, "view-case") === "allowed")
@@ -177,13 +206,48 @@ export async function handleWorkspace(
       db.prepare("INSERT OR IGNORE INTO workspace_signatures VALUES (?, ?, ?, ?, ?, 'simulated', ?)").run(caseId, person.organisation, version, hash(offer), user, new Date().toISOString());
       redirect(res, path); return true;
     }
-    if (!sign && req.method === "GET") {
-      const signed = !!db.prepare("SELECT 1 FROM workspace_signatures WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND content_hash = ?").get(caseId, person.organisation, version, hash(offer));
+    if (step === "/submit" && req.method === "POST") {
+      const values = await form(req);
+      if (authorization(db, user, caseId, "submit-offer") !== "allowed") { page(req, res, 403, t.denied, "", "supplier"); return true; }
+      const signedHash = values.get("content_hash") ?? "";
+      const signature = db.prepare(`SELECT 1 FROM workspace_signatures WHERE tender_id = ? AND supplier_org = ? AND offer_version = ?
+        AND content_hash = ? AND actor = ?`).get(caseId, person.organisation, version, signedHash, user);
+      if (signedHash !== hash(offer) || !signature) {
+        page(req, res, 409, t.notSigned, `<p><a href="${path}">${t.return}</a></p>`, "supplier"); return true;
+      }
+      const actionId = values.get("action_id") ?? "";
+      const result = recordOfferAction(db, caseId, person.organisation, user, new URLSearchParams({
+        action_id: actionId, action: "submit", offer_version: version, signed_version: values.get("version") ?? "",
+        evidence_ids: values.getAll("evidence_id").join(","), amount_eur: String(offer.amount_eur),
+        confidential_content: String(offer.content),
+      }), simulatedSecondaryConfirmation());
+      if (result.status >= 400) { page(req, res, 409, t.conflict, `<p><a href="${path}">${t.return}</a></p>`, "supplier"); return true; }
+      redirect(res, `${path}?action=${encodeURIComponent(actionId)}`); return true;
+    }
+    if (!step && req.method === "GET") {
+      const signed = !!db.prepare("SELECT 1 FROM workspace_signatures WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND content_hash = ? AND actor = ?").get(caseId, person.organisation, version, hash(offer), user);
+      const mayAct = authorization(db, user, caseId, "submit-offer") === "allowed";
+      const attempts = db.prepare(`SELECT action_id, status, reason FROM offer_submissions WHERE tender_id = ? AND supplier_org = ?
+        AND offer_version = ? AND action_kind = 'submit' ORDER BY created_at DESC, action_id DESC`).all(caseId, person.organisation, version) as Row[];
+      const shown = attempts.find((a) => a.action_id === url.searchParams.get("action")) ?? attempts[0];
+      const outcome = (a: Row) => a.status === "accepted" ? t.accepted : a.status === "retryable-failure" ? t.retryable : `${t.rejected} (${escape(a.reason)})`;
+      const evidence = db.prepare("SELECT evidence_id, content, available FROM offer_evidence WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? ORDER BY evidence_id")
+        .all(caseId, person.organisation, version) as Row[];
+      const submitForm = offer.status === "draft" && signed && mayAct ? `<form method="post" action="${path}/submit">
+        <input type="hidden" name="action_id" value="portal-${randomUUID()}"><input type="hidden" name="version" value="${escape(version)}">
+        <input type="hidden" name="content_hash" value="${hash(offer)}"><fieldset><legend>${t.evidence}</legend>
+        ${evidence.map((e) => e.available
+          ? `<label><input type="checkbox" name="evidence_id" value="${escape(e.evidence_id)}" checked> ${escape(e.evidence_id)} — ${escape(e.content)}</label>`
+          : `<p>${escape(e.evidence_id)} — ${t.unavailable}</p>`).join("")}</fieldset><button>${t.submit}</button></form>` : "";
       page(req, res, 200, t.offer, `<p><a href="/workspace/supplier">${t.back}</a></p><section class="card">
-        <p>${t.cases}: ${escape(caseId)}</p><p>${t.version}: ${escape(version)}</p><p>${t.status}: ${offer.status === "draft" ? t.draft : escape(offer.status)}</p>
+        <p>${t.cases}: ${escape(caseId)}</p><p>${t.version}: ${escape(version)}</p><p>${t.status}: ${offer.status === "draft" ? t.draft : offer.status === "accepted" ? t.accepted : escape(offer.status)}</p>
         <p>${t.content}: ${escape(offer.content)}</p><p>${t.amount}: ${escape(offer.amount_eur)} EUR</p><p><strong>${t.disclaimer}</strong></p>
+        <p>${t.confirmationNotice}</p>
         ${signed ? `<p role="status">${t.signed}: ${escape(version)}</p>` : ""}
-        ${offer.status === "draft" && !signed && authorization(db, user, caseId, "submit-offer") === "allowed" ? `<form method="post" action="${path}/sign"><input type="hidden" name="version" value="${escape(version)}"><input type="hidden" name="content_hash" value="${hash(offer)}"><button>${t.sign}</button></form>` : ""}</section>`, "supplier"); return true;
+        ${shown ? `<p role="status">${t.submission}: ${outcome(shown)} — ${escape(shown.action_id)}</p>` : ""}
+        ${attempts.length > 1 ? `<ul>${attempts.filter((a) => a !== shown).map((a) => `<li>${outcome(a)} — ${escape(a.action_id)}</li>`).join("")}</ul>` : ""}
+        ${offer.status === "draft" && !signed && mayAct ? `<form method="post" action="${path}/sign"><input type="hidden" name="version" value="${escape(version)}"><input type="hidden" name="content_hash" value="${hash(offer)}"><button>${t.sign}</button></form>` : ""}
+        ${submitForm}</section>`, "supplier"); return true;
     }
   }
   page(req, res, 404, t.missing, "", "officer"); return true;

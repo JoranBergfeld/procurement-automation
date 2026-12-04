@@ -20,6 +20,14 @@ and absence of a signing confirmation after a blocked attempt. The unsupported
 `xx` language selection returned HTTP 400; it was not treated as a supported
 journey. The signature record is local and not independent.
 
+Later, for #93, the same keyboard test (run locally with headless Edge via
+`CHROME_PATH`) also pressed `Esita pakkumus` / `Submit offer` after signing
+and waited for the `Vastu võetud` / `Accepted` status message in each
+language, checking accessible names (including the evidence checkboxes) and
+horizontal overflow. Rejected, stale, unauthorised and simulated late
+confirmation outcomes are covered by the local product test, not by the
+browser test.
+
 ## Findings and barriers
 
 | Role / language / fixture | Step and observation | Impact and status |

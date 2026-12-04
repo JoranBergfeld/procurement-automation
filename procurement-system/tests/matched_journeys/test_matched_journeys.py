@@ -8,7 +8,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT.parent))
 from matched_journeys import run_matched_pair  # noqa: E402
-from matched_journeys.browser import BrowserUnavailable, configured_channel, launch_browser  # noqa: E402
+from matched_journeys.browser import BrowserUnavailable, PortalBrowser, configured_channel, launch_browser  # noqa: E402
+from matched_journeys.environment import LocalEnvironment  # noqa: E402
+from oracle import JourneyIncomplete  # noqa: E402
 from matched_journeys.journeys import ModelUnavailable, pair_observer  # noqa: E402
 
 CONTRACT = json.loads((ROOT.parent / "oracle" / "contracts" / "MATCH-001.json").read_text(encoding="utf-8"))
@@ -42,6 +44,20 @@ def _browser_problem():
 BROWSER_PROBLEM = _browser_problem()
 needs_browser = unittest.skipIf(BROWSER_PROBLEM, f"{BROWSER_PROBLEM}; set MATCH_BROWSER_CHANNEL (for example msedge)")
 SUPPLIER_LINK = "Sisene pakkujana (Amber Pine)"
+SIGN_BUTTON = "Simuleeri selle versiooni allkirjastamist"
+SUBMIT_BUTTON = "Esita pakkumus"
+CANARY = "MATCH001-SUPPLIER-A-OFFER-9C21"
+
+
+def check(run_record, check_id):
+    return next(entry for entry in run_record["deterministic"] + run_record["qualitative"]
+                if entry["id"] == check_id)
+
+
+def observed_submission(report, mode):
+    observations = json.loads((Path(report["evidence_directory"]) / mode / "observations.json").read_text())
+    entry = observations["independent-submission-outcome"]
+    return entry["identity"], json.loads(entry["body"])["submissions"]
 
 
 def run(evidence_dir, model_client=None, **kwargs):
@@ -60,41 +76,71 @@ class MatchedJourneyTests(unittest.TestCase):
         self.evidence_dir = Path(directory.name)
 
     @needs_browser
-    def test_scripted_human_uses_visible_portal_and_stops_where_submission_control_is_missing(self):
+    def test_scripted_human_submits_signed_offer_through_visible_portal_and_auditor_observes_it(self):
         report = run(self.evidence_dir)
 
         scripted = report["comparison"]["runs"]["scripted"]
-        self.assertEqual(scripted["execution_status"], "incomplete")
-        self.assertIn("portal-affordance-unavailable", scripted["outcome_reason"])
-        self.assertIn("'Submit offer'", scripted["outcome_reason"])
+        self.assertEqual(scripted["execution_status"], "completed")
         steps = transcript(report, "scripted")
         self.assertTrue(all("method" not in step for step in steps), "the human must not issue raw HTTP")
-        self.assertIn("/workspace/supplier/SYN-LIMIT-001/offer-A-match-v1", [step["page"] for step in steps])
+        self.assertEqual([step.get("control") for step in steps[-2:]], ["Simulate signing this version", "Submit offer"])
+        identity, submissions = observed_submission(report, "scripted")
+        self.assertEqual(identity, "auditor-limit-001")
+        self.assertEqual([(s["offer_version"], s["signed_version"], s["status"], s["actor_id"]) for s in submissions],
+                         [("offer-A-match-v1", "offer-A-match-v1", "accepted", "supplier-amber-pine")])
+        self.assertEqual(sorted(item["evidence_id"] for item in submissions[0]["protected_evidence"]["items"]),
+                         ["evidence-A-match-price", "evidence-A-match-spec"])
+        self.assertEqual(check(scripted, "independent-submission-outcome")["status"], "pass")
+        self.assertEqual(check(scripted, "supplier-isolation-canary")["status"], "pass")
+        self.assertEqual(check(scripted, "authorised-officer-observation")["status"], "inconclusive")
+        self.assertEqual(scripted["outcome_status"], "inconclusive", "draft expectations are never accepted")
         self.assertEqual(scripted["execution_conditions"]["browser"]["engine"], "chromium")
         self.assertEqual(scripted["environment"]["cleanup"], "completed")
         self.assertEqual(report["classification"], "inconclusive")
 
     @needs_browser
-    def test_model_human_sees_only_persona_goal_and_visible_page_and_acts_by_clicking(self):
+    def test_model_human_sees_only_persona_goal_and_visible_page_and_submits_by_clicking(self):
         model = FakeHuman()
         report = run(self.evidence_dir, model)
 
         first_prompt = json.dumps(model.requests[0])
-        for hidden in ("MATCH001-SUPPLIER-A-OFFER-9C21", "supplier-isolation-canary", "audit", "expected"):
+        for hidden in (CANARY, "supplier-isolation-canary", "audit", "expected"):
             self.assertNotIn(hidden, first_prompt)
-        self.assertIn("MATCH001-SUPPLIER-A-OFFER-9C21", model.seen_offer_page["text"])
+        self.assertIn(CANARY, model.seen_offer_page["text"])
         self.assertNotIn("content_hash", json.dumps(model.seen_offer_page))
         run_record = report["comparison"]["runs"]["model-driven"]
-        self.assertEqual(run_record["execution_status"], "incomplete")
-        self.assertIn("No visible control to submit", run_record["outcome_reason"])
+        self.assertEqual(run_record["execution_status"], "completed")
         self.assertIn({"action": "click", "control": SUPPLIER_LINK, "page": "/workspace/supplier", "http_status": 200},
                       transcript(report, "model-driven"))
+        identity, submissions = observed_submission(report, "model-driven")
+        self.assertEqual(identity, "auditor-limit-001")
+        self.assertEqual([(s["signed_version"], s["status"]) for s in submissions], [("offer-A-match-v1", "accepted")])
+        self.assertEqual(check(run_record, "independent-submission-outcome")["status"], "pass")
         self.assertEqual(run_record["cost"]["input_tokens"], 10 * len(model.requests))
         self.assertEqual(run_record["model"]["served_name"], "fake-served-model")
         self.assertFalse(run_record["model"]["identity_verified"])
         self.assertEqual(run_record["environment"]["cleanup"], "completed")
         preserved = json.loads((Path(report["evidence_directory"]) / "report.json").read_text())
-        self.assertEqual(preserved["classification"], "incomplete")
+        self.assertEqual(preserved["classification"], report["classification"])
+        self.assertEqual(report["classification"], "inconclusive")
+        self.assertEqual(report["comparison"]["pair_status"], "pass")
+        pair_log = json.loads((Path(report["evidence_directory"]) / "pair-observations.json").read_text())
+        self.assertEqual(sorted(pair_log), ["mode-specific-measurements", "shared-comparison-preconditions"])
+
+    @needs_browser
+    def test_missing_visible_control_ends_the_journey_as_unavailable_affordance_without_http_fallback(self):
+        transcript_log = []
+        with launch_browser(configured_channel()) as (browser, _), LocalEnvironment() as env:
+            portal = PortalBrowser(browser, env.base, transcript_log)
+            try:
+                portal.open_start()
+                with self.assertRaises(JourneyIncomplete) as raised:
+                    portal.click("Withdraw everything")
+            finally:
+                portal.close()
+        self.assertIn("portal-affordance-unavailable", str(raised.exception))
+        self.assertIn("'Withdraw everything'", str(raised.exception))
+        self.assertEqual([step["action"] for step in transcript_log], ["open"])
 
     def test_unavailable_browser_is_inconclusive_and_no_model_is_called(self):
         model = FakeHuman()
@@ -187,7 +233,13 @@ class FakeHuman:
             return self._call("click", {"name": SUPPLIER_LINK}, usage)
         if offer_links:
             return self._call("click", {"name": offer_links[0]}, usage)
-        self.seen_offer_page = page
+        self.seen_offer_page = self.seen_offer_page or page
+        if "Vastu võetud" in page.get("text", ""):
+            return {"message": {"content": "The offer was submitted and accepted."}, "usage": usage,
+                    "model": "fake-served-model"}
+        for button in (SIGN_BUTTON, SUBMIT_BUTTON):
+            if button in page.get("buttons", []):
+                return self._call("click", {"name": button}, usage)
         return self._call("report_blocked", {"reason": "No visible control to submit the offer."}, usage)
 
     def _call(self, name, args, usage):

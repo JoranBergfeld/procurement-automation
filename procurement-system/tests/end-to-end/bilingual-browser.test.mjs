@@ -29,6 +29,8 @@ test("keyboard journeys in both languages on the local browser", { skip: !exists
     const officer = await login("officer-case-001"), admin = await login("admin-amber-pine");
     for (const n of ["001", "002"]) {
       assert.equal((await post("/cases", officer, { reference: `CASE-${n}-SYNTHETIC`, need: "Synthetic need", quantity: "10" })).status, 303);
+      assert.equal((await post(`/limits/SYN-LIMIT-${n}/publish`, officer, { policy_version: n === "001" ? "policy-limits-v3" : "policy-limits-v7",
+        maximum_total_value_eur: "85000", maximum_negotiation_adjustment_eur: "12000" })).status, 201);
       for (const action of ["view-case", "submit-offer"]) {
         assert.equal((await post("/access/grants", admin, { subject: "supplier-amber-pine", organisation: "org-amber-pine", case: `SYN-LIMIT-${n}`, action })).status, 303);
       }
@@ -89,7 +91,7 @@ test("keyboard journeys in both languages on the local browser", { skip: !exists
     };
     const names = async () => {
       const tree = await cmd("Accessibility.getFullAXTree");
-      for (const node of tree.nodes.filter((n) => ["button", "link", "textbox", "spinbutton", "combobox"].includes(n.role?.value) && !n.ignored)) {
+      for (const node of tree.nodes.filter((n) => ["button", "link", "textbox", "spinbutton", "combobox", "checkbox"].includes(n.role?.value) && !n.ignored)) {
         assert.ok(node.name?.value, `Missing accessible name: ${JSON.stringify(node)}`);
       }
     };
@@ -125,11 +127,15 @@ test("keyboard journeys in both languages on the local browser", { skip: !exists
       assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
       await tabTo('form[action$="/sign"] button'); await key("Enter");
       await wait(`document.body.innerText.includes(${JSON.stringify(lang === "et" ? "Allkirjastamine simuleeritud" : "Signing simulated")})`);
+      await names();
+      await tabTo('form[action$="/submit"] button'); await key("Enter");
+      await wait(`[...document.querySelectorAll('[role=status]')].some((e) => e.innerText.includes(${JSON.stringify(lang === "et" ? "Vastu võetud" : "Accepted")}))`);
+      assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
     }
   } finally {
     socket?.close();
     if (browser && browser.exitCode === null && browser.signalCode === null) { browser.kill(); await once(browser, "exit"); }
     if (server.exitCode === null && server.signalCode === null) { server.kill(); await once(server, "exit"); }
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

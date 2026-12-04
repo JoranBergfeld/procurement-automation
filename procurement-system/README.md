@@ -36,10 +36,24 @@ journey, use the existing Amber Pine administrator page to grant the fictional
 `SYN-LIMIT-001` or `SYN-LIMIT-002`. Sign in as that representative on
 `/workspace` and open an assigned draft. Signing records the exact displayed
 version and content hash; it is simulated, non-cryptographic, legally invalid
-and does **not** submit the offer. Changing the version or content, or revoking
-authority, blocks signing. Separately scoped local audit identities can read
+and does **not** by itself submit the offer. Changing the version or content,
+or revoking authority, blocks signing. Separately scoped local audit identities can read
 `/audit/workspace-signatures/SYN-LIMIT-001` or `SYN-LIMIT-002`. These records
 are neither independently protected nor real signatures.
+
+After signing, the same page shows `Esita pakkumus` / `Submit offer` (#93).
+It submits through the same offer lifecycle as the supplier API: current
+`submit-offer` authority, the submitting actor's own simulated signature
+over the signed version and content hash (another actor's signature does not
+count), the
+pre-selected available evidence, the deadline and the published case limit
+are all checked again. The page then reports `Vastu võetud` / `Accepted`,
+a retryable failure or `Tagasi lükatud` / `Rejected`, with the attempt ID.
+Rejected or failed attempts never replace an accepted offer; a retry is a
+new attempt. Secondary confirmation is simulated (set
+`SYNTHETIC_SECONDARY_CONFIRMATION=late` or `missing` to see the failure
+path) and is not proof of regional durability. Auditors see the attempts in
+`/audit/offers/SYN-LIMIT-001` or `SYN-LIMIT-002`.
 
 The visible UI-080 contracts remain draft and unapproved. Local product and
 keyboard browser tests are not independent or model-driven evidence and do not
@@ -304,12 +318,10 @@ part of the human journey.
 - **Unavailable affordances.** If a step needs a control the portal does
   not show, the journey stops as `incomplete` with
   `portal-affordance-unavailable` and the controls that were visible. It
-  never falls back to the JSON supplier API. Today the supplier portal has
-  **no visible offer-submission control**: the draft page offers only
-  simulated signing and states that the offer is not submitted. The
-  scripted journey therefore ends incomplete at `Submit offer`, and a model
-  is expected to report that it is blocked. Adding a submission control is
-  a product decision outside #84.
+  never falls back to the JSON supplier API.
+- **Submission.** The scripted human signs and presses the visible
+  `Submit offer` control (#93). The run completes, and the auditor observes
+  one accepted submission of the signed version with both evidence items.
 - **Observations.** After each human finishes, separate identities collect
   observations through HTTP evidence adapters, which are not synthetic
   humans: `auditor-limit-001` reads `/audit/offers/SYN-LIMIT-001`, and
@@ -322,8 +334,8 @@ part of the human journey.
   IDs match the oracle-issued pair identity, records its result in
   `pair-observations.json`, and returns that identity with each value.
   The oracle keeps pair checks inconclusive unless both runs complete as a
-  matched pair. With today's missing submission control, that never
-  happens. Each record states one repetition and that no statistical
+  matched pair. When both modes complete, the pair checks pass, but the
+  overall result stays inconclusive because the contracts are unapproved. Each record states one repetition and that no statistical
   significance or production reliability is claimed.
 - **Recorded metadata.** Each run records the environment, application
   version, policy version, node version, browser engine, channel and
@@ -364,7 +376,6 @@ Limits. These keep every result `inconclusive` or `incomplete` and are not
 acceptance:
 
 - MATCH contracts are unapproved drafts.
-- The supplier portal has no visible submission control (see above).
 - Evidence comes from the same application and SQLite store under
   impersonable identities, so it is recorded as
   `not-independently-protected`.
