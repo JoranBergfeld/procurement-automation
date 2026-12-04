@@ -722,15 +722,31 @@ records retained. Two real concurrent SQL CAS writes produced exactly one
 commit and one stale-version rejection. A synthetic case written through the
 adapter was recovered by a separate container process.
 
-The requested West Europe SQL server returned Azure `ProvisioningDisabled`
-(regional provisioning restriction). **No geo-secondary or failover group
-was provisioned or verified**, and the schema replication wait remained false.
-The primary remains provisioned at the single-region cost estimate below.
+The target West Europe SQL server returned Azure `ProvisioningDisabled` for
+this subscription (as did North Europe, Norway East and Germany West Central),
+so the **validation** standby was placed in **France Central** instead; the
+product templates still target West Europe and need a quota exception or a
+region decision before qualification/prod-sim. In the validation group a
+Basic 5-DTU active geo-secondary (`secondaryType: Geo`, ASYNC, seeding 100%,
+link state `CATCH_UP`) and a **manual** failover group
+(`sql-procurement-durable-fog`, one database, partner role `Secondary`) were
+provisioned; the standby server is also Entra-only, TLS 1.2, public access
+disabled, with an approved private endpoint. Runtime/migration probes and the
+CAS check above were repeated through the failover-group listener with the
+same results. The migration job, run as `procurement_migration`, completed
+`sys.sp_wait_for_database_copy_sync` against the standby
+(`replication_wait_completed: true`) and stamped `replication_confirmed_at`;
+a private runner then read the identical ledger (both checksums and the
+fence timestamp) **directly from the France Central secondary**. The fence
+was applied after both versions already existed (the standby did not exist at
+migration time), so it proves the current schema reached the standby, not
+that those historical migrations waited before deployment.
 These were standalone private-runner checks using unattested validation images,
 not a promoted Container Apps release or all-environment collector evidence.
 The shared test environment was not reprovisioned. Offer-specific geo fences,
-SQL failover/recovery, RPO and migration-before-application rollout remain
-unproven; there is no GEO-001/002 or DEPLOY-001/002 acceptance claim.
+an actual SQL failover/failback drill, measured RPO and
+migration-before-application rollout remain unproven; there is no GEO-001/002
+or DEPLOY-001/002 acceptance claim.
 
 **Recurring cost estimate (public USD retail, 2026-12-04):** the Azure Retail
 Prices API lists `SQL Database Single Basic`, `B DTU` and `B Secondary Active DTU`,
@@ -741,6 +757,8 @@ at $0.01/hour add $14.60 and one private DNS zone adds about $0.50:
 cross-region peering/replication traffic, DNS queries, taxes, extra backups,
 job execution or existing Container Apps/registry/logging/vault costs.
 The single-region counterpart is about **$12.70/month** on the same assumptions.
+The live validation pair (Sweden Central + France Central, where both Basic
+meters list **$0.20/day**) is about **$26.08/month** on the same assumptions.
 These are usage-based estimates, not an invoice or a negotiated sandbox price.
 Basic avoids the minimum provisioned-vCore cost; geo-replication prevents
 serverless auto-pause, so serverless is not assumed to be cheaper.

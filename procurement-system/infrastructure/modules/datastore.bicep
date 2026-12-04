@@ -9,7 +9,9 @@ param virtualNetworkIds string[]
 param administratorPrincipalId string
 param tags object
 
-var serverNames = [for (location, i) in locations: '${namePrefix}-${i == 0 ? 'pri' : 'sby'}-${take(uniqueString(resourceGroup().id), 6)}']
+// The standby name is region-scoped so moving the standby region never collides with a server name held elsewhere.
+var secondaryServerName = '${namePrefix}-sby-${take(uniqueString(resourceGroup().id, locations[length(locations) - 1]), 6)}'
+var serverNames = [for (location, i) in locations: i == 0 ? '${namePrefix}-pri-${take(uniqueString(resourceGroup().id), 6)}' : secondaryServerName]
 var databaseName = 'procurement'
 var failoverGroupName = '${namePrefix}-fog'
 
@@ -47,7 +49,7 @@ resource primary 'Microsoft.Sql/servers/databases@2023-08-01' = {
 }
 
 resource secondary 'Microsoft.Sql/servers/databases@2023-08-01' = if (length(locations) > 1) {
-  name: '${namePrefix}-sby-${take(uniqueString(resourceGroup().id), 6)}/${databaseName}'
+  name: '${secondaryServerName}/${databaseName}'
   location: locations[length(locations) - 1]
   tags: tags
   sku: { name: 'Basic', tier: 'Basic', capacity: 5 }
