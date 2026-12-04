@@ -92,6 +92,32 @@ test("the shared registry is Premium with admin user and anonymous pull disabled
   assert.deepEqual(moduleParameterValues(registry, "anonymousPullEnabled"), [false]);
 });
 
+// ARM rejects a registry that disables exports while public network access is enabled
+// (DisableExport_PublicNetworkAccessMustBeDisabled); AVM 0.13.3 defaults exportPolicyStatus to "disabled"
+// and leaves publicNetworkAccess unset (provider default "Enabled"), so both must be explicit and compatible.
+test("the shared registry sets an explicit, provider-compatible public endpoint and export policy", () => {
+  const registry = compile("shared-registry.bicep");
+  const [publicNetworkAccess] = moduleParameterValues(registry, "publicNetworkAccess");
+  const [exportPolicyStatus] = moduleParameterValues(registry, "exportPolicyStatus");
+  const [defaultAction] = moduleParameterValues(registry, "networkRuleSetDefaultAction");
+  assert.equal(publicNetworkAccess, "Enabled", "decision: authenticated public endpoint");
+  assert.ok(!(exportPolicyStatus !== "enabled" && publicNetworkAccess !== "Disabled"), "exports may only be disabled when public network access is disabled");
+  assert.equal(defaultAction, "Allow", "a Deny default with no IP rules would block every pull and push on the public endpoint");
+});
+
+test("the Docker build context excludes local state and secrets but keeps the Dockerfile's inputs", async () => {
+  const patterns = (await readFile(resolve(root, ".dockerignore"), "utf8")).split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  for (const required of [".azure", ".env", "node_modules", "*.sqlite", "*-ledger.jsonl", ".seeded-evidence-*"]) {
+    assert.ok(patterns.some((p) => p === required || p === `**/${required}` || p.startsWith(`${required}`)), `missing ${required}`);
+  }
+  const dockerfile = await readFile(resolve(root, "Dockerfile"), "utf8");
+  const inputs = [...dockerfile.matchAll(/^COPY\s+(.+?)\s+\S+$/gm)].flatMap((m) => m[1].split(/\s+/));
+  assert.deepEqual(inputs.sort(), ["package-lock.json", "package.json", "src"]);
+  for (const input of inputs) {
+    assert.ok(!patterns.some((p) => p.replace(/^\*\*\//, "") === input || p === "*"), `${input} must stay in the build context`);
+  }
+});
+
 test("the preprovision hook refuses tag images, unknown environments and unexpected resource groups", () => {
   const digestImage = "crprocurementsyn.azurecr.io/procurement/officer-workspace@sha256:" + "a".repeat(64);
   const check = (env) => {
