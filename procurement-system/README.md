@@ -277,6 +277,68 @@ accessibility verification, real identity and authority controls,
 production persistence/migrations and all real-environment validation. No
 Azure deployment or external integration is included.
 
+## Matched procurement journeys for ticket #84
+
+`matched_journeys` runs the draft MATCH-001 scenario twice through the real
+supplier portal (`/supplier/cases/SYN-LIMIT-001/offers`): once with a
+scripted HTTP actor and once with a model-driven tool loop. It then compares
+the two runs with `oracle.compare_runs`. Each mode gets its own freshly
+started loopback server (`127.0.0.1`, `PORT=0`) and temporary `CASE_DB`,
+both cleaned up afterwards. The same officer publication, access grants and
+draft offer fixture (`offer-A-match-v1`) are prepared for both runs.
+
+- **Actor inputs.** The model receives only a persona and a goal. Expected
+  outcomes, check IDs, the canary and audit routes are never in its
+  prompt. It can act only through two supplier-portal tools:
+  `view_my_offers` and `submit_offer`. The scripted actor follows fixed
+  steps.
+- **Observations.** After each actor finishes, separate identities collect
+  observations: `auditor-limit-001` reads `/audit/offers/SYN-LIMIT-001`, and
+  supplier B's portal is checked for supplier A's canary. These observations
+  are written to `observations.json`.
+- **Recorded metadata.** Each run records the environment, application
+  version, policy version, node version, model settings, served model name
+  (`identity_verified: false`), token usage and compute time. The actor
+  transcript, observations and `report.json` are kept under
+  `<evidence-dir>/<run-id>/`.
+- **Inconclusive results.** A missing model configuration is classified as
+  `inconclusive` with `prerequisites_unavailable`, and no endpoint is
+  called. Model endpoint errors are classified as `infrastructure-failure`,
+  and a model that does not finish within `--max-turns` is `incomplete`.
+
+From the repository root:
+
+```sh
+PYTHONPATH=procurement-system python -m matched_journeys MATCH-001 --evidence-dir <dir-outside-the-checkout>
+PYTHONPATH=procurement-system python -m unittest discover -s procurement-system/tests/matched_journeys
+```
+
+The model runtime is configured only through these environment variables:
+
+- `MATCH_MODEL_ENDPOINT`
+- `MATCH_MODEL_DEPLOYMENT`
+- `MATCH_MODEL_API_VERSION` (optional)
+- either `MATCH_MODEL_API_KEY` or `MATCH_MODEL_BEARER_TOKEN`
+
+The client calls Azure OpenAI chat completions. Credentials are never
+written to evidence.
+
+Limits. These keep every result `inconclusive` and are not acceptance:
+
+- MATCH contracts are unapproved drafts.
+- Evidence comes from the same application and SQLite store under
+  impersonable identities, so it is recorded as
+  `not-independently-protected`.
+- There is no officer view of sealed offers, so the officer observation is
+  unavailable.
+- MATCH-001's pair-level checks (`shared-comparison-preconditions`,
+  `mode-specific-measurements`) cannot be observed by a per-run observer.
+- MATCH-002 has no product fixture and is rejected.
+- Only the local loopback profile exists. No deployed environment or
+  approved model endpoint has been used, and the provider's model identity
+  is unverified.
+- The secondary confirmation is a synthetic request header fixture.
+
 ## Synthetic supplier offer submission for ticket #93
 
 The local supplier gateway supports `POST /gateway/v1/cases/<tender>/offers`
