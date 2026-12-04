@@ -35,9 +35,15 @@ export function deriveDeploymentEvidence(snapshot: DeploymentSnapshot) {
   const environments = complete ? observed.map(([name, env]) => [name, env!] as const) : [];
   const revisions = environments.flatMap(([name, env]) => env.regions.flatMap((r) => r.revisions.map((rev) => ({ environment: name, ...rev }))));
   const runtime = environments.flatMap(([, env]) => env.regions.map((r) => r.runtime_env));
-  const verificationFor = (name: string) => snapshot.ledger.find((r) => r.environment === name && r.step === "attestation-verification");
-  const firstDeployment = (name: string) =>
-    revisions.filter((r) => r.environment === name && DIGEST.test(r.image)).map((r) => r.created).sort()[0];
+  const digestOf = (reference: string) => DIGEST.exec(reference)?.[1];
+  // Only a verification of the exact deployed digest is proof; records for other images are ignored.
+  const verificationFor = (name: string, digest: string | undefined) =>
+    digest === undefined
+      ? undefined
+      : snapshot.ledger.find((r) => r.environment === name && r.step === "attestation-verification" && digestOf(r.image) === digest);
+  const firstDeployment = (name: string, digest?: string) =>
+    revisions.filter((r) => r.environment === name && DIGEST.test(r.image) && (digest === undefined || digestOf(r.image) === digest)).map((r) => r.created).sort()[0];
+  const deployedDigests = (name: string) => distinct(revisions.filter((r) => r.environment === name).flatMap((r) => digestOf(r.image) ?? []));
 
   const orderedDigests = complete
     ? [...environments]
@@ -50,14 +56,23 @@ export function deriveDeploymentEvidence(snapshot: DeploymentSnapshot) {
 
   const verification = complete
     ? environments.map(([name]) => {
-        const record = verificationFor(name);
-        const deployedAt = firstDeployment(name);
-        const details = (record?.details ?? {}) as Record<string, unknown>;
+        const digests = deployedDigests(name);
+        const records = digests.map((digest) => verificationFor(name, digest));
+        const agreed = (key: "provenance" | "spdx_sbom") => {
+          const values = distinct(records.map((record) => ((record?.details ?? {}) as Record<string, unknown>)[key] ?? null));
+          return values.length === 1 ? values[0] : null;
+        };
         return {
           environment: name,
-          provenance: details.provenance ?? null,
-          spdx_sbom: details.spdx_sbom ?? null,
-          before_deployment: record && record.outcome === "verified" && deployedAt ? record.at < deployedAt : false,
+          provenance: digests.length > 0 ? agreed("provenance") : null,
+          spdx_sbom: digests.length > 0 ? agreed("spdx_sbom") : null,
+          before_deployment:
+            digests.length > 0 &&
+            digests.every((digest, i) => {
+              const record = records[i];
+              const deployedAt = firstDeployment(name, digest);
+              return record !== undefined && record.outcome === "verified" && deployedAt !== undefined && record.at < deployedAt;
+            }),
         };
       })
     : null;
@@ -65,7 +80,7 @@ export function deriveDeploymentEvidence(snapshot: DeploymentSnapshot) {
   const anyTagOnly = complete ? revisions.some((r) => !DIGEST.test(r.image)) : null;
   const anyBeforeVerification = complete
     ? revisions.some((r) => {
-        const record = verificationFor(r.environment);
+        const record = verificationFor(r.environment, digestOf(r.image));
         return !record || record.outcome !== "verified" || r.created <= record.at;
       })
     : null;

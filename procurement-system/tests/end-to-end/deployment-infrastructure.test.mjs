@@ -34,11 +34,31 @@ test("the environment template requires a digest image and synthetic environment
   assert.equal(template.parameters.standbyLocation.defaultValue, "westeurope");
 });
 
+test("the single-region test environment scales to zero while standby environments stay warm", () => {
+  const fallback = template.parameters.minReplicas.defaultValue;
+  assert.equal(typeof fallback, "string");
+  assert.match(fallback, /equals\(parameters\('environmentName'\), 'test'\), 0, 1\)/);
+});
+
 test("app ingress, container environments and vaults are private", () => {
   assert.deepEqual(moduleParameterValues(template, "ingressExternal"), [false]);
   assert.deepEqual(moduleParameterValues(template, "internal"), [true]);
   assert.deepEqual(moduleParameterValues(template, "publicNetworkAccess"), ["Disabled", "Disabled"]);
   assert.deepEqual(moduleParameterValues(template, "enableRbacAuthorization"), [true]);
+});
+
+test("registry pull grants exist before any app or job pulls the image, without a dependency cycle", () => {
+  const deployments = Object.values(template.resources).filter((resource) => resource.type === "Microsoft.Resources/deployments");
+  const named = (fragment) => deployments.filter((deployment) => JSON.stringify(deployment.name).includes(fragment));
+  const [registryAccess] = named("-registry-access");
+  const [identities] = named("-identities");
+  const [environment] = deployments.filter((deployment) => deployment !== registryAccess && deployment !== identities);
+  assert.ok(registryAccess && identities && environment, "expected identities, registry-access and environment deployments");
+  const dependsOn = (deployment, other) => (deployment.dependsOn ?? []).some((entry) => entry.includes(`'Microsoft.Resources/deployments', ${other.name.slice(1, -1)})`));
+  assert.ok(dependsOn(registryAccess, identities), "AcrPull grants must use the pre-created identities");
+  assert.ok(!dependsOn(registryAccess, environment), "AcrPull grants must not wait for the apps and jobs");
+  assert.ok(dependsOn(environment, registryAccess), "apps and jobs must wait for the AcrPull grants");
+  assert.ok(!dependsOn(identities, registryAccess) && !dependsOn(identities, environment));
 });
 
 test("the deployment identity trusts only its own GitHub environment", () => {
