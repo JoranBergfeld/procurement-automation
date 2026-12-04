@@ -316,11 +316,10 @@ part of the human journey.
 - **Unavailable affordances.** If a step needs a control the portal does
   not show, the journey stops as `incomplete` with
   `portal-affordance-unavailable` and the controls that were visible. It
-  never falls back to the JSON supplier API. When this section was written
-  the portal had no visible offer-submission control, so the scripted
-  journey ended incomplete at `Submit offer`. The portal now shows that
-  control after signing (#93); the matched-journey expectations have not
-  been re-run or updated here.
+  never falls back to the JSON supplier API.
+- **Submission.** The scripted human signs and presses the visible
+  `Submit offer` control (#93). The run completes, and the auditor observes
+  one accepted submission of the signed version with both evidence items.
 - **Observations.** After each human finishes, separate identities collect
   observations through HTTP evidence adapters, which are not synthetic
   humans: `auditor-limit-001` reads `/audit/offers/SYN-LIMIT-001`, and
@@ -333,7 +332,8 @@ part of the human journey.
   IDs match the oracle-issued pair identity, records its result in
   `pair-observations.json`, and returns that identity with each value.
   The oracle keeps pair checks inconclusive unless both runs complete as a
-  matched pair. Each record states one repetition and that no statistical
+  matched pair. When both modes complete, the pair checks pass, but the
+  overall result stays inconclusive because the contracts are unapproved. Each record states one repetition and that no statistical
   significance or production reliability is claimed.
 - **Recorded metadata.** Each run records the environment, application
   version, policy version, node version, browser engine, channel and
@@ -374,7 +374,6 @@ Limits. These keep every result `inconclusive` or `incomplete` and are not
 acceptance:
 
 - MATCH contracts are unapproved drafts.
-- Portal submission (#93) has not yet been exercised by these journeys.
 - Evidence comes from the same application and SQLite store under
   impersonable identities, so it is recorded as
   `not-independently-protected`.
