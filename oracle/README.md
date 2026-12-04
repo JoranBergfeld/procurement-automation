@@ -63,6 +63,41 @@ infrastructure-failed and evidence-inconclusive runs distinct. Different
 execution conditions and model settings are reported rather than silently
 discarded.
 
+### Pair-level checks
+
+Some contract checks describe the scripted/model-driven pair rather than one
+run (for example MATCH-001 `shared-comparison-preconditions` and
+`mode-specific-measurements`, and the MATCH-002 classification checks). The
+product runner names them with `run_matched_journey(..., pair_checks=[...])`;
+both runs must name the same contract check IDs (unknown IDs raise
+`ValueError`). Those checks are never sent to the per-run `observe`, are listed
+with `scope: "pair"` and no reference in the run's `independent_evidence`, and
+a run whose other checks pass reports `pending-pair-checks`, never `pass`.
+Each run record carries an oracle-issued `run_id`.
+
+`compare_runs(scripted, model_driven, observe_pair=...)` then calls
+`observe_pair(surface, evidence, pair)`, where `pair` is the oracle-issued
+identity `{scenario_id, contract_sha256, scripted_run_id,
+model_driven_run_id}`. The observer must return `None` (unavailable) or
+`{"value": <observed>, "pair": <the same identity>, "reference": <evidence
+reference>}`. The report adds `pair`, `pair_status`, `pair_reason`,
+`pair_checks` and `pair_evidence` (with `provenance` of `matched`, `missing`,
+`mismatched` or `not-observed`). It fails closed:
+
+- no observer, unavailable values, or missing or mismatched provenance leave
+  the check `inconclusive` and drop any reference;
+- pairs with any precondition difference, different pair-check declarations,
+  missing run IDs or a run that did not complete are not pair-observed;
+- an `InfrastructureFailure` from the observer yields `infrastructure-failure`;
+- only a pair-check `fail` or all-`pass` pair checks can change the overall
+  result, and only after the existing approval, adapter and comparability
+  gates.
+
+Declaring a check pair-level only moves where it is observed; it cannot make
+the check pass. Provenance is echoed by the observer adapter, not
+cryptographically verified, and run records are not tamper-evident, so reports
+state that limitation. The harness does not create evidence references, set
+`evidence_adapter_status`, or turn an approval assertion into an approval.
 The runner accepts unapproved contracts for exploratory work without creating
 an approval assertion. In that case it labels expectations
 `draft-unapproved`; even when draft checks happen to match, the qualification

@@ -3,6 +3,7 @@
 from copy import deepcopy
 from datetime import datetime, timezone
 import time
+import uuid
 
 from . import (
     InfrastructureFailure,
@@ -41,13 +42,25 @@ def run_matched_journey(
     observe,
     metadata,
     approval=None,
+    pair_checks=(),
 ):
-    """Run one journey; only the observer supplies evidence for its outcome."""
+    """Run one journey; only the observer supplies evidence for its outcome.
+
+    ``pair_checks`` names contract checks that can only be observed for the
+    scripted/model-driven pair. They are never sent to ``observe`` and must be
+    judged by ``compare_runs(..., observe_pair=...)``.
+    """
     if mode not in ("scripted", "model-driven"):
         raise ValueError("mode must be scripted or model-driven")
     _validate_contract(contract)
     if approval is not None:
         _check_approval(contract, approval)
+    if isinstance(pair_checks, str):
+        raise ValueError("pair_checks must be a collection of check ids")
+    pair_checks = sorted(set(pair_checks))
+    unknown = set(pair_checks) - {check["id"] for check in contract["checks"]}
+    if unknown:
+        raise ValueError(f"Unknown pair check ids: {sorted(unknown)}")
 
     contract = deepcopy(contract)
     journey = deepcopy(journey)
@@ -62,8 +75,14 @@ def run_matched_journey(
         "compute_seconds": None,
         **(measured_cost if isinstance(measured_cost, dict) else {}),
     }
+    run_checks = [check for check in contract["checks"] if check["id"] not in pair_checks]
     record = {
+        "run_id": str(uuid.uuid4()),
         "mode": mode,
+        "pair_checks": pair_checks,
+        "pair_check_definitions": [
+            deepcopy(check) for check in contract["checks"] if check["id"] in pair_checks
+        ],
         "scenario_id": contract["id"],
         "scenario_intent": contract["intent"],
         "contract_sha256": contract_digest,
@@ -107,14 +126,14 @@ def run_matched_journey(
 
     def record_evidence():
         judged = _judge(
-            contract,
+            {**contract, "checks": run_checks},
             lambda surface, evidence: observed.get((surface, evidence)),
         )
         record["deterministic"] = judged["deterministic"]
         record["qualitative"] = judged["qualitative"]
         covered = sum(
             observed.get((check["surface"], check["evidence"])) is not None
-            for check in contract["checks"]
+            for check in run_checks
         )
         total = len(contract["checks"])
         record["coverage"] = {
@@ -126,10 +145,16 @@ def run_matched_journey(
         record["independent_evidence"] = [
             {
                 "check_id": check["id"],
+                "scope": "pair" if check["id"] in pair_checks else "run",
                 "surface": check["surface"],
                 "evidence": check["evidence"],
-                "available": observed.get((check["surface"], check["evidence"])) is not None,
-                "reference": references.get(check["id"]),
+                "available": (
+                    check["id"] not in pair_checks
+                    and observed.get((check["surface"], check["evidence"])) is not None
+                ),
+                "reference": (
+                    None if check["id"] in pair_checks else references.get(check["id"])
+                ),
             }
             for check in contract["checks"]
         ]
@@ -148,7 +173,8 @@ def run_matched_journey(
         record["duration_seconds"] = time.perf_counter() - start
         actor_finished = True
         evidence_start = time.perf_counter()
-        for check in contract["checks"]:
+        record_evidence()
+        for check in run_checks:
             key = (check["surface"], check["evidence"])
             if key not in observed:
                 observed[key] = observe(*key)
@@ -156,6 +182,9 @@ def run_matched_journey(
         if approval is None:
             record["outcome_status"] = "inconclusive"
             record["outcome_reason"] = "Contract expectations are unapproved drafts"
+        elif pair_checks and record["exploratory_assessment"] == "pass":
+            record["outcome_status"] = "pending-pair-checks"
+            record["outcome_reason"] = "Pair-level checks must be judged by compare_runs"
         else:
             record["outcome_status"] = record["exploratory_assessment"]
     except JourneyIncomplete as error:
@@ -176,21 +205,140 @@ def run_matched_journey(
     return record
 
 
-def compare_runs(scripted, model_driven):
-    """Compare two run records without converting missing evidence to success."""
+_PAIR_IDENTITY_FIELDS = (
+    "scenario_id",
+    "contract_sha256",
+    "scripted_run_id",
+    "model_driven_run_id",
+)
+
+
+def _judge_pair(scripted, model_driven, observe_pair, differences):
+    """Judge pair-level checks; anything unverifiable stays inconclusive."""
+    definitions = deepcopy(scripted.get("pair_check_definitions") or [])
+    pair = {
+        "scenario_id": scripted.get("scenario_id"),
+        "contract_sha256": scripted.get("contract_sha256"),
+        "scripted_run_id": scripted.get("run_id"),
+        "model_driven_run_id": model_driven.get("run_id"),
+    }
+    if not definitions:
+        return {"pair": pair, "checks": [], "evidence": [], "status": "not-applicable"}
+
+    blocked = None
+    if "pair_checks" in differences:
+        blocked = "Runs declare different pair-level checks"
+    elif differences or (
+        scripted.get("mode") != "scripted"
+        or model_driven.get("mode") != "model-driven"
+        or scripted.get("scenario_id") != model_driven.get("scenario_id")
+        or scripted.get("contract_sha256") != model_driven.get("contract_sha256")
+    ):
+        blocked = "Runs are not a matched pair for this contract"
+    elif not all(pair[field] for field in _PAIR_IDENTITY_FIELDS):
+        blocked = "Run records lack oracle-issued pair identity"
+    elif any(run.get("execution_status") != "completed" for run in (scripted, model_driven)):
+        blocked = "Both runs must complete before pair observation"
+    elif observe_pair is None:
+        blocked = "No pair-level observer configured"
+
+    observations = {}
+    infrastructure_error = None
+    if blocked is None:
+        for check in definitions:
+            key = (check["surface"], check["evidence"])
+            if key in observations:
+                continue
+            try:
+                raw = observe_pair(check["surface"], check["evidence"], deepcopy(pair))
+            except InfrastructureFailure as error:
+                infrastructure_error = str(error)
+                break
+            if raw is None:
+                observations[key] = ("not-observed", None, None)
+            elif not isinstance(raw, dict) or not isinstance(raw.get("pair"), dict):
+                observations[key] = ("missing", None, None)
+            elif any(raw["pair"].get(field) != pair[field] for field in _PAIR_IDENTITY_FIELDS):
+                observations[key] = ("mismatched", None, None)
+            else:
+                observations[key] = ("matched", raw.get("value"), raw.get("reference"))
+
+    judged = _judge(
+        {"id": pair["scenario_id"] or "unknown", "checks": definitions},
+        lambda surface, evidence: (
+            observations.get((surface, evidence), ("not-observed", None, None))[1]
+        ),
+    )
+    reasons = {
+        "missing": "Pair observation lacks pair provenance",
+        "mismatched": "Pair observation provenance does not match this pair",
+    }
+    checks = []
+    evidence = []
+    for entry in judged["deterministic"] + judged["qualitative"]:
+        provenance, value, reference = observations.get(
+            (entry["surface"], entry["evidence"]), ("not-observed", None, None)
+        )
+        if blocked is not None:
+            entry = {**entry, "status": "inconclusive", "reason": blocked}
+        elif infrastructure_error is not None and provenance == "not-observed":
+            entry = {**entry, "status": "inconclusive", "reason": infrastructure_error}
+        elif provenance in reasons:
+            entry = {**entry, "status": "inconclusive", "reason": reasons[provenance]}
+        checks.append(entry)
+        evidence.append({
+            "check_id": entry["id"],
+            "surface": entry["surface"],
+            "evidence": entry["evidence"],
+            "available": provenance == "matched" and value is not None,
+            "provenance": provenance,
+            "reference": reference if provenance == "matched" else None,
+        })
+
+    statuses = [entry["status"] for entry in checks]
+    if infrastructure_error is not None:
+        status = "infrastructure-failure"
+    elif "fail" in statuses:
+        status = "fail"
+    elif "inconclusive" in statuses:
+        status = "inconclusive"
+    else:
+        status = "pass"
+    result = {"pair": pair, "checks": checks, "evidence": evidence, "status": status}
+    if blocked is not None or infrastructure_error is not None:
+        result["reason"] = blocked or infrastructure_error
+    return result
+
+
+def compare_runs(scripted, model_driven, *, observe_pair=None):
+    """Compare two run records without converting missing evidence to success.
+
+    ``observe_pair(surface, evidence, pair)`` reads pair-level evidence. It
+    receives the oracle-issued pair identity and must return
+    ``{"value": ..., "pair": <that identity>, "reference": ...}`` or ``None``.
+    """
     differences = [
         field for field in _COMPARISON_FIELDS
         if scripted.get(field) != model_driven.get(field)
     ]
     if scripted.get("mode") != "scripted" or model_driven.get("mode") != "model-driven":
         differences.append("mode")
+    if (
+        (scripted.get("pair_checks") or []) != (model_driven.get("pair_checks") or [])
+        or (scripted.get("pair_check_definitions") or [])
+        != (model_driven.get("pair_check_definitions") or [])
+    ):
+        differences.append("pair_checks")
     missing = sorted({
         field for run in (scripted, model_driven)
         for field in _REQUIRED_METADATA
         if run.get(field) is None or run.get(field) == "" or run.get(field) == []
     })
+    pair_result = _judge_pair(scripted, model_driven, observe_pair, differences)
+    pair_status = pair_result["status"]
+    run_outcomes = [run.get("outcome_status") for run in (scripted, model_driven)]
     statuses = (scripted.get("execution_status"), model_driven.get("execution_status"))
-    if "infrastructure-failure" in statuses:
+    if "infrastructure-failure" in statuses or pair_status == "infrastructure-failure":
         status = "infrastructure-failure"
     elif "incomplete" in statuses:
         status = "incomplete"
@@ -198,7 +346,7 @@ def compare_runs(scripted, model_driven):
         status = "not-comparable"
     elif missing:
         status = "inconclusive"
-    elif any(run.get("outcome_status") == "inconclusive" for run in (scripted, model_driven)):
+    elif "inconclusive" in run_outcomes or pair_status == "inconclusive":
         status = "inconclusive"
     elif (
         scripted.get("adapter_status") != "configured"
@@ -210,7 +358,13 @@ def compare_runs(scripted, model_driven):
         status = "inconclusive"
     elif any(run.get("outcome_status") == "fail" for run in (scripted, model_driven)):
         status = "fail"
-    elif all(run.get("outcome_status") == "pass" for run in (scripted, model_driven)):
+    elif pair_status == "fail":
+        status = "fail"
+    elif all(
+        outcome == "pass"
+        or (outcome == "pending-pair-checks" and pair_status == "pass")
+        for outcome in run_outcomes
+    ):
         status = "pass"
     else:
         status = "inconclusive"
@@ -239,6 +393,11 @@ def compare_runs(scripted, model_driven):
         limitations.append("Provider-served model identity is unknown or unverified")
     if any(run.get("expectations_status") == "draft-unapproved" for run in (scripted, model_driven)):
         limitations.append("MATCH contract expectations remain unapproved drafts")
+    if pair_status != "not-applicable":
+        limitations.append(
+            "Pair-level provenance is echoed by the observer adapter, not "
+            "cryptographically verified or independently protected"
+        )
 
     return {
         "status": status,
@@ -247,5 +406,10 @@ def compare_runs(scripted, model_driven):
         "missing_preconditions": missing,
         "execution_differences": execution_differences,
         "limitations": limitations,
+        "pair": pair_result["pair"],
+        "pair_status": pair_status,
+        "pair_reason": pair_result.get("reason"),
+        "pair_checks": pair_result["checks"],
+        "pair_evidence": pair_result["evidence"],
         "runs": {"scripted": scripted, "model-driven": model_driven},
     }
