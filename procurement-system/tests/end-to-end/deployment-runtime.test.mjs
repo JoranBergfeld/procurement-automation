@@ -89,6 +89,40 @@ test("private deployment mode requires the access key on every request except he
   }
 });
 
+// Mimics Container Apps scaling from zero: the first request stalls, the next gets 503, then traffic reaches the app.
+async function coldStartProxy(upstream) {
+  const { createServer } = await import("node:http");
+  let releaseCalls = 0;
+  const proxy = createServer(async (req, res) => {
+    if (req.url === "/deployment/release" && ++releaseCalls <= 2) {
+      if (releaseCalls === 1) return; // never answered; the client must time out and retry
+      res.writeHead(503).end();
+      return;
+    }
+    const body = await new Promise((r) => { let data = ""; req.on("data", (c) => { data += c; }); req.on("end", () => r(data)); });
+    const forwarded = await fetch(new URL(req.url, upstream), { method: req.method, headers: req.headers, body: body || undefined, redirect: "manual" });
+    res.writeHead(forwarded.status, Object.fromEntries(forwarded.headers)).end(Buffer.from(await forwarded.arrayBuffer()));
+  });
+  await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${proxy.address().port}`, calls: () => releaseCalls, close: () => { proxy.closeAllConnections(); proxy.close(); } };
+}
+
+test("the private journey waits for a scaled-to-zero app to warm up instead of failing on the first stalled request", async () => {
+  const server = await start(privateMode);
+  const proxy = await coldStartProxy(`http://127.0.0.1:${server.started.port}`);
+  try {
+    const run = await journey({
+      JOURNEY_TARGET_URL: proxy.url, SYNTHETIC_ACCESS_KEY: accessKey, EXPECTED_RELEASE_IMAGE: privateMode.RELEASE_IMAGE,
+      JOURNEY_ATTEMPT_TIMEOUT_MS: "500", JOURNEY_WARMUP_SECONDS: "20",
+    });
+    assert.equal(run.report.status, "succeeded", JSON.stringify(run.report));
+    assert.equal(proxy.calls(), 3);
+  } finally {
+    proxy.close();
+    await server.stop();
+  }
+});
+
 async function journey(env) {
   const child = spawn(process.execPath, [resolve(root, "src/deployment/journey.ts")], { env: { ...process.env, ...env } });
   let stdout = "";

@@ -132,7 +132,7 @@ module journey 'br/public:avm/res/app/job:0.7.2' = {
         name: 'private-journey'
         image: imageReference
         command: ['node', 'src/deployment/journey.ts']
-        resources: { cpu: json('0.25'), memory: '0.5Gi' }
+        resources: { cpu: '0.25', memory: '0.5Gi' }
         env: [
           { name: 'JOURNEY_TARGET_URL', value: 'https://${app.outputs.fqdn}' }
           { name: 'EXPECTED_RELEASE_IMAGE', value: imageReference }

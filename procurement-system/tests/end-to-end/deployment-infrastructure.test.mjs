@@ -135,3 +135,17 @@ test("the preprovision hook refuses tag images, unknown environments and unexpec
   assert.notEqual(check({ ...valid, AZURE_RESOURCE_GROUP: "rg-shared" }), 0);
   assert.notEqual(check({ ...valid, PROCUREMENT_AGENT_VERSION: "" }), 0);
 });
+
+test("the private journey job passes container cpu as the string the AVM job module requires", () => {
+  const jobs = [];
+  (function walk(node) {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== "object") return;
+    if (node.type === "Microsoft.Resources/deployments" && node.properties?.parameters?.containers &&
+      JSON.stringify(node.properties.template ?? {}).includes('"Microsoft.App/jobs"')) jobs.push(node.properties.parameters.containers.value);
+    Object.values(node).forEach(walk);
+  })(template);
+  assert.equal(jobs.length, 1, "expected exactly one journey job deployment");
+  // A json() expression compiles to "[json('0.25')]" and reaches ARM as a Float, which the job module rejects.
+  for (const container of jobs[0]) assert.match(container.resources.cpu, /^\d+(\.\d+)?$/);
+});
