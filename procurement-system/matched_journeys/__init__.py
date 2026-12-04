@@ -44,7 +44,8 @@ def _metadata(contract, mode, policy_version, app_version, conditions, model):
         "model_runtime_status": ("configured" if model else "not-configured") if mode == "model-driven"
         else "not-applicable",
         **({"model": model} if mode == "model-driven" and model else {}),
-        "evidence_references": {check["id"]: f"{mode}/observations.json#{check['id']}" for check in contract["checks"]},
+        "evidence_references": {check["id"]: f"{mode}/observations.json#{check['id']}" for check in contract["checks"]
+                                if check["id"] not in journeys.PAIR_CHECKS},
     }
 
 
@@ -64,7 +65,7 @@ def _run_mode(contract, approval, mode, *, model_client, browser_channel, app_ve
         def actor(*_):
             raise error(reason)
         return run_matched_journey(contract, mode=mode, journey=journey, actor=actor,
-                                   observe=lambda *_: None, approval=approval,
+                                   observe=lambda *_: None, approval=approval, pair_checks=journeys.PAIR_CHECKS,
                                    metadata=_metadata(contract, mode, None, app_version, conditions, model))
 
     started = time.perf_counter()
@@ -86,6 +87,7 @@ def _run_mode(contract, approval, mode, *, model_client, browser_channel, app_ve
                                                            max_turns=max_turns))
                         record = run_matched_journey(
                             contract, mode=mode, journey=journey, actor=actor, approval=approval,
+                            pair_checks=journeys.PAIR_CHECKS,
                             observe=journeys.observer(env, contract, evidence_log),
                             metadata=_metadata(contract, mode, policy_version, app_version,
                                                {**conditions, "node_version": env.record.get("node_version")},
@@ -106,12 +108,16 @@ def _run_mode(contract, approval, mode, *, model_client, browser_channel, app_ve
         if record.get("model") and usage["served_model"]:
             record["model"] = {**record["model"], "served_name": usage["served_model"], "identity_verified": False}
     record["environment"] = environment
+    record["repetitions"] = 1
+    record["uncertainty"] = ("One repetition per mode; no variance, statistical significance or production "
+                             "reliability is estimated or claimed")
     if prerequisite:
         record["prerequisite_unavailable"] = prerequisite
 
     mode_dir = Path(evidence_dir) / mode
     mode_dir.mkdir(parents=True, exist_ok=True)
     (mode_dir / "observations.json").write_text(json.dumps(evidence_log, indent=2, sort_keys=True), encoding="utf-8")
+    (mode_dir / "run-record.json").write_text(json.dumps(record, indent=2, sort_keys=True), encoding="utf-8")
     (mode_dir / "actor-transcript.json").write_text(json.dumps(transcript, indent=2), encoding="utf-8")
     return record
 
@@ -130,7 +136,8 @@ def run_matched_pair(scenario, *, evidence_dir, model_client=None, browser_chann
                         evidence_dir=evidence_dir, max_turns=max_turns)
         for mode in ("scripted", "model-driven")
     }
-    comparison = compare_runs(runs["scripted"], runs["model-driven"])
+    comparison = compare_runs(runs["scripted"], runs["model-driven"],
+                              observe_pair=journeys.pair_observer(evidence_dir, contract))
     prerequisites = [run["prerequisite_unavailable"] for run in runs.values() if "prerequisite_unavailable" in run]
     cleanup_failures = [f"{mode}: {run['environment']['cleanup']}" for mode, run in runs.items()
                         if run["environment"]["cleanup"].startswith("failed")]

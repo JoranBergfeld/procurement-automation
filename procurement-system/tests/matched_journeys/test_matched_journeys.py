@@ -9,7 +9,26 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT.parent))
 from matched_journeys import run_matched_pair  # noqa: E402
 from matched_journeys.browser import BrowserUnavailable, configured_channel, launch_browser  # noqa: E402
-from matched_journeys.journeys import ModelUnavailable  # noqa: E402
+from matched_journeys.journeys import ModelUnavailable, pair_observer  # noqa: E402
+
+CONTRACT = json.loads((ROOT.parent / "oracle" / "contracts" / "MATCH-001.json").read_text(encoding="utf-8"))
+PAIR_CHECKS = [check for check in CONTRACT["checks"]
+               if check["id"] in ("shared-comparison-preconditions", "mode-specific-measurements")]
+
+
+def completed_record(mode, run_id):
+    return {
+        "run_id": run_id, "mode": mode, "scenario_id": "MATCH-001", "contract_sha256": "c" * 64,
+        "scenario_intent": "intent", "evidence_requirements": ["a", "b"], "input_profile": "profile",
+        "environment_profile": "local-loopback", "application_version": "abc", "policy_version": "policy-7",
+        "execution_status": "completed", "outcome_status": "inconclusive", "duration_seconds": 1.5,
+        "coverage": {"checks": 2, "total": 5, "ratio": 0.4},
+        "cost": {"compute_seconds": 2.0, "input_tokens": 30 if mode == "model-driven" else None},
+        "execution_conditions": {"actor": mode},
+        "repetitions": 1, "uncertainty": "single repetition",
+        "model": ({"name": "deployment", "settings": {"temperature": 0}, "served_name": "served",
+                   "identity_verified": False} if mode == "model-driven" else None),
+    }
 
 
 def _browser_problem():
@@ -87,6 +106,36 @@ class MatchedJourneyTests(unittest.TestCase):
         self.assertEqual(len(report["prerequisites_unavailable"]), 2)
         self.assertEqual(model.requests, [])
         self.assertFalse(report["comparison"]["runs"]["scripted"]["environment"]["provisioned"])
+        comparison = report["comparison"]
+        self.assertEqual(comparison["pair_status"], "inconclusive")
+        self.assertEqual(comparison["pair_reason"], "Both runs must complete before pair observation")
+        self.assertEqual(sorted(check["id"] for check in comparison["pair_checks"]),
+                         ["mode-specific-measurements", "shared-comparison-preconditions"])
+
+    def test_pair_observer_reads_preserved_run_records_only_for_the_same_pair(self):
+        records = {mode: completed_record(mode, f"run-{mode}") for mode in ("scripted", "model-driven")}
+        for mode, record in records.items():
+            (self.evidence_dir / mode).mkdir()
+            (self.evidence_dir / mode / "run-record.json").write_text(json.dumps(record))
+        pair = {"scenario_id": "MATCH-001", "contract_sha256": "c" * 64,
+                "scripted_run_id": "run-scripted", "model_driven_run_id": "run-model-driven"}
+        observe = pair_observer(self.evidence_dir)
+
+        for check in PAIR_CHECKS:
+            observation = observe(check["surface"], check["evidence"], dict(pair))
+            self.assertIs(observation["value"], True, check["id"])
+            self.assertEqual(observation["pair"], pair)
+            self.assertTrue(observation["reference"].startswith("pair-observations.json#"))
+        self.assertIsNone(observe(PAIR_CHECKS[0]["surface"], PAIR_CHECKS[0]["evidence"],
+                                  {**pair, "model_driven_run_id": "another-run"}))
+
+        records["model-driven"]["model"].pop("identity_verified")
+        records["scripted"]["policy_version"] = None
+        for mode, record in records.items():
+            (self.evidence_dir / mode / "run-record.json").write_text(json.dumps(record))
+        observe = pair_observer(self.evidence_dir)
+        for check in PAIR_CHECKS:
+            self.assertIs(observe(check["surface"], check["evidence"], dict(pair))["value"], False, check["id"])
 
     @needs_browser
     def test_unconfigured_model_runtime_is_inconclusive_and_no_endpoint_is_called(self):

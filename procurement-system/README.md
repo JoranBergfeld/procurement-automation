@@ -315,6 +315,16 @@ part of the human journey.
   humans: `auditor-limit-001` reads `/audit/offers/SYN-LIMIT-001`, and
   supplier B's offers are checked for supplier A's canary. These
   observations are written to `observations.json`.
+- **Pair-level checks.** `shared-comparison-preconditions` and
+  `mode-specific-measurements` are declared as `pair_checks` and judged by
+  `compare_runs(..., observe_pair=journeys.pair_observer(...))`. The pair
+  observer reads only the preserved `<mode>/run-record.json` files whose run
+  IDs match the oracle-issued pair identity, records its result in
+  `pair-observations.json`, and returns that identity with each value.
+  The oracle keeps pair checks inconclusive unless both runs complete as a
+  matched pair. With today's missing submission control, that never
+  happens. Each record states one repetition and that no statistical
+  significance or production reliability is claimed.
 - **Recorded metadata.** Each run records the environment, application
   version, policy version, node version, browser engine, channel and
   version, model settings, served model name (`identity_verified: false`),
@@ -360,8 +370,8 @@ acceptance:
   `not-independently-protected`.
 - There is no officer view of sealed offers, so the officer observation is
   unavailable.
-- MATCH-001's pair-level checks (`shared-comparison-preconditions`,
-  `mode-specific-measurements`) cannot be observed by a per-run observer.
+- MATCH-001's pair-level checks are observable only from the product's own
+  run records, which are not independently protected.
 - MATCH-002 has no product fixture and is rejected.
 - Only the local loopback profile exists. No deployed environment or
   approved model endpoint has been used, and the provider's model identity

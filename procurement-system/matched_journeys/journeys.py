@@ -229,3 +229,76 @@ def observer(env, contract, evidence_log):
         return None
 
     return observe
+
+
+PAIR_CHECKS = ("shared-comparison-preconditions", "mode-specific-measurements")
+_MODES = {"scripted": "scripted_run_id", "model-driven": "model_driven_run_id"}
+
+
+def _present(value):
+    return value is not None and value != "" and value != [] and value != {}
+
+
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _shared_preconditions(records, pair):
+    scripted, model = records["scripted"], records["model-driven"]
+    same = ("scenario_id", "contract_sha256", "scenario_intent", "evidence_requirements")
+    per_run = ("input_profile", "environment_profile", "application_version", "policy_version")
+    return (all(record.get("contract_sha256") == pair["contract_sha256"] for record in records.values())
+            and all(_present(scripted.get(key)) and scripted.get(key) == model.get(key) for key in same)
+            and all(_present(record.get(key)) for record in records.values() for key in per_run))
+
+
+def _mode_measurements(records, _pair):
+    def measured(record):
+        cost = record.get("cost") or {}
+        return (_present(record.get("outcome_status")) and isinstance(record.get("coverage"), dict)
+                and _number(record.get("duration_seconds")) and _number(cost.get("compute_seconds"))
+                and isinstance(record.get("execution_conditions"), dict)
+                and isinstance(record.get("repetitions"), int) and record["repetitions"] >= 1
+                and _present(record.get("uncertainty"))
+                and not record.get("statistical_significance") and not record.get("production_reliability"))
+    model = records["model-driven"].get("model") or {}
+    return (all(measured(record) for record in records.values())
+            and records["scripted"].get("run_id") != records["model-driven"].get("run_id")
+            and "settings" in model and isinstance(model.get("identity_verified"), bool))
+
+
+_PAIR_JUDGES = {"shared-comparison-preconditions": _shared_preconditions,
+                "mode-specific-measurements": _mode_measurements}
+
+
+def pair_observer(evidence_dir, contract=None):
+    """Observe pair-level checks from the run records preserved under evidence_dir, for one exact pair only."""
+    from pathlib import Path
+    evidence_dir = Path(evidence_dir)
+    if contract is None:
+        from .environment import REPOSITORY_ROOT
+        contract = json.loads((REPOSITORY_ROOT / "oracle" / "contracts" / "MATCH-001.json").read_text(encoding="utf-8"))
+    by_evidence = {(check["surface"], check["evidence"]): check["id"]
+                   for check in contract["checks"] if check["id"] in _PAIR_JUDGES}
+    log_path = evidence_dir / "pair-observations.json"
+
+    def observe(surface, evidence, pair):
+        check_id = by_evidence.get((surface, evidence))
+        if check_id is None:
+            return None
+        records = {}
+        for mode, field in _MODES.items():
+            path = evidence_dir / mode / "run-record.json"
+            if not path.exists():
+                return None
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if record.get("mode") != mode or record.get("run_id") != pair.get(field):
+                return None
+            records[mode] = record
+        value = bool(_PAIR_JUDGES[check_id](records, pair))
+        log = json.loads(log_path.read_text(encoding="utf-8")) if log_path.exists() else {}
+        log[check_id] = {"pair": pair, "value": value,
+                         "sources": [f"{mode}/run-record.json" for mode in _MODES]}
+        log_path.write_text(json.dumps(log, indent=2, sort_keys=True), encoding="utf-8")
+        return {"value": value, "pair": dict(pair), "reference": f"pair-observations.json#{check_id}"}
+    return observe
