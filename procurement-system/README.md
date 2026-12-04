@@ -593,19 +593,20 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 
 - There is no durable datastore: cases use ephemeral `/tmp` SQLite, so migration,
   DDL-isolation, RPO, ledger-digest and submission-recovery evidence are unavailable.
-- The GitHub OIDC promotion workflow is not written; the first `azd provision`
-  per environment is run by a human with Owner or User Access Administrator.
+- The GitHub OIDC promotion workflow is code-only until the environment trust
+  and scoped Azure grants below are bootstrapped; it has not been run.
 - Real recovery timing is wall-clock and is not a production SLA.
 
 Bootstrap order (only after an approved target subscription):
 
 1. Create `rg-procurement-shared-synthetic` and deploy `shared-registry.bicep`.
-2. Push an image built and attested by GitHub Actions; note its digest.
-3. Create `rg-procurement-test-synthetic`, then `azd env new test`, and set
-   `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP`, `AZURE_LOCATION`,
-   `PROCUREMENT_IMAGE_REFERENCE`, `PROCUREMENT_AGENT_VERSION` and
-   `PROCUREMENT_REGISTRY_RESOURCE_ID`.
-4. `azd provision -e test`, then `npm run deploy:collect -- --subscription <id> --environments test`.
+2. Bootstrap the protected GitHub environments and Azure OIDC identities below.
+3. After approval, manually dispatch `Attested synthetic promotion` from a
+   reviewed ref. It builds once and promotes the same digest through all stages.
+4. Download the three promotion ledger artifacts, concatenate their JSONL
+   records in promotion order, then use `deploy:collect` against all environments
+   with that ledger to observe the real resources. A successful workflow alone
+   does not approve the contracts or establish qualification.
 
 Registry pull grants are created before the Container Apps environment and its
 app and job, so the first pull by managed identity does not race the grant.
@@ -613,6 +614,145 @@ app and job, so the first pull by managed identity does not race the grant.
 Docker, `az acr build` builds remotely and never puts registry credentials on the
 local machine; such an image has no GitHub attestation, so DEPLOY-001 evidence
 reports its attestation as unverified and `deploy:promote` refuses it.
+
+### Attested promotion workflow: one-time setup and execution
+
+`.github/workflows/attested-promotion.yml` is manual-only (`workflow_dispatch`).
+Its `build` environment pushes a Linux/amd64 image **by digest without a release
+tag**, signs GitHub build provenance, scans that exact digest for an SPDX JSON
+SBOM, and signs the SBOM. Both attestations are stored in GitHub and ACR.
+`test` -> `qualification` -> `prod-sim` call `promote-environment.yml` with the
+same `registry/repository@sha256:...` output and the source commit as agent
+version. Each environment uses its own OIDC identity and calls the existing
+`npm run deploy:promote` with `--execute` for that single stage; it verifies both
+attestations and writes the ledger before provisioning, then waits for the
+private journey. A failed stage blocks later stages. Concurrency serializes
+releases without cancelling an active deployment.
+
+All action references are full commit SHAs. GitHub token rights are
+`contents: read`, plus `id-token: write` for OIDC and `attestations: write`
+only in build (`read` in promotion). There are no Azure secrets or GitHub
+package-write rights. The built-in `github.token` is used only for GitHub
+attestation operations. Every promotion logs Docker into ACR for `gh` OCI
+verification and authenticates `azd` separately using
+`--federated-credential-provider github`; `azure/login` alone is not azd login.
+Node 24, azd 1.23.0, Azure CLI, gh, Docker, access to the public Bicep module
+registry, and GitHub-hosted Ubuntu runners are required. The hosted runner must
+be allowed to reach the ACR data endpoint (the private apps stay private).
+GitHub artifact attestations must be available for the repository's plan and
+visibility; private/internal repositories require GitHub Enterprise Cloud.
+
+**Azure bootstrap (administrator only; commands below were not executed):**
+the approved Sandbox subscription is
+`fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77`, tenant
+`24eab5ed-cc38-4964-b9d4-e6c478353360`, Premium ACR
+`crprocurementsyndc66ej` in `rg-procurement-shared-synthetic`. An Owner can do
+both resource creation and access delegation; alternatively use a Contributor
+for resources plus a User Access Administrator for role definitions and grants
+at the scopes below. Contributor alone cannot bootstrap RBAC. Register
+`Microsoft.App`, `Microsoft.ContainerRegistry`, `Microsoft.ManagedIdentity`,
+`Microsoft.KeyVault`, `Microsoft.Network`, and `Microsoft.OperationalInsights`
+in the approved subscription first (subscription-level resource administration).
+The shared registry must already exist, with classic registry RBAC, not
+ABAC repository permissions. Do not silently change its role-assignment mode.
+
+Run this PowerShell from the repository root as the approved administrator,
+after signing into that tenant. Review grants first; none are subscription-wide
+for workflow identities. This creates **dedicated release identities**, separate
+from the template's `id-procurement-<abbreviation>-deployment` identities.
+The latter's existing conditional delegation only permits AcrPull and Key Vault
+Secrets User: it cannot replay the Contributor/RBAC-administrator assignments in
+`identities.bicep`, nor deploy the cross-resource-group registry module.
+Using those client IDs unchanged would fail, including on subsequent provisions.
+
+```powershell
+$subscription = 'fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77'
+$tenant = '24eab5ed-cc38-4964-b9d4-e6c478353360'
+$repository = 'JoranBergfeld/procurement-automation'
+$shared = "/subscriptions/$subscription/resourceGroups/rg-procurement-shared-synthetic"
+$registry = "$shared/providers/Microsoft.ContainerRegistry/registries/crprocurementsyndc66ej"
+$contributor = 'b24988ac-6180-42a0-ab88-20f7382dd24c'
+$rbacAdmin = 'f58310d9-a9f6-439a-9e8d-f62e7b41a168'
+$acrPull = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
+$secretsUser = '4633458b-17de-408a-b874-0445c86b69e6'
+function Limit-Roles([string]$roles) {
+  "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$roles})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$roles}))"
+}
+
+# Cross-RG nested deployments need deployments/write at the shared RG, not Contributor over the registry.
+$roleName = 'Procurement synthetic shared deployment writer'
+$roleFile = Join-Path $env:TEMP 'procurement-shared-deployment-role.json'
+@{
+  Name = $roleName; IsCustom = $true
+  Description = 'Nested registry-access deployment and registry metadata only'
+  Actions = @('Microsoft.Resources/deployments/*', 'Microsoft.Resources/subscriptions/resourceGroups/read', 'Microsoft.ContainerRegistry/registries/read')
+  NotActions = @(); DataActions = @(); NotDataActions = @(); AssignableScopes = @($shared)
+} | ConvertTo-Json -Depth 4 | Set-Content $roleFile
+az role definition create --role-definition $roleFile --subscription $subscription
+Remove-Item $roleFile
+
+foreach ($stage in @('build', 'test', 'qualification', 'prod-sim')) {
+  $group = if ($stage -eq 'build') { 'rg-procurement-shared-synthetic' } else { "rg-procurement-$stage-synthetic" }
+  az group create --name $group --location swedencentral --subscription $subscription --tags data-classification=synthetic-only not-production=true
+  $identityName = "id-procurement-$stage-release"
+  $identity = az identity create --name $identityName --resource-group $group --location swedencentral --subscription $subscription | ConvertFrom-Json
+  az identity federated-credential create --name "github-$stage" --identity-name $identityName --resource-group $group --issuer 'https://token.actions.githubusercontent.com' --subject "repo:${repository}:environment:$stage" --audiences 'api://AzureADTokenExchange' --subscription $subscription
+  $principal = $identity.principalId
+  if ($stage -eq 'build') {
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role AcrPush --scope $registry --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role Reader --scope $registry --subscription $subscription
+  } else {
+    $scope = "/subscriptions/$subscription/resourceGroups/$group"
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role Contributor --scope $scope --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $scope --condition-version '2.0' --condition (Limit-Roles "$contributor, $rbacAdmin, $acrPull, $secretsUser") --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $roleName --scope $shared --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role AcrPull --scope $registry --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $registry --condition-version '2.0' --condition (Limit-Roles $acrPull) --subscription $subscription
+  }
+  Write-Output "$stage AZURE_CLIENT_ID=$($identity.clientId)"
+}
+```
+
+Check each command's exit status and allow time for RBAC propagation. The
+environment-scoped RBAC-administrator grant permits only the four role IDs
+the current templates replay; the ACR-scoped grant permits only AcrPull.
+These are powerful deployment identities even with role-ID restrictions
+(they can delegate those roles); protect environment approval and workflow
+changes accordingly. Do not grant the workflow Owner, subscription Contributor,
+unrestricted User Access Administrator, or Key Vault secret-data access.
+The custom role is a one-time creation; if it already exists, review it rather
+than creating a duplicate. The workflow never runs bootstrap commands.
+
+**GitHub setup (repository administrator):**
+create exactly `build`, `test`, `qualification`, and `prod-sim` under Settings >
+Environments. For each, allow only the reviewed release branch (initially the
+integration branch if explicitly approved; normally `main`), configure required
+reviewers and prevent self-review wherever the repository plan supports it.
+Do this **before** dispatch: missing environments can otherwise be created
+without protection. Enable Actions, allow the SHA-pinned actions above and
+local reusable workflows, and ensure the dispatch workflow exists on the
+default branch before attempting a normal manual dispatch. Set these **environment
+variables**, not secrets, using that stage's client ID printed above:
+
+```powershell
+gh variable set AZURE_CLIENT_ID --env <stage> --body <that-stage-release-client-id> --repo JoranBergfeld/procurement-automation
+gh variable set AZURE_TENANT_ID --env <stage> --body 24eab5ed-cc38-4964-b9d4-e6c478353360 --repo JoranBergfeld/procurement-automation
+gh variable set AZURE_SUBSCRIPTION_ID --env <stage> --body fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77 --repo JoranBergfeld/procurement-automation
+```
+
+Repeat for all four stages. No image, location, resource-group, or registry
+variable is needed: the workflow deliberately fixes those to the synthetic
+topology. Do not set these identities as repository-wide fallback variables.
+After bootstrap and human release approval, run
+`gh workflow run attested-promotion.yml --ref <reviewed-ref> --repo JoranBergfeld/procurement-automation`
+or use the Actions UI. Approve each protected environment in order. Download
+`promotion-ledger-test-<attempt>`, `promotion-ledger-qualification-<attempt>`,
+and `promotion-ledger-prod-sim-<attempt>` from the same run/attempt.
+Ledgers upload on failure too; an absent ledger is an explicit artifact error,
+not evidence of successful verification. They contain only pipeline records,
+not `.azure` state, generated access keys, or credentials. Retention is 30 days;
+archive approved evidence independently before expiry. This is not a recovery
+workflow, a production release, independent contract judging, or an SLA proof.
 
 Local checks (no Azure access):
 
