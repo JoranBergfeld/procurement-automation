@@ -48,6 +48,14 @@ The run is inconclusive, never a pass, when custody is inaccessible (`custody-in
 **Qualification evaluation.** `oracle.qualification.evaluate_group` applies the settings in `oracle/qualification-settings.json` (provisional #27 values: 95% correct handling per group, minimum five cases) to one group at a time, never averaged: correct handling, independent completion, serious failures, time and cost, the baseline comparison and every reason for a flag. `evaluate_release` reports `flagged`, `partial-visible-not-qualified` or `provisional-criteria-met-advisory`. It never reports `qualified`; that is the product owner's decision. Its tests use the approved QUAL-001/002 contracts' worked examples as expected values.
 
 Only scripted journeys run in the held-out lane. There is no model-driven actor, no second judge and no cost measurement, and independent completion follows each case's declared handling.
+## Evidence conventions
+
+These rules apply to every adapter, so that no adapter chooses how to report evidence by looking at an expectation.
+
+- **Report what was observed.** An observer returns the value the product's records show. It never translates a value into the expected one, and it returns `None` only when the evidence is unavailable or incomplete, not when the observed value differs.
+- **`blocking_scope`.** A blocking scope with exactly one item is reported as that item (a string). A scope with several items is reported as the list, in the product's recorded order. The rule is the same for every contract.
+- **Regions and other deployment facts.** Report the real value. A deployment that deviates from a planning decision fails the check that names it, and the report says which deviation caused the failure.
+- **Profiles.** Some contracts judge a labelled simulation (for example the confirmation stub in SUBMIT-001/002). Whether a contract is judged in an environment profile is decided on the oracle side, per contract, never per check and never by the adapter. A contract that is not judged in a profile is reported as `not-judged` with its reason and is never counted as a pass, a failure or coverage.
 ## Running and interpreting the skeleton
 
 Install the local test dependency from `oracle/requirements.txt`, then run:
