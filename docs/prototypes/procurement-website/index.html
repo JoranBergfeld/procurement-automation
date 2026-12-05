@@ -1,0 +1,543 @@
+<!doctype html>
+<!-- Throwaway prototype: three procurement workspace layouts, switched with ?variant=A, B or C. -->
+<html lang="et">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Riigihanked — kujundusprototüüp</title>
+  <style>
+    /* Selected e-Gov CVI colour tokens: github.com/e-gov/cvi, _colors.scss. */
+    :root {
+      --blue: #005aa3; --blue-dark: #003259; --blue-pale: #e7f0f6;
+      --ink: #1a1b1f; --muted: #555867; --line: #d2d3d8; --paper: #fff;
+      --bg: #f0f0f2; --green: #1f5635; --green-pale: #ecf4ef;
+      --amber: #745308; --amber-pale: #fff1d3; --red: #892828; --red-pale: #fbeded;
+      font-family: Roboto, Arial, Helvetica, sans-serif; color: var(--ink); background: var(--bg);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-size: 16px; line-height: 1.5; }
+    button, input, select, textarea { font: inherit; }
+    button { cursor: pointer; }
+    button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid #005aa3; outline-offset: 3px; }
+    button:disabled { cursor: not-allowed; opacity: .48; }
+    a { color: var(--blue); }
+    h1, h2, h3, p { margin-top: 0; }
+    h1 { font-size: clamp(1.7rem, 3vw, 2.4rem); line-height: 1.2; margin-bottom: .35rem; }
+    h2 { font-size: 1.3rem; line-height: 1.3; margin-bottom: .7rem; }
+    h3 { font-size: 1rem; margin-bottom: .4rem; }
+    small, .small { font-size: .875rem; }
+    .muted { color: var(--muted); } .strong { font-weight: 700; }
+    .skip { position: absolute; top: -100px; left: 1rem; background: white; z-index: 20; padding: .5rem; }
+    .skip:focus { top: .5rem; }
+    .demo { background: #22232a; color: white; padding: .35rem 1.5rem; font-size: .8rem; text-align: center; }
+    .header { background: #fff; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .9rem 2rem; }
+    .brand { display: flex; gap: .75rem; align-items: center; font-weight: 700; line-height: 1.15; }
+    .brand-mark { width: .45rem; height: 2.35rem; background: var(--blue); }
+    .brand small { display: block; font-weight: 400; color: var(--muted); margin-top: .2rem; }
+    .header-tools { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+    .header-tools select { max-width: 13rem; }
+    .header-tools label { font-size: .8rem; color: var(--muted); }
+    select, input, textarea { border: 1px solid #6b6e7d; border-radius: 2px; padding: .55rem .65rem; background: white; color: var(--ink); max-width: 100%; }
+    textarea { width: 100%; min-height: 5rem; resize: vertical; }
+    input[type=number] { width: 10rem; }
+    .shell { max-width: 1600px; margin: auto; min-height: calc(100vh - 7rem); }
+    .layout-a { display: grid; grid-template-columns: 230px minmax(0, 1fr); }
+    .sidebar { background: var(--blue-dark); color: white; padding: 2rem 1rem; }
+    .sidebar .nav-button { color: white; }
+    .sidebar .nav-button.active { background: white; color: var(--blue-dark); }
+    .sidebar .caption { color: #b9d2e5; }
+    .caption { font-size: .72rem; text-transform: uppercase; letter-spacing: .09em; font-weight: 700; margin: 0 0 .75rem; }
+    .nav { display: flex; gap: .25rem; flex-direction: column; }
+    .nav-button { border: 0; border-radius: 3px; background: transparent; padding: .75rem .85rem; text-align: left; font-weight: 500; color: var(--ink); }
+    .nav-button:hover { background: var(--blue-pale); color: var(--blue-dark); }
+    .nav-button.active { background: var(--blue-pale); color: var(--blue-dark); font-weight: 700; }
+    .nav-count { float: right; background: #fff1d3; color: #5d4207; border-radius: 1rem; padding: 0 .45rem; font-size: .75rem; }
+    .page { padding: 2rem 2.5rem 8rem; min-width: 0; }
+    .page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: 1.5rem; }
+    .eyebrow { color: var(--blue); font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; margin-bottom: .55rem; }
+    .layout-b .page { max-width: 1250px; margin: auto; }
+    .topnav { background: white; border-bottom: 1px solid var(--line); }
+    .topnav .nav { max-width: 1250px; margin: auto; padding: 0 2.5rem; flex-direction: row; overflow-x: auto; }
+    .topnav .nav-button { border-radius: 0; white-space: nowrap; border-bottom: 4px solid transparent; }
+    .topnav .nav-button.active { border-bottom-color: var(--blue); background: transparent; }
+    .review-strip { background: var(--blue-dark); color: white; padding: 1rem 2.5rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    .review-strip p { margin: 0; }
+    .review-strip .button { background: white; color: var(--blue-dark); }
+    .layout-c .page { max-width: 1350px; margin: auto; }
+    .journey { background: #fff; border-bottom: 1px solid var(--line); padding: 1.4rem 2rem; }
+    .journey .nav { max-width: 1350px; margin: auto; display: grid; grid-template-columns: repeat(5, 1fr); gap: 0; }
+    .journey .nav-button { border-left: 3px solid var(--line); border-radius: 0; min-height: 4rem; }
+    .journey .nav-button.active { border-left-color: var(--blue); }
+    .grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr); gap: 1.25rem; align-items: start; }
+    .grid.equal { grid-template-columns: 1fr 1fr; }
+    .stack { display: grid; gap: 1rem; }
+    .panel { background: var(--paper); border: 1px solid var(--line); border-radius: 4px; padding: 1.35rem; min-width: 0; }
+    .panel.flush { padding: 0; overflow: hidden; }
+    .panel-title { display: flex; align-items: start; justify-content: space-between; gap: .75rem; }
+    .panel-title h2 { margin-bottom: .3rem; }
+    .badge { display: inline-block; padding: .2rem .55rem; border-radius: 2px; background: var(--blue-pale); color: var(--blue-dark); font-size: .75rem; font-weight: 700; white-space: nowrap; }
+    .badge.warn { background: var(--amber-pale); color: #5d4207; }
+    .badge.good { background: var(--green-pale); color: var(--green); }
+    .badge.danger { background: var(--red-pale); color: var(--red); }
+    .button { display: inline-block; border: 1px solid var(--blue); color: white; background: var(--blue); padding: .6rem .9rem; border-radius: 3px; text-align: center; font-weight: 700; }
+    .button.secondary { background: white; color: var(--blue); }
+    .button.danger { background: white; color: var(--red); border-color: var(--red); }
+    .button.text { background: transparent; color: var(--blue); border-color: transparent; padding-left: 0; }
+    .button:hover:not(:disabled) { filter: brightness(.92); }
+    .actions { display: flex; flex-wrap: wrap; gap: .65rem; align-items: center; margin-top: 1rem; }
+    .notice { border-left: 4px solid #d1950e; background: var(--amber-pale); padding: .9rem 1rem; }
+    .notice.info { background: var(--blue-pale); border-color: var(--blue); }
+    .notice.good { background: var(--green-pale); border-color: var(--green); }
+    .notice p:last-child { margin-bottom: 0; }
+    .rule { border: 0; border-top: 1px solid var(--line); margin: 1.1rem 0; }
+    .facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
+    .fact { border-left: 3px solid var(--line); padding-left: .75rem; }
+    .fact span { display: block; color: var(--muted); font-size: .8rem; }
+    .fact strong { display: block; margin-top: .15rem; }
+    .step-list { list-style: none; padding: 0; margin: 0; }
+    .step-list li { position: relative; border-left: 2px solid var(--line); padding: 0 0 1.2rem 1.25rem; margin-left: .4rem; }
+    .step-list li:last-child { padding-bottom: 0; }
+    .step-list li::before { content: ''; position: absolute; left: -.42rem; top: .3rem; width: .7rem; height: .7rem; border-radius: 50%; background: #fff; border: 2px solid var(--blue); }
+    .step-list li.done::before { background: var(--green); border-color: var(--green); }
+    .step-list p { margin: .15rem 0 0; font-size: .875rem; color: var(--muted); }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 1rem 1.35rem; border-bottom: 1px solid var(--line); }
+    .row:last-child { border-bottom: 0; } .row p { margin: .15rem 0 0; }
+    .field { display: grid; gap: .35rem; margin: 1rem 0; }
+    .field label, legend { font-weight: 700; }
+    fieldset { border: 0; padding: 0; margin: 1rem 0; }
+    .choice { display: flex; gap: .6rem; align-items: flex-start; margin: .5rem 0; }
+    .choice input { margin-top: .35rem; }
+    .progress { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
+    .progress span { padding: .35rem .65rem; background: var(--bg); font-size: .8rem; font-weight: 700; }
+    .progress .current { background: var(--blue-dark); color: white; }
+    .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
+    .metric strong { display: block; font-size: 2rem; line-height: 1.2; margin: .3rem 0; }
+    .metric small { color: var(--muted); }
+    .switcher { position: fixed; z-index: 10; bottom: 1rem; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: .65rem; background: #111215; color: white; border-radius: 3rem; padding: .4rem; box-shadow: 0 5px 25px #0004; white-space: nowrap; }
+    .switcher button { background: #fff; color: #111215; border: 0; border-radius: 50%; width: 2.2rem; height: 2.2rem; font-size: 1.25rem; }
+    .switcher span { min-width: 12rem; text-align: center; font-size: .85rem; font-weight: 700; }
+    .toast { margin-bottom: 1rem; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+    @media (max-width: 850px) {
+      .layout-a { display: block; } .sidebar { padding: .75rem; } .sidebar .caption { display: none; }
+      .sidebar .nav { flex-direction: row; overflow-x: auto; } .nav-button { white-space: nowrap; }
+      .page { padding: 1.5rem 1rem 8rem; } .header { padding: .8rem 1rem; }
+      .grid, .grid.equal { grid-template-columns: 1fr; } .journey { padding: .5rem; overflow-x: auto; }
+      .journey .nav { min-width: 700px; } .review-strip { padding: 1rem; }
+      .facts, .metrics { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+<a class="skip" href="#main">Liigu sisu juurde</a>
+<div id="app"></div>
+<script>
+(() => {
+  const variants = { A: 'Juhtumikeskne töölaud', B: 'Ülevaatuskeskus', C: 'Menetluse teekond' };
+  const screens = {
+    case: 'Hanke ülevaade', limits: 'Hanketingimused', approvals: 'Kooskõlastused',
+    escalations: 'Eskalatsioonid', steering: 'Juhtimisvaade'
+  };
+  const params = new URLSearchParams(location.search);
+  const initialVariant = params.get('variant');
+  const state = {
+    variant: Object.hasOwn(variants, initialVariant) ? initialVariant : 'A',
+    language: params.get('lang') === 'en' ? 'en' : 'et',
+    screen: 'case', role: 'officer', step: 1, limit: 50000, visibility: 'internal',
+    secondApproval: false, secondApprovalPending: false, limitsSaved: false, amendment: false,
+    approved: { requirements: false, run: false, envelope: false },
+    escalation: 'open', resolution: null, tender: 'active', notice: '', action: '',
+    controlRequest: null, pauseEvent: null, history: []
+  };
+  const escapeHtml = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const money = n => new Intl.NumberFormat('et-EE').format(n) + ' €';
+  const openCount = () => Number(state.escalation !== 'resolved') + Number(state.tender === 'paused' && !!state.pauseEvent) + Number(state.controlRequest?.status === 'pending');
+  const button = (label, action, style = 'secondary', extra = '') =>
+    `<button type="button" class="button ${style}" data-action="${action}" ${extra}>${label}</button>`;
+  const navigation = () => `<nav class="nav" aria-label="Põhinavigatsioon">${Object.entries(screens).map(([id, label]) =>
+    `<button type="button" class="nav-button ${state.screen === id ? 'active' : ''}" data-screen="${id}" ${state.screen === id ? 'aria-current="page"' : ''}>${label}${id === 'escalations' && openCount() ? `<span class="nav-count">${openCount()}</span>` : ''}</button>`
+  ).join('')}</nav>`;
+  const header = () => `<div class="demo">VISUAALNE PROTOTÜÜP · fiktiivsed andmed · otsuseid ei salvestata ega saadeta</div>
+    <header class="header"><div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Riigihanked<small>Asutuse tunnus täpsustamisel</small></span></div>
+    <div class="header-tools"><a href="#accessibility">Ligipääsetavuse teatis</a>
+      <label for="role">Näidisroll <select id="role"><option value="officer" ${state.role === 'officer' ? 'selected' : ''}>Hankeametnik</option><option value="admin" ${state.role === 'admin' ? 'selected' : ''}>Administraator</option><option value="operator" ${state.role === 'operator' ? 'selected' : ''}>Platvormi operaator</option></select></label>
+      <label for="language">Keel <select id="language"><option value="et" ${state.language === 'et' ? 'selected' : ''}>Eesti</option><option value="en" ${state.language === 'en' ? 'selected' : ''}>English</option></select></label></div></header>`;
+  const switcher = () => `<div class="switcher" aria-label="Prototüübi kujunduse valik">
+    <button type="button" data-variant-step="-1" aria-label="Eelmine kujundus">←</button>
+    <span aria-live="polite">${state.variant} · ${variants[state.variant]}</span>
+    <button type="button" data-variant-step="1" aria-label="Järgmine kujundus">→</button></div>`;
+  const caseStatus = () => state.tender === 'paused' ? 'Peatatud' : state.tender === 'cancelled' ? 'Lõpetatud' : 'Menetluses';
+  const caseBadge = () => `<span class="badge ${state.tender === 'active' ? 'good' : 'warn'}">${caseStatus()}</span>`;
+  const escalationBadge = () => state.escalation === 'resolved' ? '<span class="badge good">Lahendatud</span>' : '<span class="badge warn">Ootab ülevaatust</span>';
+  const intro = () => `<div><div class="eyebrow">Näidishange · RH-2026-014</div><h1>${screens[state.screen]}</h1>
+    <p class="muted">${state.screen === 'steering' ? 'Platvormi mõõdikud ja juhtimistoimingud' : 'Tallinna koolide sülearvutid · vastutav asutus'}</p></div>`;
+  const activity = () => `<section class="panel"><div class="panel-title"><div><h2>Menetluse käik</h2><p class="small muted">Oleku näidis · 02.12.2026 kell 14.30</p></div>${caseBadge()}</div>
+    <ol class="step-list"><li class="done"><strong>Vajadus ja nõuded</strong><p>${state.approved.requirements ? 'Nõuded kinnitatud' : 'Nõuded ootavad kinnitamist'}</p></li>
+      <li><strong>Hanketingimused</strong><p>${state.limitsSaved ? 'Näidistingimused salvestatud' : 'Koosta ja kooskõlasta enne avaldamist'}</p></li>
+      <li><strong>Menetluse alustamine</strong><p>${state.approved.run ? 'Käivitamine kinnitatud' : 'Käivitamine vajab kinnitust'}</p></li>
+      <li><strong>Pakkumuste hindamine ja otsus</strong><p>Hindamistulemus ja simuleeritud allkirjastamine</p></li></ol></section>`;
+  const escalationSummary = () => `<section class="panel"><div class="panel-title"><h2>Eskalatsioon</h2>${escalationBadge()}</div>
+    <p><strong>Pakkumuse tingimus vajab kontrolli</strong></p><p class="small muted">Mõju: pakkumuse hindamine ja sõltuvad sammud. Ohutu, mitteseotud töö võib jätkuda.</p>
+    ${button('Ava eskalatsioon', 'open-escalations', 'text')}</section>`;
+  const controlSummary = () => `<section class="panel"><h2>Menetluse juhtimine</h2><p class="small muted">Peatamine, jätkamine ja lõpetamine on administraatori toimingud. Õiguslikud tähtajad ei pikene automaatselt.</p>
+    ${state.controlRequest ? `<div class="notice info"><strong>${state.controlRequest.type === 'resume' ? 'Jätkamise' : 'Lõpetamise'} taotlus:</strong> ${state.controlRequest.status === 'approved' ? 'näidisülevaatus läbitud; administraator saab toimingu teha' : 'ootab eskalatsiooni ülevaatust'}. ${button('Ava eskalatsioon', 'open-escalations', 'text')}</div>` : ''}
+    ${state.role === 'admin' ? `<div class="actions">${state.tender === 'active' && !state.controlRequest ? button('Peata menetlus', 'show-pause', 'secondary') : ''}${state.tender === 'paused' && !state.controlRequest ? button('Taotle jätkamist', 'show-resume', 'secondary') : ''}${state.tender !== 'cancelled' && !state.controlRequest ? button('Taotle lõpetamist', 'show-cancel', 'danger') : ''}${state.controlRequest?.status === 'approved' ? button(state.controlRequest.type === 'resume' ? 'Jätka menetlust' : 'Lõpeta menetlus', 'execute-control', state.controlRequest.type === 'cancel' ? 'danger' : '') : ''}</div>${controlForm()}` : '<p class="small muted">Toimingud on nähtavad administraatori näidisrollis.</p>'}
+    ${state.history.length ? `<hr class="rule"><h3>Näidistoimingute ajalugu</h3><ul class="small">${state.history.map(item => `<li><span>${item.label}</span> <span data-user-text>${escapeHtml(item.detail)}</span></li>`).join('')}</ul>` : ''}</section>`;
+  const controlForm = () => state.action ? `<div class="notice info" style="margin-top:1rem"><strong>${{pause:'Peata kohe ja tõstata eskalatsioon',resume:'Jätkamine eskalatsiooni kaudu',cancel:'Lõpetamine eskalatsiooni kaudu'}[state.action]}</strong>
+    <p class="small">Põhjus ja toiming registreeritakse. Jätkamine ja lõpetamine nõuavad eskalatsiooni ning vajaliku õigusliku pädevuse kontrolli.</p>
+    <label for="control-reason">Toimingu põhjus</label><textarea id="control-reason" placeholder="Sisesta põhjus"></textarea>
+    <div class="actions">${button(state.action === 'pause' ? 'Peata ja tõstata' : 'Saada eskalatsioonile', 'submit-control', '')}${button('Loobu', 'cancel-control')}</div></div>` : '';
+  const overview = () => {
+    if (state.variant === 'B') return `<div class="stack"><div class="notice"><strong>Vajab tähelepanu:</strong> pakkumuse tingimus ootab ülevaatust. Mõjutatud samm on blokeeritud.</div>
+      <section class="panel flush"><div class="row"><div><h2>Järgmised otsused</h2><p class="muted small">Rollipõhine ühine tööjärjekord</p></div>${caseBadge()}</div>
+      <div class="row"><div><strong>Kontrolli eskalatsiooni</strong><p class="small muted">Pakkumuse hindamine · vastutav roll: ülevaataja</p></div>${button('Vaata', 'open-escalations')}</div>
+      <div class="row"><div><strong>Koosta hanketingimused</strong><p class="small muted">Enne avaldamist · vastutav hankeametnik</p></div>${button('Koosta', 'open-limits')}</div>
+      <div class="row"><div><strong>Kooskõlasta käivitamine</strong><p class="small muted">Nõuded ja tingimused vajavad kontrolli</p></div>${button('Ava', 'open-approvals')}</div></section>
+      <div class="grid equal">${activity()}${controlSummary()}</div></div>`;
+    if (state.variant === 'C') return `<div class="stack"><section class="panel"><div class="eyebrow">Käimasolev etapp / 03</div><div class="page-head"><div><h2>Hindamine vajab inimese otsust</h2><p>Menetluse ülevaade lähtub etappidest ja nende sõltuvustest.</p></div>${escalationBadge()}</div>
+      <div class="facts"><div class="fact"><span>Mõjutatud samm</span><strong>Pakkumuse hindamine</strong></div><div class="fact"><span>Vastutav roll</span><strong>Ülevaataja</strong></div><div class="fact"><span>Hanke olek</span><strong>${caseStatus()}</strong></div></div>
+      <div class="actions">${button('Jätka ülevaatusega', 'open-escalations', '')}${button('Vaata kooskõlastusi', 'open-approvals')}</div></section>
+      <div class="grid"><div class="stack">${activity()}${controlSummary()}</div>${escalationSummary()}</div></div>`;
+    return `<div class="grid"><div class="stack">${activity()}${controlSummary()}</div><div class="stack">${escalationSummary()}
+      <section class="panel"><h2>Järgmine tegevus</h2><p>Sea enne avaldamist selle hanke lubatud tingimused.</p>${button('Ava hanketingimused', 'open-limits', '')}</section></div></div>`;
+  };
+  const limits = () => `<div class="grid"><section class="panel">
+    <div class="progress" aria-label="Hanketingimuste sammud">${['1. Reeglid','2. Piirid','3. Ülevaatus'].map((x,i) => `<span class="${state.step === i+1 ? 'current' : ''}">${x}</span>`).join('')}</div>
+    ${state.step === 1 ? `<h2>Alusta süsteemi reeglitest</h2><p>Hanketingimused võivad süsteemi reegleid üksnes kitsendada. Ametnik ei saa süsteemseid reegleid selles hankes muuta.</p>
+      <div class="notice info"><strong>Näidispoliitika v2.1</strong><p>Fiktiivne näide: lubatud ülempiir kuni 100 000 €; üle 75 000 € nõuab teine volitatud kinnitaja. Need arvud ei ole õiguslikud piirid.</p></div>
+      <div class="actions">${button('Jätka piiride valimisega', 'step-2', '')}</div>` : ''}
+    ${state.step === 2 ? `<h2>Sea hanke piirid</h2><p>Vali näidispiir ja selle nähtavus. Sisemine piir ei ole tarnijale nähtav.</p>
+      <div class="field"><label for="limit">Näidispiir eurodes</label><input id="limit" type="number" min="0" max="100000" step="1000" value="${state.limit}"><span class="small muted">Süsteemi näidispiir: 0–100 000 €.</span></div>
+      <fieldset><legend>Nähtavus</legend><label class="choice"><input type="radio" name="visibility" value="public" ${state.visibility === 'public' ? 'checked' : ''}> Tarnijale avaldatav tingimus</label>
+      <label class="choice"><input type="radio" name="visibility" value="internal" ${state.visibility === 'internal' ? 'checked' : ''}> Konfidentsiaalne sisemine piir</label></fieldset>
+      <div class="actions">${button('Tagasi', 'step-1')}${button('Vaata kokkuvõtet', 'review-limits', '')}</div>` : ''}
+    ${state.step === 3 ? `<h2>Kontrolli enne kooskõlastamist</h2><div class="facts"><div class="fact"><span>Valitud näidispiir</span><strong>${money(state.limit)}</strong></div>
+      <div class="fact"><span>Nähtavus</span><strong>${state.visibility === 'public' ? 'Tarnijale nähtav' : 'Sisemine ja konfidentsiaalne'}</strong></div>
+      <div class="fact"><span>Teine kinnitaja</span><strong>${state.secondApproval ? 'Nõutav' : 'Pole näidispoliitika järgi nõutav'}</strong></div></div><hr class="rule">
+      <div class="notice ${state.secondApproval ? '' : 'info'}"><strong>${state.secondApproval ? 'Vajalik teine volitatud kinnitaja' : 'Täiendavat kinnitajat ei nõuta'}</strong><p>See on ainult fiktiivne näidispoliitika. Kinnitaja pädevust kontrollitakse otsuse tegemisel.</p></div>
+      <div class="actions">${button('Muuda', 'step-2')}${button(state.secondApproval ? 'Saada teisele kinnitajale' : 'Salvesta näidistingimused', 'save-limits', '', state.secondApprovalPending || state.limitsSaved ? 'disabled' : '')}
+      ${state.secondApprovalPending ? button('Simuleeri teise volitatud isiku kinnitust', 'second-approve') : ''}</div>` : ''}
+    </section><aside class="stack"><section class="panel"><h2>Avaldamine ja muudatused</h2><p class="small">Avaldamisel tingimused lukustatakse. Hilisem muudatus tehakse ametliku, versioonitud hankemuudatusena; avaldatud versiooni ei kirjutata üle.</p>
+      ${button(state.amendment ? 'Muudatuse näidis avatud' : 'Näita hankemuudatust', 'amendment', 'secondary', state.amendment ? 'disabled' : '')}
+      ${state.amendment ? '<p class="small"><strong>Muudatus v2:</strong> eelmise avaldatud versiooni alusel; uus versioon vajab läbivaatust enne avaldamist.</p>' : ''}</section>
+      <section class="panel"><h2>Praegune näidisolek</h2><p class="small">Piir: ${money(state.limit)}<br>Nähtavus: ${state.visibility === 'public' ? 'tarnijale nähtav' : 'sisemine'}<br>Teine kinnitaja: ${state.secondApproval ? 'nõutav' : 'ei ole nõutav'}<br>Olek: ${state.secondApprovalPending ? 'ootab teist kinnitust' : state.limitsSaved ? 'salvestatud näidis' : 'mustand'}</p></section></aside></div>`;
+  const approvalRow = (id, name, description) => `<div class="row"><div><strong>${name}</strong><p class="small muted">${description}</p></div>
+    ${state.approved[id] ? '<span class="badge good">Kinnitatud näidis</span>' : button('Kinnita näidis', `approve-${id}`)}</div>`;
+  const approvals = () => `<div class="grid"><section class="panel flush"><div class="row"><div><h2>Kooskõlastused</h2><p class="small muted">Inimese otsus ja põhjendus jäävad menetluse ajalukku.</p></div></div>
+    ${approvalRow('requirements','Hanke nõuded','Struktureeritud nõuete läbivaatus')}
+    ${approvalRow('envelope','Läbirääkimiste raamistik','Lubatud piiride ja nähtavuse kontroll')}
+    ${approvalRow('run','Menetluse käivitamine','Kinnita käivitamise valmidus')}
+    <div class="row"><div><strong>Hindamistulemus ja otsus</strong><p class="small muted">Inimese ülevaatus ja simuleeritud allkirjastamine</p></div><span class="badge">Hiljem</span></div></section>
+    <aside class="panel"><h2>Enne otsust</h2><p class="small">Näidiskinnitused ei kontrolli pädevust, tingimusi ega õiguslikku kehtivust. Tegelikus süsteemis kontrollitakse nõutud volitusi ja eskalatsioone.</p></aside></div>`;
+  const controlEscalation = () => `${state.pauseEvent ? `<section class="panel"><div class="panel-title"><h2>Administraatori peatamise eskalatsioon</h2><span class="badge ${state.tender === 'paused' ? 'warn' : 'good'}">${state.tender === 'paused' ? 'Avatud' : 'Näidises lõpetatud'}</span></div><p><strong>Peatamise põhjus:</strong> <span data-user-text>${escapeHtml(state.pauseEvent)}</span></p><p class="small muted">Kogu menetlus peatati kohe; see on eraldi hindamissammu blokeeringust. Jätkamine või lõpetamine nõuab uut eskalatsiooni ja pädevuse kontrolli.</p></section>` : ''}
+    ${state.controlRequest ? `<section class="panel"><div class="panel-title"><h2>${state.controlRequest.type === 'resume' ? 'Menetluse jätkamise taotlus' : 'Menetluse lõpetamise taotlus'}</h2><span class="badge ${state.controlRequest.status === 'approved' ? 'good' : 'warn'}">${state.controlRequest.status === 'approved' ? 'Üle vaadatud' : 'Avatud'}</span></div>
+    <p><strong>Administraatori põhjus:</strong> <span data-user-text>${escapeHtml(state.controlRequest.reason)}</span></p><p class="small muted">Eraldi eskalatsioon · vajalik on õigusliku pädevuse kontroll; lõpetamisest teavitatakse tarnijaid, kui see on nõutav.</p>
+    ${state.controlRequest.status === 'pending' ? `<div class="field"><label for="control-review">Ülevaatuse põhjus ja pädevuse kontrolli tulemus</label><textarea id="control-review" placeholder="Kirjelda näidisülevaatus"></textarea></div>
+    ${button('Simuleeri volitatud ülevaataja kooskõlastust', 'review-control', '')}` : `<p class="small"><strong>Ülevaatuse märge:</strong> <span data-user-text>${escapeHtml(state.controlRequest.review)}</span></p><p class="small">Toimingu teeb eraldi administraator hanke ülevaates.</p>`}</section>` : ''}`;
+  const outcomes = { return: 'Tagasta täiendamiseks', transfer: 'Suuna pädevale ülevaatajale', stop: 'Peata mõjutatud töövoog', proceed: 'Jätka, kui see on lubatud' };
+  const escalations = () => `<div class="grid"><div class="stack">${controlEscalation()}<section class="panel"><div class="panel-title"><div><div class="eyebrow">Ühine ülevaatajate järjekord</div><h2>Pakkumuse tingimus vajab kontrolli</h2></div>${escalationBadge()}</div>
+    <p>Kontrolli fiktiivse tingimuse vastavust enne hindamise jätkamist.</p><div class="facts">
+    <div class="fact"><span>Staatus</span><strong>${state.escalation === 'resolved' ? 'Lahendatud' : 'Avatud'}</strong></div>
+    <div class="fact"><span>Mõju</span><strong>Hindamine blokeeritud</strong></div><div class="fact"><span>Vastutav roll</span><strong>Ülevaataja</strong></div></div><hr class="rule">
+    <p class="small muted">Tõstatatud 02.12.2026 kell 10.15 · Näidispoliitika v2.1 · Puudutab nimetatud sammu ja sõltuvat tööd, mitte automaatselt kogu hanget.</p>
+    ${state.escalation === 'resolved' ? `<div class="notice good"><strong>Otsus salvestatud näidisena</strong><p><span>${outcomes[state.resolution.outcome]}</span>: <span data-user-text>${escapeHtml(state.resolution.reason)}</span></p></div><p class="small">Uus teave või vaie tekitab seotud uue eskalatsiooni; varasemat otsust ei kirjutata üle.</p>` :
+    `<div class="notice"><strong>Kohustuslikku või õiguslikku kontrolli ei saa otsusega eirata.</strong><p>Ülevaataja volitused ja rollide lahusus tuleb kontrollida otsuse hetkel.</p></div>
+    <div class="field"><label for="outcome">Otsuse liik</label><select id="outcome"><option value="return">Tagasta täiendamiseks</option><option value="transfer">Suuna pädevale ülevaatajale</option><option value="stop">Peata mõjutatud töövoog</option><option value="proceed">Jätka, kui see on lubatud</option></select></div>
+    <div class="field"><label for="decision-reason">Otsuse põhjus ja vajalik tegevus</label><textarea id="decision-reason" placeholder="Kirjelda otsust ja järgmist tegevust"></textarea></div>
+    <div class="actions">${button('Salvesta näidisotsus', 'resolve-escalation', '')}</div>`}</section></div>
+    <aside class="stack"><section class="panel"><h2>Hanke olek</h2><p>${caseBadge()}</p><p class="small muted">Sammu blokeering ei ole administraatori tehtud kogu hanke peatamine.</p>${button('Hanke ülevaade', 'open-case')}</section>
+    <section class="panel"><h2>Ajaloos säilitatakse</h2><p class="small">Põhjus, poliitika versioon, tõendid, roll, ajatemplid, otsuse liik ja põhjendus. Parandused lisatakse, neid ei kirjutata üle.</p></section></aside></div>`;
+  const steering = () => `<div class="stack"><div class="notice info"><strong>Fiktiivsed andmed</strong><p>Näidismõõdikud ei ole tegelikud tulemused ega kinnita ärijuhtumi mõju.</p></div>
+    ${state.role === 'operator' || state.role === 'admin' ? `<div class="metrics">
+      <section class="panel metric"><span class="small muted">Avaldamisest allkirjani</span><strong>12 päeva</strong><small>Fiktiivne näide · ainult lõpetatud hanked</small></section>
+      <section class="panel metric"><span class="small muted">Andmete kaetus</span><strong>80%</strong><small>Fiktiivne näide · puuduv ei ole null</small></section>
+      <section class="panel metric"><span class="small muted">Avatud eskalatsioonid</span><strong>1</strong><small>Fiktiivne näide · kontrolli järjekorda</small></section></div>
+      <div class="grid equal"><section class="panel"><h2>Mõõdikute päritolu</h2><p class="small">Ainult lugemiseks · näidislõige 02.12.2026 14.30 · arvutuse versioon v1.0. Puuduva või kontrollimata tõendi olek tuleb eraldi näidata.</p></section>
+      <section class="panel"><h2>Agendi juhtimine</h2><p class="small">Näide: peata/jätka asutuse või agendi kaupa; globaalne peatamine. Muudatused poliitikas, piirides ja agendiversioonides toimuvad tarnekanali kaudu.</p><span class="badge">Juhtnupud ei ole prototüübis ühendatud</span></section></div>` :
+      '<section class="panel"><h2>Piiratud juurdepääs</h2><p>Juhtimisvaade on mõeldud platvormi operaatoritele ja tooteomanikele. Vali ülevalt operaatori näidisroll.</p></section>'}</div>`;
+  const english = {
+    'VISUAALNE PROTOTÜÜP · fiktiivsed andmed · otsuseid ei salvestata ega saadeta': 'VISUAL PROTOTYPE · fictional data · decisions are not saved or sent',
+    'Riigihanked': 'Public procurement',
+    'Asutuse tunnus täpsustamisel': 'Institutional identity to be confirmed',
+    'Ligipääsetavuse teatis': 'Accessibility statement',
+    'Näidisroll': 'Sample role', 'Hankeametnik': 'Procurement officer', 'Administraator': 'Administrator',
+    'Platvormi operaator': 'Platform operator', 'Keel': 'Language',
+    'Põhinavigatsioon': 'Main navigation', 'Prototüübi kujunduse valik': 'Prototype layout switcher',
+    'Eelmine kujundus': 'Previous layout', 'Järgmine kujundus': 'Next layout',
+    'Juhtumikeskne töölaud': 'Case workspace', 'Ülevaatuskeskus': 'Review centre', 'Menetluse teekond': 'Process journey',
+    'Tööruum': 'Workspace', 'Hanke ülevaade': 'Case overview', 'Hanketingimused': 'Case limits',
+    'Kooskõlastused': 'Approvals', 'Eskalatsioonid': 'Escalations', 'Juhtimisvaade': 'Steering dashboard',
+    'Näidishange · RH-2026-014': 'Sample procurement · RH-2026-014',
+    'Tallinna koolide sülearvutid · vastutav asutus': 'Laptops for Tallinn schools · purchasing organisation',
+    'Platvormi mõõdikud ja juhtimistoimingud': 'Platform metrics and operational controls',
+    'Menetluses': 'In progress', 'Peatatud': 'Paused', 'Lõpetatud': 'Cancelled',
+    'Lahendatud': 'Resolved', 'Ootab ülevaatust': 'Awaiting review', 'Avatud': 'Open',
+    'Menetluse käik': 'Procurement progress', 'Oleku näidis · 02.12.2026 kell 14.30': 'Sample status · 02.12.2026 at 14:30',
+    'Vajadus ja nõuded': 'Need and requirements', 'Nõuded kinnitatud': 'Requirements approved',
+    'Nõuded ootavad kinnitamist': 'Requirements awaiting approval',
+    'Näidistingimused salvestatud': 'Sample limits saved', 'Koosta ja kooskõlasta enne avaldamist': 'Set and approve before publication',
+    'Menetluse alustamine': 'Starting the procurement', 'Käivitamine kinnitatud': 'Run approved',
+    'Käivitamine vajab kinnitust': 'Run requires approval', 'Pakkumuste hindamine ja otsus': 'Offer evaluation and award',
+    'Hindamistulemus ja simuleeritud allkirjastamine': 'Evaluation result and simulated signing',
+    'Eskalatsioon': 'Escalation', 'Pakkumuse tingimus vajab kontrolli': 'Offer condition needs review',
+    'Mõju: pakkumuse hindamine ja sõltuvad sammud. Ohutu, mitteseotud töö võib jätkuda.': 'Scope: offer evaluation and dependent steps. Safe, unrelated work can continue.',
+    'Ava eskalatsioon': 'Open escalation', 'Menetluse juhtimine': 'Procurement controls',
+    'Peatamine, jätkamine ja lõpetamine on administraatori toimingud. Õiguslikud tähtajad ei pikene automaatselt.': 'Only administrators can pause, resume or cancel a procurement. Legal deadlines do not automatically change.',
+    'Jätkamise taotlus:': 'Resumption request:', 'Lõpetamise taotlus:': 'Cancellation request:',
+    'näidisülevaatus läbitud; administraator saab toimingu teha.': 'sample review completed; the administrator can take action.',
+    'ootab eskalatsiooni ülevaatust.': 'awaiting escalation review.',
+    'Peata menetlus': 'Pause procurement', 'Taotle jätkamist': 'Request resumption',
+    'Taotle lõpetamist': 'Request cancellation', 'Jätka menetlust': 'Resume procurement',
+    'Lõpeta menetlus': 'Cancel procurement', 'Toimingud on nähtavad administraatori näidisrollis.': 'Controls are visible in the sample administrator role.',
+    'Näidistoimingute ajalugu': 'Sample action history',
+    'Peata kohe ja tõstata eskalatsioon': 'Pause immediately and raise an escalation',
+    'Jätkamine eskalatsiooni kaudu': 'Resume through escalation', 'Lõpetamine eskalatsiooni kaudu': 'Cancel through escalation',
+    'Põhjus ja toiming registreeritakse. Jätkamine ja lõpetamine nõuavad eskalatsiooni ning vajaliku õigusliku pädevuse kontrolli.': 'The action and reason are recorded. Resumption and cancellation require escalation and the necessary legal-authority checks.',
+    'Toimingu põhjus': 'Reason for action', 'Sisesta põhjus': 'Enter a reason',
+    'Peata ja tõstata': 'Pause and raise escalation', 'Saada eskalatsioonile': 'Send for escalation', 'Loobu': 'Cancel',
+    'Vajab tähelepanu:': 'Needs attention:', 'pakkumuse tingimus ootab ülevaatust. Mõjutatud samm on blokeeritud.': 'an offer condition awaits review. The affected step is blocked.',
+    'Järgmised otsused': 'Upcoming decisions', 'Rollipõhine ühine tööjärjekord': 'Shared role-based queue',
+    'Kontrolli eskalatsiooni': 'Review escalation', 'Pakkumuse hindamine · vastutav roll: ülevaataja': 'Offer evaluation · responsible role: reviewer',
+    'Vaata': 'Review', 'Koosta hanketingimused': 'Set case limits',
+    'Enne avaldamist · vastutav hankeametnik': 'Before publication · responsible procurement officer',
+    'Koosta': 'Set limits', 'Kooskõlasta käivitamine': 'Approve the run',
+    'Nõuded ja tingimused vajavad kontrolli': 'Requirements and limits need review', 'Ava': 'Open',
+    'Käimasolev etapp / 03': 'Current stage / 03', 'Hindamine vajab inimese otsust': 'Evaluation needs a human decision',
+    'Menetluse ülevaade lähtub etappidest ja nende sõltuvustest.': 'The overview is organised around stages and their dependencies.',
+    'Mõjutatud samm': 'Affected step', 'Pakkumuse hindamine': 'Offer evaluation',
+    'Vastutav roll': 'Responsible role', 'Ülevaataja': 'Reviewer', 'Hanke olek': 'Procurement status',
+    'Jätka ülevaatusega': 'Continue to review', 'Vaata kooskõlastusi': 'View approvals',
+    'Järgmine tegevus': 'Next action', 'Sea enne avaldamist selle hanke lubatud tingimused.': 'Set the permitted case limits before publication.',
+    'Ava hanketingimused': 'Open case limits', 'Ava järjekord': 'Open queue',
+    'Hanketingimuste sammud': 'Case limit steps', '1. Reeglid': '1. Rules', '2. Piirid': '2. Limits', '3. Ülevaatus': '3. Review',
+    'Alusta süsteemi reeglitest': 'Start with system rules',
+    'Hanketingimused võivad süsteemi reegleid üksnes kitsendada. Ametnik ei saa süsteemseid reegleid selles hankes muuta.': 'Case limits can only narrow system rules. An officer cannot change system rules for this case.',
+    'Näidispoliitika v2.1': 'Sample policy v2.1',
+    'Fiktiivne näide: lubatud ülempiir kuni 100 000 €; üle 75 000 € nõuab teine volitatud kinnitaja. Need arvud ei ole õiguslikud piirid.': 'Fictional example: the maximum permitted limit is €100,000; more than €75,000 requires a second authorised approver. These are not legal thresholds.',
+    'Jätka piiride valimisega': 'Continue to case limits', 'Sea hanke piirid': 'Set case limits',
+    'Vali näidispiir ja selle nähtavus. Sisemine piir ei ole tarnijale nähtav.': 'Choose a sample limit and its visibility. Internal limits are not visible to suppliers.',
+    'Näidispiir eurodes': 'Sample limit in euros', 'Süsteemi näidispiir: 0–100 000 €.': 'Sample system limit: €0–100,000.',
+    'Nähtavus': 'Visibility', 'Tarnijale avaldatav tingimus': 'Condition published to suppliers',
+    'Konfidentsiaalne sisemine piir': 'Confidential internal limit', 'Tagasi': 'Back', 'Vaata kokkuvõtet': 'Review summary',
+    'Kontrolli enne kooskõlastamist': 'Review before approval', 'Valitud näidispiir': 'Selected sample limit',
+    'Tarnijale nähtav': 'Visible to suppliers', 'Sisemine ja konfidentsiaalne': 'Internal and confidential',
+    'Teine kinnitaja': 'Second approver', 'Nõutav': 'Required',
+    'Pole näidispoliitika järgi nõutav': 'Not required by the sample policy',
+    'Vajalik teine volitatud kinnitaja': 'A second authorised approver is required',
+    'Täiendavat kinnitajat ei nõuta': 'No second approver required',
+    'See on ainult fiktiivne näidispoliitika. Kinnitaja pädevust kontrollitakse otsuse tegemisel.': 'This is a fictional sample policy. The approver’s authority is checked when the decision is made.',
+    'Muuda': 'Edit', 'Saada teisele kinnitajale': 'Send to second approver', 'Salvesta näidistingimused': 'Save sample limits',
+    'Simuleeri teise volitatud isiku kinnitust': 'Simulate approval by a second authorised person',
+    'Avaldamine ja muudatused': 'Publication and amendments',
+    'Avaldamisel tingimused lukustatakse. Hilisem muudatus tehakse ametliku, versioonitud hankemuudatusena; avaldatud versiooni ei kirjutata üle.': 'Limits are locked on publication. Subsequent changes require a formal, versioned tender amendment; the published version is not overwritten.',
+    'Muudatuse näidis avatud': 'Sample amendment opened', 'Näita hankemuudatust': 'Show tender amendment',
+    'Muudatus v2:': 'Amendment v2:', 'eelmise avaldatud versiooni alusel; uus versioon vajab läbivaatust enne avaldamist.': 'based on the previous published version; the new version requires review before publication.',
+    'Praegune näidisolek': 'Current sample state', 'tarnijale nähtav': 'visible to suppliers', 'sisemine': 'internal',
+    'nõutav': 'required', 'ei ole nõutav': 'not required', 'ootab teist kinnitust': 'awaiting second approval',
+    'salvestatud näidis': 'sample saved', 'mustand': 'draft',
+    'Inimese otsus ja põhjendus jäävad menetluse ajalukku.': 'The human decision and rationale remain in the procurement history.',
+    'Hanke nõuded': 'Procurement requirements', 'Struktureeritud nõuete läbivaatus': 'Review structured requirements',
+    'Läbirääkimiste raamistik': 'Negotiation envelope', 'Lubatud piiride ja nähtavuse kontroll': 'Review permitted limits and visibility',
+    'Menetluse käivitamine': 'Run approval', 'Kinnita käivitamise valmidus': 'Approve readiness to run',
+    'Hindamistulemus ja otsus': 'Evaluation result and award', 'Inimese ülevaatus ja simuleeritud allkirjastamine': 'Human review and simulated signing',
+    'Hiljem': 'Later', 'Kinnitatud näidis': 'Sample approved', 'Kinnita näidis': 'Approve sample',
+    'Enne otsust': 'Before deciding',
+    'Näidiskinnitused ei kontrolli pädevust, tingimusi ega õiguslikku kehtivust. Tegelikus süsteemis kontrollitakse nõutud volitusi ja eskalatsioone.': 'Sample approvals do not check authority, conditions or legal validity. A real system must check required permissions and escalations.',
+    'Administraatori peatamise eskalatsioon': 'Administrator pause escalation', 'Näidises lõpetatud': 'Closed in sample',
+    'Peatamise põhjus:': 'Reason for pause:',
+    'Kogu menetlus peatati kohe; see on eraldi hindamissammu blokeeringust. Jätkamine või lõpetamine nõuab uut eskalatsiooni ja pädevuse kontrolli.': 'The whole procurement was paused immediately, separately from the evaluation-step block. Resumption or cancellation requires a new escalation and authority check.',
+    'Menetluse jätkamise taotlus': 'Request to resume procurement', 'Menetluse lõpetamise taotlus': 'Request to cancel procurement',
+    'Üle vaadatud': 'Reviewed', 'Administraatori põhjus:': 'Administrator’s reason:',
+    'Eraldi eskalatsioon · vajalik on õigusliku pädevuse kontroll; lõpetamisest teavitatakse tarnijaid, kui see on nõutav.': 'Separate escalation · legal authority must be checked; suppliers are notified of cancellation when required.',
+    'Ülevaatuse põhjus ja pädevuse kontrolli tulemus': 'Review rationale and authority-check result',
+    'Kirjelda näidisülevaatus': 'Describe the sample review', 'Simuleeri volitatud ülevaataja kooskõlastust': 'Simulate an authorised reviewer’s approval',
+    'Ülevaatuse märge:': 'Review note:', 'Toimingu teeb eraldi administraator hanke ülevaates.': 'An administrator performs the action separately from the case overview.',
+    'Ühine ülevaatajate järjekord': 'Shared reviewer queue', 'Kontrolli fiktiivse tingimuse vastavust enne hindamise jätkamist.': 'Review the fictional condition before evaluation continues.',
+    'Staatus': 'Status', 'Mõju': 'Scope', 'Hindamine blokeeritud': 'Evaluation blocked',
+    'Tõstatatud 02.12.2026 kell 10.15 · Näidispoliitika v2.1 · Puudutab nimetatud sammu ja sõltuvat tööd, mitte automaatselt kogu hanget.': 'Raised 02.12.2026 at 10:15 · Sample policy v2.1 · Affects the named step and dependent work, not automatically the whole procurement.',
+    'Otsus salvestatud näidisena': 'Sample decision recorded',
+    'Uus teave või vaie tekitab seotud uue eskalatsiooni; varasemat otsust ei kirjutata üle.': 'New evidence or a challenge creates a linked escalation; the previous decision is not overwritten.',
+    'Kohustuslikku või õiguslikku kontrolli ei saa otsusega eirata.': 'A decision cannot waive a mandatory or legal safeguard.',
+    'Ülevaataja volitused ja rollide lahusus tuleb kontrollida otsuse hetkel.': 'Reviewer authority and separation of duties must be checked at decision time.',
+    'Otsuse liik': 'Decision type', 'Tagasta täiendamiseks': 'Return for changes', 'Suuna pädevale ülevaatajale': 'Transfer to an authorised reviewer',
+    'Peata mõjutatud töövoog': 'Stop the affected workflow', 'Jätka, kui see on lubatud': 'Proceed if authorised',
+    'Otsuse põhjus ja vajalik tegevus': 'Decision rationale and required action',
+    'Kirjelda otsust ja järgmist tegevust': 'Describe the decision and next action', 'Salvesta näidisotsus': 'Record sample decision',
+    'Sammu blokeering ei ole administraatori tehtud kogu hanke peatamine.': 'A step-level block is not an administrator’s pause of the whole procurement.',
+    'Ajaloos säilitatakse': 'Recorded in the history',
+    'Põhjus, poliitika versioon, tõendid, roll, ajatemplid, otsuse liik ja põhjendus. Parandused lisatakse, neid ei kirjutata üle.': 'Trigger, policy version, evidence, role, timestamps, decision type and rationale. Corrections are appended, not overwritten.',
+    'Fiktiivsed andmed': 'Fictional data', 'Näidismõõdikud ei ole tegelikud tulemused ega kinnita ärijuhtumi mõju.': 'Sample metrics are not actual results and do not demonstrate business-case impact.',
+    'Avaldamisest allkirjani': 'Publication to signature', '12 päeva': '12 days',
+    'Fiktiivne näide · ainult lõpetatud hanked': 'Fictional example · completed procurements only',
+    'Andmete kaetus': 'Data coverage', 'Fiktiivne näide · puuduv ei ole null': 'Fictional example · missing is not zero',
+    'Avatud eskalatsioonid': 'Open escalations', 'Fiktiivne näide · kontrolli järjekorda': 'Fictional example · review the queue',
+    'Mõõdikute päritolu': 'Metric provenance',
+    'Ainult lugemiseks · näidislõige 02.12.2026 14.30 · arvutuse versioon v1.0. Puuduva või kontrollimata tõendi olek tuleb eraldi näidata.': 'Read-only · sample cutoff 02.12.2026 14:30 · calculation version v1.0. Missing or unverified evidence must be shown separately.',
+    'Agendi juhtimine': 'Agent controls',
+    'Näide: peata/jätka asutuse või agendi kaupa; globaalne peatamine. Muudatused poliitikas, piirides ja agendiversioonides toimuvad tarnekanali kaudu.': 'Example: pause/resume per organisation or agent; global stop. Policy, limit and agent-version changes go through the delivery pipeline.',
+    'Juhtnupud ei ole prototüübis ühendatud': 'Controls are not connected in this prototype',
+    'Piiratud juurdepääs': 'Restricted access',
+    'Juhtimisvaade on mõeldud platvormi operaatoritele ja tooteomanikele. Vali ülevalt operaatori näidisroll.': 'The steering dashboard is for platform operators and product owners. Choose the sample operator role above.',
+    'Ligipääsetavuse teatis: prototüübi kohatäitja, mitte vastavuskinnitus.': 'Accessibility statement: prototype placeholder, not a compliance claim.',
+    'Näidispiir peab jääma vahemikku 0–100 000 €.': 'The sample limit must be between €0 and €100,000.',
+    'Näidistaotlus ootab teise volitatud kinnitaja otsust; see ei ole veel kinnitatud.': 'The sample request awaits a second authorised approver; it is not yet approved.',
+    'Näidistingimused salvestatud selleks seansiks.': 'Sample limits saved for this session.',
+    'Teise volitatud isiku kinnitus on simuleeritud; tegelikke volitusi ei kontrollitud.': 'Second-person approval was simulated; actual authority was not checked.',
+    'Näidiskinnitus on kohaliku prototüübi olekus; päris otsust ei tehtud.': 'Sample approval recorded in local prototype state; no real decision was made.',
+    'Sisesta toimingu põhjus.': 'Enter a reason for the action.',
+    'Näidishange peatati; eskalatsioon avati.': 'Sample procurement paused; escalation opened.',
+    'Näidistaotlus saadeti eskalatsioonile; hanke olekut ei muudetud.': 'Sample request sent for escalation; the procurement status has not changed.',
+    'Sisesta ülevaatuse põhjus ja pädevuse kontrolli tulemus.': 'Enter the review rationale and authority-check result.',
+    'Näidisülevaatus salvestatud. Tegelikku õiguslikku pädevust ei kontrollitud.': 'Sample review recorded. Actual legal authority was not checked.',
+    'Administraator jätkas näidismenetlust.': 'The administrator resumed the sample procurement.',
+    'Administraator lõpetas näidismenetluse; vajalik tarnijate teavitamine jääb pärissüsteemi ülesandeks.': 'The administrator cancelled the sample procurement; any required supplier notification remains a responsibility of the real system.',
+    'Sisesta otsuse põhjus ja vajalik tegevus.': 'Enter the decision rationale and required action.',
+    'Näidiseskalatsioon suunati pädevale rollile ja jääb avatuks.': 'The sample escalation was transferred to an authorised role and remains open.',
+    'Näidisotsus registreeriti. Peatatud hanke jätkamine ja lõpetamine nõuavad eraldi volitatud administraatori toimingut.': 'Sample decision recorded. Resuming or cancelling a paused procurement requires a separate authorised administrator action.',
+    'Peatatud; eskalatsioon tõstatatud. Põhjus:': 'Paused; escalation raised. Reason:',
+    'Jätkamise taotlus esitatud. Põhjus:': 'Resumption requested. Reason:', 'Lõpetamise taotlus esitatud. Põhjus:': 'Cancellation requested. Reason:',
+    'Taotluse näidisülevaatus:': 'Sample request review:', 'Jätkatud pärast näidisülevaatust. Põhjus:': 'Resumed after sample review. Reason:',
+    'Lõpetatud pärast näidisülevaatust. Põhjus:': 'Cancelled after sample review. Reason:'
+  };
+  const translate = text => {
+    if (english[text]) return english[text];
+    const variantMatch = text.match(/^([ABC]) · (.+)$/);
+    if (variantMatch && english[variantMatch[2]]) return `${variantMatch[1]} · ${english[variantMatch[2]]}`;
+    const countMatch = text.match(/^· avatud näidiseskalatsioone: (\d+)$/);
+    if (countMatch) return `· open sample escalations: ${countMatch[1]}`;
+    const limitMatch = text.match(/^Piir: (.+)$/);
+    if (limitMatch) return `Limit: ${limitMatch[1]}`;
+    for (const [prefix, label] of [['Nähtavus: ', 'Visibility: '], ['Teine kinnitaja: ', 'Second approver: '], ['Olek: ', 'Status: ']]) {
+      if (text.startsWith(prefix)) return label + (english[text.slice(prefix.length)] || text.slice(prefix.length));
+    }
+    return text;
+  };
+  const translatePage = () => {
+    const root = document.getElementById('app');
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.parentElement.closest('[data-user-text]')) continue;
+      const value = node.nodeValue.trim();
+      if (value) node.nodeValue = node.nodeValue.replace(value, translate(value));
+    }
+    root.querySelectorAll('[aria-label], [placeholder]').forEach(el => {
+      for (const name of ['aria-label', 'placeholder']) {
+        if (el.hasAttribute(name)) el.setAttribute(name, translate(el.getAttribute(name)));
+      }
+    });
+  };
+  const content = () => ({case: overview, limits, approvals, escalations, steering})[state.screen]();
+  const render = () => {
+    const page = `<main id="main" class="page"><div class="page-head">${intro()}${state.screen === 'case' ? caseBadge() : ''}</div>
+      ${state.notice ? `<div class="notice info toast" role="status">${escapeHtml(state.notice)}</div>` : ''}${content()}
+      <footer id="accessibility" class="small muted" style="margin-top:2rem">Ligipääsetavuse teatis: prototüübi kohatäitja, mitte vastavuskinnitus.</footer></main>`;
+    let layout;
+    if (state.variant === 'A') layout = `<div class="shell layout-a"><aside class="sidebar"><p class="caption">Tööruum</p>${navigation()}</aside>${page}</div>`;
+    if (state.variant === 'B') layout = `<div class="shell layout-b"><div class="topnav">${navigation()}</div><div class="review-strip"><p><strong>Ülevaatuskeskus</strong> · avatud näidiseskalatsioone: ${openCount()}</p>${button('Ava järjekord', 'open-escalations')}</div>${page}</div>`;
+    if (state.variant === 'C') layout = `<div class="shell layout-c"><div class="journey">${navigation()}</div>${page}</div>`;
+    document.getElementById('app').innerHTML = header() + layout + switcher();
+    document.documentElement.lang = state.language;
+    document.title = `${state.language === 'en' ? translate(screens[state.screen]) : screens[state.screen]} — ${state.language === 'en' ? 'design prototype' : 'kujundusprototüüp'}`;
+    if (state.language === 'en') translatePage();
+    document.querySelector('.skip').textContent = state.language === 'en' ? 'Skip to content' : 'Liigu sisu juurde';
+  };
+  const setVariant = direction => {
+    const keys = Object.keys(variants);
+    state.variant = keys[(keys.indexOf(state.variant) + direction + keys.length) % keys.length];
+    const url = new URL(location.href); url.searchParams.set('variant', state.variant); history.replaceState(null, '', url);
+    render();
+  };
+  document.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) || event.target.isContentEditable) return;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); setVariant(event.key === 'ArrowLeft' ? -1 : 1); }
+  });
+  document.addEventListener('change', event => {
+    if (event.target.id === 'role') { state.role = event.target.value; state.action = ''; state.notice = ''; render(); }
+    if (event.target.id === 'language') {
+      const inputs = [...document.querySelectorAll('#main input, #main textarea, #main select')]
+        .map(el => ({ id: el.id, name: el.name, value: el.value, checked: el.checked }));
+      state.language = event.target.value;
+      const url = new URL(location.href); url.searchParams.set('lang', state.language); history.replaceState(null, '', url);
+      render();
+      inputs.forEach(input => {
+        const el = input.id ? document.getElementById(input.id) : [...document.querySelectorAll('[name]')].find(item => item.name === input.name && item.value === input.value);
+        if (el) { if (el.type === 'radio' || el.type === 'checkbox') el.checked = input.checked; else el.value = input.value; }
+      });
+    }
+  });
+  document.addEventListener('click', event => {
+    const target = event.target.closest('button');
+    if (!target || target.disabled) return;
+    if (target.dataset.variantStep) { setVariant(Number(target.dataset.variantStep)); return; }
+    if (target.dataset.screen) { state.screen = target.dataset.screen; state.notice = ''; state.action = ''; render(); return; }
+    const action = target.dataset.action;
+    if (!action) return;
+    state.notice = '';
+    if (action.startsWith('open-')) { state.screen = action.slice(5); state.action = ''; }
+    else if (action.startsWith('step-')) state.step = Number(action.slice(5));
+    else if (action === 'review-limits') {
+      const input = document.getElementById('limit'); const value = Number(input.value);
+      if (input.value.trim() === '' || !Number.isFinite(value) || value < 0 || value > 100000) {
+        state.notice = 'Näidispiir peab jääma vahemikku 0–100 000 €.'; render(); return;
+      }
+      state.limit = value; state.visibility = document.querySelector('input[name="visibility"]:checked').value;
+      state.limitsSaved = false; state.secondApprovalPending = false;
+      state.secondApproval = value > 75000; state.step = 3;
+    } else if (action === 'save-limits') {
+      state.limitsSaved = !state.secondApproval;
+      state.secondApprovalPending = state.secondApproval;
+      state.notice = state.secondApproval ? 'Näidistaotlus ootab teise volitatud kinnitaja otsust; see ei ole veel kinnitatud.' : 'Näidistingimused salvestatud selleks seansiks.';
+    } else if (action === 'second-approve') {
+      state.secondApprovalPending = false; state.limitsSaved = true;
+      state.notice = 'Teise volitatud isiku kinnitus on simuleeritud; tegelikke volitusi ei kontrollitud.';
+    } else if (action === 'amendment') { state.amendment = true; }
+    else if (action.startsWith('approve-')) {
+      state.approved[action.slice(8)] = true;
+      state.notice = 'Näidiskinnitus on kohaliku prototüübi olekus; päris otsust ei tehtud.';
+    } else if (action.startsWith('show-')) { state.action = action.slice(5); }
+    else if (action === 'cancel-control') state.action = '';
+    else if (action === 'submit-control') {
+      const reason = document.getElementById('control-reason').value.trim();
+      if (!reason) { state.notice = 'Sisesta toimingu põhjus.'; render(); return; }
+      if (state.action === 'pause') {
+        state.tender = 'paused';
+        state.pauseEvent = reason;
+        state.history.push({ label: 'Peatatud; eskalatsioon tõstatatud. Põhjus:', detail: reason });
+      } else {
+        state.controlRequest = { type: state.action, reason, status: 'pending', review: '' };
+        state.history.push({ label: state.action === 'resume' ? 'Jätkamise taotlus esitatud. Põhjus:' : 'Lõpetamise taotlus esitatud. Põhjus:', detail: reason });
+      }
+      state.notice = state.action === 'pause' ? 'Näidishange peatati; eskalatsioon avati.' : 'Näidistaotlus saadeti eskalatsioonile; hanke olekut ei muudetud.';
+      state.action = '';
+    } else if (action === 'review-control') {
+      const review = document.getElementById('control-review').value.trim();
+      if (!review) { state.notice = 'Sisesta ülevaatuse põhjus ja pädevuse kontrolli tulemus.'; render(); return; }
+      state.controlRequest.status = 'approved'; state.controlRequest.review = review;
+      state.history.push({ label: 'Taotluse näidisülevaatus:', detail: review });
+      state.notice = 'Näidisülevaatus salvestatud. Tegelikku õiguslikku pädevust ei kontrollitud.';
+    } else if (action === 'execute-control') {
+      if (state.role !== 'admin' || state.controlRequest?.status !== 'approved') return;
+      const request = state.controlRequest;
+      state.tender = request.type === 'resume' ? 'active' : 'cancelled';
+      state.history.push({ label: request.type === 'resume' ? 'Jätkatud pärast näidisülevaatust. Põhjus:' : 'Lõpetatud pärast näidisülevaatust. Põhjus:', detail: request.reason });
+      state.notice = request.type === 'resume' ? 'Administraator jätkas näidismenetlust.' : 'Administraator lõpetas näidismenetluse; vajalik tarnijate teavitamine jääb pärissüsteemi ülesandeks.';
+      state.controlRequest = null;
+    } else if (action === 'resolve-escalation') {
+      const outcome = document.getElementById('outcome');
+      const reason = document.getElementById('decision-reason').value.trim();
+      if (!reason) { state.notice = 'Sisesta otsuse põhjus ja vajalik tegevus.'; render(); return; }
+      if (outcome.value === 'transfer') {
+        state.notice = 'Näidiseskalatsioon suunati pädevale rollile ja jääb avatuks.';
+      } else {
+        state.escalation = 'resolved'; state.resolution = { outcome: outcome.value, reason };
+        state.notice = 'Näidisotsus registreeriti. Peatatud hanke jätkamine ja lõpetamine nõuavad eraldi volitatud administraatori toimingut.';
+      }
+    }
+    render();
+  });
+  render();
+})();
+</script>
+</body>
+</html>
