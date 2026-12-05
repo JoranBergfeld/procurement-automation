@@ -67,9 +67,9 @@ test("a scripted tender runs from need to simulated signature and its evidence i
     const unit = manifest.units[0];
     assert.deepEqual(unit.fixtures, { needCase: "CASE-001-SYNTHETIC", limitsTender: "SYN-LIMIT-001", reviewTender: "SYN-REVIEW-001" });
     assert.equal(unit.mode, "scripted");
-    // This product build has no effort endpoint: the campaign says so instead of failing or inventing a report.
-    assert.match(unit.effort.buyer, /^not-reported \(HTTP \d+\)$/);
-    assert.match(unit.effort["org-amber-pine"], /^not-reported/);
+    // This product build has the effort endpoint: the officer and the supplier's representative declare labelled estimates.
+    assert.equal(unit.effort.buyer, "reported-as-stubbed-estimate");
+    assert.equal(unit.effort["org-amber-pine"], "reported-as-stubbed-estimate");
     const image = new DatabaseSync(join(directory, ...unit.image.split("/")), { readOnly: true });
     try {
       assert.equal(image.prepare("SELECT COUNT(*) AS n FROM award_signatures").get().n, 1);
