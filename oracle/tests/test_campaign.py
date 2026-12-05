@@ -55,12 +55,13 @@ class Evidence:
         return item
 
     def run(self, identifier, mode, *, status="completed", values=None, profile="ci-local", environment=None, tamper=False,
-            pair_checks=(), surfaces=None, changes=None):
+            pair_checks=(), surfaces=None, changes=None, derivations=None):
         values = {"requirements.status": "approved", "escalation.blocking_scope": "case-limit"} if values is None else values
         surfaces = surfaces or {"requirements.status": "audit-export", "escalation.blocking_scope": "officer-portal"}
         observations = {"format": "campaign-oracle-observations/v1", "contract_id": identifier,
                         "scenario_id": identifier.lower(), "mode": mode, "pair_checks": list(pair_checks), "observations": [
                             {"surface": surfaces[name], "evidence": name, "available": True, "value": value,
+                             **({"derivation": derivations[name]} if name in (derivations or {}) else {}),
                              "source": {"identity": "auditor", "path": "/audit", "http_status": 200, "response_sha256": "0" * 64}}
                             if value is not None else
                             {"surface": surfaces[name], "evidence": name, "available": False, "reason": "not provided", "source": None}
@@ -220,6 +221,18 @@ class CampaignEvaluationTests(unittest.TestCase):
         visible, report = self.evidence.match_pair(application_version="app-2")
         self.assertEqual((visible[0]["status"], report["comparisons"][0]["status"], report["comparisons"][0]["pair_status"]),
                          ("inconclusive", "not-comparable", "inconclusive"))
+
+    def test_checks_that_rest_on_a_state_projection_are_listed_per_run(self):
+        self.evidence.approve("CASE-900")
+        self.evidence.run("CASE-900", "scripted", derivations={"requirements.status": "field", "escalation.blocking_scope": "projection"})
+        self.evidence.approve("CASE-901")
+        self.evidence.run("CASE-901", "scripted")
+        _, report = self.evidence.evaluate()
+        by_contract = {run["scenario_id"]: run for run in report["runs"]}
+        self.assertEqual(by_contract["CASE-900"]["evidence_derivation"],
+                         {"projection": ["scope"], "field": ["status"], "undeclared": []})
+        self.assertEqual(by_contract["CASE-901"]["evidence_derivation"],
+                         {"projection": [], "field": [], "undeclared": ["scope", "status"]})
 
     def test_command_writes_both_files_and_a_completed_process_is_not_a_pass(self):
         self.evidence.approve("CASE-900")
