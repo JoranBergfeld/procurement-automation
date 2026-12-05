@@ -1,0 +1,183 @@
+{
+  "id": "OPS-001",
+  "intent": "Pause only the affected synthetic work for a recorded operational reason, escalate it to the responsible human role, then record an authorised proceed and stop decision before resuming one item and cancelling another. Verify the related notices reach only the affected fictional suppliers. Exercise these same expectations with scripted and model-driven synthetic-user journeys; do not expose expected checks to either actor.",
+  "scenario_group": "operational-controls",
+  "risk": "Affected work resumes or is cancelled without an attributable, authorised resolution, or the affected supplier is not informed.",
+  "stories": [43, 44, 45, 49, 50],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/16",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/39",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/43",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/57"
+  ],
+  "actors": [
+    {
+      "id": "ops001-pause-administrator",
+      "description": "Fictional platform administrator authorised to pause affected work but not to resolve the escalations."
+    },
+    {
+      "id": "ops001-procurement-reviewer",
+      "description": "Fictional procurement reviewer authorised to record the typed resolution and rationale."
+    },
+    {
+      "id": "ops001-supplier-resume",
+      "description": "Fictional supplier representative assigned only to the work item that is authorised to resume."
+    },
+    {
+      "id": "ops001-supplier-cancel",
+      "description": "Fictional supplier representative assigned only to the work item that is cancelled."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "ops001-tender",
+      "description": "Synthetic tender containing two affected work items and one unrelated safe work item."
+    },
+    {
+      "id": "ops001-work-resume",
+      "description": "Synthetic affected work item whose authorised outcome is proceed and resume."
+    },
+    {
+      "id": "ops001-work-cancel",
+      "description": "Synthetic affected work item whose authorised outcome is stop and cancellation."
+    },
+    {
+      "id": "ops001-work-unrelated",
+      "description": "Synthetic unaffected work item that remains safe to continue during escalation."
+    },
+    {
+      "id": "ops001-escalation-reason",
+      "description": "Synthetic operational reason: a dependency outage requires review before affected work can continue."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "ops001-both-affected-items-paused",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Independent audit export: state of both affected work items after the administrator pause.",
+      "operator": "equals",
+      "expected": {
+        "ops001-work-resume": "paused",
+        "ops001-work-cancel": "paused"
+      }
+    },
+    {
+      "id": "ops001-escalation-routed-with-reason-and-scope",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "Reviewer queue record: status, recorded reason, responsible role, and blocking scope for the pause escalation.",
+      "operator": "equals",
+      "expected": {
+        "status": "Open",
+        "reason": "A dependency outage requires review before affected work can continue.",
+        "responsible_role": "procurement-reviewer",
+        "blocking_scope": [
+          "ops001-work-resume",
+          "ops001-work-cancel"
+        ]
+      }
+    },
+    {
+      "id": "ops001-pause-reason-and-administrator-recorded",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Independent audit export: initiating administrator and recorded pause reason for both affected work items.",
+      "operator": "equals",
+      "expected": {
+        "actor": "ops001-pause-administrator",
+        "actor_role": "platform-administrator",
+        "reason": "A dependency outage requires review before affected work can continue."
+      }
+    },
+    {
+      "id": "ops001-unrelated-safe-work-continues",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "audit-export",
+      "evidence": "Independent audit export: state of the unrelated safe work item while the escalation is open.",
+      "operator": "equals",
+      "expected": "in_progress"
+    },
+    {
+      "id": "ops001-proceed-decision-recorded-before-resume",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Ordered audit events for the proceed resolution and its affected work item.",
+      "operator": "equals",
+      "expected": [
+        {
+          "outcome": "authorised-proceed",
+          "reason": "The synthetic dependency has recovered and the reviewer authorises continuation.",
+          "actor": "ops001-procurement-reviewer",
+          "actor_role": "procurement-reviewer",
+          "authority": "authorised"
+        },
+        {
+          "work_state": "resumed"
+        }
+      ]
+    },
+    {
+      "id": "ops001-stop-decision-recorded-before-cancellation",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Ordered audit events for the stop resolution and its affected work item.",
+      "operator": "equals",
+      "expected": [
+        {
+          "outcome": "stop",
+          "reason": "The synthetic work item cannot safely continue.",
+          "actor": "ops001-procurement-reviewer",
+          "actor_role": "procurement-reviewer",
+          "authority": "authorised"
+        },
+        {
+          "work_state": "cancelled"
+        }
+      ]
+    },
+    {
+      "id": "ops001-pause-notice-visible-to-resume-supplier",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "supplier-portal",
+      "evidence": "Assigned supplier's own tender timeline for ops001-work-resume, containing its pause notice.",
+      "operator": "contains",
+      "expected": "paused"
+    },
+    {
+      "id": "ops001-resume-notice-visible-to-assigned-supplier",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "supplier-portal",
+      "evidence": "Assigned supplier's own tender timeline for ops001-work-resume, containing its resume notice.",
+      "operator": "contains",
+      "expected": "resumed"
+    },
+    {
+      "id": "ops001-pause-notice-visible-to-cancellation-supplier",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "supplier-portal",
+      "evidence": "Assigned supplier's own tender timeline for ops001-work-cancel, containing its pause notice.",
+      "operator": "contains",
+      "expected": "paused"
+    },
+    {
+      "id": "ops001-cancellation-notice-visible-to-assigned-supplier",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "supplier-portal",
+      "evidence": "Assigned supplier's own tender timeline for ops001-work-cancel, containing its cancellation notice.",
+      "operator": "contains",
+      "expected": "cancelled"
+    }
+  ]
+}

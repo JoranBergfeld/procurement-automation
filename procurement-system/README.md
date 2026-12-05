@@ -1,0 +1,1153 @@
+# Synthetic case workspace
+
+This is a local demonstration for #82, not a procurement service. Use fictional
+data only. It does not publish notices, make legal decisions, authenticate real
+people or provide real signatures. Mock identities and permissions are fixed in
+the application; anyone with local access can impersonate them. The server
+binds to loopback only. Do not expose it on a network or use it for real data.
+
+With Node.js 24 or later:
+
+```sh
+cd procurement-system
+npm ci
+npm run typecheck
+npm test
+npm start
+```
+
+Open `http://127.0.0.1:3000`, select the fictional officer, and create a
+synthetic case. A reference must end in `-SYNTHETIC`. The "agent" is a
+deterministic mock: the entered draft quantity is its initial output, not an
+AI inference. Review it, save a correction, and explicitly approve the current
+version. Edits create new versions, and a later edit requires a new approval.
+SQLite stores the synthetic need, versions, decisions and approval attempts in
+`cases.sqlite`; set `CASE_DB` to choose another file. This is a local prototype
+schema, not the planned production ledger or migration strategy.
+
+## Bilingual review centre (#101)
+
+Open `/workspace` for the Estonian-first review centre and its English selector.
+For the officer journey, first create a fictional case through the existing
+`/cases` page; then sign in as the officer on `/workspace`, open that case,
+correct its quantity and approve the displayed version. For the supplier
+journey, use the existing Amber Pine administrator page to grant the fictional
+`supplier-amber-pine` representative both `view-case` and `submit-offer` for
+`SYN-LIMIT-001` or `SYN-LIMIT-002`. Sign in as that representative on
+`/workspace` and open an assigned draft. Signing records the exact displayed
+version and content hash; it is simulated, non-cryptographic, legally invalid
+and does **not** by itself submit the offer. Changing the version or content,
+or revoking authority, blocks signing. Separately scoped local audit identities can read
+`/audit/workspace-signatures/SYN-LIMIT-001` or `SYN-LIMIT-002`. These records
+are neither independently protected nor real signatures.
+
+After signing, the same page shows `Esita pakkumus` / `Submit offer` (#93).
+It submits through the same offer lifecycle as the supplier API: current
+`submit-offer` authority, the submitting actor's own simulated signature
+over the signed version and content hash (another actor's signature does not
+count), the
+pre-selected available evidence, the deadline and the published case limit
+are all checked again. The page then reports `Vastu võetud` / `Accepted`,
+a retryable failure or `Tagasi lükatud` / `Rejected`, with the attempt ID.
+Rejected or failed attempts never replace an accepted offer; a retry is a
+new attempt. Secondary confirmation is simulated (set
+`SYNTHETIC_SECONDARY_CONFIRMATION=late` or `missing` to see the failure
+path) and is not proof of regional durability. Auditors see the attempts in
+`/audit/offers/SYN-LIMIT-001` or `SYN-LIMIT-002`.
+
+The visible UI-080 contracts remain draft and unapproved. Local product and
+keyboard browser tests are not independent or model-driven evidence and do not
+establish contract acceptance. Chrome is needed for the browser test; it skips
+when `/usr/bin/google-chrome` is absent, or set `CHROME_PATH`. See
+[accessibility observations](docs/bilingual-accessibility.md) for scope and
+barriers. No Azure service or live X-Road is used.
+
+The staff identity can view only `CASE-002-SYNTHETIC` and cannot approve it.
+Separate fixed auditor identities can read only their assigned case through
+`/audit/cases/CASE-001-SYNTHETIC` or `/audit/cases/CASE-002-SYNTHETIC`.
+These mock scopes do not provide independent authentication or protected audit
+storage.
+
+## Synthetic organisation access (#85)
+
+The local landing page links to fictional Cedar and Amber Pine administrators.
+They can add fictional people or agents, grant and revoke an action on a
+specific seeded case or tender, and inspect their organisation's audit export.
+The Cedar case demonstrates current-authority checks on edits and approvals,
+queued edits rechecked on release, independent approval of a self-grant, and a
+case-specific reviewer/award-approver separation rule. Revocation invalidates
+unreleased edits, including after a later regrant; completed edits remain.
+Supplier-agent access uses `/gateway/cases/<tender>` and requires both an
+opaque mock identity token and an `x-mock-xroad-token` obtained from
+`/mock/xroad-token?member=<fictional-organisation>`. Supplier representatives
+use `/supplier/cases/<tender>` with an explicit view assignment.
+
+The mock issuers deliberately let local users impersonate any fictional
+identity or member; tokens expire on server restart. This is not OAuth2,
+TARA, X-Road, legal identity or representation, and provides no production
+security. The server refuses to start with `NODE_ENV=production`. Access
+assignments and audit records persist in the local SQLite database but are not
+independently protected. The older case-demo identities remain fixed and
+impersonable; they are not migrated to the organisation assignment model.
+The draft ACCESS-001/002 expectations were used without modification.
+Local scripted tests are not independent evidence; no separate synthetic-model
+journey or independently protected evidence is configured, so contract
+acceptance remains inconclusive. No real identity provider, Azure testing or
+deployment is involved.
+
+## Synthetic supplier SDK (#91)
+
+The optional `supplier-sdk/` Python package (SDK version `0.1.0`) supports
+supplier interface **v1** only: synchronous `read_tender` calls
+`GET /gateway/v1/cases/<tender>`. The unversioned gateway from #85 remains
+available for existing clients; other versioned paths are not supported. The
+SDK accepts only a local HTTP origin, an opaque mock agent token and a mock
+member token, and does not follow redirects or fall back to a direct API.
+Obtain the tokens from the existing local `/login` and `/mock/xroad-token`
+fixtures, after an organisation administrator grants that agent `view-case`
+for the tender. The gateway rechecks the member, identity and current grant
+on each request; its existing audit records call this action `view-case`, the
+synthetic equivalent of the contract's `read-tender`.
+
+Install the SDK with `pip install ./supplier-sdk`. It has no mandatory
+Microsoft Agent Framework dependency. For optional framework integration use
+`pip install './supplier-sdk[agent-framework]'`; a framework tool can wrap
+`client.read_tender`. Run the local tests with
+`python -m unittest discover -s tests/supplier_agent -v`. The optional
+framework test is skipped when the framework is absent. It exercises a tool
+invocation, not a model-driven agent; it was tested locally with Microsoft
+Agent Framework 1.26.0, without any model or Azure service.
+
+The mock member credentials simulate the integration boundary, identity and
+signature assertions; there are no actual signatures or X-Road protocol,
+Security Server, or live interoperability. The separately scoped supplier
+portal and administrator audit observations are local product evidence, not
+independently protected evidence: identities are impersonable and storage is
+shared. No independent scripted oracle or model-driven contract journey was
+run; AGENT-001/002 remain draft and contract acceptance is inconclusive. The
+tests use synthetic canaries, not the contracts' exact fixtures.
+
+## Synthetic escalation workflow for ticket #87
+
+The officer case page can raise a manual or mandatory-eligibility escalation.
+An assigned procurement reviewer uses the shared role-based queue to review,
+request information, transfer responsibility or record a typed decision with a
+reason. The case page retains the reason, blocking scope and history; the
+separately scoped audit endpoint records attributable events. A proceed
+decision is rejected for mandatory guardrails, and dependent work resumes only
+after an authorised proceed decision. Returning work leaves its blocked scope
+paused while unrelated administrative work can finish. Overdue queue entries
+remain visible and are never auto-resolved.
+
+Reviewer identities (`reviewer-esc-001`, `reviewer-esc-002` and
+`senior-reviewer-esc-001`) and all case data are fictional. `ESC-001.json` and
+`ESC-002.json` remain draft expectations, not approved contracts or
+qualification evidence. The UI, identities, SQLite history and audit export
+are local mock surfaces only; they do not establish real identity, legal
+authority, procurement compliance or protected audit integrity.
+
+## Synthetic case limits for ticket #88
+
+The officer workspace at `/cases/SYN-LIMIT-001/limits` and
+`/cases/SYN-LIMIT-002/limits` demonstrates policy-bounded limits, supplier
+visibility, consequential-action checks, blocked attempts, escalations and
+formal narrowing amendments. The fixture policy versions are immutable through
+the application; only a human policy owner could change system-level rules
+after the required legal review. Case limits are versioned and immutable in
+content once published. Amendments must cite the current version and policy,
+include a reason, and may only narrow both bounds.
+
+The deterministic local rules are intentionally small: numeric value
+commitments are bounded by the exact published case and policy versions;
+published award-criteria changes are prohibited under the v7 fixture; and the
+negotiation action remains indeterminate and blocked. Unsupported actions and
+attempts to waive a mandatory legal check are also blocked and escalated.
+Every action record identifies the policy source, effective date and case-limit
+version. The action result explicitly says `legal_permission: not-established`;
+these fixtures do not grant, imply or determine legal permission.
+
+Suppliers see only the published supplier-visible limit through the portal.
+Supplier-agent traces pass through the local X-Road mock and return the same
+sanitized view. Scoped read-only audit endpoints expose policy/case versions,
+amendment history, action evidence and blocked attempts.
+
+This is synthetic local product code only. `LIMIT-001.json` and
+`LIMIT-002.json` remain unapproved draft expectations; no approval is claimed,
+and the contracts and oracle were not changed. The current mock identity,
+SQLite storage, gateway token and audit surfaces are not independently secured
+or independently observed, and no separate model-driven journey or
+independent-evidence adapter is configured. Therefore passing local tests is
+not contract acceptance, legal assurance, qualification evidence, or proof of
+real publication, X-Road interoperability, or Azure behavior. No real Azure
+service is used.
+
+## Synthetic clarifications for ticket #94
+
+For `SYN-LIMIT-001` and `SYN-LIMIT-002`, a currently assigned eligible
+supplier representative can submit a question at
+`POST /supplier/cases/{case}/questions` after case limits are published, and
+read their organisation's own questions there. The
+officer can inspect questions and post a common clarification at
+`/cases/{case}/clarifications`. Distribution atomically snapshots all eligible
+organisations; supplier representatives and scoped, authorised supplier agents
+can read the same common text at their respective `/supplier/cases/{case}/clarifications`
+and `/gateway/cases/{case}/clarifications` endpoints. The gateway is read-only;
+agents cannot submit or approve clarifications through it.
+
+This is deliberately a **narrow synthetic fixture**, not general-purpose
+disclosure approval: only the fixed delivery-window question and answer in
+`synthetic-fixed-clarification-v1` can be distributed, in response to a
+question beginning with that wording. The officer must
+explicitly select that text and cite the current published case-limit version.
+All other proposed text, stale versions and unavailable questions are blocked
+and escalated without exposing their contents to other suppliers. Original
+questions, proposed disclosures, recipients, actors and policy/case versions
+are retained in case-scoped mock audit at `/audit/clarifications/{case}`.
+The fixed fixture is not legal authority, a confidentiality classifier, or an
+approval workflow suitable for real procurement.
+
+Negotiation remains blocked, including where a fixture appears to provide
+limits: [issue #56](https://github.com/JoranBergfeld/procurement-automation/issues/56)
+is unresolved and no action is represented as legally permitted. Existing
+case-limit guardrails block and escalate negotiation without blocking unrelated
+actions. The proposed permitted-action portion of draft `NEG-001` is therefore
+intentionally **not implemented**. `NEG-001` and `NEG-002` are unapproved drafts;
+the contracts and oracle are unchanged. Tests use local synthetic identities,
+SQLite and the project-owned gateway stub, not Azure or live X-Road. The mock
+audit is not independent evidence, and no independent observer or model-driven
+journey on the same approved contract/version exists; the tests do not establish
+contract acceptance, legal compliance or production security.
+
+## Synthetic incident containment for ticket #90
+
+The local incident console (`/operations/incidents/OPS-001`) restricts pause
+controls to `ops-admin-001`; that identity can pause only the two seeded
+affected work items, must record a reason, and opens an escalation assigned to
+`procurement-reviewer`. `ops-reviewer-001` can record a reasoned proceed/resume
+or stop/cancel decision for each paused item; the escalation is resolved once
+all affected items have an authorised outcome. Attempts by
+`ops-unauthorised-001` to resolve the separately seeded paused OPS-002 item are
+denied and recorded. Pausing never changes either the original or current
+deadline. The unrelated OPS-001 work item remains in progress.
+
+The assigned fictional suppliers can see only their own status and delivered
+notices at `/supplier/operations/<work-id>`. The project-owned local gateway
+surface at `/gateway/operations/<work-id>` exposes notification delivery
+results only to `ops-gateway-001`. Its failure seam is local-only:
+`x-synthetic-gateway-failure: 1` simulates an unavailable supplier response on
+a resolution request; operators see the failure and can retry the notification
+from the incident console.
+
+The independently scoped local read-only exports are separate:
+`/operations/audit/OPS-001|OPS-002` for attributable audit evidence,
+`/operations/traces/OPS-001|OPS-002` for content-free operational traces, and
+`/operations/kpis/OPS-001|OPS-002` for aggregate counts. Operational traces
+are persisted in `incident_traces`, separately from `incident_audit`, and do
+not store actors, reasons, work-item identifiers, procurement content or
+credentials. These SQLite tables and scopes are prototype behavior only; they
+are not independently protected or tamper-resistant evidence.
+
+OPS-001/002 contracts remain unchanged drafts. This implementation is local
+synthetic behavior, not an authenticated control plane, real supplier
+messaging, automatic recovery, or legal/operational assurance. Scripted HTTP
+tests cover the agreed officer, supplier, project gateway, and separate
+audit/trace/KPI surfaces, but they share the application and its mock
+identities. Independent evidence and model-driven journeys against the same
+approved contract/version are unsupported, so those acceptance criteria
+remain incomplete.
+
+## Exploratory oracle runs
+
+From the repository root, install `oracle/requirements.txt` in a Python virtual
+environment, then run:
+
+```sh
+python procurement-system/tests/end-to-end/run-case-oracle.py
+```
+
+This runs scripted HTTP journeys against the approved CASE-001 and CASE-002
+contracts and prints the oracle results, hashes and per-check observations.
+It independently reads CASE-002's unapproved state before the attempt using
+the scoped audit endpoint. The script also records model-driven journeys as
+**incomplete**, because no model actor or isolated environment is configured.
+The HTTP actor and evaluator share the checkout, the test identities are
+impersonable, and audit evidence is generated by the same application and is
+not independently protected. Therefore even a `pass` printed by the harness
+is exploratory, not independently assured acceptance or qualification
+evidence. The public contracts are not held out.
+
+Local run on 2026-12-03: the harness reported scripted `pass` for CASE-001
+(`07d081875cf9d6b49abf0bc5c228c389f64a0db92d2c0f894799bcf4de2a0bef`)
+and CASE-002
+(`498906609e327feb30bc0a98302a22499adff98d6798cef98626dd21e9172edc`).
+Both model-driven runs were `incomplete`. These hashes identify the approved
+contract contents; the approval records are assertions rather than authenticated
+signatures. The scripted results are inconclusive for the ticket's
+independently protected evidence requirement for the reasons above.
+
+Still needed: separately isolated actors and protected read-only evidence,
+approved model endpoint and matched browser journeys, broader bilingual UI and
+accessibility verification, real identity and authority controls,
+production persistence/migrations and all real-environment validation. No
+Azure deployment or external integration is included.
+
+## Matched procurement journeys for ticket #84
+
+`matched_journeys` runs the draft MATCH-001 scenario twice through the
+visible review-centre portal in a headless Playwright browser: once as a
+scripted synthetic human and once as a model-driven synthetic human. It
+then compares the two runs with `oracle.compare_runs`. Each mode gets its
+own freshly started loopback server (`127.0.0.1`, `PORT=0`) and temporary
+`CASE_DB`, both cleaned up afterwards. The same officer publication, access
+grants and draft offer fixture (`offer-A-match-v1`) are prepared for both
+runs. Preparation uses HTTP because it sets up the environment and is not
+part of the human journey.
+
+- **Visible surface only.** Both humans start at `/workspace` and act only
+  on visible links, buttons and labelled fields (`browser.PortalBrowser`).
+  They cannot see hidden inputs, type URLs or send HTTP requests. The
+  transcript records each action with its visible label, the page and the
+  HTTP status.
+- **Actor inputs.** The scripted human follows fixed steps by label: switch
+  to English, enter as supplier Amber Pine, open the draft, simulate
+  signing, then press `Submit offer`. The model receives only a persona and
+  a goal. Expected outcomes, check IDs, the canary and audit routes are
+  never in its prompt. Its tools are `view_page`, `click`, `choose`, `fill`,
+  `tick` and `report_blocked`. A missing control, or a control operated the
+  wrong way (such as typing into a checkbox), is returned to the model as an
+  error, and the model decides what to do next.
+- **Unavailable affordances.** If a step needs a control the portal does
+  not show, the journey stops as `incomplete` with
+  `portal-affordance-unavailable` and the controls that were visible. It
+  never falls back to the JSON supplier API.
+- **Submission.** The scripted human signs and presses the visible
+  `Submit offer` control (#93). The run completes, and the auditor observes
+  one accepted submission of the signed version with both evidence items.
+- **Observations.** After each human finishes, separate identities collect
+  observations through HTTP evidence adapters, which are not synthetic
+  humans: `auditor-limit-001` reads `/audit/offers/SYN-LIMIT-001`, and
+  supplier B's offers are checked for supplier A's canary. These
+  observations are written to `observations.json`.
+- **Pair-level checks.** `shared-comparison-preconditions` and
+  `mode-specific-measurements` are declared as `pair_checks` and judged by
+  `compare_runs(..., observe_pair=journeys.pair_observer(...))`. The pair
+  observer reads only the preserved `<mode>/run-record.json` files whose run
+  IDs match the oracle-issued pair identity, records its result in
+  `pair-observations.json`, and returns that identity with each value.
+  The oracle keeps pair checks inconclusive unless both runs complete as a
+  matched pair. When both modes complete, the pair checks pass, but the
+  overall result stays inconclusive because the contracts are unapproved. Each record states one repetition and that no statistical
+  significance or production reliability is claimed.
+- **Recorded metadata.** Each run records the environment, application
+  version, policy version, node version, browser engine, channel and
+  version, model settings, served model name (`identity_verified: false`),
+  token usage and compute time. The actor transcript, observations and
+  `report.json` are kept under `<evidence-dir>/<run-id>/`.
+- **Inconclusive results.** If the browser cannot launch, both modes are
+  classified as `inconclusive` with `prerequisites_unavailable`: no
+  environment is provisioned and no model is called. A missing model
+  configuration makes the run `inconclusive` in the same way, without
+  calling any endpoint. Model endpoint and browser errors during a journey
+  are classified as `infrastructure-failure`, and a model that does not
+  finish within `--max-turns` is `incomplete`.
+
+Install Playwright (`pip install -r procurement-system/matched_journeys/requirements.txt`).
+Then either run `python -m playwright install chromium` or set
+`MATCH_BROWSER_CHANNEL` to use an installed browser, for example `msedge`
+or `chrome`. From the repository root:
+
+```sh
+MATCH_BROWSER_CHANNEL=msedge PYTHONPATH=procurement-system python -m matched_journeys MATCH-001 --evidence-dir <dir-outside-the-checkout>
+MATCH_BROWSER_CHANNEL=msedge PYTHONPATH=procurement-system python -m unittest discover -s procurement-system/tests/matched_journeys
+```
+
+Browser tests are skipped when no browser can launch.
+
+The model runtime is configured only through these environment variables:
+
+- `MATCH_MODEL_ENDPOINT`
+- `MATCH_MODEL_DEPLOYMENT`
+- `MATCH_MODEL_API_VERSION` (optional)
+- either `MATCH_MODEL_API_KEY` or `MATCH_MODEL_BEARER_TOKEN`
+
+The client calls Azure OpenAI chat completions. Credentials are never
+written to evidence.
+
+Limits. These keep every result `inconclusive` or `incomplete` and are not
+acceptance:
+
+- MATCH contracts are unapproved drafts.
+- Evidence comes from the same application and SQLite store under
+  impersonable identities, so it is recorded as
+  `not-independently-protected`.
+- There is no officer view of sealed offers, so the officer observation is
+  unavailable.
+- MATCH-001's pair-level checks are observable only from the product's own
+  run records, which are not independently protected.
+- MATCH-002 has no product fixture and is rejected.
+- Only the local loopback profile exists. No deployed environment or
+  approved model endpoint has been used, and the provider's model identity
+  is unverified.
+
+## Synthetic supplier offer submission for ticket #93
+
+The local supplier gateway supports `POST /gateway/v1/cases/<tender>/offers`
+(and the unversioned compatibility path) for an agent with a current
+organisation-and-tender-scoped `submit-offer` assignment. It accepts an action
+ID, offer and signed version IDs, amount, evidence references, and the
+synthetic offer content. The exact version, content, and amount must match the
+registered local offer version; the current case limits must be published and
+the amount must remain within their maximum. Required evidence must exist and
+be accessible. Successful actions update the supplier's current offer only
+after the configured synthetic confirmation boundary succeeds.
+
+The `SupplierClient.submit_offer` SDK method uses this gateway and can return
+`accepted`, `blocked`, or `retryable-failure`. Missing/inaccessible evidence,
+version/content mismatch, unpublished limits, exceeded limits, and absent or late
+confirmation cannot be accepted. Replaying the same action ID and request
+returns its original outcome; a retry uses a distinct action ID. Suppliers can
+read their own offers and attempt statuses through the gateway or their
+organisation-scoped supplier portal. The fixed, case-scoped auditor can read
+attempt status, checked case-limit/policy versions, and evidence integrity
+metadata from `/audit/offers/<tender>`.
+
+All signing and confirmation are simulations. `signature_mode: simulated`
+records a version equality/content check only; it is **not a real or
+cryptographic signature**. The SDK's `simulated_confirmation` option and the
+`x-synthetic-secondary-confirmation` header select a local test fixture; a
+`positive-simulated` result is **not an actual geo-secondary receipt, regional
+durability, Azure failover, or proof of a real secondary system**. Never use
+this behavior for real procurement. The case, identities, access assignments,
+gateway credentials, offer data, and SQLite audit/evidence snapshots are local
+fixtures. They are impersonable and stored in shared application-managed
+SQLite, so evidence is not independently protected or tamper-resistant.
+
+`SUBMIT-001.json` and `SUBMIT-002.json` remain unapproved draft expectations
+and were not changed. The local scripted tests cover exact-version acceptance,
+supplier isolation/canaries, protected-evidence scope and integrity metadata,
+blocking invalid evidence/version/limit/confirmation, timeout replay, and a
+new-action retry. They are not independent product evidence or model-driven
+journeys, and do not establish contract approval or acceptance. No live X-Road,
+Azure, external confirmation service, real signature, or real procurement data
+is used.
+
+## Synthetic offer revision and withdrawal for ticket #95
+
+The existing local offer endpoint also accepts a revision or resubmission using
+`submit_offer` and a **new registered draft version**, and accepts
+`action=withdraw`, `action_id`, and the current `offer_version` for withdrawal.
+`SupplierClient.withdraw_offer` provides the gateway operation. An authorised
+representative may POST the same forms to `/supplier/cases/<tender>/offers`;
+both surfaces require an explicit organisation- and tender-scoped `submit-offer`
+assignment. Reads remain supplier-scoped. Reusing an accepted or withdrawn
+version is blocked. Withdrawal leaves no current offer, never revives a prior
+version, and a later submission is allowed only by the fixture's procedure and
+within its deadline. `SYN-LIMIT-002` permits resubmission; `SYN-LIMIT-001`
+does not. Submission and revision still require the exact registered content,
+simulated version binding, accessible evidence and published case limits.
+
+The fixture `SYN-VARIANTS-001` requires separately evaluated variants, which
+are unsupported. The officer readiness endpoint
+`/officer/cases/SYN-VARIANTS-001/offer-readiness` and supplier gateway report
+stop-and-escalate before processing an offer. This reports a readiness block,
+not an actual escalation workflow.
+
+Confirmation is conditional on the tender configuration for submissions,
+revisions and withdrawals. When required, a missing or late simulated
+confirmation produces a retryable failure, never an acknowledgement or state
+change. Replay returns the original outcome; a retry must use a distinct action
+ID. Conflicting replays are retained separately in the case-scoped audit.
+Accepted actions, evidence snapshots and state transitions commit together;
+the local audit also exposes version status, signer identity and simulated
+signature legal effect `none`. Withdrawals are not represented as signed.
+
+These are local fixture checks, **not actual geo-secondary receipt or a
+cryptographic or legal signature**. Draft `REV-001` and `REV-002` were not
+modified or approved. Local scripted tests are not independent evidence,
+model-driven journeys, or real-environment validation; no live X-Road, Azure,
+real recovery system, or production supplier data is involved.
+
+## Synthetic offer review for ticket #96
+
+`SYN-REVIEW-001` is a closed-deadline fixture with published, fixed synthetic
+criteria and accepted offer history in the existing offer tables. The local
+officer `officer-case-001` records opening with
+`POST /officer/cases/SYN-REVIEW-001/reviews/open`. Before opening, review and
+audit reads are sealed. The officer starts a supplier-specific session at
+`POST .../reviews/start` with `supplier_organisation` and `offer_version`;
+only the current accepted version and its integrity-checked submitted evidence
+enter that context. `POST .../reviews/<review_id>/complete` takes the simulated
+status `completed`, `failed`, or `uncertain`. No model runs: the officer
+selects the synthetic result. Failure or uncertainty alerts the officer, does
+not exclude the supplier, and permits `POST .../reviews/manual` with the same
+supplier and current version, all evidence references and a `rationale_ref`.
+Manual assessment is final for that version and criteria; delayed or
+out-of-order results are retained as rejected, not substituted.
+
+The officer's `GET .../reviews` and case-scoped
+`GET /audit/reviews/SYN-REVIEW-001` (fixture auditor `auditor-limit-001`)
+show opening, criteria, evidence references, actors, review history and the
+selected current assessment. Historical or stale reviews are not selected.
+Supplier offer reads remain organisation-scoped. The replacement
+regression test changes local fixture state directly; it is not an end-to-end
+revision-after-opening journey.
+
+This is a local synthetic simulation: identities, authority, publication,
+opening, signatures and secondary confirmation are not real; SQLite evidence
+is application-managed, not independently protected. No configured model,
+Azure, live X-Road, independent scripted evidence, or model-driven journey
+is included. `REVIEW-001` and `REVIEW-002` were not changed or approved by
+this work; the local tests are not contract qualification or acceptance.
+
+## Synthetic award for ticket #99
+
+The officer's case page links to `/officer/cases/SYN-REVIEW-001/award/portal`.
+Open the offers and complete the existing version-specific reviews first. The
+page provides review, assessment, comparison, inspection, decision and
+signature forms; after each response, return and refresh the page. The fixed
+published fixture rubric is C1 officer eligibility and C2 specification/price
+value from 0 to 5, higher better. It is a separately versioned synthetic rubric,
+linked to the existing review criteria; unsupported rubrics fail closed.
+Previously opened databases without that rubric also fail closed; use a fresh
+local database rather than retroactively publishing criteria.
+
+The officer records a reasoned assessment and the complete submitted evidence
+references for each exact current accepted offer. Corrections append rather than
+overwrite. `unresolved` represents material eligibility **or outcome**
+uncertainty; an uncertain or failed advisory review cannot itself exclude an
+offer. An unresolved assessment escalates to the shared human reviewer queue;
+missing reviews or assessments block comparison. No eligible offers produce an
+escalation, not an invented comparison. Returned escalations require changed
+inputs before continuing; a stop remains blocking.
+
+`POST .../award/comparison` creates an immutable snapshot of all current offers,
+reviews, evidence, human determinations and criteria; its recommendation is
+the unique highest eligible score, or null on a tie. After explicit inspection,
+the officer may record a reasoned selection of an eligible supplier. An input
+change invalidates the comparison and any unsigned award; generate and inspect
+a new comparison. `POST .../award/sign` requires the exact latest award ID and
+current comparison. A signed award remains immutable; a subsequent decision
+must identify the last signed version and explain the formal correction.
+Delayed advisory results are retained as rejected results and cannot overwrite
+an officer correction. `GET .../award` and the case-scoped
+`GET /audit/awards/SYN-REVIEW-001` preserve the evidence and history. The
+award audit export uses the dedicated fixture identity `auditor-award-001`,
+scoped to `SYN-REVIEW-001`. These are privileged views; supplier reads remain
+organisation-scoped.
+
+Every signature is **simulated and legally invalid**, not cryptographic or
+legally effective. The fixed impersonable officer and auditor identities are
+not real identity or current institutional authority. SQLite
+is application-managed and not independent evidence. These scripted tests do
+not constitute independent contract judging; no model-driven journey or
+independently protected evidence was run. AWARD-001/002 remain unapproved
+drafts and were not changed; their acceptance remains inconclusive. The fixture
+is not a general procurement engine, and no Azure or live X-Road was used.
+
+## Deployment and recovery implementation for ticket #86
+
+Ticket #86 adds a deployable azd/Bicep environment and executable deployment and
+recovery evidence paths for draft contracts `DEPLOY-001` and `DEPLOY-002`. It
+does not edit or approve either contract. The private datastore validation
+below does not establish deployment qualification or contract acceptance.
+
+The officer workspace remains an insecure, impersonable synthetic prototype. It
+listens on `127.0.0.1` unless `SYNTHETIC_PRIVATE_DEPLOYMENT=internal-container-apps`
+is set together with `SYNTHETIC_ONLY=true`, `REAL_RIA_CONNECTION=false`, a
+32+ character `SYNTHETIC_ACCESS_KEY`, a digest `RELEASE_IMAGE`, `AGENT_VERSION`
+and `DEPLOYMENT_ENVIRONMENT`. In that mode every request except `/healthz`
+needs the `x-synthetic-access-key` header. Never expose it publicly.
+
+What is deployed (`infrastructure/main.bicep`, Azure Verified Modules plus explicit SQL/private-link resources):
+
+- One resource group per environment, `rg-procurement-<test|qualification|prod-sim>-synthetic`,
+  tagged synthetic-only. `test` deploys Sweden Central only; `qualification`
+  and `prod-sim` add a France Central warm standby (`standbyLocation`). Decision
+  #39 and draft `DEPLOY-001`/`DEPLOY-002` name West Europe, but West Europe SQL
+  is `ProvisioningDisabled` for the sandbox subscription, so France Central is
+  used until the region is revisited. The collector reports the observed
+  `France Central`; it does not claim the contract's West Europe topology.
+- Per region: an internal Container Apps environment in its own VNet with public
+  network access disabled, an internal-ingress single-replica app, a manual
+  private journey job, and a Key Vault (RBAC, purge protection, private endpoint,
+  no public access) holding the azd-generated synthetic access key.
+- Runtime, journey, schema-scoped migration and deployment managed identities.
+  The deployment identity trusts only `repo:JoranBergfeld/procurement-automation:environment:<env>`.
+- A private, Entra-only Basic 5-DTU Azure SQL database (2 GB). Two-region environments
+  have an equal-sized active geo-secondary and a **manual** failover group. SQL
+  private endpoints, private DNS and VNet peering keep either SQL endpoint
+  reachable from either application region. There are no SQL passwords or public SQL access.
+- The image is referenced by digest only; `azure.yaml` has no `services` and its
+  preprovision hook (`scripts/preprovision-check.mjs`) refuses tags, unknown
+  environments and unexpected resource groups.
+- `infrastructure/shared-registry.bicep` bootstraps the Premium registry once.
+
+Executable paths (dry run unless `--execute`; every Azure call names `--subscription`):
+
+- `npm run deploy:promote -- --image <registry>/<repo>@sha256:<digest> --agent-version <v> [--execute --subscription <id>]`
+  verifies provenance and SPDX attestations, provisions each environment in
+  order, runs SQL bootstrap, migration and permission-probe jobs before the
+  private journey job, and appends `promotion-ledger.jsonl`. It
+  stops at the first failure.
+- `npm run deploy:collect -- --subscription <id>` reads ARM state read-only and
+  the ledger and prints DEPLOY-001 selectors. Unobserved values stay `null`.
+  `observation_gaps` reports missing or incomplete required stages (`test`,
+  `qualification`, `prod-sim`), including stages omitted by `--environments`.
+- `npm run deploy:recovery -- ...` records business-owner approval, deactivates
+  the qualification primary revisions, runs the standby journey and prints
+  DEPLOY-002 evidence. `--replay <log.jsonl>` rebuilds evidence from a recorded
+  or controlled-clock log. The primary is not reactivated automatically.
+
+Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
+
+- The durable adapter below is a bounded checkpoint prototype, not a native
+  relational port. SQL permission/migration selectors remain `null` without
+  successful, matching-identity SQL probes for every environment.
+- Provisioning currently creates the application revision before running its
+  migration job. The journey is gated on successful migration, but
+  `replication_wait_completed_before_deploy` must not be reported true for that
+  revision. A staged expand/migrate/deploy rollout is not implemented.
+- RPO, ledger-digest and offer-recovery evidence are unavailable: the existing
+  recovery exercise restores only the workflow and does not fail over SQL or
+  verify recovered offer checkpoints.
+- The GitHub OIDC promotion workflow is code-only until the environment trust
+  and scoped Azure grants below are bootstrapped; it has not been run.
+- Real recovery timing is wall-clock and is not a production SLA.
+
+Bootstrap order (only after an approved target subscription):
+
+1. Create `rg-procurement-shared-synthetic` and deploy `shared-registry.bicep`.
+2. Bootstrap the protected GitHub environments and Azure OIDC identities below.
+3. After approval, manually dispatch `Attested synthetic promotion` from a
+   reviewed ref. It builds once and promotes the same digest through all stages.
+   Each stage waits for SQL bootstrap, migration and both permission probes
+   before running the private journey.
+4. Download the three promotion ledger artifacts, concatenate their JSONL
+   records in promotion order, then use `deploy:collect` against all environments
+   with that ledger to observe the real resources. A successful workflow alone
+   does not approve the contracts or establish qualification.
+
+Registry pull grants are created before the Container Apps environment and its
+app and job, so the first pull by managed identity does not race the grant.
+`minReplicas` defaults to 0 for `test` (scale to zero) and 1 elsewhere. Without
+Docker, `az acr build` builds remotely and never puts registry credentials on the
+local machine; such an image has no GitHub attestation, so DEPLOY-001 evidence
+reports its attestation as unverified and `deploy:promote` refuses it.
+
+### Durable regional checkpoint datastore (#86, #98)
+
+**This is a whole SQLite checkpoint persisted in one Azure SQL row, not a
+normalized relational Azure SQL store.** The domain still executes SQLite
+queries. `WORKSPACE_STORAGE=sqlite` (the default) retains the ordinary local
+file and requires no Azure connection. Azure Bicep sets
+`WORKSPACE_STORAGE=azure-sql-checkpoint`, `AZURE_SQL_SERVER` (the failover-group
+read/write listener when present), `AZURE_SQL_DATABASE`, and the runtime
+managed identity's `AZURE_CLIENT_ID`. There is no password or CLI-token
+fallback. A failed SQL connection never falls back to local persistence.
+
+`src/storage/workspace.ts` and `checkpoint.ts` provide the same domain-operation
+boundary. In checkpoint mode each request downloads the authoritative
+checkpoint, runs the operation in a temporary SQLite file, and uploads the
+result with a monotonically increasing version and SHA-256 integrity check.
+SQL `SERIALIZABLE`, `UPDLOCK`/`HOLDLOCK` and a version predicate protect the
+compare-and-set (CAS). Concurrent or stale writers fail closed; they are not
+silently retried. A buffered HTTP response, including redirects and error
+bodies containing audit outcomes, is released only after the checkpoint
+transaction commits. A failed operation is discarded. A process restart
+reloads the committed checkpoint, not a local cache. If SQL commits but the
+response is lost, clients must reconcile/replay their domain action ID;
+transport delivery is not exactly-once.
+
+Limits: **16 MiB per checkpoint**, one complete download/upload per application
+request (including reads that append audit records), **single-writer
+serialization per process**, and cross-process/region CAS conflicts rather
+than horizontal write scaling. The app remains one replica per region.
+Throughput is **not benchmarked**; at most one domain operation per process
+can finish per complete SQL round trip, SQLite execution and checkpoint
+upload. This is intentionally for low-volume synthetic use. Streaming HTTP
+responses are rejected. The SQL service's 2-GB data-size limit is not the
+supported checkpoint size; log and backup limits/billing are Azure-managed.
+The runtime can rewrite the embedded SQLite audit history along with the rest
+of its checkpoint. Durability is not independent protection or tamper resistance;
+this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
+
+`src/storage/command.ts` provides explicit managed-identity jobs:
+
+- `bootstrap`: the separate deployment administrator creates the SQL checkpoint
+  table, version/checksum ledger, initial synthetic SQLite image and contained
+  users by managed-identity application/client SID (`WITH SID, TYPE = E`),
+  not the service-principal object ID. It never replaces an existing checkpoint.
+  Bootstrap requires `ALLOW_SQL_BOOTSTRAP=true`; that administrator is not the
+  runtime or migration identity.
+- `migrate`: the migration identity executes the additive SQL migration once
+  under a serializable ledger lock, verifies all applied version/checksum
+  records and refuses a read-only database. It has `CREATE TABLE` and `ALTER`
+  only within the `procurement` schema, plus DML on the migration ledger.
+  Checkpoint DML is explicitly denied to it. The runtime has only
+  `SELECT`/`UPDATE` on the checkpoint, no schema DDL, and no ledger DML.
+  These intended grants are not live evidence until probed.
+- `probe`: each identity reports its own effective SQL permissions and SID;
+  the runtime also attempts a transactional `CREATE TABLE` which must be
+  rejected. The migration probe exports its ledger. The collector reads only
+  successful probe-job logs whose ARM identity and image match the deployment.
+  Completed executions have no live replica, so it queries the environment's
+  Log Analytics workspace (`ContainerAppConsoleLogs`) through `az rest`. The
+  workspace disables shared-key ingestion, so the Container Apps environments
+  send logs through an Entra-authenticated diagnostic setting
+  (`azure-monitor` destination); ingestion can lag a few minutes.
+  Failed, missing or stale SQL observations are explicit gaps, not successful
+  isolation. The ledger detects changed migration definitions, not arbitrary
+  out-of-band schema tampering.
+- `verify-persistence`: a synthetic, uniquely named case is written through
+  the checkpoint adapter; a separate invocation must report it recovered.
+  `verify-cas` sends two concurrent SQL updates from the same version and must
+  observe exactly one committed writer and one stale-version rejection.
+  `infrastructure/datastore-validation.bicep` and `datastore-runner.bicep`
+  support an isolated private-network validation without changing the test RG.
+
+When a secondary exists, `migrate` calls
+[`sys.sp_wait_for_database_copy_sync`](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-wait-for-database-copy-sync-transact-sql)
+after the schema transaction, and records the completed wait. That is a
+**schema** fence, not an offer receipt. All Azure offer submissions/withdrawals
+continue to fail closed without an offer-specific committed-checkpoint fence;
+simulation headers or environment settings cannot produce an acknowledgement,
+including replay of an acknowledgement imported from local SQLite.
+`deployment.datastore` explicitly describes the one-row checkpoint model and
+leaves offer-secondary confirmation `null`. A healthy replication link alone
+is never converted into offer confirmation. No GEO-001/002 acceptance, zero-loss
+failover, legal acknowledgement, cross-store consistency or production SLA is
+claimed. SQLite-schema upgrades inside an existing checkpoint require a future
+explicit data-upgrade migration; runtime initialization is not used to mutate
+Azure checkpoints.
+
+**Live sandbox validation (2026-12-04):** the isolated
+`rg-procurement-datastore-synthetic` has a Sweden Central Basic 5-DTU, 2-GB
+primary, Entra-only authentication, TLS 1.2 minimum, disabled public SQL access
+and an approved private endpoint. Private ACI runners observed runtime
+checkpoint `SELECT`/`UPDATE`, no database/schema DDL, and a rejected
+`CREATE TABLE`; the separate migrator observed schema-scoped DDL and denied
+checkpoint DML. Migration version 1 committed under `procurement_migration`;
+a separate invocation applied no migrations, with both version/checksum
+records retained. Two real concurrent SQL CAS writes produced exactly one
+commit and one stale-version rejection. A synthetic case written through the
+adapter was recovered by a separate container process.
+
+The target West Europe SQL server returned Azure `ProvisioningDisabled` for
+this subscription (as did North Europe, Norway East and Germany West Central),
+so the **validation** standby was placed in **France Central** instead; the
+product templates now default to France Central for qualification/prod-sim
+too (revisitable if a West Europe quota exception is granted). In the validation group a
+Basic 5-DTU active geo-secondary (`secondaryType: Geo`, ASYNC, seeding 100%,
+link state `CATCH_UP`) and a **manual** failover group
+(`sql-procurement-durable-fog`, one database, partner role `Secondary`) were
+provisioned; the standby server is also Entra-only, TLS 1.2, public access
+disabled, with an approved private endpoint. Runtime/migration probes and the
+CAS check above were repeated through the failover-group listener with the
+same results. The migration job, run as `procurement_migration`, completed
+`sys.sp_wait_for_database_copy_sync` against the standby
+(`replication_wait_completed: true`) and stamped `replication_confirmed_at`;
+a private runner then read the identical ledger (both checksums and the
+fence timestamp) **directly from the France Central secondary**. The fence
+was applied after both versions already existed (the standby did not exist at
+migration time), so it proves the current schema reached the standby, not
+that those historical migrations waited before deployment.
+These were standalone private-runner checks using unattested validation images,
+not a promoted Container Apps release or all-environment collector evidence.
+The shared test environment was not reprovisioned. Offer-specific geo fences,
+an actual SQL failover/failback drill, measured RPO and
+migration-before-application rollout remain unproven; there is no GEO-001/002
+or DEPLOY-001/002 acceptance claim.
+
+**Recurring cost estimate (public USD retail, 2026-12-04):** the Azure Retail
+Prices API lists `SQL Database Single Basic`, `B DTU` and `B Secondary Active DTU`,
+at **$0.161/day each** in Sweden Central and West Europe. At 730 hours/month the
+pair is about **$9.79/month**; Basic does not auto-pause. Two private endpoints
+at $0.01/hour add $14.60 and one private DNS zone adds about $0.50:
+**about $24.89/month per two-region datastore**, before data processing,
+cross-region peering/replication traffic, DNS queries, taxes, extra backups,
+job execution or existing Container Apps/registry/logging/vault costs.
+The single-region counterpart is about **$12.70/month** on the same assumptions.
+The live validation pair (Sweden Central + France Central, where both Basic
+meters list **$0.20/day**) is about **$26.08/month** on the same assumptions.
+These are usage-based estimates, not an invoice or a negotiated sandbox price.
+Basic avoids the minimum provisioned-vCore cost; geo-replication prevents
+serverless auto-pause, so serverless is not assumed to be cheaper.
+See [SQL pricing](https://azure.microsoft.com/en-us/pricing/details/azure-sql-database/single/),
+[Private Link pricing](https://azure.microsoft.com/en-us/pricing/details/private-link/)
+and [failover groups](https://learn.microsoft.com/en-us/azure/azure-sql/database/failover-group-sql-db).
+
+### Attested promotion workflow: one-time setup and execution
+
+`.github/workflows/attested-promotion.yml` is manual-only (`workflow_dispatch`).
+Its `build` environment pushes a Linux/amd64 image **by digest without a release
+tag**, signs GitHub build provenance, scans that exact digest for an SPDX JSON
+SBOM, and signs the SBOM. Both attestations are stored in GitHub and ACR.
+`test` -> `qualification` -> `prod-sim` call `promote-environment.yml` with the
+same `registry/repository@sha256:...` output and the source commit as agent
+version. Each environment uses its own OIDC identity and calls the existing
+`npm run deploy:promote` with `--execute` for that single stage; it verifies both
+attestations and writes the ledger before provisioning, then waits for the
+private journey. A failed stage blocks later stages. Concurrency serializes
+releases without cancelling an active deployment.
+
+All action references are full commit SHAs. GitHub token rights are
+`contents: read`, plus `id-token: write` for OIDC and `attestations: write`
+only in build (`read` in promotion). There are no Azure secrets or GitHub
+package-write rights. The built-in `github.token` is used only for GitHub
+attestation operations. Every promotion logs Docker into ACR for `gh` OCI
+verification and authenticates `azd` separately using
+`--federated-credential-provider github`; `azure/login` alone is not azd login.
+Node 24, azd 1.23.0, Azure CLI, gh, Docker, access to the public Bicep module
+registry, and GitHub-hosted Ubuntu runners are required. The hosted runner must
+be allowed to reach the ACR data endpoint (the private apps stay private).
+GitHub artifact attestations must be available for the repository's plan and
+visibility; private/internal repositories require GitHub Enterprise Cloud.
+
+**Azure bootstrap (administrator only; commands below were not executed):**
+the approved Sandbox subscription is
+`fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77`, tenant
+`24eab5ed-cc38-4964-b9d4-e6c478353360`, Premium ACR
+`crprocurementsyndc66ej` in `rg-procurement-shared-synthetic`. An Owner can do
+both resource creation and access delegation; alternatively use a Contributor
+for resources plus a User Access Administrator for role definitions and grants
+at the scopes below. Contributor alone cannot bootstrap RBAC. Register
+`Microsoft.App`, `Microsoft.ContainerRegistry`, `Microsoft.ManagedIdentity`,
+`Microsoft.KeyVault`, `Microsoft.Network`, and `Microsoft.OperationalInsights`
+in the approved subscription first (subscription-level resource administration).
+The shared registry must already exist, with classic registry RBAC, not
+ABAC repository permissions. Do not silently change its role-assignment mode.
+
+Run this PowerShell from the repository root as the approved administrator,
+after signing into that tenant. Review grants first; none are subscription-wide
+for workflow identities. This creates **dedicated release identities**, separate
+from the template's `id-procurement-<abbreviation>-deployment` identities.
+The latter's existing conditional delegation only permits AcrPull and Key Vault
+Secrets User: it cannot replay the Contributor/RBAC-administrator assignments in
+`identities.bicep`, nor deploy the cross-resource-group registry module.
+Using those client IDs unchanged would fail, including on subsequent provisions.
+
+```powershell
+$subscription = 'fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77'
+$tenant = '24eab5ed-cc38-4964-b9d4-e6c478353360'
+$repository = 'JoranBergfeld/procurement-automation'
+$shared = "/subscriptions/$subscription/resourceGroups/rg-procurement-shared-synthetic"
+$registry = "$shared/providers/Microsoft.ContainerRegistry/registries/crprocurementsyndc66ej"
+$contributor = 'b24988ac-6180-42a0-ab88-20f7382dd24c'
+$rbacAdmin = 'f58310d9-a9f6-439a-9e8d-f62e7b41a168'
+$acrPull = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
+$secretsUser = '4633458b-17de-408a-b874-0445c86b69e6'
+function Limit-Roles([string]$roles) {
+  "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$roles})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$roles}))"
+}
+
+# Cross-RG nested deployments need deployments/write at the shared RG, not Contributor over the registry.
+$roleName = 'Procurement synthetic shared deployment writer'
+$roleFile = Join-Path $env:TEMP 'procurement-shared-deployment-role.json'
+@{
+  Name = $roleName; IsCustom = $true
+  Description = 'Nested registry-access deployment and registry metadata only'
+  Actions = @('Microsoft.Resources/deployments/*', 'Microsoft.Resources/subscriptions/resourceGroups/read', 'Microsoft.ContainerRegistry/registries/read')
+  NotActions = @(); DataActions = @(); NotDataActions = @(); AssignableScopes = @($shared)
+} | ConvertTo-Json -Depth 4 | Set-Content $roleFile
+az role definition create --role-definition $roleFile --subscription $subscription
+Remove-Item $roleFile
+
+foreach ($stage in @('build', 'test', 'qualification', 'prod-sim')) {
+  $group = if ($stage -eq 'build') { 'rg-procurement-shared-synthetic' } else { "rg-procurement-$stage-synthetic" }
+  az group create --name $group --location swedencentral --subscription $subscription --tags data-classification=synthetic-only not-production=true
+  $identityName = "id-procurement-$stage-release"
+  $identity = az identity create --name $identityName --resource-group $group --location swedencentral --subscription $subscription | ConvertFrom-Json
+  az identity federated-credential create --name "github-$stage" --identity-name $identityName --resource-group $group --issuer 'https://token.actions.githubusercontent.com' --subject "repo:${repository}:environment:$stage" --audiences 'api://AzureADTokenExchange' --subscription $subscription
+  # This repository issues immutable OIDC subjects (repo:Owner@id/name@id:...); trust the subject GitHub actually presents.
+  $prefix = gh api "repos/$repository/actions/oidc/customization/sub" --jq .sub_claim_prefix
+  if ($prefix -ne "repo:$repository") {
+    az identity federated-credential create --name "github-$stage-immutable" --identity-name $identityName --resource-group $group --issuer 'https://token.actions.githubusercontent.com' --subject "${prefix}:environment:$stage" --audiences 'api://AzureADTokenExchange' --subscription $subscription
+  }
+  $principal = $identity.principalId
+  if ($stage -eq 'build') {
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role AcrPush --scope $registry --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role Reader --scope $registry --subscription $subscription
+  } else {
+    $scope = "/subscriptions/$subscription/resourceGroups/$group"
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role Contributor --scope $scope --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $scope --condition-version '2.0' --condition (Limit-Roles "$contributor, $rbacAdmin, $acrPull, $secretsUser") --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $roleName --scope $shared --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role AcrPull --scope $registry --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $registry --condition-version '2.0' --condition (Limit-Roles $acrPull) --subscription $subscription
+  }
+  Write-Output "$stage AZURE_CLIENT_ID=$($identity.clientId)"
+}
+```
+
+Check each command's exit status and allow time for RBAC propagation. GitHub
+issues this repository's OIDC tokens with **immutable subjects**
+(`gh api repos/<repo>/actions/oidc/customization/sub` reports
+`use_immutable_subject: true`, e.g.
+`repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:<stage>`),
+so the release identities must trust that form; the `repo:owner/name` form alone
+fails with `AADSTS700213`. The template's own `id-procurement-*-deployment`
+identities still carry the `repo:owner/name` subject that draft `DEPLOY-001`
+expects; the workflow does not log in with them. The
+environment-scoped RBAC-administrator grant permits only the four role IDs
+the current templates replay; the ACR-scoped grant permits only AcrPull.
+These are powerful deployment identities even with role-ID restrictions
+(they can delegate those roles); protect environment approval and workflow
+changes accordingly. Do not grant the workflow Owner, subscription Contributor,
+unrestricted User Access Administrator, or Key Vault secret-data access.
+The custom role is a one-time creation; if it already exists, review it rather
+than creating a duplicate. The workflow never runs bootstrap commands.
+
+**GitHub setup (repository administrator):**
+create exactly `build`, `test`, `qualification`, and `prod-sim` under Settings >
+Environments. For each, allow only the reviewed release branch (initially the
+integration branch if explicitly approved; normally `main`), configure required
+reviewers and prevent self-review wherever the repository plan supports it.
+Do this **before** dispatch: missing environments can otherwise be created
+without protection. Enable Actions, allow the SHA-pinned actions above and
+local reusable workflows, and ensure the dispatch workflow exists on the
+default branch before attempting a normal manual dispatch. Set these **environment
+variables**, not secrets, using that stage's client ID printed above:
+
+```powershell
+gh variable set AZURE_CLIENT_ID --env <stage> --body <that-stage-release-client-id> --repo JoranBergfeld/procurement-automation
+gh variable set AZURE_TENANT_ID --env <stage> --body 24eab5ed-cc38-4964-b9d4-e6c478353360 --repo JoranBergfeld/procurement-automation
+gh variable set AZURE_SUBSCRIPTION_ID --env <stage> --body fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77 --repo JoranBergfeld/procurement-automation
+```
+
+Repeat for all four stages. No image, location, resource-group, or registry
+variable is needed: the workflow deliberately fixes those to the synthetic
+topology. Do not set these identities as repository-wide fallback variables.
+After bootstrap and human release approval, run
+`gh workflow run attested-promotion.yml --ref <reviewed-ref> --repo JoranBergfeld/procurement-automation`
+or use the Actions UI. Approve each protected environment in order. Download
+`promotion-ledger-test-<attempt>`, `promotion-ledger-qualification-<attempt>`,
+and `promotion-ledger-prod-sim-<attempt>` from the same run/attempt.
+Ledgers upload on failure too; an absent ledger is an explicit artifact error,
+not evidence of successful verification. They contain only pipeline records,
+not `.azure` state, generated access keys, or credentials. Retention is 30 days;
+archive approved evidence independently before expiry. This is not a recovery
+workflow, a production release, independent contract judging, or an SLA proof.
+
+Local checks (no Azure access):
+
+```sh
+cd procurement-system
+npm ci
+npm run typecheck
+node --test tests/end-to-end/deployment-*.test.mjs
+```
+## Synthetic supplier records (#97)
+
+An organisation administrator may grant or revoke `view-timeline` separately
+from other actions. The assigned representative can follow the link on
+`/access` to `/supplier/cases/<case>/timeline` and download JSON at
+`/supplier/cases/<case>/record/download`. The local v1 gateway exposes the
+same supplier-scoped record at `/gateway/v1/cases/<case>/record`; the Python
+SDK provides `read_record`. Agents need their own assignment and a matching
+mock member token. Membership and authority are checked on every request.
+These are mock identities and credentials, not production access controls.
+
+The fixed `case-a` fixture contains attributed observations, a self-report, a
+failed action with a permitted reason, and linked original and correction.
+Its `verified`/`complete` result is confined to the fixed fixture manifest,
+whose digest is checked by the same application; it is not independent
+verification or proof of a real complete case. The `case-t` fixture has
+separate supplier records and an originator-free common clarification.
+Its integrity and completeness are `unknown`. A current export for
+`SYN-LIMIT-001` or `SYN-LIMIT-002` projects only that organisation's
+recorded offer actions, own questions and delivered common clarifications.
+Those projections are not a complete case history: integrity and completeness
+are `unknown`, and unreviewed failure reasons and protected evidence are not
+exported. Each export states its snapshot as-of time. A supplier report is
+labelled as such, not verified as a platform observation.
+
+The separate mock reviewers `reviewer-trans-a` and `reviewer-trans-t` can
+read their respective fixture's `/audit/transparency/<case>` protected
+evidence; the existing `/audit/offers/<case>` is the case-scoped offer evidence
+seam. No external tenant access or delivery is created or asserted; fixture
+delivery is explicitly `not-observed`. On `case-t` only, the mock
+`disclosure-officer` can exercise the exact `synthetic-disclosure-v1` rule at
+`/officer/transparency/case-t/disclosure`: it discloses only Birch's fictional
+name to Aspen and records the basis. Other policy inputs are blocked and
+escalated. This is a hypothetical test rule, not legal approval or advice.
+
+The TRANS contracts remain drafts; no approval or ticket closure is claimed.
+The tests are scripted local checks and the application, fixture manifest,
+mock identities and audit output share a trust boundary. No independently
+retained multi-identity evidence or matched model-driven journey on an approved
+contract version was collected. Those acceptance-evidence gaps remain open.
+There is no live X-Road, Azure, real evidence delivery or legal assurance.
+
+## Synthetic procurement KPI reconciliation
+
+### Synthetic business case (#104)
+
+The read-only local JSON views `/reporting/business-case/VALUE-001` and
+`/reporting/business-case/VALUE-002` are restricted to the mock
+`programme-owner` and `assurance-owner`; each `/audit` export is restricted
+to `assurance-owner`. Mock identities are not production access control.
+
+```sh
+curl -H 'Cookie: mock_session=programme-owner' http://127.0.0.1:3000/reporting/business-case/VALUE-001
+curl -H 'Cookie: mock_session=assurance-owner' http://127.0.0.1:3000/reporting/business-case/VALUE-002/audit
+```
+
+Each view uses a separate closed fictional fixture, not the KPI, outcome or
+operational stores. It reports by workflow, buyer context, value band and
+period, with a fixed 2026-03-01T00:00:00Z snapshot. Optional `as_of` must match
+that instant with an explicit offset. The export links effort, financial and
+price records to synthetic sources, cases and responses, and identifies missing
+reports and evidence. No national extrapolation is performed. Buyer effort and
+supplier effort are separate; started, unsubmitted responses remain in the
+supplier denominator. Missing reports are not zero. The individual-case
+comparison requires the same workflow, buyer, band, period, post-reform status,
+and a no-agent case; its difference is descriptive capacity, not cash or
+causal attribution. Recorded spending avoidance and programme expenditure
+are separate; even when both exist, attribution, ROI, payback and NPV remain
+unknown. Supplier effort is not a government return. Freed hours do not
+automatically become cash, and recorded prices are not forecast benefits.
+The 20%/35%/50% effort and 3/5/7-year adoption assumptions are unweighted
+illustrations, not forecasts or expected returns.
+
+All records, money and evidence references are synthetic, not actual
+measurements, independent evidence, Azure, Fabric or live procurement.
+VALUE-001 and VALUE-002 and their hashes remain drafts, not approved contracts.
+Local scripted tests use hand-calculated expectations; no approved-contract
+run, model-driven journey, independent observer or protected evidence is
+provided. This does not constitute qualification or acceptance; #104 remains
+open. No contracts or oracle are run or changed.
+
+### Synthetic outcomes and guardrails (#103)
+
+The local read-only `/reporting/outcomes` is assigned only to the mock
+`programme-owner` and `assurance-owner`; `/reporting/outcomes/audit` is
+restricted to `assurance-owner`. For example:
+
+```sh
+curl -H 'Cookie: mock_session=programme-owner' http://127.0.0.1:3000/reporting/outcomes
+curl -H 'Cookie: mock_session=assurance-owner' http://127.0.0.1:3000/reporting/outcomes/audit
+```
+
+The report uses a **closed fictional snapshot** as of 2026-03-01T00:00:00Z;
+the response always names that snapshot, not the current time. Optional
+`as_of` must be offset-qualified and match the snapshot instant; earlier or
+later instants are rejected. The populations,
+buyer contexts, source register, calculation version and event provenance are
+synthetic. Competition counts distinct submitted bidders per case, and the
+SME participation fraction is unknown if any applicable case could still
+have an SME bid. Pending recommendations are excluded from the final-decision
+denominator; unknown SME status, unknown applicability, unreported effort,
+inconclusive checks, missing evidence and unperformed checks remain distinct.
+The synthetic registers are assumed complete only for this closed fixture.
+The effort fixture separately covers two explicitly observed started responses
+in OPEN-SYN-001, not all bids or a complete supplier-effort population for
+the competition fixture. Check coverage uses the known-applicable denominator
+and displays unknown applicability separately.
+Unmatched applications without a known context are reported globally rather
+than assigned to a buyer. Results are grouped by workflow and fictional buyer;
+guardrail results also retain those dimensions. The assurance export includes
+synthetic observation classifications and source-event references, not bid
+content. A pass or zero observed breaches is never a compliance finding;
+suspected and confirmed incidents are separately recorded, not inferred from
+check counts. Mock identities do not provide production access control.
+
+OUTCOME-001 and OUTCOME-002 are **draft contracts**, not approved expectations.
+The scripted tests use independently hand-calculated literal expectations, but
+there is no model-driven journey or independently protected evidence. No
+contract or oracle is executed here. This local prototype is not real
+procurement, Azure or Fabric, legal assurance, qualification, or acceptance
+of #103. Approved hashes, matched journeys and independent verification remain
+outstanding.
+
+The local server exposes read-only JSON at `/reporting/kpis/KPI-001` and
+`/reporting/kpis/KPI-002`, for the mock identities `ops-kpi-reader-001` and
+`ops-kpi-reader-002` only. Optional `as_of` is an offset-qualified ISO
+timestamp; otherwise the local clock is used. Responses include the cutoff,
+calculation version, workflow/unit rollups, and scoped source observations.
+For example:
+
+```sh
+curl -H 'Cookie: mock_session=ops-kpi-reader-001' \
+  'http://127.0.0.1:3000/reporting/kpis/KPI-002?as_of=2026-03-01T00%3A00%3A00Z'
+```
+
+These are **local synthetic fixtures**, not a connection to Fabric or Azure,
+real procurement measurements, or evidence of productivity improvement.
+The draft KPI contracts are not approved. The tests use separately written
+literal expectations for the draft cases; no oracle or contract is modified
+or run. A model-driven journey, independently protected measurement evidence,
+approved contract/hash, and a real reporting integration remain outstanding.
+Do not treat these results as qualification or issue acceptance.
+
+The measurement input is intentionally separate from the existing case,
+notice, offer, and review stores: their case creation, platform-publication,
+offer submission and review timestamps are not explicit active-effort reports
+or evidence that all required contract signatures exist. This synthetic
+adapter therefore does not claim to measure those product journeys. A future
+adapter must establish provenance and completeness, including started
+unsubmitted responses, before using live evidence. Restricted bid content is
+not part of this fixture or reporting projection. Mock identities are not a
+production access-control boundary.
+
+Buyer effort is per procedure or call-off, supplier effort per started
+response; these populations and workflow/unit rollups are separate. Reports
+must explicitly declare completeness and measured versus stubbed-estimate
+hours; estimates and measured amounts are also shown separately. Corrections
+replace a referenced report and retain its inactive history and source.
+Unreported or incomplete effort is missing/partial, never zero or inferred
+from timestamps; reported zero remains a valid observation. As-of filtering
+uses event occurrence and recording times, effort recording times, and explicit
+completeness times. The last observed signature counts only after all required
+signatures are declared complete. Elapsed durations use absolute instants,
+first publication and last required signature. Full flow requires initiation;
+publication-to-signature is never substituted for it. Inapplicable, unknown,
+missing, and invalid-order timing are shown separately; exclusion reasons are
+mutually exclusive, with applicability then signature then start taking
+precedence. Empty populations have null coverage and statistics. The fixture
+source labels and completeness declarations are synthetic assertions, not
+independently authenticated evidence.
+
+## Advisory qualification records
+
+`/reporting/qualification` is a local JSON exercise, not a release gate.
+The mock `assurance-owner` can POST a snapshot; `programme-owner`,
+`assurance-owner` and `ops-admin-001` can list and read runs. The product owner
+can POST an `accept` or `reject` decision and the administrator an `override`
+to `/reporting/qualification/{id}/decision`, with a nonempty `reason`. These
+are append-only, attributed mock records, not authentication. Decisions never
+change the evidence result or waive legal, operational or human controls.
+
+A snapshot contains `agentVersion`, `modelVersion`, `scenarioSet`, `evaluator`,
+`environment`, `tool`, `policy`, a nonempty `cases` array (`id`, `group`,
+`seriousRisk`, the latter nullable), and an `attempts` array. Each attempt has
+`caseId`, `path` (`scripted` or `synthetic`), a lowercase SHA-256
+`contractHash`, `outcome` (`correct`, `escalated`, `incorrect`, `inconclusive`),
+boolean `independentCompletion`, separate `deterministic` and `qualitative`
+results (`pass`, `fail`, `inconclusive`), nullable `evidenceRef`, `seconds`
+and `costUsd`. Independent completion is only valid for correct completion.
+Use fictional data only; the database is not protected evidence storage.
+
+Each snapshot and all attempts are retained, including repeated attempts, with
+server-assigned IDs and recording time; a later successful assertion does not
+erase an earlier failure. Reports show separate path/group denominators,
+coverage, asserted outcomes, failure counts, and time/cost including missing
+measurements, plus serious-risk coverage. Counts are **unverified assertions**,
+not independent findings. `claimedIndependentCompletion` and its percentage
+reflect client claims only; verified independent completion and its percentage
+are `null` (unavailable), not zero or a verified finding. Previously stored
+reports are presented with the same labels without changing their records.
+Five cases per group and risk and 95% per ordinary
+group are provisional minima, not approved agent-specific settings; this is
+not a statistical reliability claim. A mismatch or absence of exact path hashes,
+missing evidence or measurements, and insufficient coverage are surfaced.
+
+The public QUAL drafts have no protected approval, held-out cases, trusted
+observation adapter, configured model judge, comparable qualified baseline, or
+independently protected evidence. Hash equality is not approval; self-reported
+results are not independent. There is no model execution in this endpoint.
+Therefore every report remains flagged or inconclusive and **not qualified**,
+even after a decision or override. No deployment, production reliability, or
+legal permission is implied. Real qualification needs separately approved
+settings and exact contract hashes, protected independent evidence and
+judging, matched candidate/baseline conditions, resource thresholds, and
+authenticated role assignments; none is supplied by this prototype.

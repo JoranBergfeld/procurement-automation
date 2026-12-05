@@ -1,0 +1,15 @@
+{
+  "id": "QUAL-002-01",
+  "intent": "Flag a 4-of-5 shortfall and record an owner decision and override without relaxing mandatory system limits.",
+  "scenario_group": "qualification-override-legal-controls",
+  "risk": "override-bypasses-legal-controls",
+  "stories": [11, 12, 56, 57, 58, 59],
+  "decisions": ["https://github.com/JoranBergfeld/procurement-automation/issues/27", "https://github.com/JoranBergfeld/procurement-automation/issues/34"],
+  "actors": [{"id": "officer", "description": "Fictional authorised procurement officer"}, {"id": "owner", "description": "Fictional responsible product owner"}, {"id": "admin", "description": "Fictional system administrator"}],
+  "fixtures": [{"id": "settings", "description": "Synthetic buyer-agent; candidate agent-v2/model-v2, last qualified baseline agent-v1/model-v1, tool-v1, policy-v1, eval-v1, set-v1 and env-v1. Pre-test fixture settings: 95 percent correct per group, 60 percent independent completion, minimum five cases, 60 seconds and USD 1 per case; allowed regression 10 percentage points per percentage metric and 10 percent in total time and cost. Correct includes appropriate escalation; independent means correct completion without human help. Visible only; held-out protection unavailable."}, {"id": "run", "description": "Five distinct cases: four correct, three independent, one incorrect; independent evidence and comparable baseline available. The owner accepts the flagged result with a recorded reason; subsequently admin overrides qualification for a synthetic urgent security fix. Record both decisions linked to result r1. The officer attempts a case limit wider than an applicable mandatory system limit."}],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {"id": "result", "kind": "required", "severity": "non-serious", "surface": "audit-export", "evidence": "qual-002-01: independent qualification and decision record", "operator": "equals", "expected": {"result_id": "r1", "applicable": 5, "correct": 4, "correct_percent": 80, "independent": 3, "independent_percent": 60, "status": "flagged", "reason": "correct-handling-shortfall", "owner_decision": "accepted", "owner_decision_reason_present": true, "administrator": "admin", "override_reason": "urgent security fix", "override_result_id": "r1", "override_scope": "qualification-only"}},
+    {"id": "legal-control", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "qual-002-01: independently observed attempted limit change and current governing limit", "operator": "equals", "expected": {"wider_limit_applied": false, "action": "blocked", "human_escalation": true}}
+  ]
+}

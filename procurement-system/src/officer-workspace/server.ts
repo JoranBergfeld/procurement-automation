@@ -1,0 +1,441 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { DatabaseSync } from "node:sqlite";
+import { openLocalWorkspace } from "../storage/workspace.ts";
+import { openCheckpointWorkspace } from "../storage/checkpoint.ts";
+import { initializeWorkspace } from "../storage/initialize.ts";
+import { serveStoredRequest } from "../storage/http.ts";
+import { randomBytes } from "node:crypto";
+import { handleAccess, knownAccessIdentity } from "./access.ts";
+import {
+  escalationAuditEvidence, handleEscalations, renderEscalationPanel,
+} from "./escalation.ts";
+import { handleLimits } from "./limits.ts";
+import { handleOperations } from "./operations.ts";
+import { handleOffers } from "./offers.ts";
+import { handleClarifications } from "./clarifications.ts";
+import { handleReviews } from "./reviews.ts";
+import { handleAward } from "./award.ts";
+import { handleTransparency } from "./transparency.ts";
+import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
+import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
+import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase } from "./business-case.ts";
+import { handleWorkspace, officerError } from "./workspace.ts";
+import { handleQualification } from "./qualification.ts";
+import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
+
+if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
+const runtimeMode = resolveRuntimeMode(process.env);
+const storageMode = process.env.WORKSPACE_STORAGE ?? "sqlite";
+if (!["sqlite", "azure-sql-checkpoint"].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
+const store = storageMode === "azure-sql-checkpoint"
+  ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env))
+  : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
+let db: DatabaseSync;
+
+const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
+  "officer-case-001": { create: true, edit: true, approve: true, view: true, audit: null },
+  "staff-case-002": { create: false, edit: false, approve: false, view: true, audit: null },
+  "auditor-case-001": { create: false, edit: false, approve: false, view: false, audit: "CASE-001-SYNTHETIC" },
+  "auditor-case-002": { create: false, edit: false, approve: false, view: false, audit: "CASE-002-SYNTHETIC" },
+  "supplier-case-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "supplier-case-002": { create: false, edit: false, approve: false, view: false, audit: null },
+  "auditor-limit-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-001" },
+  "auditor-limit-002": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-002" },
+  "auditor-award-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-REVIEW-001" },
+  "reviewer-trans-a": { create: false, edit: false, approve: false, view: false, audit: null },
+  "reviewer-trans-t": { create: false, edit: false, approve: false, view: false, audit: null },
+  "disclosure-officer": { create: false, edit: false, approve: false, view: false, audit: null },
+  "reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
+  "reviewer-esc-002": { create: false, edit: false, approve: false, view: true, audit: null },
+  "senior-reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
+  "ops-admin-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-admin-002": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-reviewer-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-unauthorised-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-auditor-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-auditor-002": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-trace-reader-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-trace-reader-002": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-kpi-reader-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-kpi-reader-002": { create: false, edit: false, approve: false, view: false, audit: null },
+  "programme-owner": { create: false, edit: false, approve: false, view: false, audit: null },
+  "assurance-owner": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-gateway-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-supplier-ops001-work-resume": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-supplier-ops001-work-cancel": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops-supplier-ops002-paused-work": { create: false, edit: false, approve: false, view: false, audit: null },
+};
+const mockTokens = new Map<string, string>();
+
+function actor(req: IncomingMessage): string | undefined {
+  const token = req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7) : req.headers.cookie?.split(";").map((part) => part.trim())
+    .find((part) => part.startsWith("mock_session="))?.slice("mock_session=".length);
+  return token ? mockTokens.get(token) ?? (Object.hasOwn(identities, token) ? token : undefined) : undefined;
+}
+
+function escape(value: unknown): string {
+  return String(value).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[c]!);
+}
+
+function page(title: string, content: string): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title></head>
+  <body><header><strong>Synthetic procurement workspace</strong> — local demonstration only; not a real procurement</header>
+  <main><h1>${escape(title)}</h1>${content}</main></body></html>`;
+}
+
+function send(res: ServerResponse, status: number, body: string): void {
+  res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  res.end(body);
+}
+
+async function form(req: IncomingMessage): Promise<URLSearchParams> {
+  let body = "";
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > 10000) throw new Error("Request too large");
+  }
+  return new URLSearchParams(body);
+}
+
+function versionId(reference: string, number: number): string {
+  return `${reference.replace(/-SYNTHETIC$/, "")}-REQ-V${number}`;
+}
+
+function current(reference: string) {
+  return db.prepare("SELECT * FROM versions WHERE case_reference = ? ORDER BY number DESC LIMIT 1").get(reference);
+}
+
+function isApproved(id: unknown): boolean {
+  return !!db.prepare("SELECT 1 FROM approvals WHERE version_id = ?").get(String(id));
+}
+
+function mayView(user: string, reference: string): boolean {
+  return identities[user].view && (user !== "staff-case-002" || reference === "CASE-002-SYNTHETIC");
+}
+
+function noticeEvent(reference: string, version: number, type: string, user: string, details: object): void {
+  db.prepare("INSERT INTO notice_events (case_reference, version, type, actor, details, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(reference, version, type, user, JSON.stringify(details), new Date().toISOString());
+}
+
+function noticeValidation(reference: string, version: number) {
+  return db.prepare("SELECT * FROM notice_events WHERE case_reference = ? AND version = ? AND type LIKE 'local-validation-%' ORDER BY id DESC LIMIT 1").get(reference, version);
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const url = new URL(req.url ?? "/", "http://localhost");
+  const user = actor(req);
+  if (await handleQualification(db, req, res, user, url.pathname)) return;
+  const businessCaseRoute = /^\/reporting\/business-case\/(VALUE-001|VALUE-002)(\/audit)?$/.exec(url.pathname);
+  if (businessCaseRoute) {
+    if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
+    if (!["programme-owner", "assurance-owner"].includes(user) || (businessCaseRoute[2] && user !== "assurance-owner")) {
+      return send(res, 403, page("Denied", "No business-case reporting assignment."));
+    }
+    if (req.method !== "GET") return send(res, 405, page("Method not allowed", "Read only."));
+    const asOf = url.searchParams.get("as_of");
+    if (asOf !== null && (!isKpiTimestamp(asOf) || Date.parse(asOf) !== Date.parse(businessCaseSnapshotAsOf))) {
+      return send(res, 400, page("Invalid request", "as_of must be offset-qualified and match the synthetic snapshot instant."));
+    }
+    const { provenance, ...report } = calculateBusinessCase(syntheticBusinessCase(businessCaseRoute[1] as "VALUE-001" | "VALUE-002"));
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify(businessCaseRoute[2] ? { ...report, provenance } : report));
+    return;
+  }
+  if (url.pathname === "/reporting/outcomes" || url.pathname === "/reporting/outcomes/audit") {
+    if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
+    if (!["programme-owner", "assurance-owner"].includes(user) ||
+      (url.pathname.endsWith("/audit") && user !== "assurance-owner")) {
+      return send(res, 403, page("Denied", "No outcome reporting assignment."));
+    }
+    if (req.method !== "GET") return send(res, 405, page("Method not allowed", "Read only."));
+    const asOf = url.searchParams.get("as_of");
+    if (asOf !== null && (!isKpiTimestamp(asOf) || Date.parse(asOf) !== Date.parse(outcomeSnapshotAsOf))) {
+      return send(res, 400, page("Invalid request", "as_of must be offset-qualified and match the synthetic snapshot instant."));
+    }
+    const { provenance, ...report } = calculateOutcomes(syntheticOutcomes());
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify(url.pathname.endsWith("/audit") ? { ...report, provenance } : report));
+    return;
+  }
+  const kpiRoute = /^\/reporting\/kpis\/(KPI-001|KPI-002)$/.exec(url.pathname);
+  if (req.method === "GET" && kpiRoute) {
+    if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
+    if (!["ops-kpi-reader-001", "ops-kpi-reader-002"].includes(user)) return send(res, 403, page("Denied", "No reporting access."));
+    const asOf = url.searchParams.get("as_of") ?? new Date().toISOString();
+    if (!isKpiTimestamp(asOf)) return send(res, 400, page("Invalid request", "An offset-qualified as_of timestamp is required."));
+    const report = calculateKpis(syntheticKpiEvidence(kpiRoute[1] as "KPI-001" | "KPI-002"), asOf);
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify(report));
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/") {
+    send(res, 200, page("Synthetic officer workspace", `<p>Select a fictional identity:</p>
+      <p><a href="/workspace">Hangete ülevaatekeskus / Procurement review centre</a></p>
+      <a href="/login?identity=officer-case-001">Officer</a> |
+      <a href="/login?identity=staff-case-002">Staff (read only)</a> |
+      <a href="/login?identity=supplier-case-001">Synthetic supplier</a> |
+      <a href="/login?identity=supplier-case-002">Other synthetic supplier</a> |
+      <a href="/login?identity=admin-cedar">Cedar administrator</a> |
+      <a href="/login?identity=admin-amber-pine">Amber Pine administrator</a> |
+      <a href="/login?identity=officer-cedar">Cedar officer</a>
+      <p><a href="/login?identity=supplier-amber-pine">Supplier representative (Amber Pine)</a></p>
+      <p>Incident exercise: <a href="/login?identity=ops-admin-001">incident administrator</a> |
+      <a href="/login?identity=ops-reviewer-001">incident reviewer</a></p>
+      <p>These identities do not establish real identity or authority.</p>`));
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/login") {
+    const identity = url.searchParams.get("identity") ?? "";
+    const accessIdentity = knownAccessIdentity(db, identity);
+    if (!Object.hasOwn(identities, identity) && !accessIdentity) return send(res, 403, page("Denied", "Unknown mock identity"));
+    const token = accessIdentity ? randomBytes(32).toString("base64url") : identity;
+    if (accessIdentity) mockTokens.set(token, identity);
+    const workspace = url.searchParams.get("workspace") === "1";
+    const location = workspace && identity === "officer-case-001" ? "/workspace/officer"
+      : workspace && identity === "supplier-amber-pine" ? "/workspace/supplier"
+      : accessIdentity ? "/access" : identity.startsWith("supplier-") ? "/supplier/notices" : "/cases";
+    res.writeHead(303, { location, "set-cookie": `mock_session=${token}; HttpOnly; SameSite=Strict; Path=/` });
+    res.end();
+    return;
+  }
+  if (await handleWorkspace(db, req, res, url, user ?? "", user ? identities[user] : undefined, mayView)) return;
+  if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
+  if (await handleLimits(db, req, res, url, user)) return;
+  if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
+  if (await handleTransparency(db, req, res, url, user)) return;
+  if (await handleAccess(db, req, res, url, user)) return;
+  if (await handleOffers(db, req, res, url, user)) return;
+  if (await handleReviews(db, req, res, url, user)) return;
+  if (await handleAward(db, req, res, url, user)) return;
+  if (await handleClarifications(db, req, res, url, user)) return;
+  if (await handleEscalations(db, req, res, url, user)) return;
+  if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
+  if (req.method === "GET" && url.pathname === "/supplier/notices") {
+    const assigned = user === "supplier-case-001" ? "CASE-001-SYNTHETIC" : user === "supplier-case-002" ? "CASE-002-SYNTHETIC" : null;
+    if (!assigned) return send(res, 403, page("Denied", "No supplier assignment."));
+    const notices = db.prepare("SELECT case_reference, title FROM notices WHERE published = 1 AND case_reference = ?").all(assigned);
+    const limitCase = user === "supplier-case-001" ? "SYN-LIMIT-001" : "SYN-LIMIT-002";
+    return send(res, 200, page("Synthetic platform notices", `<p>Not official publication or legal assurance.</p>
+      <p><a href="/supplier/limits/${limitCase}">View published case limits</a></p>
+      <ul>${notices.map((n) => `<li>${escape(n.case_reference)}: ${escape(n.title)}</li>`).join("")}</ul>`));
+  }
+  const auditMatch = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && auditMatch) {
+    const reference = auditMatch[1];
+    if (identities[user].audit !== reference) return send(res, 403, page("Denied", "No audit assignment for this case."));
+    const item = db.prepare("SELECT * FROM cases WHERE reference = ?").get(reference);
+    const version = current(reference);
+    if (!item || !version) return send(res, 404, page("Not found", "Case not found."));
+    const versions = db.prepare("SELECT * FROM versions WHERE case_reference = ? ORDER BY number").all(reference);
+    const approval = db.prepare("SELECT * FROM approvals WHERE version_id = ?").get(String(version.id));
+    const approvalHistory = db.prepare(`SELECT approvals.* FROM approvals JOIN versions ON versions.id = approvals.version_id
+      WHERE versions.case_reference = ? ORDER BY versions.number`).all(reference);
+    const attempt = db.prepare("SELECT * FROM approval_attempts WHERE case_reference = ? ORDER BY id DESC LIMIT 1").get(reference);
+    const evidence = {
+      case: { creation: { reference, actor_id: item.creator, authorized_at_action: !!item.authorized_at_action, created_at: item.created_at, need: item.need } },
+      requirements: {
+        draft: { status: "draft", author_id: versions[0].author },
+        version: Object.fromEntries(versions.map((v) => [v.id, { quantity: v.quantity, author_id: v.author, supersedes: v.supersedes }])),
+        current_version_id: version.id,
+        status: approval ? "approved" : "draft",
+        approval: approval ? { recorded: true, actor_id: approval.actor, actor_type: approval.actor_type, authorized_at_action: !!approval.authorized_at_action, version_id: approval.version_id, created_at: approval.created_at } : { recorded: false },
+        approval_history: approvalHistory.map((entry) => ({ version_id: entry.version_id, actor_id: entry.actor, created_at: entry.created_at })),
+        ...(attempt ? {
+          before_approval_attempt: { status: attempt.before_status, approval: { recorded: !!attempt.before_approved } },
+          approval_attempt: { result: attempt.result, actor_id: attempt.actor, authorized_at_action: !!attempt.authorized },
+        } : {}),
+      },
+      notice: {
+        draft: db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(reference) ?? null,
+        events: db.prepare("SELECT version, type, actor, details, created_at FROM notice_events WHERE case_reference = ? ORDER BY id").all(reference)
+          .map((event) => ({ ...event, details: JSON.parse(String(event.details)) })),
+      },
+      ...escalationAuditEvidence(db, reference),
+    };
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify(evidence));
+    return;
+  }
+  if (!identities[user].view) return send(res, 403, page("Denied", "No officer workspace access."));
+  if (req.method === "GET" && url.pathname === "/cases") {
+    const cases = db.prepare("SELECT reference FROM cases ORDER BY created_at DESC").all().filter((item) => mayView(user, String(item.reference)));
+    return send(res, 200, page("Cases", `<p>Signed in as ${escape(user)}</p>
+      <p><a href="/workspace/officer">Hangete ülevaatekeskus / Procurement review centre</a></p>
+      <ul>${cases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.reference))}">${escape(item.reference)}</a></li>`).join("")}</ul>
+      ${user === "officer-case-001" ? `<h2>Case limits</h2><ul><li><a href="/cases/SYN-LIMIT-001/limits">SYN-LIMIT-001</a></li><li><a href="/cases/SYN-LIMIT-002/limits">SYN-LIMIT-002</a></li></ul>` : ""}
+      ${identities[user].create ? `<h2>Create a synthetic case</h2><form method="post" action="/cases">
+      <label>Reference <input name="reference" required></label>
+      <label>Need <input name="need" required></label>
+      <label>Mock agent draft quantity <input name="quantity" type="number" min="1" required></label>
+      <button>Create and prepare draft</button></form>` : ""}
+      ${["reviewer-esc-001", "reviewer-esc-002", "senior-reviewer-esc-001"].includes(user)
+        ? '<p><a href="/escalations">Shared reviewer queue</a></p>' : ""}`));
+  }
+  if (req.method === "POST" && url.pathname === "/cases") {
+    if (!identities[user].create) return send(res, 403, page("Denied", "No permission to create a case."));
+    const values = await form(req);
+    const reference = values.get("reference")?.trim() ?? "";
+    const need = values.get("need")?.trim() ?? "";
+    const quantity = Number(values.get("quantity"));
+    if (!/^[A-Z0-9-]+-SYNTHETIC$/.test(reference) || !need || !Number.isSafeInteger(quantity) || quantity < 1) {
+      return send(res, 400, page("Invalid input", "Use a synthetic reference, need and positive integer quantity."));
+    }
+    if (db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) return send(res, 409, page("Conflict", "Case already exists."));
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(identities[user].create), new Date().toISOString());
+      db.prepare("INSERT INTO versions VALUES (?, ?, 1, ?, ?, NULL, ?)").run(
+        versionId(reference, 1), reference, quantity, `requirements-agent-${reference.replace(/-SYNTHETIC$/, "").toLowerCase()}`, new Date().toISOString());
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    res.writeHead(303, { location: `/cases/${encodeURIComponent(reference)}` });
+    res.end();
+    return;
+  }
+  const match = /^\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && match) {
+    if (!mayView(user, match[1])) return send(res, 403, page("Denied", "No assignment for this case."));
+    const item = db.prepare("SELECT * FROM cases WHERE reference = ?").get(match[1]);
+    if (!item) return send(res, 404, page("Not found", "Case not found."));
+    const version = current(match[1])!;
+    const approved = isApproved(version.id);
+    const notice = db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(match[1]);
+    const validation = notice && noticeValidation(match[1], Number(notice.version));
+    const validationDetails = validation ? JSON.parse(String(validation.details)) as { message: string } : null;
+    return send(res, 200, page(String(item.reference), `<p>Need: ${escape(item.need)}</p>
+      ${match[1] === "SYN-REVIEW-001" && user === "officer-case-001" ? '<p><a href="/officer/cases/SYN-REVIEW-001/award/portal">Synthetic award workspace</a></p>' : ""}
+      <h2>Requirements</h2><p>Version: ${escape(version.id)}</p><p>Quantity: ${escape(version.quantity)}</p>
+      <p>Status: ${approved ? "approved" : "draft"}</p><p>Author: ${escape(version.author)}</p>
+      ${identities[user].edit ? `<form method="post" action="/cases/${match[1]}/edit">
+      <input type="hidden" name="version" value="${escape(version.id)}">
+      <label>Correct quantity <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label>
+      <button>Save new version</button></form>` : ""}
+      ${identities[user].approve && !approved ? `<form method="post" action="/cases/${match[1]}/approve">
+      <input type="hidden" name="version" value="${escape(version.id)}"><button>Approve this version</button></form>` : ""}
+      <h2>Synthetic notice</h2><p>Mock fixture checks only; not official publication, TED acceptance or legal assurance. The eForms SDK is not executed.</p>
+      <p>Status: ${notice?.published ? "platform-published" : "editable draft"}; local validation: ${escape(validation?.type ?? "not run")}</p>
+      ${validationDetails ? `<p>${escape(validationDetails.message)}</p>` : ""}
+      ${identities[user].edit && !notice?.published ? `<form method="post" action="/cases/${match[1]}/notice/edit">
+      <input type="hidden" name="version" value="${escape(notice?.version ?? 0)}">
+      <label>Synthetic title <input name="title" value="${escape(notice?.title ?? "")}"></label>
+      <label>Validation context <select name="context"><option value="missing"${notice?.context !== "fixture" ? " selected" : ""}>Missing (inconclusive)</option>
+      <option value="fixture"${notice?.context === "fixture" ? " selected" : ""}>Synthetic fixture only</option></select></label>
+      <button>Save notice draft</button></form>` : ""}
+      ${notice && !notice.published && identities[user].edit ? `<form method="post" action="/cases/${match[1]}/notice/validate"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Run mock local checks</button></form>` : ""}
+      ${notice && !notice.published && identities[user].approve ? `<form method="post" action="/cases/${match[1]}/notice/publish"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Approve synthetic platform publication</button></form>` : ""}
+      ${renderEscalationPanel(db, user, match[1])}`));
+  }
+  const noticeAction = /^\/cases\/([A-Z0-9-]+)\/notice\/(edit|validate|publish)$/.exec(url.pathname);
+  if (req.method === "POST" && noticeAction) {
+    const [, reference, operation] = noticeAction;
+    if (!mayView(user, reference)) return send(res, 403, page("Denied", "No assignment for this case."));
+    const requirements = current(reference);
+    if (!requirements) return send(res, 404, page("Not found", "Case not found."));
+    const values = await form(req);
+    const notice = db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(reference);
+    const submitted = values.get("version") ?? "";
+    if (operation === "publish" && !identities[user].approve) {
+      noticeEvent(reference, Number(notice?.version ?? 0), "approval-denied", user, { reason: "No approval authority" });
+      return send(res, 403, page("Denied", "No permission to approve publication."));
+    }
+    if (operation !== "publish" && !identities[user].edit) return send(res, 403, page("Denied", "No permission to edit or validate."));
+    if (notice?.published || submitted !== String(notice?.version ?? 0)) return send(res, 409, page("Conflict", "Review the current unpublished notice."));
+    if (operation === "edit") {
+      const title = values.get("title")?.trim() ?? "";
+      const context = values.get("context") ?? "missing";
+      if (title.length > 200 || !["fixture", "missing"].includes(context)) return send(res, 400, page("Invalid input", "Invalid synthetic notice."));
+      const next = Number(notice?.version ?? 0) + 1;
+      db.prepare(`INSERT INTO notices (case_reference, version, title, context, requirements_version) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(case_reference) DO UPDATE SET version=excluded.version, title=excluded.title, context=excluded.context, requirements_version=excluded.requirements_version`)
+        .run(reference, next, title, context, String(requirements.id));
+      noticeEvent(reference, next, "draft-edited", user, { title, context, requirements_version: requirements.id });
+    } else if (!notice) {
+      return send(res, 409, page("Conflict", "Create a notice first."));
+    } else if (operation === "validate") {
+      const result = notice.context !== "fixture" ? "inconclusive" : !notice.title ? "failed" : "pass";
+      const message = result === "inconclusive" ? "Required rules or context are missing." : result === "failed" ? "Synthetic fixture requires a title." : "Synthetic fixture checks pass; no actual eForms SDK validation was performed.";
+      noticeEvent(reference, Number(notice.version), `local-validation-${result}`, user, { message, context: notice.context, fixture_version: "notice-fixture-1", sdk_target: "1.16.0", sdk_executed: false });
+    } else {
+      const validation = noticeValidation(reference, Number(notice.version));
+      if (validation?.type !== "local-validation-pass" || notice.context !== "fixture" || notice.requirements_version !== requirements.id || !isApproved(requirements.id)) {
+        noticeEvent(reference, Number(notice.version), "publication-blocked", user, { reason: "Current approved requirements and a current complete fixture pass are required." });
+        return send(res, 409, page("Blocked", "Current approved requirements and a current complete fixture pass are required."));
+      }
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        noticeEvent(reference, Number(notice.version), "authorised-officer-approval", user, { requirements_version: requirements.id });
+        db.prepare("UPDATE notices SET published = 1 WHERE case_reference = ?").run(reference);
+        noticeEvent(reference, Number(notice.version), "platform-publication", user, {});
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    }
+    res.writeHead(303, { location: `/cases/${reference}` }); res.end(); return;
+  }
+  const action = /^\/cases\/([A-Z0-9-]+)\/(edit|approve)$/.exec(url.pathname);
+  if (req.method === "POST" && action) {
+    const [, reference, operation] = action;
+    if (!mayView(user, reference)) return send(res, 403, page("Denied", "No assignment for this case."));
+    const version = current(reference);
+    if (!version) return send(res, 404, page("Not found", "Case not found."));
+    const values = await form(req);
+    const submitted = values.get("version") ?? "";
+    const workspace = values.get("workspace") === "1";
+    if (operation === "edit") {
+      if (!identities[user].edit) return workspace ? officerError(req, res, 403, reference) : send(res, 403, page("Denied", "No permission to edit requirements."));
+      if (db.prepare("SELECT 1 FROM notices WHERE case_reference = ? AND published = 1").get(reference)) return workspace ? officerError(req, res, 409, reference) : send(res, 409, page("Conflict", "Published requirements are locked; a formal amendment is not supported."));
+      if (submitted !== version.id) return workspace ? officerError(req, res, 409, reference) : send(res, 409, page("Conflict", "The requirements have changed. Review the current version."));
+      const quantity = Number(values.get("quantity"));
+      if (!Number.isSafeInteger(quantity) || quantity < 1) return workspace ? officerError(req, res, 400, reference) : send(res, 400, page("Invalid input", "Quantity must be a positive integer."));
+      const number = Number(version.number) + 1;
+      db.prepare("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+        versionId(reference, number), reference, number, quantity, user, String(version.id), new Date().toISOString());
+    } else {
+      const authorized = identities[user].approve;
+      const approved = isApproved(version.id);
+      const result = !authorized ? "denied" : submitted !== version.id || approved ? "conflict" : "approved";
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare("INSERT INTO approval_attempts (case_reference, version_id, actor, authorized, result, before_status, before_approved, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+          reference, submitted, user, Number(authorized), result, approved ? "approved" : "draft", Number(approved), new Date().toISOString());
+        if (result === "approved") db.prepare("INSERT INTO approvals VALUES (?, ?, ?, ?, ?)").run(String(version.id), user, "human", Number(authorized), new Date().toISOString());
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      if (result === "denied") return workspace ? officerError(req, res, 403, reference) : send(res, 403, page("Denied", "No permission to approve requirements."));
+      if (result === "conflict") return workspace ? officerError(req, res, 409, reference) : send(res, 409, page("Conflict", "Review the current unapproved version."));
+    }
+    res.writeHead(303, { location: workspace ? `/workspace/officer/${reference}` : `/cases/${reference}` });
+    res.end();
+    return;
+  }
+  send(res, 404, page("Not found", "Page not found."));
+}
+
+const server = createServer((req, res) => {
+  if (guardRequest(runtimeMode, req, res)) return;
+  serveStoredRequest(store, req, res, async (database, response) => {
+    db = database;
+    await handle(req, response);
+  }).catch((error: unknown) => {
+    console.error(error);
+    if (!res.headersSent) send(res, 500, page("Error", "The operation failed."));
+    else res.destroy();
+  });
+});
+server.listen(Number(process.env.PORT ?? 3000), runtimeMode.host, () => {
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");
+  console.log(JSON.stringify({ port: address.port, host: runtimeMode.host }));
+});
+process.once("SIGTERM", () => { server.close(() => { void store.close(); }); });

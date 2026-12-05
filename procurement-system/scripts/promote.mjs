@@ -1,0 +1,34 @@
+// Promotes one attested digest through test -> qualification -> prod-sim. Dry run (prints the plan) unless --execute.
+import { appendFileSync } from "node:fs";
+import { promote, PROMOTION_ORDER, parseImageReference } from "../src/deployment/promotion.ts";
+import { args, clock, confirmSubscription, fail, runner } from "./cli.mjs";
+
+const options = args({ image: { type: "string" }, "agent-version": { type: "string" }, environments: { type: "string", default: PROMOTION_ORDER.join(",") }, ledger: { type: "string", default: "promotion-ledger.jsonl" } });
+
+// Prints each command and returns placeholders so the whole plan is visible. Nothing runs and nothing is recorded.
+const planRunner = async (command, commandArgs) => {
+  process.stdout.write(`[dry-run] ${command} ${commandArgs.join(" ")}\n`);
+  const environment = commandArgs[commandArgs.indexOf("-e") + 1];
+  if (commandArgs.includes("get-values")) return { exitCode: 0, stdout: JSON.stringify({ AZURE_RESOURCE_GROUP: `rg-procurement-${environment}-synthetic`, JOURNEY_JOB_NAME: "<journey-job>" }), stderr: "" };
+  if (commandArgs.includes("start")) return { exitCode: 0, stdout: JSON.stringify({ name: "<execution>" }), stderr: "" };
+  if (commandArgs.includes("execution")) return { exitCode: 0, stdout: JSON.stringify({ properties: { status: "<not-run>" } }), stderr: "" };
+  return { exitCode: 0, stdout: "[]", stderr: "" };
+};
+
+try {
+  parseImageReference(options.image ?? "");
+  if (!options["agent-version"]) throw new Error("--agent-version is required");
+  const environments = options.environments.split(",");
+  if (!options.execute) {
+    // The placeholder journey status stops the plan after the first environment, exactly like a non-succeeded journey.
+    await promote({ image: options.image, agentVersion: options["agent-version"], subscriptionId: options.subscription ?? "<subscription-id>", environments, runner: planRunner, clock, record: () => {} });
+    process.stdout.write("Dry run only: nothing executed, no evidence recorded. Re-run with --execute --subscription <id> after approval.\n");
+  } else {
+    await confirmSubscription(options.subscription);
+    const result = await promote({ image: options.image, agentVersion: options["agent-version"], subscriptionId: options.subscription, environments, runner, clock, record: (r) => appendFileSync(options.ledger, `${JSON.stringify(r)}\n`) });
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    if (result.status !== "promoted") process.exit(1);
+  }
+} catch (error) {
+  fail(error);
+}

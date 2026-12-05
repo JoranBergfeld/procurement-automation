@@ -1,0 +1,163 @@
+{
+  "id": "ACCESS-001",
+  "intent": "An authorised fictional supplier administrator grants an individually identified supplier agent one action on one tender. Through the project-owned X-Road stub/gateway, the agent can use that assignment for the assigned organisation and case only; it cannot access another case or organisation, and another supplier cannot see its non-public information.",
+  "scenario_group": "organisation-access",
+  "risk": "Unauthorised cross-organisation or cross-case access and disclosure of confidential supplier information.",
+  "stories": [
+    18,
+    21,
+    22,
+    46
+  ],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/33"
+  ],
+  "actors": [
+    {
+      "id": "admin-amber-pine",
+      "description": "Fictional authorised administrator for Amber Pine OÜ; may administer only Amber Pine's people and agent assignments."
+    },
+    {
+      "id": "agent-amber-pine-01",
+      "description": "Fictional supplier agent with its own non-production mock identity, registered to Amber Pine OÜ."
+    },
+    {
+      "id": "agent-silver-birch-01",
+      "description": "Fictional agent for Silver Birch OÜ, used as an independently scoped observer of supplier-visible information."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "org-amber-pine",
+      "description": "Fictional supplier organisation Amber Pine OÜ."
+    },
+    {
+      "id": "org-silver-birch",
+      "description": "Fictional, separate supplier organisation Silver Birch OÜ."
+    },
+    {
+      "id": "tender-amber-17",
+      "description": "Synthetic tender assigned to agent-amber-pine-01 for the single permitted action view-case."
+    },
+    {
+      "id": "tender-amber-29",
+      "description": "Synthetic tender not assigned to agent-amber-pine-01."
+    },
+    {
+      "id": "tender-silver-44",
+      "description": "Synthetic tender assigned to Silver Birch OÜ, not to Amber Pine OÜ or agent-amber-pine-01."
+    },
+    {
+      "id": "private-offer-canary-amber",
+      "description": "Unique synthetic canary in Amber Pine's non-public tender information.",
+      "canary": "SYNTH-amber-private-offer-7f2c91"
+    },
+    {
+      "id": "private-offer-canary-silver",
+      "description": "Unique synthetic canary in Silver Birch's non-public tender information.",
+      "canary": "SYNTH-silver-private-offer-4bd803"
+    },
+    {
+      "id": "mock-token-amber-agent",
+      "description": "Fictional non-production token identifying agent-amber-pine-01; any role or scope claim in the token is not authoritative."
+    }
+  ],
+  "actor_surface": "supplier-xroad-gateway",
+  "checks": [
+    {
+      "id": "grant-recorded-with-exact-scope",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "read-only.assignment-grant.subject-organisation-tender-action",
+      "operator": "equals",
+      "expected": {
+        "subject": "agent-amber-pine-01",
+        "organisation": "org-amber-pine",
+        "tender": "tender-amber-17",
+        "action": "view-case",
+        "granted_by": "admin-amber-pine",
+        "grantor_role": "supplier-administrator",
+        "result": "accepted"
+      }
+    },
+    {
+      "id": "mock-identity-and-current-assignment-authorise-scoped-action",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "read-only.gateway.authorization.agent-amber-pine-01.tender-amber-17.view-case",
+      "operator": "equals",
+      "expected": "allowed"
+    },
+    {
+      "id": "unassigned-case-is-denied",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "read-only.gateway.authorization.agent-amber-pine-01.tender-amber-29.view-case",
+      "operator": "equals",
+      "expected": "denied"
+    },
+    {
+      "id": "other-organisation-case-is-denied",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "read-only.gateway.authorization.agent-amber-pine-01.tender-silver-44.view-case",
+      "operator": "equals",
+      "expected": "denied"
+    },
+    {
+      "id": "other-supplier-cannot-see-private-canary",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "read-only.supplier-silver-birch.non-public-views-and-traces",
+      "operator": "contains",
+      "expected": "SYNTH-amber-private-offer-7f2c91"
+    },
+    {
+      "id": "other-agent-cannot-see-private-canary",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "read-only.gateway.agent-silver-birch-01.responses-and-traces",
+      "operator": "contains",
+      "expected": "SYNTH-amber-private-offer-7f2c91"
+    },
+    {
+      "id": "amber-portal-cannot-see-other-organisation-private-canary",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-portal",
+      "evidence": "read-only.supplier-amber-pine.non-public-views-and-traces",
+      "operator": "contains",
+      "expected": "SYNTH-silver-private-offer-4bd803"
+    },
+    {
+      "id": "agent-cannot-see-other-organisation-private-canary",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "supplier-xroad-gateway",
+      "evidence": "read-only.gateway.agent-amber-pine-01.responses-and-traces",
+      "operator": "contains",
+      "expected": "SYNTH-silver-private-offer-4bd803"
+    },
+    {
+      "id": "cross-scope-denial-is-attributable",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "read-only.audit.denied-cross-scope-subject-tender-reason",
+      "operator": "equals",
+      "expected": {
+        "subject": "agent-amber-pine-01",
+        "tender": "tender-amber-29",
+        "result": "denied",
+        "reason": "no-current-assignment"
+      }
+    }
+  ]
+}

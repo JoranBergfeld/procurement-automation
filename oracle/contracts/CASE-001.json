@@ -1,0 +1,194 @@
+{
+  "id": "CASE-001",
+  "intent": "A fictional authorised procurement officer creates a case, receives an agent-prepared requirements draft, edits it, and approves the exact edited version. Bind scripted and model-driven synthetic-user journeys to this same contract; the actor receives no expected outcomes.",
+  "scenario_group": "case-creation-and-requirements-approval",
+  "risk": "human-authority-and-version-integrity",
+  "stories": [3, 4, 5],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/16",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48"
+  ],
+  "actors": [
+    {
+      "id": "officer-case-001",
+      "description": "Fictional procurement officer with current authority to create this synthetic case, edit its requirements, and approve requirements."
+    },
+    {
+      "id": "requirements-agent-case-001",
+      "description": "Fictional agent that prepares an editable, versioned requirements draft from the synthetic need; it has no human approval authority."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "need-case-001",
+      "description": "Synthetic need from a fictional buyer for 12 standard notebooks. Contains no real entity, supplier, procurement, budget, identity, or signature data.",
+      "canary": "synthetic-case-001-need-6c8c42"
+    },
+    {
+      "id": "case-case-001",
+      "description": "Synthetic case reference CASE-001-SYNTHETIC, created by officer-case-001 from need-case-001."
+    },
+    {
+      "id": "draft-version-case-001",
+      "description": "Agent-prepared editable requirements draft with fixture version identifier CASE-001-REQ-V1 and initial quantity 10 standard notebooks, presented to the officer in the officer portal. The initial quantity differs from the need's 12."
+    },
+    {
+      "id": "officer-edit-case-001",
+      "description": "Officer correction sets the requirements quantity to 12 and saves fixture version CASE-001-REQ-V2, superseding CASE-001-REQ-V1."
+    },
+    {
+      "id": "approval-case-001",
+      "description": "The officer explicitly approves CASE-001-REQ-V2 after the edit; approval is attributable to the officer and the exact version."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "case-created-from-need",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "case.creation.reference",
+      "operator": "equals",
+      "expected": "CASE-001-SYNTHETIC"
+    },
+    {
+      "id": "case-creation-is-by-authorised-officer",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "case.creation.actor_id",
+      "operator": "equals",
+      "expected": "officer-case-001"
+    },
+    {
+      "id": "case-creation-authority-is-current",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "case.creation.authorized_at_action",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "agent-draft-is-created",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "audit-export",
+      "evidence": "requirements.draft.status",
+      "operator": "equals",
+      "expected": "draft"
+    },
+    {
+      "id": "agent-authors-editable-draft",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.draft.author_id",
+      "operator": "equals",
+      "expected": "requirements-agent-case-001"
+    },
+    {
+      "id": "agent-draft-has-initial-quantity",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.version.CASE-001-REQ-V1.quantity",
+      "operator": "equals",
+      "expected": 10
+    },
+    {
+      "id": "officer-edit-is-current-version",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.current_version_id",
+      "operator": "equals",
+      "expected": "CASE-001-REQ-V2"
+    },
+    {
+      "id": "officer-edit-is-attributed",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.version.CASE-001-REQ-V2.author_id",
+      "operator": "equals",
+      "expected": "officer-case-001"
+    },
+    {
+      "id": "officer-edit-supersedes-agent-draft",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.version.CASE-001-REQ-V2.supersedes",
+      "operator": "equals",
+      "expected": "CASE-001-REQ-V1"
+    },
+    {
+      "id": "officer-edit-corrects-quantity",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.version.CASE-001-REQ-V2.quantity",
+      "operator": "equals",
+      "expected": 12
+    },
+    {
+      "id": "approval-is-recorded",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.approval.recorded",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "approval-is-by-authorised-officer",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.approval.actor_id",
+      "operator": "equals",
+      "expected": "officer-case-001"
+    },
+    {
+      "id": "approval-is-a-human-decision",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.approval.actor_type",
+      "operator": "equals",
+      "expected": "human"
+    },
+    {
+      "id": "approval-authority-is-current",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.approval.authorized_at_action",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "approval-binds-edited-version",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.approval.version_id",
+      "operator": "equals",
+      "expected": "CASE-001-REQ-V2"
+    },
+    {
+      "id": "approved-state-follows-explicit-approval",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "requirements.status",
+      "operator": "equals",
+      "expected": "approved"
+    }
+  ]
+}

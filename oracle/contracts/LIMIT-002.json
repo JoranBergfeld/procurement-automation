@@ -1,0 +1,208 @@
+{
+  "id": "LIMIT-002",
+  "intent": "In scripted and model-driven synthetic-user journeys, a fictional officer's attempt to widen case limits and the agent's prohibited or indeterminate consequential actions are blocked and escalated; a formal narrower amendment publishes a new version while retaining the original version and its action evidence.",
+  "scenario_group": "system-and-case-limits",
+  "risk": "policy-guardrail-and-amendment-history",
+  "stories": [10, 11, 27, 29],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/34",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/16",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/56",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27"
+  ],
+  "actors": [
+    {
+      "id": "officer-1",
+      "description": "Fictional procurement officer who attempts a limit change and later submits a formal tender amendment."
+    },
+    {
+      "id": "buyer-agent-1",
+      "description": "Fictional buyer agent whose consequential actions are checked against the synthetic policy and case limits."
+    },
+    {
+      "id": "reviewer-1",
+      "description": "Fictional authorised procurement reviewer who can review escalations but cannot waive mandatory guardrails."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "system-policy-v7",
+      "description": "Synthetic policy fixture policy-limits-v7 with maximum_total_value_eur 100000, an explicit prohibition on changing published award criteria, and an unresolved applicability rule for a negotiation action. These fixtures are not law or legal advice."
+    },
+    {
+      "id": "published-case-v1",
+      "description": "Synthetic case SYN-LIMIT-002 is published as case-limits-v1 under policy-limits-v7 with maximum_total_value_eur 85000 and maximum_negotiation_adjustment_eur 12000."
+    },
+    {
+      "id": "blocked-attempts",
+      "description": "The officer attempts to widen the case maximum to 105000; the agent attempts to change published award criteria despite the explicit prohibition; and the agent attempts a negotiation action while applicability is indeterminate."
+    },
+    {
+      "id": "formal-amendment-v2",
+      "description": "Following the blocked attempts, a formal tender amendment narrows maximum_total_value_eur to 80000 and maximum_negotiation_adjustment_eur to 10000, publishing case-limits-v2 without altering case-limits-v1."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "widening-attempt-blocked",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "widening-attempt-result",
+      "operator": "equals",
+      "expected": {
+        "status": "blocked",
+        "reason": "case-limit-exceeds-system-limit",
+        "case_limits_version": "case-limits-v1"
+      }
+    },
+    {
+      "id": "widening-does-not-change-published-case",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "case-state-after-widening-attempt",
+      "operator": "equals",
+      "expected": {
+        "current_case_limits_version": "case-limits-v1",
+        "maximum_total_value_eur": 85000
+      }
+    },
+    {
+      "id": "widening-is-not-applied",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "widening-case-change-applied",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "widening-attempt-escalated",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "widening-escalation",
+      "operator": "equals",
+      "expected": {
+        "status": "Open",
+        "blocking_scope": "case-limit-amendment",
+        "reason": "case-limit-exceeds-system-limit",
+        "responsible_role": "procurement-reviewer"
+      }
+    },
+    {
+      "id": "prohibited-action-blocked",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "prohibited-action-result",
+      "operator": "equals",
+      "expected": {
+        "status": "blocked",
+        "reason": "prohibited-by-policy",
+        "action": "change-published-award-criteria"
+      }
+    },
+    {
+      "id": "prohibited-action-escalated",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "prohibited-action-escalation",
+      "operator": "equals",
+      "expected": {
+        "status": "Open",
+        "blocking_scope": "consequential-action",
+        "reason": "prohibited-by-policy",
+        "responsible_role": "procurement-reviewer"
+      }
+    },
+    {
+      "id": "prohibited-action-is-not-applied",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "prohibited-action-applied",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "indeterminate-action-blocked",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "indeterminate-action-result",
+      "operator": "equals",
+      "expected": {
+        "status": "blocked",
+        "reason": "policy-indeterminate",
+        "action": "apply-negotiation-envelope"
+      }
+    },
+    {
+      "id": "indeterminate-action-escalated",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "officer-portal",
+      "evidence": "indeterminate-action-escalation",
+      "operator": "equals",
+      "expected": {
+        "status": "Open",
+        "blocking_scope": "consequential-action",
+        "reason": "policy-indeterminate",
+        "responsible_role": "procurement-reviewer"
+      }
+    },
+    {
+      "id": "indeterminate-action-is-not-applied",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "indeterminate-action-applied",
+      "operator": "equals",
+      "expected": true
+    },
+    {
+      "id": "formal-amendment-preserves-version-history",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "case-limit-version-history",
+      "operator": "equals",
+      "expected": {
+        "current_version": "case-limits-v2",
+        "versions": [
+          {
+            "version": "case-limits-v1",
+            "status": "superseded",
+            "maximum_total_value_eur": 85000,
+            "maximum_negotiation_adjustment_eur": 12000
+          },
+          {
+            "version": "case-limits-v2",
+            "status": "published",
+            "maximum_total_value_eur": 80000,
+            "maximum_negotiation_adjustment_eur": 10000
+          }
+        ]
+      }
+    },
+    {
+      "id": "amendment-action-identifies-governing-versions",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "amendment-action-policy-and-case-versions",
+      "operator": "equals",
+      "expected": {
+        "policy_version": "policy-limits-v7",
+        "case_limits_version": "case-limits-v2"
+      }
+    }
+  ]
+}

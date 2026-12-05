@@ -1,0 +1,88 @@
+{
+  "id": "VALUE-002",
+  "intent": "Keep attribution and returns unknown when comparator and programme-cost evidence are missing, without turning freed hours or price changes into forecast cash benefits.",
+  "scenario_group": "business-case-reporting",
+  "risk": "Missing evidence or observed price changes are presented as proven attributable savings or a financial return.",
+  "stories": [52, 54, 58, 59, 60],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/9",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/54",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/7"
+  ],
+  "actors": [
+    {"id": "programme-owner", "description": "Fictional authorised programme owner reviewing the business-case report."},
+    {"id": "independent-observer", "description": "Fictional separately scoped read-only observer of KPI and audit/export evidence."}
+  ],
+  "fixtures": [
+    {"id": "observations", "description": "Synthetic post-reform published-tender workflow, buyer context municipal-B: one of two applicable agent-assisted cases has 8 reported buyer active hours; one of two observable started supplier responses has 2 reported active hours. Remaining reports are missing, not zero."},
+    {"id": "missing-evidence", "description": "No comparable post-reform no-agent effort record, no evidenced incremental programme costs and no evidenced government spending reduction or avoidance are available for this synthetic workflow."},
+    {"id": "price", "description": "Two synthetic recorded contract prices, EUR 1000 and EUR 900, are available for analysis; differences in quantity and quality are not established and no attributable saving or budget mechanism is evidenced."},
+    {"id": "illustration", "description": "A separately labelled synthetic planning illustration shows 4 freed buyer hours; it is an assumption, not measured capacity or an evidenced cash flow."}
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "observed-effort-remains-separate",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "value-002.observed-effort",
+      "operator": "equals",
+      "expected": {"workflow": "published-tender", "buyer_context": "municipal-B", "buyer_active_hours": 8, "buyer_reported_cases": 1, "buyer_applicable_cases": 2, "buyer_missing_cases": 1, "buyer_coverage_percent": 50, "supplier_active_hours": 2, "supplier_reported_responses": 1, "supplier_applicable_started_responses": 2, "supplier_missing_responses": 1, "supplier_coverage_percent": 50}
+    },
+    {
+      "id": "missing-evidence-and-returns",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "value-002.evidence-and-returns",
+      "operator": "equals",
+      "expected": {"comparator": "unknown", "incremental_programme_cost": "unknown", "evidenced_government_cash_savings": "unknown", "agent_attribution": "unknown", "roi": "unknown", "payback": "unknown", "npv": "unknown"}
+    },
+    {
+      "id": "illustrative-hours-not-cash",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "value-002.capacity-illustration",
+      "operator": "equals",
+      "expected": {"freed_hours": 4, "classification": "illustrative assumption", "automatically_counted_as_cash": false}
+    },
+    {
+      "id": "prices-analysis-only",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "value-002.price-analysis",
+      "operator": "equals",
+      "expected": {"currency": "EUR", "recorded_prices": [1000, 900], "comparable_quantity_and_quality": "unknown", "forecast_purchase_price_savings_as_benefit": false, "attributable_price_saving": "unknown"}
+    },
+    {
+      "id": "source-and-missingness-trace",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "value-002.source-records",
+      "operator": "equals",
+      "expected": {"buyer_effort_source": "VALUE-002-BUYER-8H", "supplier_effort_source": "VALUE-002-SUPPLIER-2H", "price_sources": ["VALUE-002-PRICE-1000EUR", "VALUE-002-PRICE-900EUR"], "missing_comparator": true, "missing_programme_cost": true, "missing_cash_savings_evidence": true}
+    },
+    {
+      "id": "no-positive-return-claim",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "value-002.claims",
+      "operator": "contains",
+      "expected": "positive return established"
+    },
+    {
+      "id": "no-price-forecast-benefit-claim",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "value-002.claims",
+      "operator": "contains",
+      "expected": "forecast purchase-price savings are a benefit"
+    }
+  ]
+}

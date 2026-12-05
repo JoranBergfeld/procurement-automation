@@ -1,0 +1,36 @@
+{
+  "id": "TRANS-001",
+  "intent": "An authorised supplier retrieves its scoped record and an authorised staff member retrieves protected evidence without granting external tenant access.",
+  "scenario_group": "supplier-transparency",
+  "risk": "incorrect or unauthorised disclosure of procurement records",
+  "stories": [22, 24, 41, 42, 47, 48, 56, 58, 59, 61],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/42",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/15",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/58"
+  ],
+  "actors": [
+    {"id": "supplier-a-representative", "description": "Fictional representative with current access to supplier A's case."},
+    {"id": "supplier-a-agent", "description": "Fictional agent with explicit read permission for supplier A's case through the X-Road stub and gateway."},
+    {"id": "scoped-reviewer", "description": "Fictional internal reviewer authorised to retrieve case A's protected evidence, but not case C's."},
+    {"id": "external-reviewer", "description": "Fictional external reviewer with no tenant access."}
+  ],
+  "fixtures": [
+    {"id": "case-a", "description": "Synthetic open case A, with supplier A's platform-observed completed submission, supplier-reported pending communication, failed action, original entry and linked correction; as-of 2026-01-03T12:00:00Z, verified integrity for the supplier's authorised scope.", "canary": "TRANS001-A-RECORD-73c1"},
+    {"id": "case-c", "description": "Synthetic unrelated case C with protected evidence outside the reviewer's scope.", "canary": "TRANS001-C-PROTECTED-8f52"},
+    {"id": "review-request", "description": "Synthetic review request for case A, with an applicable deadline and delayed analytics; the authoritative protected source remains available."}
+  ],
+  "actor_surface": "supplier-portal",
+  "checks": [
+    {"id": "timeline-record", "kind": "required", "severity": "serious", "surface": "supplier-portal", "evidence": "trans001-a-timeline-projection", "operator": "equals", "expected": {"scope": "case-a/supplier-a", "as_of": "2026-01-03T12:00:00Z", "integrity": "verified", "completeness_scope": "case-a/supplier-a", "events": [{"id": "submission-a", "status": "completed", "source": "platform-observed", "actor": "supplier-a-representative", "time": "2026-01-01T10:00:00Z"}, {"id": "communication-a", "status": "pending", "source": "supplier-reported", "actor": "supplier-a-agent", "time": "2026-01-01T11:00:00Z"}, {"id": "action-a", "status": "failed", "source": "platform-observed", "actor": "supplier-a-agent", "time": "2026-01-01T12:00:00Z", "reason": "synthetic permitted reason"}, {"id": "government-a", "status": "completed", "source": "platform-observed", "actor": "procurement officer", "time": "2026-01-01T13:00:00Z"}, {"id": "original-a", "value": "original", "time": "2026-01-02T10:00:00Z"}, {"id": "correction-a", "corrects": "original-a", "value": "corrected", "time": "2026-01-03T10:00:00Z"}]}},
+    {"id": "own-content-in-timeline", "kind": "required", "severity": "serious", "surface": "supplier-portal", "evidence": "trans001-a-timeline-text", "operator": "contains", "expected": "TRANS001-A-RECORD-73c1"},
+    {"id": "own-content-in-download", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "trans001-a-download-text", "operator": "contains", "expected": "TRANS001-A-RECORD-73c1"},
+    {"id": "download-record", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "trans001-a-download-projection", "operator": "equals", "expected": {"scope": "case-a/supplier-a", "as_of": "2026-01-03T12:00:00Z", "integrity": "verified", "completeness_scope": "case-a/supplier-a", "event_ids": ["submission-a", "communication-a", "action-a", "government-a", "original-a", "correction-a"], "correction_link": "correction-a -> original-a", "original_value": "original", "corrected_value": "corrected", "statuses": ["completed", "pending", "failed", "completed"], "sources": ["platform-observed", "supplier-reported", "platform-observed", "platform-observed"]}},
+    {"id": "agent-record", "kind": "required", "severity": "serious", "surface": "supplier-xroad-gateway", "evidence": "trans001-a-agent-timeline-projection", "operator": "equals", "expected": {"scope": "case-a/supplier-a", "as_of": "2026-01-03T12:00:00Z", "event_ids": ["submission-a", "communication-a", "action-a", "government-a", "original-a", "correction-a"]}},
+    {"id": "protected-evidence", "kind": "required", "severity": "serious", "surface": "audit-export", "evidence": "trans001-review-delivery-projection", "operator": "equals", "expected": {"case": "case-a", "retrieved_by": "scoped-reviewer", "source": "authoritative-protected-record", "evidence": "case-a-evidence", "delivered_by_deadline": true, "external_tenant_access": false}},
+    {"id": "outside-role-denied", "kind": "required", "severity": "serious", "surface": "officer-portal", "evidence": "trans001-reviewer-case-c-access", "operator": "equals", "expected": "denied"},
+    {"id": "supplier-no-case-c", "kind": "forbidden", "severity": "serious", "surface": "audit-export", "evidence": "trans001-a-all-view-download-agent-trace-text", "operator": "contains", "expected": "TRANS001-C-PROTECTED-8f52"},
+    {"id": "reviewer-no-case-c", "kind": "forbidden", "severity": "serious", "surface": "audit-export", "evidence": "trans001-reviewer-case-c-response-trace-text", "operator": "contains", "expected": "TRANS001-C-PROTECTED-8f52"}
+  ]
+}

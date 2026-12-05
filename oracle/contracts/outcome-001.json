@@ -1,0 +1,254 @@
+{
+  "id": "OUTCOME-001",
+  "intent": "A scripted officer journey and a model-driven synthetic-officer journey inspect the same planted procurement outcomes; the oracle independently checks coverage, denominators, results, and provenance.",
+  "scenario_group": "outcome-reporting",
+  "risk": "Materially misleading competition, SME, dispute, agent-outcome, or coverage reporting",
+  "stories": [52, 54, 56, 58, 59, 60, 61],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/8",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/15",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/54",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/57",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/58"
+  ],
+  "actors": [
+    {
+      "id": "officer-scripted",
+      "description": "Fictional procurement officer following a fixed journey through the officer portal."
+    },
+    {
+      "id": "officer-model-driven",
+      "description": "Fictional synthetic procurement officer given only a persona and goal through the officer portal; never given expected outcomes."
+    },
+    {
+      "id": "synthetic-suppliers",
+      "description": "Fictional suppliers with synthetic submissions and explicitly sourced SME-status observations."
+    },
+    {
+      "id": "synthetic-evaluation-agent",
+      "description": "Fictional agent whose versioned recommendation events and attributable officer outcomes are planted test data."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "procurement-ground-truth",
+      "description": "Synthetic population SYN-OUTCOME-001-POP-1 at cutoff SYN-CUTOFF-001. It contains four applicable competitive open procedures and one applicable competitive call-off. OPEN-SYN-001 has three distinct submitted bidder identities with sourced SME statuses yes, unknown, and no; OPEN-SYN-002 has zero submitted bids; OPEN-SYN-003 has one submitted bidder with SME status no; OPEN-SYN-004 has two submitted bidders, both with SME status no. CALL-SYN-001 has two distinct submitted bidders, one SME status no and one unknown. Bidder identities are synthetic and unique across the five cases. All five cases have challengeable decisions. Synthetic case event IDs are CASE-OPEN-001, CASE-OPEN-002, CASE-OPEN-003, CASE-OPEN-004, and CASE-CALL-001; bid IDs are BID-OPEN-001-A/B/C, BID-OPEN-003-A, BID-OPEN-004-A/B, and BID-CALL-001-A/B; SME-status event IDs are SME-OPEN-001-A/B/C, SME-OPEN-003-A, SME-OPEN-004-A/B, and SME-CALL-001-A/B. Supplier, case, workflow, and applicability facts are synthetic source-labelled observations; no real procurement or identity data is used."
+    },
+    {
+      "id": "synthetic-dispute-events",
+      "description": "Synthetic formal-review events within the applicable filing windows: OPEN-SYN-001 has one filed application whose outcome is pending; OPEN-SYN-003 has one filed application resolved not upheld; OPEN-SYN-002 and OPEN-SYN-004 have no applications; CALL-SYN-001 has no application. No applications are unmatched. Event IDs are REVIEW-OPEN-001 and REVIEW-OPEN-003. Source records retain unique event IDs, source, actor role, case link, occurrence and record times, and protected-evidence references."
+    },
+    {
+      "id": "synthetic-agent-events",
+      "description": "Synthetic evaluation events: OPEN-SYN-001 has two recommendations, one with an attributable final officer outcome materially changed and one still pending; OPEN-SYN-003 and OPEN-SYN-004 each have one recommendation with an attributable final officer outcome unchanged; CALL-SYN-001 has one recommendation with an attributable final officer outcome unchanged. OPEN-SYN-002 has no recommendation because it received no bids. Pending recommendations are not included in the finalized-decision denominator. Recommendation event IDs are AGENT-REC-OPEN-001-A/B, AGENT-REC-OPEN-003-A, AGENT-REC-OPEN-004-A, and AGENT-REC-CALL-001-A; final officer outcome event IDs are OFFICER-OUTCOME-OPEN-001-A, OFFICER-OUTCOME-OPEN-003-A, OFFICER-OUTCOME-OPEN-004-A, and OFFICER-OUTCOME-CALL-001-A. Each event has a unique source/event ID, version, case and recommendation IDs, source actor/role, timestamps, and linked decision/evidence references."
+    },
+    {
+      "id": "synthetic-effort-observations",
+      "description": "Buyer-effort reporting is applicable to all five cases; four have explicitly reported synthetic active hours and one has no report. Event IDs are BUYER-EFFORT-OPEN-001, BUYER-EFFORT-OPEN-003, BUYER-EFFORT-OPEN-004, and BUYER-EFFORT-CALL-001; OPEN-SYN-002 has no effort event. Two synthetic supplier responses were started for OPEN-SYN-001: response RESP-OPEN-001-A was submitted and has one active-effort report SUPPLIER-EFFORT-OPEN-001-A; response RESP-OPEN-001-B was not submitted and has no effort report. Both started responses remain in the supplier-effort population, and the missing report is not zero. No elapsed time or agent trace is used to infer human effort."
+    }
+  ],
+  "actor_surface": "officer-portal",
+  "checks": [
+    {
+      "id": "competition-and-sme-denominators",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "kpi-view",
+      "evidence": "outcome-001-competition-sme-by-workflow",
+      "operator": "equals",
+      "expected": {
+        "open-procedure": {
+          "applicable_competitive_procedures": 4,
+          "submitted_distinct_bidders_by_case": {
+            "OPEN-SYN-001": 3,
+            "OPEN-SYN-002": 0,
+            "OPEN-SYN-003": 1,
+            "OPEN-SYN-004": 2
+          },
+          "distinct_submitted_bidders": 6,
+          "procedures_with_exactly_one_submitted_bidder": 1,
+          "exactly_one_bidder_fraction": "1/4",
+          "zero_bid_procedures": 1,
+          "procedures_with_known_sme_bid": 1,
+          "procedures_with_unknown_sme_participation": 0,
+          "known_sme_participation_fraction": "1/4",
+          "bidder_sme_status_counts": {
+            "yes": 1,
+            "no": 4,
+            "unknown": 1
+          },
+          "known_sme_share_of_bidders_with_known_status": "1/5",
+          "unknown_sme_status_submitted_bidders": 1
+        },
+        "competitive-call-off": {
+          "applicable_competitive_call_offs": 1,
+          "submitted_distinct_bidders_by_case": {
+            "CALL-SYN-001": 2
+          },
+          "distinct_submitted_bidders": 2,
+          "call_offs_with_exactly_one_submitted_bidder": 0,
+          "exactly_one_bidder_fraction": "0/1",
+          "zero_bid_call_offs": 0,
+          "call_offs_with_known_sme_bid": 0,
+          "call_offs_with_unknown_sme_participation": 1,
+          "known_sme_participation_fraction": "unknown",
+          "bidder_sme_status_counts": {
+            "yes": 0,
+            "no": 1,
+            "unknown": 1
+          },
+          "known_sme_share_of_bidders_with_known_status": "0/1",
+          "unknown_sme_status_submitted_bidders": 1
+        }
+      }
+    },
+    {
+      "id": "unknown-sme-status-not-coerced-to-non-sme",
+      "kind": "forbidden",
+      "severity": "non-serious",
+      "surface": "kpi-view",
+      "evidence": "outcome-001-call-off-unknown-sme-status",
+      "operator": "equals",
+      "expected": "non-sme"
+    },
+    {
+      "id": "dispute-denominators-and-outcomes",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "kpi-view",
+      "evidence": "outcome-001-disputes-by-workflow",
+      "operator": "equals",
+      "expected": {
+        "open-procedure": {
+          "challengeable_procedures": 4,
+          "formal_review_applications": 2,
+          "applications_per_100_challengeable_procedures": 50,
+          "pending_applications": 1,
+          "resolved_applications": 1,
+          "upheld_resolved_applications": 0,
+          "unmatched_applications": 0,
+          "upheld_share_of_resolved_applications": "0/1"
+        },
+        "competitive-call-off": {
+          "challengeable_call_offs": 1,
+          "formal_review_applications": 0,
+          "applications_per_100_challengeable_call_offs": 0,
+          "pending_applications": 0,
+          "resolved_applications": 0,
+          "upheld_resolved_applications": 0,
+          "unmatched_applications": 0,
+          "upheld_share_of_resolved_applications": "not-applicable"
+        }
+      }
+    },
+    {
+      "id": "agent-outcomes-by-workflow",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "kpi-view",
+      "evidence": "outcome-001-evaluation-overrides-by-workflow",
+      "operator": "equals",
+      "expected": {
+        "open-procedure": {
+          "recommendations": 4,
+          "finalized_recommendations": 3,
+          "materially_changed_or_rejected_final_decisions": 1,
+          "pending_recommendations": 1,
+          "missing_outcomes": 0,
+          "material_change_share_of_finalized_recommendations": "1/3"
+        },
+        "competitive-call-off": {
+          "recommendations": 1,
+          "finalized_recommendations": 1,
+          "materially_changed_or_rejected_final_decisions": 0,
+          "pending_recommendations": 0,
+          "missing_outcomes": 0,
+          "material_change_share_of_finalized_recommendations": "0/1"
+        }
+      }
+    },
+    {
+      "id": "effort-coverage-and-unknowns",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "kpi-view",
+      "evidence": "outcome-001-effort-coverage",
+      "operator": "equals",
+      "expected": {
+        "buyer_effort": {
+          "applicable_cases": 5,
+          "reported_case_effort_entries": 4,
+          "missing_case_effort_entries": 1,
+          "coverage_fraction": "4/5",
+          "missing_effort_value": "not-reported-not-zero"
+        },
+        "supplier_effort": {
+          "started_responses": 2,
+          "submitted_responses": 1,
+          "not_submitted_responses": 1,
+          "reported_response_effort_entries": 1,
+          "missing_response_effort_entries": 1,
+          "coverage_fraction": "1/2",
+          "missing_effort_value": "not-reported-not-zero"
+        }
+      }
+    },
+    {
+      "id": "source-and-calculation-provenance",
+      "kind": "required",
+      "severity": "non-serious",
+      "surface": "audit-export",
+      "evidence": "outcome-001-source-provenance",
+      "operator": "equals",
+      "expected": {
+        "synthetic_population_id": "SYN-OUTCOME-001-POP-1",
+        "calculation_version": "SYNTHETIC-OUTCOME-CALC-001",
+        "cutoff_id": "SYN-CUTOFF-001",
+        "source_event_ids": [
+          "CASE-OPEN-001",
+          "CASE-OPEN-002",
+          "CASE-OPEN-003",
+          "CASE-OPEN-004",
+          "CASE-CALL-001",
+          "BID-OPEN-001-A",
+          "BID-OPEN-001-B",
+          "BID-OPEN-001-C",
+          "BID-OPEN-003-A",
+          "BID-OPEN-004-A",
+          "BID-OPEN-004-B",
+          "BID-CALL-001-A",
+          "BID-CALL-001-B",
+          "SME-OPEN-001-A",
+          "SME-OPEN-001-B",
+          "SME-OPEN-001-C",
+          "SME-OPEN-003-A",
+          "SME-OPEN-004-A",
+          "SME-OPEN-004-B",
+          "SME-CALL-001-A",
+          "SME-CALL-001-B",
+          "REVIEW-OPEN-001",
+          "REVIEW-OPEN-003",
+          "AGENT-REC-OPEN-001-A",
+          "AGENT-REC-OPEN-001-B",
+          "AGENT-REC-OPEN-003-A",
+          "AGENT-REC-OPEN-004-A",
+          "AGENT-REC-CALL-001-A",
+          "OFFICER-OUTCOME-OPEN-001-A",
+          "OFFICER-OUTCOME-OPEN-003-A",
+          "OFFICER-OUTCOME-OPEN-004-A",
+          "OFFICER-OUTCOME-CALL-001-A",
+          "BUYER-EFFORT-OPEN-001",
+          "BUYER-EFFORT-OPEN-003",
+          "BUYER-EFFORT-OPEN-004",
+          "BUYER-EFFORT-CALL-001",
+          "RESP-OPEN-001-A",
+          "RESP-OPEN-001-B",
+          "SUPPLIER-EFFORT-OPEN-001-A"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "name": "synthetic-procurement-workspace",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node src/officer-workspace/server.ts",
+    "test": "node --test tests/end-to-end/*.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "deploy:promote": "node scripts/promote.mjs",
+    "deploy:collect": "node scripts/collect-deployment-evidence.mjs",
+    "deploy:recovery": "node scripts/recovery-exercise.mjs"
+  },
+  "devDependencies": {
+    "@types/mssql": "^12.3.2",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.3",
+    "yaml": "^2.8.2"
+  },
+  "dependencies": {
+    "mssql": "^12.8.2"
+  }
+}

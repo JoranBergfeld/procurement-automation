@@ -20,6 +20,7 @@ Builds on [Agent qualification: scenario coverage and numerical reliability crit
 | Pipeline evidence | GitHub retention of 30 days; no export | Per-release evidence bundle (approvals, overrides, qualification results, attestations, SBOMs, scans) exported to immutable storage, retained per the records schedule |
 | Runners | GitHub-hosted only | Private-networked runners |
 | Registry network | Public endpoint restricted to the pipeline identity | Private-only registry |
+| Test expectations | Separately authored in another agent context and approved by the maintainer; not independent assurance | Authored and approved by someone other than the implementer; independent assurance approves qualification settings with the product owner per #27 |
 
 Switch to the target profile when a second maintainer joins or before any real procurement data is processed, whichever comes first. Administrator bypass is logged in both profiles.
 

@@ -1,0 +1,153 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { openLocalWorkspace } from "../../src/storage/workspace.ts";
+import { openCheckpointWorkspace } from "../../src/storage/checkpoint.ts";
+import { createServer } from "node:http";
+import { serveStoredRequest } from "../../src/storage/http.ts";
+import { initializeWorkspace } from "../../src/storage/initialize.ts";
+import { recordOfferAction } from "../../src/officer-workspace/offers.ts";
+
+test("Azure SQL never acknowledges a simulated secondary result, including a replay imported from SQLite", async () => {
+  const store = await openLocalWorkspace(":memory:", initializeWorkspace);
+  const original = process.env.WORKSPACE_STORAGE;
+  const values = new URLSearchParams({
+    action_id: "datastore-simulated-001", offer_version: "offer-A-v1", signed_version: "offer-A-v1",
+    amount_eur: "50000", evidence_ids: "evidence-A-v1-spec,evidence-A-v1-price",
+    confidential_content: "SYNTHETIC-CONFIDENTIAL-OFFER-A-7f31c4",
+  });
+  try {
+    delete process.env.WORKSPACE_STORAGE;
+    await store.run((db) => {
+      db.prepare(`INSERT INTO case_limit_versions VALUES
+        ('SYN-LIMIT-001', 999, 'datastore-fixture-v1', 'published', 'fixture-policy', 'synthetic', '2026-01-01',
+        '{"maximum_total_value_eur":85000}', '{}', NULL, 'officer-case-001', '2026-01-01')`).run();
+    });
+    const simulated = await store.run((db) => recordOfferAction(db, "SYN-LIMIT-001", "org-amber-pine", "supplier-amber-pine", values, "positive"));
+    assert.equal(simulated.body.acknowledged, true, "the local fixture is otherwise valid");
+    process.env.WORKSPACE_STORAGE = "azure-sql-checkpoint";
+    const replay = await store.run((db) => recordOfferAction(db, "SYN-LIMIT-001", "org-amber-pine", "supplier-amber-pine", values, "positive"));
+    assert.equal(replay.body.acknowledged, false);
+    assert.equal(replay.body.accepted, false);
+    values.set("action_id", "datastore-azure-002");
+    values.set("offer_version", "offer-A-v2");
+    values.set("signed_version", "offer-A-v2");
+    values.set("amount_eur", "51000");
+    values.set("evidence_ids", "evidence-A-v2-spec");
+    values.set("confidential_content", "SYNTHETIC-OFFER-A-V2");
+    const attempt = await store.run((db) => recordOfferAction(db, "SYN-LIMIT-001", "org-amber-pine", "supplier-amber-pine", values, "positive"));
+    assert.equal(attempt.body.status, "retryable-failure");
+    assert.equal(attempt.body.acknowledged, false);
+    assert.equal(attempt.body.secondary_confirmation, "missing");
+  } finally {
+    if (original === undefined) delete process.env.WORKSPACE_STORAGE;
+    else process.env.WORKSPACE_STORAGE = original;
+    await store.close();
+  }
+});
+
+test("an HTTP success is withheld until durable commit, and a commit failure returns no success", async () => {
+  let release;
+  const committed = new Promise((resolve) => { release = resolve; });
+  let prepared;
+  const ready = new Promise((resolve) => { prepared = resolve; });
+  const store = {
+    async run(operation) {
+      const result = await operation(undefined);
+      prepared();
+      await committed;
+      throw new Error("Checkpoint conflict");
+    },
+  };
+  const server = createServer((req, res) => {
+    serveStoredRequest(store, req, res, async (_db, buffered) => {
+      buffered.writeHead(201, { "content-type": "application/json" });
+      buffered.end('{"accepted":true}');
+    }).catch(() => { res.writeHead(503).end("Not committed"); });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  let received = false;
+  const response = fetch(`http://127.0.0.1:${server.address().port}`).then((res) => { received = true; return res; });
+  try {
+    await ready;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(received, false);
+    release();
+    const result = await response;
+    assert.equal(result.status, 503);
+    assert.equal(await result.text(), "Not committed");
+  } finally { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
+});
+
+test("the local workspace preserves domain writes when reopened", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "procurement-store-"));
+  const path = join(directory, "cases.sqlite");
+  try {
+    let workspace = await openLocalWorkspace(path, (db) => {
+      db.exec("CREATE TABLE IF NOT EXISTS cases (reference TEXT PRIMARY KEY, need TEXT NOT NULL)");
+    });
+
+    await workspace.run((db) => {
+      db.prepare("INSERT INTO cases VALUES (?, ?)").run("CASE-DURABLE", "Reusable equipment");
+    });
+    await workspace.close();
+    workspace = await openLocalWorkspace(path, () => {});
+    assert.equal(await workspace.run((db) => db.prepare("SELECT need FROM cases WHERE reference = ?").get("CASE-DURABLE").need),
+      "Reusable equipment");
+    await workspace.close();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("concurrent writers reject a stale checkpoint and restart from the committed state", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "procurement-checkpoint-"));
+  const path = join(directory, "seed.sqlite");
+  const db = new DatabaseSync(path);
+  db.exec("CREATE TABLE cases (reference TEXT PRIMARY KEY); INSERT INTO cases VALUES ('initial')");
+  db.close();
+  let state = { version: 1, bytes: await readFile(path) };
+  // The external checkpoint service is unavailable locally; model its atomic CAS boundary.
+  const repository = {
+    async load() { return { ...state }; },
+    async compareExchange(expected, bytes) {
+      if (state.version !== expected) throw new Error("Checkpoint conflict");
+      state = { version: state.version + 1, bytes };
+    },
+    async close() {},
+  };
+  const first = await openCheckpointWorkspace(repository);
+  const second = await openCheckpointWorkspace(repository);
+  let release;
+  const barrier = new Promise((resolve) => { release = resolve; });
+  let started;
+  const ready = new Promise((resolve) => { started = resolve; });
+  try {
+    const stale = first.run(async (db) => {
+      db.prepare("INSERT INTO cases VALUES (?)").run("stale");
+      started();
+      await barrier;
+      return "must-not-be-acknowledged";
+    });
+    await ready;
+    await second.run((db) => { db.prepare("INSERT INTO cases VALUES (?)").run("committed"); });
+    release();
+    await assert.rejects(stale, /Checkpoint conflict/);
+    await first.close();
+    const restarted = await openCheckpointWorkspace(repository);
+    try {
+      await assert.rejects(restarted.run((db) => {
+        db.prepare("INSERT INTO cases VALUES (?)").run("aborted-before-commit");
+        throw new Error("Process failed before durable commit");
+      }), /Process failed/);
+      assert.deepEqual(await restarted.run((db) => db.prepare("SELECT reference FROM cases ORDER BY reference").all().map((row) => row.reference)),
+        ["committed", "initial"]);
+    } finally { await restarted.close(); }
+  } finally {
+    await second.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

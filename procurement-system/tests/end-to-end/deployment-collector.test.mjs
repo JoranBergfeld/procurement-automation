@@ -1,0 +1,200 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { collectEnvironment } from "../../src/deployment/collector.ts";
+
+const SUB = "00000000-0000-0000-0000-000000000001";
+const IMAGE = "cr.azurecr.io/procurement/officer-workspace@sha256:" + "b".repeat(64);
+
+function collectReport(environments, failures = {}) {
+  const hook = `import child from "node:child_process";
+    import { EventEmitter } from "node:events";
+    import { syncBuiltinESMExports } from "node:module";
+    const failures = ${JSON.stringify(failures)};
+    child.spawn = (command, args) => {
+      const call = [command, ...args].join(" ");
+      const process = new EventEmitter();
+      process.stdout = new EventEmitter();
+      process.stderr = new EventEmitter();
+      queueMicrotask(() => {
+        const environment = /rg-procurement-(.+?)-synthetic/.exec(call)?.[1];
+        const failure = failures[environment];
+        if (call.includes("account show")) {
+          process.stdout.emit("data", ${JSON.stringify(SUB)});
+        } else {
+          if (!environment || !/containerapp (list|revision list)|keyvault list|identity list/.test(call))
+            throw new Error("Unexpected Azure call: " + call);
+          if (failure === "denied") {
+            process.stderr.emit("data", "AuthorizationFailed");
+            process.emit("close", 3);
+            return;
+          }
+          process.stdout.emit("data", JSON.stringify(call.includes("containerapp list") && failure !== "empty"
+            ? [{ name: "primary", location: "swedencentral", tags: { "procurement-region-role": "primary" } }]
+            : []));
+        }
+        process.emit("close", 0);
+      });
+      return process;
+    };
+    syncBuiltinESMExports();`;
+  const result = spawnSync(process.execPath, [
+    "--import", `data:text/javascript,${encodeURIComponent(hook)}`,
+    fileURLToPath(new URL("../../scripts/collect-deployment-evidence.mjs", import.meta.url)),
+    "--subscription", SUB, "--environments", environments,
+    "--ledger", fileURLToPath(new URL("unused-collector-test-ledger.jsonl", import.meta.url)),
+  ], { encoding: "utf8", timeout: 10000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+test("collecting only test reports omitted promotion stages as missing prerequisites", () => {
+  const report = collectReport("test");
+  assert.deepEqual(report.observation_gaps, [
+    { environment: "qualification", error: "required environment observation not collected" },
+    { environment: "prod-sim", error: "required environment observation not collected" },
+  ]);
+  assert.ok(Object.values(report.evidence).every((value) => value === null));
+  assert.equal(report.contract, "DEPLOY-001");
+  assert.equal(report.synthetic_only, true);
+  assert.equal(report.contract_approved, false);
+});
+
+test("requested failed and empty observations retain their diagnostic gaps", () => {
+  const report = collectReport("test,qualification,prod-sim", { qualification: "denied", "prod-sim": "empty" });
+  assert.deepEqual(report.observation_gaps, [
+    { environment: "qualification", error: "az containerapp list failed: AuthorizationFailed" },
+    { environment: "prod-sim", error: "no regional apps observed" },
+  ]);
+  assert.ok(Object.values(report.evidence).every((value) => value === null));
+});
+
+test("complete observations for every promotion stage have no observation gaps", () => {
+  const report = collectReport("test,qualification,prod-sim");
+  assert.deepEqual(report.observation_gaps, []);
+  assert.deepEqual(report.evidence["deployment.promotion.ordered_environment_digests"].map((stage) => stage.environment),
+    ["test", "qualification", "prod-sim"]);
+});
+
+function fakeAzure() {
+  const calls = [];
+  const responses = {
+    "containerapp list": [
+      { name: "ca-procurement-q-pri", location: "Sweden Central", tags: { "procurement-region-role": "primary" },
+        properties: { template: { containers: [{ env: [{ name: "SYNTHETIC_ONLY", value: "true" }, { name: "SYNTHETIC_ACCESS_KEY", secretRef: "synthetic-access-key" }] }] } } },
+      { name: "ca-procurement-q-sby", location: "West Europe", tags: { "procurement-region-role": "warm-standby" },
+        properties: { template: { containers: [{ env: [{ name: "SYNTHETIC_ONLY", value: "true" }] }] } } },
+    ],
+    "containerapp revision": [{ name: "rev-1", properties: { template: { containers: [{ image: IMAGE }] }, createdTime: "2026-01-01T00:00:00Z", active: true } }],
+    "keyvault list": [{ id: "/vaults/kv-pri", location: "swedencentral" }, { id: "/vaults/kv-sby", location: "westeurope" }],
+    "identity list": [
+      { name: "id-procurement-q-runtime", principalId: "p-runtime", clientId: "c-runtime" },
+      { name: "id-procurement-q-migration", principalId: "p-migration", clientId: "c-migration" },
+      { name: "id-procurement-q-deployment", principalId: "p-deploy" },
+    ],
+    "identity federated-credential": [{ subject: "repo:JoranBergfeld/procurement-automation:environment:qualification" }],
+  };
+  const runner = async (command, args) => {
+    calls.push([command, ...args]);
+    const key = args.slice(0, 2).join(" ");
+    return { exitCode: 0, stdout: JSON.stringify(responses[key] ?? []), stderr: "" };
+  };
+  return { calls, runner };
+}
+
+test("the collector reads ARM state read-only with an explicit subscription and builds an observer snapshot", async () => {
+  const { calls, runner } = fakeAzure();
+  const observed = await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification" });
+
+  for (const call of calls) {
+    assert.equal(call[0], "az");
+    assert.ok(call.some((a) => a === "list" || a === "show"), `non read-only call: ${call.join(" ")}`);
+    assert.equal(call[call.indexOf("--subscription") + 1], SUB);
+    assert.equal(call[call.indexOf("--resource-group") + 1], "rg-procurement-qualification-synthetic");
+  }
+  assert.equal(observed.complete, true);
+  assert.deepEqual(observed.regions.map((r) => [r.location, r.role]), [["swedencentral", "primary"], ["westeurope", "warm-standby"]]);
+  assert.deepEqual(observed.regions[0].revisions, [{ name: "rev-1", image: IMAGE, created: "2026-01-01T00:00:00Z", active: true }]);
+  assert.deepEqual(observed.regions[0].runtime_env, { SYNTHETIC_ONLY: "true", SYNTHETIC_ACCESS_KEY: undefined });
+  assert.deepEqual(observed.regions[1].vaults, [{ id: "/vaults/kv-sby" }]);
+  assert.deepEqual(observed.federated_subjects, ["repo:JoranBergfeld/procurement-automation:environment:qualification"]);
+  assert.deepEqual(observed.runtime_principal_ids, ["p-runtime"]);
+  assert.deepEqual(observed.migration_principal_ids, ["p-migration"]);
+});
+
+test("a failed read marks the environment incomplete instead of inventing absence", async () => {
+  const runner = async () => ({ exitCode: 3, stdout: "", stderr: "ResourceGroupNotFound" });
+  const observed = await collectEnvironment({ runner, subscriptionId: SUB, environment: "test" });
+  assert.equal(observed.complete, false);
+  assert.match(observed.error, /ResourceGroupNotFound/);
+});
+
+test("SQL permission evidence is collected only from successful probe jobs with the expected managed identity", async () => {
+  const azure = fakeAzure();
+  const runner = async (command, args) => {
+    for (const arg of args) assert.doesNotMatch(arg, /[|&<>^]/, "Windows runs az through cmd.exe, which would interpret these");
+    const key = args.slice(0, 3).join(" ");
+    if (key === "containerapp job list") return { exitCode: 0, stdout: JSON.stringify(["runtime", "migration"].map((role) => ({
+      name: `job-probe-${role}`, tags: { "procurement-store-job": `probe-${role}` },
+      identity: { userAssignedIdentities: { [`/identities/${role}`]: { principalId: `p-${role}` } } },
+      properties: { template: { containers: [{ name: `sql-probe-${role}`, image: IMAGE }] } },
+    }))), stderr: "" };
+    if (key === "containerapp job execution") return { exitCode: 0, stdout: JSON.stringify([
+      { name: "probe-execution", properties: { status: "Succeeded", startTime: "2026-01-02T00:00:00Z" } },
+    ]), stderr: "" };
+    if (key === "monitor log-analytics workspace") return { exitCode: 0, stdout: JSON.stringify([{ customerId: "ws-customer" }]), stderr: "" };
+    if (args[0] === "rest") {
+      assert.equal(args[args.indexOf("--method") + 1], "post");
+      assert.equal(args[args.indexOf("--url") + 1], "https://api.loganalytics.io/v1/workspaces/ws-customer/query");
+      assert.equal(args[args.indexOf("--resource") + 1], "https://api.loganalytics.io");
+      assert.equal(args[args.indexOf("--subscription") + 1], SUB);
+      const body = args[args.indexOf("--body") + 1];
+      assert.match(body, /^@/, "the query body is passed by file so cmd.exe never parses KQL pipes");
+      const { query } = JSON.parse(readFileSync(body.slice(1), "utf8"));
+      const role = /JobName == 'job-probe-(\w+)'/.exec(query)[1];
+      assert.match(query, /ContainerGroupName startswith 'probe-execution-'/);
+      assert.match(query, new RegExp(`ContainerName == 'sql-probe-${role}'`));
+      return { exitCode: 0, stdout: JSON.stringify({ tables: [{ rows: [["starting"], [JSON.stringify({
+        source: "azure-sql", observed_at: "2026-01-02T00:00:01Z", database: "procurement",
+        store: "whole-sqlite-checkpoint-in-one-azure-sql-row", permissions: { client_id: `c-${role}` },
+      })]] }] }), stderr: "" };
+    }
+    const result = await azure.runner(command, args);
+    if (args.slice(0, 2).join(" ") === "containerapp list") {
+      const apps = JSON.parse(result.stdout);
+      apps[0].properties.template.containers[0].env.push({ name: "WORKSPACE_STORAGE", value: "azure-sql-checkpoint" });
+      result.stdout = JSON.stringify(apps);
+    }
+    return result;
+  };
+  const observed = await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification" });
+  assert.equal(observed.complete, true);
+  assert.equal(observed.datastore.runtime.permissions.client_id, "c-runtime");
+  assert.equal(observed.datastore.migration.permissions.client_id, "c-migration");
+  const mismatchedIdentity = async (command, args) => {
+    const result = await runner(command, args);
+    if (args.slice(0, 3).join(" ") === "containerapp job list") {
+      const jobs = JSON.parse(result.stdout);
+      jobs[0].identity.userAssignedIdentities["/identities/runtime"].principalId = "unrelated-identity";
+      result.stdout = JSON.stringify(jobs);
+    }
+    return result;
+  };
+  const rejected = await collectEnvironment({ runner: mismatchedIdentity, subscriptionId: SUB, environment: "qualification" });
+  assert.equal(rejected.complete, true, "ARM completeness does not hide a distinct SQL observation gap");
+  assert.equal(rejected.datastore.runtime, undefined);
+  assert.match(rejected.datastore.error, /identity or release does not match/);
+  const missingExecutionTime = async (command, args) => {
+    const result = await runner(command, args);
+    if (args.slice(0, 3).join(" ") === "containerapp job execution") {
+      result.stdout = JSON.stringify([{ name: "probe-execution", properties: { status: "Succeeded" } }]);
+    }
+    return result;
+  };
+  const unknownFreshness = await collectEnvironment({ runner: missingExecutionTime, subscriptionId: SUB, environment: "qualification" });
+  assert.equal(unknownFreshness.datastore.runtime, undefined);
+  assert.match(unknownFreshness.datastore.error, /execution time/);
+});

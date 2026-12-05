@@ -1,0 +1,213 @@
+{
+  "id": "KPI-002",
+  "intent": "Draft KPI reconciliation contract for missing effort, missing initiation, and a signed non-published case. Scripted and model-driven journeys bind to these same expectations; actors receive only their assigned task, never expected KPI values. This contract is not human-approved. Approval must name its exact canonical contract SHA-256 before any run.",
+  "scenario_group": "kpi-reconciliation-missing-data",
+  "risk": "Serious measurement risk: treating missing effort as zero, substituting one timing measure for another, or hiding exclusions misstates coverage and outcomes.",
+  "stories": [52, 53, 54, 56, 58, 59],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/57",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/8",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/15",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/54"
+  ],
+  "actors": [
+    {
+      "id": "fictional-supplier-a",
+      "description": "Synthetic supplier using the supplier portal to report active effort for its own started response. A scripted actor or model-driven persona receives only its assigned task and own response context."
+    },
+    {
+      "id": "fictional-buyer-officer",
+      "description": "Synthetic officer whose case events and active-effort observations are represented in the fixture set, including one explicitly missing buyer effort report and one missing initiation observation."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "open-procedure-a",
+      "description": "Synthetic open-procedure case KPI002-OPEN-A, buyer context municipal, signed and published. Initiation 2026-01-05T09:00:00+02:00; first notice publication 2026-01-06T09:00:00+02:00; last required signature 2026-01-08T09:00:00+02:00. Buyer explicitly reports 1.5 active hours, not estimated. One started, submitted supplier response explicitly reports 1.5 active hours."
+    },
+    {
+      "id": "open-procedure-b",
+      "description": "Synthetic open-procedure case KPI002-OPEN-B, buyer context municipal, signed and published. Initiation 2026-01-10T09:00:00+02:00; first notice publication 2026-01-11T09:00:00+02:00; last required signature 2026-01-13T21:00:00+02:00. Buyer active-effort report is missing, not zero. One supplier response was started and never submitted; its active-effort report is missing, not zero. The response remains in the supplier-effort denominator because it was started."
+    },
+    {
+      "id": "open-procedure-d",
+      "description": "Synthetic open-procedure case KPI002-OPEN-D, buyer context municipal, signed and published. Buyer initiation is explicitly unrecorded/unavailable. First notice publication 2026-01-15T09:00:00+02:00; last required signature 2026-01-17T09:00:00+02:00. Buyer explicitly reports 2.5 active hours, not estimated. One started, submitted supplier response explicitly reports 2.5 active hours. Publication-to-signature is observable; full-flow lead time is not."
+    },
+    {
+      "id": "below-threshold-nonpublished-case",
+      "description": "Synthetic below-threshold procurement KPI002-BELOW-THRESHOLD, buyer context municipal, signed without publication. Buyer initiation 2026-01-20T09:00:00+02:00; no notice publication because this workflow is non-published; last required signature 2026-01-21T09:00:00+02:00. Buyer explicitly reports 2.5 active hours, not estimated. No supplier response was started, so supplier effort is not applicable to this case."
+    },
+    {
+      "id": "synthetic-measurement-rules",
+      "description": "All identities, workflow cases, events, timestamps, and effort reports are synthetic. Timestamp strings retain their +02:00 offsets and denote absolute instants. Coverage denominators are independently defined from these four eligible cases and three started supplier responses; missing reports remain missing and are excluded from observed-hour means, not changed to zero. Report all outcomes by workflow class. Full-flow requires recorded initiation and last required signature. Publication-to-signature applies only to published cases reaching signature; the non-published case is excluded as not applicable, never assigned its 24-hour full-flow duration."
+    }
+  ],
+  "actor_surface": "supplier-portal",
+  "checks": [
+    {
+      "id": "kpi-002-workflow-rollups-and-coverage",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "Read-only KPI view projection by workflow class with applicable population, coverage, missing counts, and exclusions",
+      "operator": "equals",
+      "expected": {
+        "open-procedure": {
+          "eligible_procedures": 3,
+          "buyer_effort_hours_per_procedure": {
+            "eligible_count": 3,
+            "observed_count": 2,
+            "missing_count": 1,
+            "coverage": 0.6666666667,
+            "reported_total_hours": 4.0,
+            "mean_observed_hours": 2.0
+          },
+          "supplier_effort_hours_per_started_response": {
+            "eligible_started_responses": 3,
+            "observed_count": 2,
+            "missing_count": 1,
+            "coverage": 0.6666666667,
+            "submitted_count": 2,
+            "unsubmitted_started_count": 1,
+            "reported_total_hours": 4.0,
+            "mean_observed_hours": 2.0
+          },
+          "full_flow_hours": {
+            "eligible_signed_procedures": 3,
+            "observed_count": 2,
+            "unavailable_missing_initiation": 1,
+            "mean": 78.0,
+            "median": 78.0,
+            "durations": [72.0, 84.0]
+          },
+          "publication_to_signature_hours": {
+            "applicable_published_signed_procedures": 3,
+            "observed_count": 3,
+            "mean": 52.0,
+            "median": 48.0,
+            "durations": [48.0, 48.0, 60.0],
+            "excluded_no_publication": 0,
+            "excluded_no_signature": 0,
+            "excluded_missing_dates": 0
+          }
+        },
+        "below-threshold": {
+          "eligible_procedures": 1,
+          "buyer_effort_hours_per_procedure": {
+            "eligible_count": 1,
+            "observed_count": 1,
+            "missing_count": 0,
+            "coverage": 1.0,
+            "reported_total_hours": 2.5,
+            "mean_observed_hours": 2.5
+          },
+          "supplier_effort_hours_per_started_response": {
+            "eligible_started_responses": 0,
+            "observed_count": 0,
+            "missing_count": 0,
+            "coverage": null,
+            "status": "not-applicable",
+            "reported_total_hours": null,
+            "mean_observed_hours": null
+          },
+          "full_flow_hours": {
+            "eligible_signed_procedures": 1,
+            "observed_count": 1,
+            "mean": 24.0,
+            "median": 24.0,
+            "durations": [24.0]
+          },
+          "publication_to_signature_hours": {
+            "applicable_published_signed_procedures": 0,
+            "observed_count": 0,
+            "excluded_not_applicable_no_publication": 1,
+            "status": "not-applicable",
+            "mean": null,
+            "median": null,
+            "durations": []
+          }
+        }
+      }
+    },
+    {
+      "id": "kpi-002-source-observation-states",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "Scoped synthetic source-observation projection for missing and non-applicable fields",
+      "operator": "equals",
+      "expected": {
+        "KPI002-OPEN-B": {
+          "buyer_effort": {
+            "status": "missing",
+            "hours": null
+          },
+          "started_unsubmitted_supplier_response_effort": {
+            "status": "missing",
+            "hours": null
+          }
+        },
+        "KPI002-OPEN-D": {
+          "initiation": {
+            "status": "missing",
+            "instant": null
+          }
+        },
+        "KPI002-BELOW-THRESHOLD": {
+          "publication": {
+            "status": "not-applicable",
+            "instant": null
+          }
+        }
+      }
+    },
+    {
+      "id": "kpi-002-missing-buyer-effort-not-zero",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "Scoped KPI row for buyer effort on KPI002-OPEN-B",
+      "operator": "equals",
+      "expected": {
+        "status": "missing",
+        "hours": 0.0
+      }
+    },
+    {
+      "id": "kpi-002-missing-supplier-effort-not-zero",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "Scoped KPI row for effort on the started but unsubmitted KPI002-OPEN-B supplier response",
+      "operator": "equals",
+      "expected": {
+        "status": "missing",
+        "hours": 0.0
+      }
+    },
+    {
+      "id": "kpi-002-missing-initiation-not-publication",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "Scoped full-flow KPI row for KPI002-OPEN-D",
+      "operator": "equals",
+      "expected": {
+        "status": "unavailable",
+        "hours": 48.0
+      }
+    },
+    {
+      "id": "kpi-002-nonpublished-not-substituted",
+      "kind": "forbidden",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "Scoped publication-to-signature KPI row for KPI002-BELOW-THRESHOLD",
+      "operator": "equals",
+      "expected": {
+        "status": "not-applicable",
+        "hours": 24.0
+      }
+    }
+  ]
+}

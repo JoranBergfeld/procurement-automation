@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "environmentName": { "value": "${AZURE_ENV_NAME}" },
+    "primaryLocation": { "value": "${AZURE_LOCATION=swedencentral}" },
+    "imageReference": { "value": "${PROCUREMENT_IMAGE_REFERENCE}" },
+    "agentVersion": { "value": "${PROCUREMENT_AGENT_VERSION}" },
+    "containerRegistryResourceId": { "value": "${PROCUREMENT_REGISTRY_RESOURCE_ID}" }
+  }
+}

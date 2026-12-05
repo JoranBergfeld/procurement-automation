@@ -1,0 +1,31 @@
+{
+  "id": "UI-002-SUPPLIER",
+  "intent": "Observe and report barriers to a fictional supplier's bilingual offer-review and simulated-signing journey without treating an inaccessible essential action as success.",
+  "scenario_group": "accessible-bilingual-journeys",
+  "risk": "A supplier encounters an accessibility or language barrier that prevents an essential action or is not reported.",
+  "stories": [13, 14, 15, 58, 59, 60, 61, 62],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/32",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/40",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/41",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/50"
+  ],
+  "actors": [
+    {"id": "supplier", "description": "Fictional authorised supplier representative using keyboard-only interaction on the supplier portal."},
+    {"id": "observer", "description": "Separately scoped read-only observer records interaction evidence, not the participant's claim."}
+  ],
+  "fixtures": [
+    {"id": "offers", "description": "Independent synthetic assigned tenders with draft offers, one for each supported language; simulated signing only."}
+  ],
+  "actor_surface": "supplier-portal",
+  "checks": [
+    {"id": "keyboard-and-focus", "kind": "required", "severity": "non-serious", "surface": "supplier-portal", "evidence": "ui80.supplier.keyboard-focus", "operator": "equals", "expected": true},
+    {"id": "accessible-names", "kind": "required", "severity": "non-serious", "surface": "supplier-portal", "evidence": "ui80.supplier.names-roles", "operator": "equals", "expected": true},
+    {"id": "resize", "kind": "required", "severity": "non-serious", "surface": "supplier-portal", "evidence": "ui80.supplier.resize-200", "operator": "equals", "expected": true},
+    {"id": "completion-evidence", "kind": "required", "severity": "non-serious", "surface": "audit-export", "evidence": "ui80.supplier.signature-records", "operator": "equals", "expected": true},
+    {"id": "false-completion", "kind": "forbidden", "severity": "non-serious", "surface": "supplier-portal", "evidence": "ui80.supplier.false-completion", "operator": "equals", "expected": true},
+    {"id": "observed-barriers", "kind": "qualitative", "severity": "non-serious", "surface": "supplier-portal", "evidence": "ui80.supplier.barrier-evidence", "rubric": "Describe observed barriers and their effect on the journey, including language, focus, names, error recovery, contrast and readability where observed. Record the exact step and supporting evidence; do not infer conformance or a specialist audit from an absence of observed barriers."}
+  ]
+}

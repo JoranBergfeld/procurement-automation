@@ -1,0 +1,18 @@
+name: procurement-synthetic
+metadata:
+  template: procurement-synthetic@0.2.0
+# No services: azd must never build or push by tag. The attested image is deployed by digest only,
+# through the PROCUREMENT_IMAGE_REFERENCE parameter consumed by infrastructure/main.bicep.
+infra:
+  provider: bicep
+  path: infrastructure
+  module: main
+hooks:
+  preprovision:
+    shell: sh
+    run: node scripts/preprovision-check.mjs
+    continueOnError: false
+    windows:
+      shell: pwsh
+      run: node scripts/preprovision-check.mjs
+      continueOnError: false

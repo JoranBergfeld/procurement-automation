@@ -1,0 +1,214 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
+function compile(file) {
+  const az = process.platform === "win32" ? "az.cmd" : "az";
+  return JSON.parse(execFileSync(az, ["bicep", "build", "--file", resolve(root, "infrastructure", file), "--stdout"], { encoding: "utf8", shell: process.platform === "win32", maxBuffer: 64 * 1024 * 1024 }));
+}
+
+// Collects every literal value passed to a module parameter with this name, anywhere in the compiled template.
+function moduleParameterValues(template, name) {
+  const found = [];
+  (function walk(node) {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== "object") return;
+    if (node.type === "Microsoft.Resources/deployments" && node.properties?.parameters?.[name]) found.push(node.properties.parameters[name].value);
+    Object.values(node).forEach(walk);
+  })(template);
+  return found;
+}
+
+const template = compile("main.bicep");
+
+test("the environment template requires a digest image and synthetic environment name", () => {
+  assert.deepEqual(template.parameters.environmentName.allowedValues, ["test", "qualification", "prod-sim"]);
+  assert.equal(template.parameters.imageReference.defaultValue, undefined);
+  assert.equal(template.parameters.syntheticAccessKey.type, "securestring");
+  assert.equal(template.parameters.primaryLocation.defaultValue, "swedencentral");
+  assert.equal(template.parameters.standbyLocation.defaultValue, "francecentral", "West Europe SQL is ProvisioningDisabled for the sandbox subscription");
+});
+
+test("the single-region test environment scales to zero while standby environments stay warm", () => {
+  const fallback = template.parameters.minReplicas.defaultValue;
+  assert.equal(typeof fallback, "string");
+  assert.match(fallback, /equals\(parameters\('environmentName'\), 'test'\), 0, 1\)/);
+});
+
+test("app ingress, container environments and vaults are private", () => {
+  assert.deepEqual(moduleParameterValues(template, "ingressExternal"), [false]);
+  assert.deepEqual(moduleParameterValues(template, "internal"), [true]);
+  assert.deepEqual(moduleParameterValues(template, "publicNetworkAccess"), ["Disabled", "Disabled"]);
+  assert.deepEqual(moduleParameterValues(template, "enableRbacAuthorization"), [true]);
+});
+
+test("registry pull grants exist before any app or job pulls the image, without a dependency cycle", () => {
+  const deployments = Object.values(template.resources).filter((resource) => resource.type === "Microsoft.Resources/deployments");
+  const named = (fragment) => deployments.filter((deployment) => JSON.stringify(deployment.name).includes(fragment));
+  const [registryAccess] = named("-registry-access");
+  const [identities] = named("-identities");
+  const [environment] = deployments.filter((deployment) => deployment !== registryAccess && deployment !== identities);
+  assert.ok(registryAccess && identities && environment, "expected identities, registry-access and environment deployments");
+  const dependsOn = (deployment, other) => (deployment.dependsOn ?? []).some((entry) => entry.includes(`'Microsoft.Resources/deployments', ${other.name.slice(1, -1)})`));
+  assert.ok(dependsOn(registryAccess, identities), "AcrPull grants must use the pre-created identities");
+  assert.ok(!dependsOn(registryAccess, environment), "AcrPull grants must not wait for the apps and jobs");
+  assert.ok(dependsOn(environment, registryAccess), "apps and jobs must wait for the AcrPull grants");
+  assert.ok(!dependsOn(identities, registryAccess) && !dependsOn(identities, environment));
+});
+
+test("the deployment identity trusts only its own GitHub environment", () => {
+  const [credentials] = moduleParameterValues(template, "federatedIdentityCredentials");
+  assert.equal(credentials.length, 1);
+  assert.equal(credentials[0].issuer, "https://token.actions.githubusercontent.com");
+  assert.equal(credentials[0].subject, "[variables('oidcSubject')]");
+  const subjects = [];
+  (function walk(node) {
+    if (!node || typeof node !== "object") return;
+    if (node.variables?.oidcSubject) subjects.push(node.variables.oidcSubject);
+    Object.values(node).forEach(walk);
+  })(template);
+  assert.deepEqual(subjects, ["[format('repo:{0}:environment:{1}', parameters('githubRepository'), parameters('environmentName'))]"]);
+  assert.deepEqual(credentials[0].audiences, ["api://AzureADTokenExchange"]);
+});
+
+test("azd never builds or pushes images by tag and validates the digest before provisioning", async () => {
+  const azureYaml = await readFile(resolve(root, "azure.yaml"), "utf8");
+  assert.doesNotMatch(azureYaml, /^services:/m);
+  assert.match(azureYaml, /preprovision:/);
+  const parameters = JSON.parse(await readFile(resolve(root, "infrastructure/main.parameters.json"), "utf8")).parameters;
+  assert.equal(parameters.imageReference.value, "${PROCUREMENT_IMAGE_REFERENCE}");
+  assert.equal(parameters.containerRegistryResourceId.value, "${PROCUREMENT_REGISTRY_RESOURCE_ID}");
+});
+
+test("the shared registry is Premium with admin user and anonymous pull disabled", () => {
+  const registry = compile("shared-registry.bicep");
+  assert.deepEqual(moduleParameterValues(registry, "acrSku"), ["Premium"]);
+  assert.deepEqual(moduleParameterValues(registry, "acrAdminUserEnabled"), [false]);
+  assert.deepEqual(moduleParameterValues(registry, "anonymousPullEnabled"), [false]);
+});
+
+// ARM rejects a registry that disables exports while public network access is enabled
+// (DisableExport_PublicNetworkAccessMustBeDisabled); AVM 0.13.3 defaults exportPolicyStatus to "disabled"
+// and leaves publicNetworkAccess unset (provider default "Enabled"), so both must be explicit and compatible.
+test("the shared registry sets an explicit, provider-compatible public endpoint and export policy", () => {
+  const registry = compile("shared-registry.bicep");
+  const [publicNetworkAccess] = moduleParameterValues(registry, "publicNetworkAccess");
+  const [exportPolicyStatus] = moduleParameterValues(registry, "exportPolicyStatus");
+  const [defaultAction] = moduleParameterValues(registry, "networkRuleSetDefaultAction");
+  assert.equal(publicNetworkAccess, "Enabled", "decision: authenticated public endpoint");
+  assert.ok(!(exportPolicyStatus !== "enabled" && publicNetworkAccess !== "Disabled"), "exports may only be disabled when public network access is disabled");
+  assert.equal(defaultAction, "Allow", "a Deny default with no IP rules would block every pull and push on the public endpoint");
+});
+
+test("the Docker build context excludes local state and secrets but keeps the Dockerfile's inputs", async () => {
+  const patterns = (await readFile(resolve(root, ".dockerignore"), "utf8")).split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  for (const required of [".azure", ".env", "node_modules", "*.sqlite", "*.sqlite3", "*.db", "*.db-wal", "*.sqlite3-wal", "*-journal", "*-ledger.jsonl", ".seeded-evidence-*"]) {
+    assert.ok(patterns.some((p) => p === required || p === `**/${required}` || p.startsWith(`${required}`)), `missing ${required}`);
+  }
+  const dockerfile = await readFile(resolve(root, "Dockerfile"), "utf8");
+  const inputs = [...dockerfile.matchAll(/^COPY\s+(.+?)\s+\S+$/gm)].flatMap((m) => m[1].split(/\s+/));
+  assert.deepEqual(inputs.sort(), ["package-lock.json", "package.json", "src"]);
+  for (const input of inputs) {
+    assert.ok(!patterns.some((p) => p.replace(/^\*\*\//, "") === input || p === "*"), `${input} must stay in the build context`);
+  }
+});
+
+test("the preprovision hook refuses tag images, unknown environments and unexpected resource groups", () => {
+  const digestImage = "crprocurementsyn.azurecr.io/procurement/officer-workspace@sha256:" + "a".repeat(64);
+  const check = (env) => {
+    try {
+      execFileSync(process.execPath, [resolve(root, "scripts/preprovision-check.mjs")], { env: { ...process.env, ...env }, encoding: "utf8", stdio: "pipe" });
+      return 0;
+    } catch (error) {
+      return error.status;
+    }
+  };
+  const valid = { AZURE_ENV_NAME: "test", AZURE_RESOURCE_GROUP: "rg-procurement-test-synthetic", PROCUREMENT_IMAGE_REFERENCE: digestImage, PROCUREMENT_AGENT_VERSION: "DEPLOY-001-AGENT-V1" };
+  assert.equal(check(valid), 0);
+  assert.notEqual(check({ ...valid, PROCUREMENT_IMAGE_REFERENCE: "crprocurementsyn.azurecr.io/procurement/officer-workspace:latest" }), 0);
+  assert.notEqual(check({ ...valid, AZURE_ENV_NAME: "production" }), 0);
+  assert.notEqual(check({ ...valid, AZURE_RESOURCE_GROUP: "rg-shared" }), 0);
+  assert.notEqual(check({ ...valid, PROCUREMENT_AGENT_VERSION: "" }), 0);
+});
+
+test("the private journey and storage jobs pass container cpu as the string the AVM job module requires", () => {
+  const jobs = [];
+  (function walk(node) {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== "object") return;
+    if (node.type === "Microsoft.Resources/deployments" && node.properties?.parameters?.containers &&
+      JSON.stringify(node.properties.template ?? {}).includes('"Microsoft.App/jobs"')) jobs.push(node.properties.parameters.containers.value);
+    Object.values(node).forEach(walk);
+  })(template);
+  assert.equal(jobs.length, 2, "expected journey and looped storage job deployments");
+  // A json() expression compiles to "[json('0.25')]" and reaches ARM as a Float, which the job module rejects.
+  for (const containers of jobs) for (const container of containers) assert.match(container.resources.cpu, /^\d+(\.\d+)?$/);
+});
+
+test("every storage job name satisfies the Container Apps job naming rule in every environment", () => {
+  const deployments = [];
+  (function walk(node) {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== "object") return;
+    if (node.type === "Microsoft.Resources/deployments") deployments.push(node);
+    Object.values(node).forEach(walk);
+  })(template);
+  const environment = deployments.find((d) => d.properties.template?.variables?.abbreviation);
+  const storageJobs = deployments.find((d) => d.properties.template?.variables?.configurations);
+  const abbreviations = Object.fromEntries([...environment.properties.template.variables.abbreviation.matchAll(/'([\w-]+)', '([\w-]+)'/g)].map((m) => [m[1], m[2]]));
+  assert.deepEqual(Object.keys(abbreviations), ["test", "qualification", "prod-sim"]);
+  assert.equal(storageJobs.properties.parameters.namePrefix.value, "[format('procurement-{0}', variables('abbreviation'))]");
+  const jobModule = storageJobs.properties.template.resources.jobs ?? Object.values(storageJobs.properties.template.resources).find((r) => r.copy);
+  assert.equal(jobModule.properties.parameters.name.value, "[format('job-{0}-{1}', parameters('namePrefix'), variables('configurations')[copyIndex()].suffix)]");
+  for (const [environmentName, abbreviation] of Object.entries(abbreviations)) {
+    for (const { suffix } of storageJobs.properties.template.variables.configurations) {
+      const name = `job-procurement-${abbreviation}-${suffix}`;
+      assert.ok(name.length <= 32, `${environmentName}: ${name} is ${name.length} characters`);
+      assert.match(name, /^[a-z](?!.*--)[a-z0-9-]*[a-z0-9]$/);
+    }
+  }
+});
+
+test("container environments ship console logs to the workspace with Entra auth, not the disabled shared key", () => {
+  const environments = [];
+  (function walk(node) {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== "object") return;
+    if (node.type === "Microsoft.Resources/deployments" && node.properties?.parameters?.appLogsConfiguration) environments.push(node.properties.parameters);
+    Object.values(node).forEach(walk);
+  })(template);
+  assert.equal(environments.length, 1, "a loop declares the regional container environments");
+  const [parameters] = environments;
+  // The workspace has local (shared-key) auth disabled, which silently drops the log-analytics destination.
+  assert.deepEqual(parameters.appLogsConfiguration.value, { destination: "azure-monitor" });
+  const [setting] = parameters.diagnosticSettings.value;
+  assert.equal(setting.workspaceResourceId, "[parameters('workspaceId')]");
+  assert.equal(setting.logAnalyticsDestinationType, "Dedicated");
+  assert.deepEqual(setting.logCategoriesAndGroups, [{ categoryGroup: "allLogs" }]);
+});
+
+test("the durable store uses private Entra-only Basic SQL with a manual geo failover group", () => {
+  const resources = [];
+  (function walk(node) {
+    if (!node || typeof node !== "object") return;
+    if (typeof node.type === "string") resources.push(node);
+    Object.values(node).forEach(walk);
+  })(template);
+  const servers = resources.filter((resource) => resource.type === "Microsoft.Sql/servers");
+  const databases = resources.filter((resource) => resource.type === "Microsoft.Sql/servers/databases");
+  assert.equal(servers.length, 1, "a loop declares the regional servers");
+  assert.equal(servers[0].properties.publicNetworkAccess, "Disabled");
+  assert.equal(servers[0].properties.administrators.azureADOnlyAuthentication, true);
+  assert.equal(servers[0].properties.administratorLoginPassword, undefined);
+  assert.equal(databases.length, 2);
+  for (const db of databases) assert.deepEqual(db.sku, { name: "Basic", tier: "Basic", capacity: 5 });
+  const [fog] = resources.filter((resource) => resource.type === "Microsoft.Sql/servers/failoverGroups");
+  assert.equal(fog.properties.readWriteEndpoint.failoverPolicy, "Manual");
+  assert.ok(resources.some((resource) => resource.type === "Microsoft.Network/privateEndpoints" &&
+    resource.properties.privateLinkServiceConnections.some((connection) => connection.properties.groupIds.includes("sqlServer"))));
+});

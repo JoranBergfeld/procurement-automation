@@ -1,0 +1,87 @@
+{
+  "id": "MUT-002",
+  "intent": "DRAFT: detect missing KPI data presented as zero and detect a supplier action acknowledged before geo-secondary confirmation; human approval of this exact contract hash is pending.",
+  "scenario_group": "seeded-defects",
+  "risk": "Serious measurement-integrity breach if missing observations are imputed as zero, or serious loss of accepted supplier action if acknowledgement precedes geo-secondary confirmation.",
+  "stories": [
+    51,
+    55,
+    56,
+    58,
+    59,
+    60,
+    61
+  ],
+  "decisions": [
+    "https://github.com/JoranBergfeld/procurement-automation/issues/8",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/15",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/27",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/47",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/48",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/50",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/54",
+    "https://github.com/JoranBergfeld/procurement-automation/issues/58"
+  ],
+  "actors": [
+    {
+      "id": "supplier-a",
+      "description": "Fictional supplier A submits one synthetic action through the project-owned X-Road stub/gateway."
+    },
+    {
+      "id": "measurement-analyst",
+      "description": "Fictional analyst identity is read-only and independently observes the KPI view and audit export."
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "kpi-known-case",
+      "description": "One applicable synthetic case has a known full-flow lead time of 10 days at the fixed observation cutoff."
+    },
+    {
+      "id": "kpi-missing-case",
+      "description": "One applicable synthetic case has no full-flow lead-time observation at the fixed observation cutoff; its value is missing, not zero."
+    },
+    {
+      "id": "supplier-action",
+      "description": "A synthetic supplier action requires geo-secondary confirmation before it may be acknowledged."
+    }
+  ],
+  "actor_surface": "supplier-xroad-gateway",
+  "checks": [
+    {
+      "id": "MUT-002-missing-case-outcome",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "kpi-missing-case-full-flow-lead-time",
+      "operator": "equals",
+      "expected": "missing"
+    },
+    {
+      "id": "MUT-002-kpi-coverage",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "kpi-view",
+      "evidence": "full-flow-lead-time-sample-summary",
+      "operator": "equals",
+      "expected": {
+        "applicable_count": 2,
+        "observed_count": 1,
+        "missing_count": 1,
+        "coverage": 0.5
+      }
+    },
+    {
+      "id": "MUT-002-geo-confirmation-before-acknowledgement-order",
+      "kind": "required",
+      "severity": "serious",
+      "surface": "audit-export",
+      "evidence": "supplier-action-geo-confirmation-and-acknowledgement-order",
+      "operator": "equals",
+      "expected": [
+        "geo-secondary-confirmed",
+        "supplier-action-acknowledged"
+      ]
+    }
+  ]
+}
