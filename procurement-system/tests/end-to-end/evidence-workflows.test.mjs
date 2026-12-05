@@ -58,3 +58,23 @@ test("the promotion command accepts only attestations signed by the promotion wo
     assert.match(line, /--signer-workflow JoranBergfeld\/procurement-automation\/\.github\/workflows\/attested-promotion\.yml(\s|$)/);
   }
 });
+
+test("the browser journey workflow cannot skip the browser and always keeps its evidence", () => {
+  const journey = workflow("workspace-accessibility-journey");
+  assert.deepEqual(journey.permissions, { contents: "read" });
+  const job = journey.jobs.journey;
+  assert.equal(job["runs-on"], "ubuntu-latest");
+  assert.equal(job.environment, undefined);
+  const run = job.steps.find((s) => /bilingual-browser\.test\.mjs/.test(s.run ?? ""));
+  assert.equal(run.env.REQUIRE_BROWSER, "1", "a missing browser must fail the job, not skip the journey");
+  assert.equal(run.env.BILINGUAL_EVIDENCE_DIR, "${{ runner.temp }}/bilingual-evidence");
+  const evidence = job.steps.find((s) => s.uses?.startsWith("actions/upload-artifact@"));
+  assert.equal(evidence.if, "always()");
+  assert.equal(evidence.with.path, "${{ runner.temp }}/bilingual-evidence");
+  assert.equal(evidence.with["if-no-files-found"], "error");
+  for (const step of job.steps) {
+    if (step.uses) assert.match(step.uses, /^[\w-]+\/[\w-]+@[0-9a-f]{40}$/);
+    assert.equal(step["continue-on-error"], undefined);
+    assert.ok(!JSON.stringify(step).includes("secrets."));
+  }
+});

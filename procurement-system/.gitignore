@@ -11,3 +11,6 @@ recovery-exercise.jsonl
 
 # Python bytecode from the matched-journey runner.
 __pycache__/
+
+# Throwaway browser profile of the keyboard journey test.
+.browser-check-*/

@@ -80,9 +80,10 @@ function redirect(res: ServerResponse, path: string): void {
   res.writeHead(303, { location: path }); res.end();
 }
 
-function page(req: IncomingMessage, res: ServerResponse, status: number, title: string, content: string, role: "officer" | "supplier"): void {
+// `back` is where the language selector returns to. A refused POST has no page of its own, so its caller names one.
+function page(req: IncomingMessage, res: ServerResponse, status: number, title: string, content: string, role: "officer" | "supplier", back?: string): void {
   const lang = locale(req), t = words[lang];
-  const path = new URL(req.url ?? "/", "http://localhost").pathname;
+  const path = back ?? (req.method === "GET" ? new URL(req.url ?? "/", "http://localhost").pathname : "/workspace");
   const nav = role === "officer"
     ? `<a href="/workspace/officer">${t.cases}</a>`
     : `<a href="/workspace/supplier">${t.supplier}</a>`;
@@ -106,7 +107,7 @@ function page(req: IncomingMessage, res: ServerResponse, status: number, title: 
 export function officerError(req: IncomingMessage, res: ServerResponse, status: number, reference: string): void {
   const t = words[locale(req)];
   page(req, res, status, status === 403 ? t.denied : status === 400 ? t.invalidQuantity : t.requirementConflict,
-    `<p><a href="/workspace/officer/${escape(reference)}">${t.return}</a></p>`, "officer");
+    `<p><a href="/workspace/officer/${escape(reference)}">${t.return}</a></p>`, "officer", `/workspace/officer/${reference}`);
 }
 
 function hash(offer: Row): string {
@@ -201,7 +202,7 @@ export async function handleWorkspace(
       const values = await form(req);
       if (authorization(db, user, caseId, "submit-offer") !== "allowed") { page(req, res, 403, t.denied, "", "supplier"); return true; }
       if (offer.status !== "draft" || values.get("version") !== version || values.get("content_hash") !== hash(offer)) {
-        page(req, res, 409, t.conflict, `<p><a href="${path}">${t.return}</a></p>`, "supplier"); return true;
+        page(req, res, 409, t.conflict, `<p><a href="${path}">${t.return}</a></p>`, "supplier", path); return true;
       }
       db.prepare("INSERT OR IGNORE INTO workspace_signatures VALUES (?, ?, ?, ?, ?, 'simulated', ?)").run(caseId, person.organisation, version, hash(offer), user, new Date().toISOString());
       redirect(res, path); return true;
@@ -213,7 +214,7 @@ export async function handleWorkspace(
       const signature = db.prepare(`SELECT 1 FROM workspace_signatures WHERE tender_id = ? AND supplier_org = ? AND offer_version = ?
         AND content_hash = ? AND actor = ?`).get(caseId, person.organisation, version, signedHash, user);
       if (signedHash !== hash(offer) || !signature) {
-        page(req, res, 409, t.notSigned, `<p><a href="${path}">${t.return}</a></p>`, "supplier"); return true;
+        page(req, res, 409, t.notSigned, `<p><a href="${path}">${t.return}</a></p>`, "supplier", path); return true;
       }
       const actionId = values.get("action_id") ?? "";
       const result = recordOfferAction(db, caseId, person.organisation, user, new URLSearchParams({
@@ -221,7 +222,7 @@ export async function handleWorkspace(
         evidence_ids: values.getAll("evidence_id").join(","), amount_eur: String(offer.amount_eur),
         confidential_content: String(offer.content),
       }), simulatedSecondaryConfirmation());
-      if (result.status >= 400) { page(req, res, 409, t.conflict, `<p><a href="${path}">${t.return}</a></p>`, "supplier"); return true; }
+      if (result.status >= 400) { page(req, res, 409, t.conflict, `<p><a href="${path}">${t.return}</a></p>`, "supplier", path); return true; }
       redirect(res, `${path}?action=${encodeURIComponent(actionId)}`); return true;
     }
     if (!step && req.method === "GET") {

@@ -19,6 +19,7 @@
   "devDependencies": {
     "@types/mssql": "^12.3.2",
     "@types/node": "^24.0.0",
+    "axe-core": "4.14.1",
     "typescript": "^5.8.3",
     "yaml": "^2.8.2"
   },
