@@ -14,6 +14,7 @@ import {
 import { handleLimits } from "./limits.ts";
 import { handleOperations } from "./operations.ts";
 import { handleOffers } from "./offers.ts";
+import { handleRecoveryProbe, RECOVERY_OBSERVER, RECOVERY_OPERATOR } from "./recovery-probe.ts";
 import { handleClarifications } from "./clarifications.ts";
 import { handleBuyerClarification } from "./buyer-clarification.ts";
 import { handleNegotiation, negotiationCaseReferences } from "./negotiation.ts";
@@ -33,7 +34,7 @@ import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import {
   TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, createTenderWorkspace, exportTenderWorkspace,
-  listTenderWorkspaces, tenderWorkspaceStore,
+  listTenderWorkspaces, releaseTenderWorkspace, tenderWorkspaceStore,
 } from "../storage/tender-workspaces.ts";
 import { createHash } from "node:crypto";
 
@@ -73,6 +74,8 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "ops-supplier-ops001-work-resume": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops001-work-cancel": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops002-paused-work": { create: false, edit: false, approve: false, view: false, audit: null },
+  [RECOVERY_OPERATOR]: { create: false, edit: false, approve: false, view: false, audit: null },
+  [RECOVERY_OBSERVER]: { create: false, edit: false, approve: false, view: false, audit: null },
   // Synthetic campaign identities: the operator provisions isolated tender workspaces; the collector exports them.
   "campaign-operator": { create: false, edit: false, approve: false, view: false, audit: null },
   "campaign-evidence-collector": { create: false, edit: false, approve: false, view: false, audit: null },
@@ -145,11 +148,18 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 async function handleTenderWorkspaces(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string | undefined, inTender: boolean,
 ): Promise<boolean> {
-  const route = /^\/campaign\/tender-workspaces(?:\/([A-Z0-9-]+)\/export)?$/.exec(url.pathname);
+  const route = /^\/campaign\/tender-workspaces(?:\/([A-Z0-9-]+)\/(export|release))?$/.exec(url.pathname);
   if (!route) return false;
   if (inTender) { sendJson(res, 400, { status: "manage-tender-workspaces-from-the-shared-workspace" }); return true; }
   const operator = user === "campaign-operator";
   const collector = user === "campaign-evidence-collector";
+  if (route[2] === "release") {
+    // Short-lived scenario workspaces are released after their image is exported, so the shared checkpoint stays small.
+    if (req.method !== "POST" || !operator) { sendJson(res, 403, { status: "denied" }); return true; }
+    const released = releaseTenderWorkspace(db, route[1]);
+    sendJson(res, released ? 200 : 404, { status: released ? "released" : "unknown-tender-workspace", workspace_id: route[1] });
+    return true;
+  }
   if (route[1]) {
     if (req.method !== "GET" || !collector) { sendJson(res, 403, { status: "denied" }); return true; }
     const image = exportTenderWorkspace(db, route[1]);
@@ -263,6 +273,7 @@ async function handle(
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleTransparency(db, req, res, url, user)) return;
   if (await handleAccess(db, req, res, url, user)) return;
+  if (await handleRecoveryProbe(db, req, res, url, user)) return;
   if (await handleOffers(db, req, res, url, user)) return;
   if (await handleReviews(db, req, res, url, user, inference)) return;
   if (await handleAward(db, req, res, url, user, inference)) return;

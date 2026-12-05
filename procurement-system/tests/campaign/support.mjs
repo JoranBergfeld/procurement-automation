@@ -78,11 +78,15 @@ export function fakePersonModel(scenarios, { onRequest = () => {} } = {}) {
       const stage = stages.find((item) => item.persona === messages[0].content && item.goal === messages[1].content);
       const memory = {};
       const calls = messages.flatMap((message) => message.tool_calls ?? []);
-      for (const message of messages.filter((item) => item.role === "tool")) {
-        const call = calls.find((item) => item.id === message.tool_call_id);
-        memory[call.function.name] = JSON.parse(message.content);
+      const results = messages.filter((item) => item.role === "tool");
+      let done = 0;
+      let step;
+      for (const candidate of stage.steps) {
+        if (candidate.when && !candidate.when(memory)) continue;
+        if (done < calls.length) { memory[calls[done].function.name] = JSON.parse(results[done].content); done += 1; continue; }
+        step = candidate;
+        break;
       }
-      const step = stage.steps[calls.length];
       if (!step) return { message: { role: "assistant", content: "Finished." }, usage: { prompt_tokens: 20, completion_tokens: 2 }, model: "fake-person-1" };
       if (!operation(step.operation)) throw new Error(`Unknown operation ${step.operation}`);
       let args;

@@ -1078,9 +1078,8 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
   migration job. The journey is gated on successful migration, but
   `replication_wait_completed_before_deploy` must not be reported true for that
   revision. A staged expand/migrate/deploy rollout is not implemented.
-- RPO, ledger-digest and offer-recovery evidence are unavailable: the existing
-  recovery exercise restores only the workflow and does not fail over SQL or
-  verify recovered offer checkpoints.
+- Offer actions are now confirmed on the geo-secondary (see "Offer
+  geo-confirmation" below). RPO and ledger-digest evidence remain unavailable.
 - A GitHub OIDC promotion completed all stages after trust and grants were
   bootstrapped. Earlier DEPLOY-001 evidence had null identity-isolation,
   migration and datastore fields, mixed digests and an OIDC-subject mismatch.
@@ -1183,15 +1182,8 @@ this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
 When a secondary exists, `migrate` calls
 [`sys.sp_wait_for_database_copy_sync`](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-wait-for-database-copy-sync-transact-sql)
 after the schema transaction, and records the completed wait. That is a
-**schema** fence, not an offer receipt. All Azure offer submissions/withdrawals
-continue to fail closed without an offer-specific committed-checkpoint fence;
-simulation headers or environment settings cannot produce an acknowledgement,
-including replay of an acknowledgement imported from local SQLite.
-`deployment.datastore` explicitly describes the one-row checkpoint model and
-leaves offer-secondary confirmation `null`. A healthy replication link alone
-is never converted into offer confirmation. No GEO-001/002 acceptance, zero-loss
-failover, legal acknowledgement, cross-store consistency or production SLA is
-claimed. Runtime initialization supplies missing workspace tables in checkpoints
+**schema** fence, not an offer receipt. Offer actions have their own fence,
+described next. Runtime initialization supplies missing workspace tables in checkpoints
 seeded by earlier synthetic releases, using the same initializer as local
 storage. It does not grant Azure SQL DDL permissions or replace the SQL migration
 ledger. General versioned data upgrades still require an explicit migration
@@ -1252,6 +1244,80 @@ serverless auto-pause, so serverless is not assumed to be cheaper.
 See [SQL pricing](https://azure.microsoft.com/en-us/pricing/details/azure-sql-database/single/),
 [Private Link pricing](https://azure.microsoft.com/en-us/pricing/details/private-link/)
 and [failover groups](https://learn.microsoft.com/en-us/azure/azure-sql/database/failover-group-sql-db).
+
+### Offer geo-confirmation (#98)
+
+Decision and assumptions: [`docs/decisions/offer-geo-confirmation.md`](../docs/decisions/offer-geo-confirmation.md),
+[`docs/assumptions/offer-geo-confirmation.md`](../docs/assumptions/offer-geo-confirmation.md).
+
+In `WORKSPACE_STORAGE=azure-sql-checkpoint` mode the confirmation behaviour is
+declared by `OFFER_CONFIRMATION_MODE`, which Bicep sets per environment:
+
+| Mode | Set for | Behaviour |
+|---|---|---|
+| `geo-secondary` | qualification, prod-sim | Acknowledge only after the geo-secondary confirms the action's commit. |
+| `single-region-primary-commit` | test | Acknowledge on the primary commit; every outcome says `not-applicable-single-region`. Never GEO evidence. |
+| unset | none | Fail closed: every offer action is `retryable-failure`. |
+
+`geo-secondary` also needs `AZURE_SQL_GEO_PARTNERS` (both logical server names
+of the failover group, set by Bicep) and accepts `OFFER_CONFIRMATION_TIMEOUT_MS`
+(default 30000).
+
+An offer submission, revision or withdrawal then runs as follows:
+
+1. The action is committed as `pending-confirmation`. No offer state changes.
+2. The runtime identity calls `sys.sp_wait_for_database_copy_sync` for the
+   current secondary, then reads the checkpoint row from that secondary and
+   requires the committed version. Link health is never used.
+3. Confirmed within the timeout: `accepted`, and the offer state changes.
+   Otherwise `retryable-failure` for good. Replay returns the original outcome;
+   a retry needs a new action ID. Late confirmation changes nothing.
+4. An acceptance is released only once the secondary also holds the commit that
+   recorded it. Otherwise the caller gets HTTP 503 `acknowledgement-withheld`
+   and replays the same action ID.
+
+Clients see the same statuses as before plus `pending-confirmation` (only on a
+replay or read while an action is unresolved) and the 503 above. A request can
+take up to twice the timeout. The `x-synthetic-secondary-confirmation` header is
+ignored in this mode.
+
+`GET /officer/cases/<tender>/deadline-snapshot` (officer) and the
+`deadline_snapshot` field of `/audit/offers/<tender>` report whether the
+snapshot is final. It is not final before the deadline or while an action is
+pending, and lists no offers until it is. Each audited submission carries its
+`confirmation` receipt.
+
+Evidence and checks:
+
+- The runtime SQL probe commits the unchanged checkpoint and reports the fence
+  result as `offer_secondary_confirmation`. `deploy:collect` shows it per
+  environment under `deployment.datastore.offer_secondary_confirmation`,
+  together with the declared mode. A single-region or unobserved environment
+  has no fence result.
+- `node src/storage/command.ts verify-offer-fence` runs only that fence and
+  exits non-zero if it is not confirmed.
+- `node src/deployment/offer-fence-check.ts` starts this release on loopback
+  against the configured datastore and submits one marker offer.
+- The private journey job now also lists the recovery marker offers it can read
+  and submits a new one (`offer_recovery` in its output). This does not decide
+  the journey outcome unless `JOURNEY_REQUIRE_OFFER_CONFIRMATION=true`.
+- `POST`/`GET /recovery/exercise/offers` serve the marker tender
+  `SYN-RECOVERY-001` to the fixed fictional identities `recovery-operator-002`
+  (write) and `recovery-observer-002` (read). Marker offers use the ordinary
+  offer lifecycle and fence, but not supplier gateway authorisation.
+
+**Live sandbox validation (2026-12-05, `rg-procurement-datastore-synthetic`,
+unattested validation image, private ACI runner as the runtime identity):**
+the fence confirmed checkpoint version 7 on the France Central secondary in
+1030 ms, with matching version and hash. A marker offer submitted through the
+application on loopback was accepted with `positive-geo-secondary` 1.5 s after
+submission. The shared environments were not touched; their first evidence
+comes from the runtime probe at the next promotion.
+
+Limits: this is not GEO-001/002 acceptance. The receipts are produced by the
+system under test, offer reads are not gated on the secondary, and an unplanned
+failover can lose the record of a failed (never an acknowledged) action. No
+legal timeliness, ledger-digest RPO or cross-store consistency is claimed.
 
 ### Attested promotion workflow: one-time setup and execution
 

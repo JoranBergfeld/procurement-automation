@@ -20,6 +20,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Foundry inference](foundry-inference.md)
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Negotiation policy](negotiation-policy.md)
+- [Offer geo-confirmation](offer-geo-confirmation.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)
 - [Procurement records and retention](records-and-retention.md)
 - [X-Road service scope and registration](xroad-service.md)

@@ -29,6 +29,17 @@ param githubRepository string = 'JoranBergfeld/procurement-automation'
 @minValue(0)
 param minReplicas int = environmentName == 'test' ? 0 : 1
 
+@description('Foundry inference for the government agents and the synthetic actors of the campaign (decision: foundry-agent-runtime). Access is granted separately by foundry-access.bicep; an environment without it fails closed.')
+param foundryOpenAiEndpoint string = 'https://aif-procurement-syn-sgr7pk.openai.azure.com/'
+
+@description('Centrally configured model deployment. A change is a new release, never an automatic upgrade.')
+param foundryModelDeployment string = 'gpt-4.1-mini'
+param foundryModelName string = 'gpt-4.1-mini'
+param foundryModelVersion string = '2025-04-14'
+
+@description('Login server of the protected campaign evidence registry (evidence-registry.bicep). Without it the campaign job refuses to run: a campaign without preserved evidence is not run.')
+param evidenceRegistryLoginServer string = 'crprocevidysek22kr.azurecr.io'
+
 @secure()
 @minLength(32)
 @metadata({ azd: { type: 'generate', config: { length: 48, noSpecial: true } } })
@@ -98,6 +109,14 @@ module environment 'modules/environment.bicep' = {
     deploymentPrincipalId: identities.outputs.deploymentPrincipalId
     journeyIdentityId: identities.outputs.journeyIdentityId
     journeyPrincipalId: identities.outputs.journeyPrincipalId
+    journeyClientId: identities.outputs.journeyClientId
+    foundry: {
+      endpoint: foundryOpenAiEndpoint
+      deployment: foundryModelDeployment
+      modelName: foundryModelName
+      modelVersion: foundryModelVersion
+    }
+    evidenceRegistryLoginServer: evidenceRegistryLoginServer
     syntheticAccessKey: syntheticAccessKey
     tags: tags
   }
@@ -108,6 +127,8 @@ output PROCUREMENT_ENVIRONMENT string = environmentName
 output RELEASE_IMAGE string = imageReference
 output PRIMARY_APP_NAME string = environment.outputs.appNames[0]
 output JOURNEY_JOB_NAME string = environment.outputs.journeyJobNames[0]
+output CAMPAIGN_JOB_NAME string = environment.outputs.campaignJobNames[0]
+output CAMPAIGN_EVIDENCE_REGISTRY string = evidenceRegistryLoginServer
 output STANDBY_APP_NAME string = deployStandby ? environment.outputs.appNames[1] : ''
 output STANDBY_JOURNEY_JOB_NAME string = deployStandby ? environment.outputs.journeyJobNames[1] : ''
 output DEPLOYMENT_IDENTITY_CLIENT_ID string = identities.outputs.deploymentClientId

@@ -16,6 +16,9 @@ param deploymentClientId string
 param deploymentPrincipalId string
 param journeyIdentityId string
 param journeyPrincipalId string
+param journeyClientId string
+param foundry { endpoint: string, deployment: string, modelName: string, modelVersion: string }
+param evidenceRegistryLoginServer string
 @secure()
 param syntheticAccessKey string
 param tags object
@@ -106,8 +109,12 @@ module regions 'region.bicep' = [
       runtimeClientId: runtimeClientId
       sqlServer: datastore.outputs.server
       sqlDatabase: datastore.outputs.database
+      sqlGeoPartners: datastore.outputs.geoPartners
       journeyIdentityId: journeyIdentityId
       journeyPrincipalId: journeyPrincipalId
+      journeyClientId: journeyClientId
+      foundry: foundry
+      evidenceRegistryLoginServer: evidenceRegistryLoginServer
       imageReference: imageReference
       registryLoginServer: registryLoginServer
       agentVersion: agentVersion
@@ -128,6 +135,7 @@ module storageJobs 'storage-jobs.bicep' = {
     registryLoginServer: registryLoginServer
     primaryServer: datastore.outputs.primaryServer
     secondaryServer: datastore.outputs.secondaryServer
+    geoPartners: datastore.outputs.geoPartners
     database: datastore.outputs.database
     runtimeIdentityId: runtimeIdentityId
     runtimeClientId: runtimeClientId
@@ -141,5 +149,6 @@ module storageJobs 'storage-jobs.bicep' = {
 
 output appNames string[] = [for (location, i) in locations: regions[i].outputs.appName]
 output journeyJobNames string[] = [for (location, i) in locations: regions[i].outputs.journeyJobName]
+output campaignJobNames string[] = [for (location, i) in locations: regions[i].outputs.campaignJobName]
 output storageJobNames string[] = storageJobs.outputs.names
 output sqlServer string = datastore.outputs.server
