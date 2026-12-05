@@ -12,6 +12,11 @@ export type SqlProbe = {
     alter_any_schema: number; alter_schema: number; read_checkpoint: number; update_checkpoint: number;
   };
   migrations?: { version: number; checksum: string; applied_by: string; applied_at: string; image: string; replication_confirmed_at: string | null }[];
+  // The runtime identity's own attempt to confirm one checkpoint commit on the geo-secondary.
+  offer_secondary_confirmation?: {
+    mode?: string; confirmed?: boolean | null; method?: string; secondary_server?: string | null; checkpoint_version?: number | null;
+    secondary_version?: number | null; elapsed_ms?: number; timeout_ms?: number; failure?: string | null;
+  } | null;
 };
 export type ObservedDatastore = { runtime?: SqlProbe; migration?: SqlProbe; error?: string };
 
@@ -196,7 +201,21 @@ export function deriveDeploymentEvidence(snapshot: DeploymentSnapshot) {
       max_checkpoint_bytes: MAX_CHECKPOINT_BYTES,
       writer_model: "single-writer-serialized-with-cross-instance-CAS",
       throughput: "not-benchmarked-one-whole-checkpoint-per-request",
-      offer_secondary_confirmation: null,
+      // What each environment declares, and whether its runtime identity actually confirmed a commit on the
+      // geo-secondary. A single-region environment has no fence; an unobserved one stays null.
+      offer_secondary_confirmation: environments.map(([name, env]) => {
+        const declared = distinct(env.regions.map((region) => region.runtime_env.OFFER_CONFIRMATION_MODE));
+        const fence = env.datastore!.runtime!.offer_secondary_confirmation;
+        return {
+          environment: name,
+          declared_mode: declared.length === 1 ? declared[0] ?? null : null,
+          runtime_identity_fence: fence && fence.mode === "geo-secondary" && typeof fence.confirmed === "boolean" ? {
+            confirmed: fence.confirmed, method: fence.method ?? null, secondary_server: fence.secondary_server ?? null,
+            checkpoint_version: fence.checkpoint_version ?? null, secondary_version: fence.secondary_version ?? null,
+            elapsed_ms: fence.elapsed_ms ?? null, timeout_ms: fence.timeout_ms ?? null, failure: fence.failure ?? null,
+          } : null,
+        };
+      }),
     } : null,
     "deployment.release.recorded_agent_version": single(runtime.map((env) => env.AGENT_VERSION)),
     "deployment.release.recorded_digest": single(runtime.map((env) => DIGEST.exec(env.RELEASE_IMAGE ?? "")?.[1])),
