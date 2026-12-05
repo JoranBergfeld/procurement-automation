@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 
 const candidates = [
   process.env.CHROME_PATH,
@@ -45,7 +45,9 @@ export async function openBrowser(executable, root) {
   mkdirSync(dir);
   const browser = spawn(executable, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
     "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "about:blank"],
-  { cwd: root, env: { ...process.env, TMPDIR: dir }, stdio: "ignore" });
+  // On Linux the browser keeps a socket under TMPDIR, and a socket path has a short length limit. Reaching the
+  // profile through the working directory keeps that path short however deep the checkout is.
+  { cwd: root, env: { ...process.env, TMPDIR: `/proc/self/cwd/${basename(dir)}` }, stdio: "ignore" });
   let socket;
   const close = async () => {
     socket?.close();

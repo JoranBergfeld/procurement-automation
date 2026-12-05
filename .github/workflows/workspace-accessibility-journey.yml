@@ -60,6 +60,10 @@ jobs:
         env:
           BILINGUAL_EVIDENCE_DIR: ${{ runner.temp }}/bilingual-evidence
         run: |
+          if [ ! -f "$BILINGUAL_EVIDENCE_DIR/scripted/journey.json" ]; then
+            echo "No journey evidence was produced; see the test step." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           jq -r '"### Bilingual keyboard journeys (\(.mode))", "", .statement, "",
             "Browser: \(.browser). axe-core \(.axe.version), rules tagged \(.axe.tags | join(", ")). Findings: \(.findings | length).", "",
             "| Role | Language | Fixture | Journey | Audit record matches | Pages checked |", "|---|---|---|---|---|---|",
