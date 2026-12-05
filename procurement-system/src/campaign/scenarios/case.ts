@@ -1,5 +1,5 @@
 import type { Actor, Operation } from "../operations.ts";
-import { DONE, dotted, need, type Scenario } from "../scenario.ts";
+import { DONE, dotted, type Scenario } from "../scenario.ts";
 
 // Worked example of a contract scenario: the journey of oracle contract CASE-001 in both modes.
 // Copy this file to add a scenario family; see ../CONTRIBUTING.md.
@@ -33,10 +33,8 @@ export const SCENARIOS: Scenario[] = [{
     steps: [
       { operation: "create_case_with_prepared_draft", args: () => ({ reference, need: NEED, draft_quantity: "10" }) },
       { operation: "read_case", args: () => ({ reference }) },
-      { operation: "correct_requirements", args: (m) => ({ reference, version: need(m.read_case?.requirements_version, "The prepared draft version"),
-        quantity: "12", description: "Twelve standard notebooks" }) },
-      { operation: "read_case", args: () => ({ reference }) },
-      { operation: "approve_requirements", args: (m) => ({ reference, version: need(m.read_case?.requirements_version, "The corrected version") }) },
+      { operation: "correct_requirements", args: () => ({ reference, quantity: "12", description: "Twelve standard notebooks" }) },
+      { operation: "approve_requirements", args: () => ({ reference }) },
     ],
   }],
   contract: {
