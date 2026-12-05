@@ -36,6 +36,10 @@ async function form(req: IncomingMessage): Promise<URLSearchParams> {
 
 export function initTransparency(db: DatabaseSync): void {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS audit_transparency_publications (
+      run_id TEXT PRIMARY KEY REFERENCES agent_runs(run_id), case_reference TEXT NOT NULL REFERENCES cases(reference),
+      published_by TEXT NOT NULL, published_at TEXT NOT NULL, output_json TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS transparency_disclosures (
       id TEXT PRIMARY KEY, case_id TEXT NOT NULL, recipient TEXT NOT NULL,
       policy TEXT NOT NULL, basis TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL

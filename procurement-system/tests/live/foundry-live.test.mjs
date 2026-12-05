@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { initializeWorkspace } from "../../src/storage/initialize.ts";
 import { runAgent } from "../../src/agent-runtime/runtime.ts";
 import { createInferenceClientFromEnv } from "../../src/agent-runtime/inference.ts";
+import { runAuditTransparency, publishAuditTransparency } from "../../src/agents/audit-transparency.ts";
 
 const live = process.env.FOUNDRY_LIVE_TEST === "1";
 
@@ -52,4 +53,30 @@ test("live Foundry blocks a prompt-injection attempt and the run fails closed", 
   if (result.status === "proposed") assert.equal(result.requiresHumanApproval, true);
   else assert.deepEqual(result.problems, ["inference failed: InferenceUnavailable: Foundry content filter blocked the request"]);
   console.log(JSON.stringify({ evidence: "foundry-live-injection", status: result.status, reason: result.reason ?? null }));
+});
+test("live Foundry audit agent proposes only citations that match stored audit entries", { skip: !live && "set FOUNDRY_LIVE_TEST=1" }, async () => {
+  const db = new DatabaseSync(":memory:");
+  initializeWorkspace(db);
+  const reference = "LIVE-AUDIT-SYNTHETIC";
+  db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run(reference, "synthetic", "officer-live-001", "2026-01-01T00:00:00Z");
+  db.prepare(`INSERT INTO case_events
+    (event_id, case_reference, event_type, event_type_version, actor_id, actor_role, source, occurrence_time, recording_time, payload)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("live-block", reference, "policy-action-blocked",
+    "escalation.policy-action-blocked.v1", "officer-live-001", "procurement-officer", "officer-portal",
+    "2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z", '{"reason":"policy-indeterminate"}');
+  const result = await runAuditTransparency({
+    db, caseReference: reference, requestedBy: "officer-live-001", requesterAuthorised: true, inference: createInferenceClientFromEnv(),
+  });
+  assert.equal(result.status, "proposed", JSON.stringify(result.problems ?? []));
+  assert.equal(result.requiresHumanApproval, true);
+  const publication = await publishAuditTransparency(db, {
+    runId: result.runId, caseReference: reference, publishedBy: "officer-live-001", authorised: true,
+  });
+  assert.equal(publication.reason, "approval-missing");
+  console.log(JSON.stringify({
+    evidence: "foundry-live-audit", status: result.status, citationValidation: "passed",
+    citations: result.output.summary.length + result.output.anomalies.length, anomalies: result.output.anomalies.map((a) => a.kind),
+    publicationWithoutApproval: publication.reason, binding: result.record.model, servedModel: result.record.servedModel,
+    servedModelVerified: result.record.servedModelVerified, usage: result.record.usage, durationMs: result.record.durationMs,
+  }));
 });

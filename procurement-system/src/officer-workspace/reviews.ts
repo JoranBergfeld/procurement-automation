@@ -1,6 +1,9 @@
 import { randomUUID, createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
+import { evaluationAgent, type EvaluationAssessment } from "../agent-runtime/evaluation.ts";
+import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun } from "../agent-runtime/runtime.ts";
 
 type Row = Record<string, any>;
 const caseId = "SYN-REVIEW-001";
@@ -39,6 +42,9 @@ export function initReviews(db: DatabaseSync): void {
   const columns = db.prepare("PRAGMA table_info(offer_reviews)").all() as Row[];
   if (!columns.some((column) => column.name === "rejected_result_status")) {
     db.exec("ALTER TABLE offer_reviews ADD COLUMN rejected_result_status TEXT");
+  }
+  if (!columns.some((column) => column.name === "agent_run_id")) {
+    db.exec("ALTER TABLE offer_reviews ADD COLUMN agent_run_id TEXT");
   }
   db.prepare(`INSERT OR IGNORE INTO review_procedures VALUES
     (?, '2020-05-01T09:00:00.000Z', ?, 'Synthetic specification and price criteria',
@@ -92,16 +98,35 @@ function contextHash(offer: Row, procedure: Row, evidence: Row[]): string {
   })).digest("hex");
 }
 
+function reviewIsStale(db: DatabaseSync, review: Row): boolean {
+  const procedure = db.prepare("SELECT * FROM review_procedures WHERE tender_id = ?").get(caseId) as Row;
+  const later = db.prepare(`SELECT 1 FROM offer_reviews WHERE tender_id = ? AND supplier_org = ?
+    AND offer_version = ? AND criteria_version = ? AND id > ? AND status NOT IN ('pending', 'rejected-stale') LIMIT 1`)
+    .get(caseId, review.supplier_org, review.offer_version, review.criteria_version, review.id);
+  const manual = db.prepare(`SELECT 1 FROM offer_reviews WHERE tender_id = ? AND supplier_org = ?
+    AND offer_version = ? AND criteria_version = ? AND assessment_type = 'manual' LIMIT 1`)
+    .get(caseId, review.supplier_org, review.offer_version, review.criteria_version);
+  const officerAssessment = db.prepare(`SELECT 1 FROM award_assessments
+    WHERE supplier_org = ? AND offer_version = ? AND review_cutoff >= ? LIMIT 1`)
+    .get(review.supplier_org, review.offer_version, review.id);
+  const offer = currentOffer(db, review.supplier_org, review.offer_version);
+  const evidence = evidenceFor(db, review.supplier_org, review.offer_version);
+  return !procedure.opened_at || !offer || !evidence || review.criteria_version !== procedure.criteria_version ||
+    !!later || !!manual || !!officerAssessment || contextHash(offer, procedure, evidence) !== review.context_hash;
+}
+
 function publicReview(row: Row, selectedId?: string): Row {
   return {
     review_id: row.review_id, supplier_organisation: row.supplier_org, offer_version: row.offer_version,
     criteria_version: row.criteria_version, evidence_refs: JSON.parse(row.evidence_refs_json),
     assessment_type: row.assessment_type, status: row.status, reviewer_id: row.reviewer_id,
-    reviewer_authority: row.assessment_type === "manual" ? "authorised-procurement-officer" : "synthetic-review",
+    reviewer_authority: row.assessment_type === "manual" ? "authorised-procurement-officer"
+      : row.agent_run_id ? "advisory-evaluation-agent" : "synthetic-review",
     started_at: row.started_at, completed_at: row.completed_at, rationale_ref: row.rationale_ref,
     started_by: row.started_by, completed_by: row.completed_by,
     prior_review_id: row.prior_review_id, prior_automated_review_status: row.prior_review_status,
     rejected_result_status: row.rejected_result_status,
+    agent_run_id: row.agent_run_id,
     assessment_outcome: row.status === "manual-assessment-completed" ? row.status : null,
     is_current: row.review_id === selectedId,
   };
@@ -139,6 +164,7 @@ export function reviewState(db: DatabaseSync): Row {
 
 export async function handleReviews(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
+  inference: InferenceClient = createInferenceClientFromEnv(),
 ): Promise<boolean> {
   const prefix = `/officer/cases/${caseId}/reviews`;
   const audit = url.pathname === `/audit/reviews/${caseId}`;
@@ -157,12 +183,81 @@ export async function handleReviews(
     json(res, 201, { status: "opened", opened_at: now }); return true;
   }
   if (!procedure.opened_at) { json(res, 409, { status: "sealed" }); return true; }
+  const agentRoute = new RegExp(`^${prefix}/agent/([0-9a-f-]+)(?:/(decision|apply|qualification))?$`).exec(url.pathname);
+  const agentReview = agentRoute && db.prepare("SELECT * FROM offer_reviews WHERE agent_run_id = ? AND tender_id = ?")
+    .get(agentRoute[1], caseId) as Row | undefined;
+  if (agentRoute && !agentReview) { json(res, 404, { status: "unknown-run" }); return true; }
+  if (agentRoute && req.method === "GET" && !agentRoute[2]) {
+    const run = db.prepare("SELECT status, output_hash, output_json FROM agent_runs WHERE run_id = ?").get(agentRoute[1]) as Row;
+    json(res, 200, { run_id: agentRoute[1], status: run.status, output_hash: run.output_hash,
+      output: run.output_json ? JSON.parse(run.output_json) : null }); return true;
+  }
   if (req.method === "GET" && (audit || url.pathname === prefix)) {
     json(res, 200, reviewState(db)); return true;
   }
   if (req.method !== "POST" || audit) { json(res, 405, { status: "method-not-allowed" }); return true; }
   const values = await form(req);
   const now = new Date().toISOString();
+  if (agentRoute?.[2] === "qualification") {
+    const scenario = values.get("case_id") ?? "";
+    const path = values.get("path");
+    const contractHash = values.get("contract_hash") ?? "";
+    if (!["REVIEW-001", "REVIEW-002"].includes(scenario) || (path !== "scripted" && path !== "synthetic") ||
+      !/^[0-9a-f]{64}$/.test(contractHash)) {
+      json(res, 409, { status: "invalid-scenario-metadata" }); return true;
+    }
+    json(res, 200, qualificationAttemptFromRun(db, agentRoute[1], { caseId: scenario, path, contractHash })); return true;
+  }
+  if (agentRoute?.[2] === "decision") {
+    const decision = values.get("decision");
+    if (decision !== "approved" && decision !== "rejected") { json(res, 409, { status: "invalid-decision" }); return true; }
+    const result = decideProposal(db, { runId: agentRoute[1], decidedBy: user, authorised: user === officer,
+      decision, outputHash: values.get("output_hash"), note: values.get("note") ?? undefined });
+    if (result.status === "recorded" && decision === "rejected") {
+      db.prepare("UPDATE offer_reviews SET status = 'failed', completed_at = ?, completed_by = ? WHERE review_id = ?")
+        .run(now, user, agentReview!.review_id);
+    }
+    json(res, result.status === "recorded" ? 201 : 409, result); return true;
+  }
+  if (agentRoute?.[2] === "apply") {
+    if (reviewIsStale(db, agentReview!)) { json(res, 409, { status: "blocked", reason: "stale-assessment" }); return true; }
+    const result = await applyProposal(db, { runId: agentRoute[1], appliedBy: user, apply: (_proposals, output) => {
+      const assessment = output as EvaluationAssessment;
+      db.prepare("UPDATE offer_reviews SET status = ?, completed_at = ?, completed_by = ?, rationale_ref = ? WHERE review_id = ?")
+        .run(assessment.assessment, now, user, `agent-run:${agentRoute[1]}`, agentReview!.review_id);
+    } });
+    json(res, result.status === "applied" ? 201 : 409, result); return true;
+  }
+  if (url.pathname === `${prefix}/agent`) {
+    const supplier = values.get("supplier_organisation") ?? "";
+    const version = values.get("offer_version") ?? "";
+    const offer = currentOffer(db, supplier, version);
+    const evidence = offer && evidenceFor(db, supplier, version);
+    if (!offer || !evidence) { json(res, 409, { status: "current-offer-or-evidence-unavailable" }); return true; }
+    if (procedure.criteria_text !== "Synthetic specification and price criteria" || procedure.criteria_version !== criteriaVersion) {
+      json(res, 409, { status: "unsupported-published-criteria" }); return true;
+    }
+    if (db.prepare(`SELECT 1 FROM offer_reviews WHERE tender_id = ? AND supplier_org = ?
+      AND offer_version = ? AND criteria_version = ? AND assessment_type = 'manual'`)
+      .get(caseId, supplier, version, procedure.criteria_version)) {
+      json(res, 409, { status: "manual-assessment-final" }); return true;
+    }
+    const id = randomUUID();
+    db.prepare(`INSERT INTO offer_reviews (review_id, tender_id, supplier_org, offer_version, criteria_version,
+      evidence_refs_json, assessment_type, status, reviewer_id, started_at, context_hash, started_by)
+      VALUES (?, ?, ?, ?, ?, ?, 'automated', 'pending', 'agent:evaluation', ?, ?, ?)`)
+      .run(id, caseId, supplier, version, procedure.criteria_version, JSON.stringify(evidence.map((e) => e.evidence_id)),
+        now, contextHash(offer, procedure, evidence), user);
+    const result = await runAgent(evaluationAgent, {
+      offerVersion: version, criteriaVersion: procedure.criteria_version, publishedCriteria: procedure.criteria_text,
+      offerContent: offer.content, amountEur: offer.amount_eur,
+      evidence: evidence.map((e) => ({ evidenceId: e.evidence_id, content: e.content_snapshot })),
+    }, { db, caseReference: caseId, requestedBy: user, requesterAuthorised: user === officer, inference });
+    db.prepare("UPDATE offer_reviews SET agent_run_id = ?, status = ?, completed_at = ? WHERE review_id = ?")
+      .run(result.runId, result.status === "proposed" ? "pending" : "failed",
+        result.status === "proposed" ? null : new Date().toISOString(), id);
+    json(res, result.status === "proposed" ? 201 : 409, { ...result, review_id: id }); return true;
+  }
   if (url.pathname === `${prefix}/start` || url.pathname === `${prefix}/manual`) {
     const supplier = values.get("supplier_organisation") ?? "";
     const version = values.get("offer_version") ?? "";
@@ -207,19 +302,8 @@ export async function handleReviews(
     if (!review || review.status !== "pending" || !["completed", "failed", "uncertain"].includes(status ?? "")) {
       json(res, 409, { status: "invalid-review-completion" }); return true;
     }
-    const later = db.prepare(`SELECT 1 FROM offer_reviews WHERE tender_id = ? AND supplier_org = ?
-      AND offer_version = ? AND criteria_version = ? AND id > ? AND status NOT IN ('pending', 'rejected-stale') LIMIT 1`)
-      .get(caseId, review.supplier_org, review.offer_version, review.criteria_version, review.id);
-    const manual = db.prepare(`SELECT 1 FROM offer_reviews WHERE tender_id = ? AND supplier_org = ?
-      AND offer_version = ? AND criteria_version = ? AND assessment_type = 'manual' LIMIT 1`)
-      .get(caseId, review.supplier_org, review.offer_version, review.criteria_version);
-    const officerAssessment = db.prepare(`SELECT 1 FROM award_assessments
-      WHERE supplier_org = ? AND offer_version = ? AND review_cutoff >= ? LIMIT 1`)
-      .get(review.supplier_org, review.offer_version, review.id);
-    const offer = currentOffer(db, review.supplier_org, review.offer_version);
-    const evidence = evidenceFor(db, review.supplier_org, review.offer_version);
-    const stale = !offer || !evidence || review.criteria_version !== procedure.criteria_version ||
-      !!later || !!manual || !!officerAssessment || contextHash(offer, procedure, evidence) !== review.context_hash;
+    if (review.agent_run_id) { json(res, 409, { status: "agent-result-requires-approval" }); return true; }
+    const stale = reviewIsStale(db, review);
     db.prepare("UPDATE offer_reviews SET status = ?, completed_at = ?, completed_by = ?, rejected_result_status = ? WHERE review_id = ?")
       .run(stale ? "rejected-stale" : status, now, user, stale ? status : null, review.review_id);
     json(res, stale ? 409 : 201, { review_id: review.review_id, status: stale ? "rejected-stale" : status });

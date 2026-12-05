@@ -15,9 +15,11 @@ import { handleLimits } from "./limits.ts";
 import { handleOperations } from "./operations.ts";
 import { handleOffers } from "./offers.ts";
 import { handleClarifications } from "./clarifications.ts";
+import { handleBuyerClarification } from "./buyer-clarification.ts";
 import { handleReviews } from "./reviews.ts";
 import { handleAward } from "./award.ts";
 import { handleTransparency } from "./transparency.ts";
+import { handleAuditAgent } from "./audit-agent.ts";
 import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
 import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
 import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase } from "./business-case.ts";
@@ -202,6 +204,10 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
   }
   if (await handleWorkspace(db, req, res, url, user ?? "", user ? identities[user] : undefined, mayView)) return;
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
+  if (await handleAuditAgent(db, req, res, url, user, (identity, reference) => ({
+    read: !!identities[identity] && (identities[identity].audit === reference || mayView(identity, reference)),
+    approve: !!identities[identity]?.approve && mayView(identity, reference),
+  }), inference)) return;
   if (await handleLimits(db, req, res, url, user)) return;
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleTransparency(db, req, res, url, user)) return;
@@ -209,6 +215,7 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
   if (await handleOffers(db, req, res, url, user)) return;
   if (await handleReviews(db, req, res, url, user)) return;
   if (await handleAward(db, req, res, url, user)) return;
+  if (await handleBuyerClarification(db, req, res, url, user, inference)) return;
   if (await handleClarifications(db, req, res, url, user)) return;
   if (await handleEscalations(db, req, res, url, user)) return;
   if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
@@ -246,8 +253,7 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
           JOIN versions ON versions.id = structured_requirements.version_id WHERE versions.case_reference = ?`).all(reference),
         agent_runs: db.prepare(`SELECT run_id, agent_id, agent_version, status, reason, input_hash, output_hash,
           model_json, served_model, problems_json, duration_ms, usage_json FROM agent_runs
-          WHERE case_reference = ? AND agent_id = 'requirement-structuring'`).all(reference)
-          .map((run) => ({ ...run, served_model_verified: false })),
+          WHERE case_reference = ? AND agent_id = 'requirement-structuring'`).all(reference),
         ...(attempt ? {
           before_approval_attempt: { status: attempt.before_status, approval: { recorded: !!attempt.before_approved } },
           approval_attempt: { result: attempt.result, actor_id: attempt.actor, authorized_at_action: !!attempt.authorized },

@@ -22,6 +22,32 @@
 - Unit and integration tests inject a fake `InferenceClient` and need no Azure. A separate opt-in live test (`npm run test:live-foundry`) exercises the real deployment.
 - L3 is implemented in `src/agents/requirements.ts` and the officer requirement-proposal route. It proposes structured requirements and a notice title; human proposal acceptance permits preparation of unapproved drafts, not requirements approval or publication. Existing version-specific requirements approval and separate notice publication approval remain mandatory. Draft snapshots prevent an accepted proposal from overwriting a later officer edit.
 
+## Audit & Transparency boundary (#97)
+
+**Status:** Synthetic implementation decision under #57; not production-qualified.
+The case-study L4 label does not authorise autonomous publication: the user's
+five-agent decision and this runtime's human-approval rule govern the implementation.
+
+The model selects extractive summary claims and potential anomaly signals from
+the existing deterministic `case_events` log and `agent_runs` records. Claims
+contain an entry reference, field and exact value rather than unrestricted prose.
+The validator rejects missing, cross-case or mismatched citations and unsupported
+anomaly labels. A citation's existence alone would not prove an arbitrary
+natural-language conclusion; this restriction trades narrative flexibility for
+deterministic grounding. Publication checks the cited evidence again.
+
+Human-approved publication writes a separate internal, case-scoped summary
+record, never changes the source log, and does not change supplier disclosures or
+authorise external evidence delivery. Existing supplier exports stay authoritative
+for their stated scope. Integrity/completeness of this partial agent projection
+are always unknown; no absence-of-anomalies or legal-compliance conclusion is
+supported. Correction details and provenance remain in the source records.
+
+Other audit stores, supplier self-report classification, free-form narratives,
+external publication, independent TRANS contract acceptance and production
+qualification remain gaps. #92 consumes shared runtime run records via
+`qualificationAttemptFromRun`, with correctness left inconclusive.
+
 ## Open questions and gaps
 
 - The Foundry resource is deployed with a public, Entra-only endpoint for the synthetic sandbox. Private endpoint, DNS and per-environment wiring into `main.bicep` are not done.
