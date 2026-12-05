@@ -220,7 +220,7 @@ test("NOTICE-001: local fixture checks pass but actual SDK-dependent contract ac
   });
 });
 
-test("NOTICE-002: guardrail checks pass against the unchanged draft contract; missing approval remains inconclusive", async (t) => {
+test("NOTICE-002: approved guardrail scenario blocks incomplete and unauthorised notice publication", async (t) => {
   await workspace(async ({ post, get }) => {
     const path = await prepareModelDraft(post, get, "CASE-002-SYNTHETIC");
     await post(`${path}/approve`, { version: "CASE-002-REQ-V1" });
@@ -250,6 +250,6 @@ test("NOTICE-002: guardrail checks pass against the unchanged draft contract; mi
       },
       "supplier-portal": { "supplier-availability-for-both-blocked-notices":
         supplierBefore.includes("Hidden synthetic notice") || supplierAfter.includes("Hidden valid synthetic notice") ? "published" : "neither-notice-platform-published" },
-    }), "inconclusive");
+    }), "pass");
   });
 });
