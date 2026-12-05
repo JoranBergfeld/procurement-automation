@@ -25,6 +25,13 @@ export type Stage = {
   steps: ScriptedStep[];
   /** Later stages still run when this persona stops, because the stage probes a guardrail rather than feeding them. */
   independent?: boolean;
+  /**
+   * Run this supplier-agent stage through the optional Python supplier SDK instead of the runner's own gateway
+   * client: scripted mode calls the SDK, model-driven mode runs the reference agent on Microsoft Agent Framework
+   * with this persona and goal, bound to one tender and the granted actions. Offer actions still wait for the
+   * supplier representative. The SDK accepts only a local origin; elsewhere the stage is incomplete and says why.
+   */
+  sdkAgent?: { tender: string; grantedActions: ("view-case" | "submit-offer")[] };
 };
 
 export type PortalObservation = { status: number; text: string; json: any };

@@ -36,6 +36,7 @@ import {
   listTenderWorkspaces, releaseTenderWorkspace, tenderWorkspaceStore,
 } from "../storage/tender-workspaces.ts";
 import { createHash } from "node:crypto";
+import { handleGatewayClients, recordGatewayCall } from "./gateway-clients.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const runtimeMode = resolveRuntimeMode(process.env);
@@ -79,6 +80,8 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   // Synthetic campaign identities: the operator provisions isolated tender workspaces; the collector exports them.
   "campaign-operator": { create: false, edit: false, approve: false, view: false, audit: null },
   "campaign-evidence-collector": { create: false, edit: false, approve: false, view: false, audit: null },
+  // Reads which client library and interface version each supplier-agent gateway request declared.
+  "gateway-route-auditor": { create: false, edit: false, approve: false, view: false, audit: null },
 };
 const mockTokens = new Map<string, string>();
 
@@ -207,6 +210,8 @@ async function handle(
   const url = new URL(req.url ?? "/", "http://localhost");
   const user = actor(req);
   if (await handleTenderWorkspaces(db, req, res, url, user, inTender)) return;
+  if (handleGatewayClients(db, req, res, url, user)) return;
+  if (user) recordGatewayCall(db, req, url, user);
   if (await handleQualification(db, req, res, user, url.pathname)) return;
   const businessCaseRoute = /^\/reporting\/business-case\/(VALUE-001|VALUE-002)(\/audit)?$/.exec(url.pathname);
   if (businessCaseRoute) {

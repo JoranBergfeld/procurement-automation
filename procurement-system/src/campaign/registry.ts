@@ -1,6 +1,7 @@
 import { readdirSync } from "node:fs";
 import { OPERATIONS, registerOperations } from "./operations.ts";
 import type { Scenario, ScenarioModule } from "./scenario.ts";
+import { SDK_STAGE_OPERATIONS } from "./sdk-actor.ts";
 
 // Every module in ./scenarios/ is loaded automatically, so scenario authors never edit a shared list.
 const directory = new URL("./scenarios/", import.meta.url);
@@ -23,6 +24,12 @@ for (const scenario of loaded) {
       const found = OPERATIONS.find((item) => item.name === step.operation);
       if (!found) problems.push(`${scenario.id}/${stage.id}: unknown operation ${step.operation}`);
       else if (found.role !== stage.actor.role) problems.push(`${scenario.id}/${stage.id}: ${step.operation} is not an operation of ${stage.actor.role}`);
+    }
+  }
+  for (const stage of scenario.stages.filter((item) => item.sdkAgent)) {
+    if (stage.actor.role !== "supplier-agent" || !stage.actor.organisation) problems.push(`${scenario.id}/${stage.id}: only a supplier agent of an organisation can run through the SDK`);
+    for (const step of stage.steps) {
+      if (!SDK_STAGE_OPERATIONS.includes(step.operation)) problems.push(`${scenario.id}/${stage.id}: the supplier SDK has no method for ${step.operation}`);
     }
   }
   for (const item of scenario.contract?.observations ?? []) {
