@@ -11,8 +11,8 @@ import { fakePersonModel, fakeProductInference, withProduct } from "./support.mj
 // loopback and returns what was recorded for the oracle.
 const contractFile = (id) => new URL(`../../../oracle/contracts/${["TRANS-001", "TRANS-002"].includes(id) ? id.toLowerCase() : id}.json`, import.meta.url);
 
-export async function runContractScenario(id, { inference = fakeProductInference() } = {}) {
-  const scenario = scenarioById(id);
+export async function runContractScenario(id, { inference = fakeProductInference(), vary = (scenario) => scenario } = {}) {
+  const scenario = vary(scenarioById(id));
   assert.ok(scenario?.contract, `${id} is a contract scenario`);
   const contract = JSON.parse(await readFile(contractFile(scenario.contract.id), "utf8"));
   const model = fakePersonModel([scenario]);

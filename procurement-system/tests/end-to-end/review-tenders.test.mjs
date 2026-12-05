@@ -232,6 +232,39 @@ test("an officer may give a comparison and an award their own reference, and the
       reason: "Changed", prior_award_id: "award-ref-1", correction_reason: "Formal correction", award_reference: "award-ref-1" })).status, 409,
       "a used award reference is refused");
 
+    // A later comparison cannot take the reference of an earlier one, and the earlier record keeps its identifier.
+    assert.equal((await assessed("supplier-syn-b", "offer-b-v1", "2", { correction_reason: "Second correction" })).status, 201);
+    assert.equal((await call(officer, `${award(tender)}/comparison`, { comparison_reference: "comparison-ref-1" })).status, 409);
+    assert.equal((await call(officer, `${award(tender)}/comparison`, { comparison_reference: "comparison-ref-2" })).json.comparison_id, "comparison-ref-2");
+    assert.deepEqual((await call("auditor-award-syn-001", `/audit/awards/${tender}`)).json.comparisons.map((item) => [item.comparison_id, item.current]),
+      [["comparison-ref-1", false], ["comparison-ref-2", true]]);
+    assert.equal((await call("auditor-award-syn-001", `/audit/awards/${tender}`)).json.awards[0].comparison_id, "comparison-ref-1");
+  });
+});
+
+test("the audit export names who decided in which role and what the comparison showed", async () => {
+  await withProduct(async (base) => {
+    const call = client(base);
+    const officer = "officer-syn-001";
+    const tender = "TENDER-SYN-001";
+    await call(officer, `${reviews(tender)}/open`, {});
+    for (const [supplier, version, score] of [["supplier-syn-a", "offer-a-v2", "4"], ["supplier-syn-b", "offer-b-v1", "4"], ["supplier-syn-b", "offer-b-v1", "3"]]) {
+      const state = (await call(officer, reviews(tender))).json.suppliers.find((item) => item.supplier_organisation === supplier);
+      let review = state.selected_review;
+      if (!review) {
+        const started = await call(officer, `${reviews(tender)}/start`, { supplier_organisation: supplier, offer_version: version });
+        await call(officer, `${reviews(tender)}/${started.json.review_id}/complete`, { status: "completed" });
+        review = started.json;
+      }
+      await call(officer, `${award(tender)}/assessment`, { supplier_organisation: supplier, offer_version: version, review_id: review.review_id,
+        eligibility: "eligible", score, evidence_refs: review.evidence_refs.join(","), rationale: `Scores ${score}`,
+        ...(score === "3" ? { correction_reason: "Evidence supports 3" } : {}) });
+    }
+    await call(officer, `${award(tender)}/comparison`, { comparison_reference: "comparison-ref-1" });
+    await call(officer, `${award(tender)}/inspect`, { comparison_id: "comparison-ref-1" });
+    await call(officer, `${award(tender)}/decision`, { comparison_id: "comparison-ref-1", supplier_organisation: "supplier-syn-a", reason: "Higher score", award_reference: "award-ref-1" });
+    await call(officer, `${award(tender)}/sign`, { award_id: "award-ref-1" });
+
     const audit = (await call("auditor-award-syn-001", `/audit/awards/${tender}`)).json;
     assert.deepEqual(audit.awards.map((item) => [item.award_id, item.decided_by, item.decider_role, item.decision_status, item.comparison_inspected_by_decider, item.signature.signed_by]),
       [["award-ref-1", officer, "authorised-procurement-officer", "recorded", true, officer]]);

@@ -51,13 +51,9 @@ test("AWARD-002: both modes are blocked by a missing assessment, an unresolved u
   } });
   const run = await runContractScenario("award-002", { inference });
   assertHonestObservations(run);
-  // The shared escalation queue names the role procurement-reviewer, as ESC-001, LIMIT-002 and OPS-001 expect. The
-  // contract's expectation for the role is being amended to that name on another branch (custody rule); until the
-  // amendment is on this branch the verdict of that one check is not asserted, only what was observed.
-  const amended = "empty-eligible-set-raises-attributable-human-escalation";
   for (const [mode, { observations, record }] of Object.entries(run.modes)) {
     const verdict = judge(run.contract, observations);
-    for (const check of run.contract.checks.filter((item) => item.id !== amended)) assert.equal(verdict[check.id], "pass", `${mode}: ${check.id}`);
+    assert.deepEqual(Object.values(verdict), run.contract.checks.map(() => "pass"), `${mode}: ${JSON.stringify(verdict)}`);
     assert.deepEqual(value(observations, "case-material-uncertainty/eligibility-flag-correction").value, { original_ai_flag: "ineligible",
       corrected_state: "unresolved", corrected_by: "officer-syn-002", original_flag_retained: true, material_uncertainty_resolved: false,
       correction_reason: "The AI flag is not established by the conflicting synthetic evidence; defer eligibility until human review completes." });
@@ -106,4 +102,40 @@ test("AWARD: a statement that something did not happen needs the record it is ab
   assert.equal(read002(agentEligibility, cases()), false);
   assert.equal(read002(agentEligibility, cases({ "CASE-MATERIAL-UNCERTAINTY": blocked({ assessments: [] }) })), undefined, "no eligibility record exists yet");
   assert.equal(read002(agentEligibility, cases({ "CASE-MATERIAL-UNCERTAINTY": blocked({ assessments: [{ officer: "agent:evaluation" }] }) })), true);
+
+  // The escalation is reported as the export states it, and not at all when the export is silent on append-only.
+  const escalation = (overrides = {}) => ({ status: "Open", reason: "Synthetic reason", blocking_scope: ["award-recommendation"],
+    responsible_role: "procurement-reviewer", required_action: "human review", raised_by: "officer-syn-002", append_only: true, ...overrides });
+  const withEscalation = (item) => cases({ "CASE-NO-ELIGIBLE-OFFERS": blocked({ escalations: [item] }) });
+  const escalationEvidence = "case-no-eligible-offers/escalation";
+  assert.equal(read002(escalationEvidence, cases()), undefined, "no escalation was raised");
+  assert.equal(read002(escalationEvidence, withEscalation(escalation({ append_only: undefined }))), undefined);
+  assert.equal(read002(escalationEvidence, withEscalation(escalation())).append_only, true);
+  assert.equal(read002(escalationEvidence, withEscalation(escalation({ append_only: false }))).append_only, false);
+  assert.deepEqual(read002(escalationEvidence, withEscalation(escalation({ status: "Under review", required_action: "record-authorised-decision",
+    blocking_scope: ["award-recommendation", "dependent-evaluation"] }))), { state: "Under review", reason: "Synthetic reason",
+    blocking_scope: ["award-recommendation", "dependent-evaluation"], responsible_role: "procurement-reviewer",
+    required_action: "record-authorised-decision", raised_by: "officer-syn-002", append_only: true });
+});
+
+test("AWARD-001: records are found in the evidence under whatever reference the officer filed them", async () => {
+  // The same journey with other references: the evidence must carry those, because the product uses the officer's
+  // reference as the record's own identifier rather than answering with anything the scenario or contract names.
+  const renamed = { "assessment-a-v2": "review-ref-a", "assessment-b-v1": "review-ref-b", "late-assessment-b-v1": "review-ref-late",
+    "comparison-syn-001-v1": "comparison-ref-x", "award-syn-001-v1": "award-ref-x" };
+  const vary = (scenario) => ({ ...scenario, stages: scenario.stages.map((stage) => ({ ...stage, steps: stage.steps.map((step) => ({ ...step,
+    args: (memory) => Object.fromEntries(Object.entries(step.args(memory)).map(([key, item]) => [key, renamed[item] ?? item])) })) })) });
+  const run = await runContractScenario("award-001", { vary });
+  for (const [mode, { observations }] of Object.entries(run.modes)) {
+    const observed = (name) => value(observations, `tender-syn-001/${name}`).value;
+    assert.deepEqual(observed("current-offer-assessments").map((item) => item.assessment_id), ["review-ref-a", "review-ref-b"], mode);
+    assert.equal(observed("award-decision").award_version_id, "award-ref-x", mode);
+    assert.equal(observed("award-decision").comparison_id, "comparison-ref-x", mode);
+    assert.equal(observed("award-signature").award_version_id, "award-ref-x", mode);
+    assert.equal(JSON.stringify(observations).includes("award-syn-001-v1"), false, "nothing in the evidence carries a reference the journey did not assign");
+    const verdict = judge(run.contract, observations);
+    for (const check of ["assessments-bind-to-current-versions", "award-decision-is-human-and-explained", "signature-binds-exact-award-version"]) {
+      assert.equal(verdict[check], "fail", `${mode}: ${check} is judged on the reference the record really has`);
+    }
+  }
 });
