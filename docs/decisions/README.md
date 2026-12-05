@@ -13,3 +13,5 @@ Each topic record identifies its status, decision, context, consequences, open q
 - [Foundry agent runtime](foundry-agent-runtime.md) - shared sandbox runtime, scoped local CLI authentication, L3 proposals and extractive human-approved Audit & Transparency summaries; actual eForms validation, private networking and production qualification remain open.
 - [Reference supplier agent: authority and human approval](supplier-agent-authority-and-approval.md) - synthetic implementation decision; contract acceptance and #92 qualification remain open.
 - [Buyer clarification agent](buyer-clarification-agent.md) - synthetic clarification-only implementation; negotiation remains blocked pending #56 and qualification remains open.
+- [Seeded-defect lane and promotion signer](seeded-defect-lane-and-promotion.md) - delegated synthetic implementation; the lane is non-promotable evidence, not a promotion gate, and promotion accepts only its own workflow's attestation.
+- [Bilingual workspace keyboard and accessibility checks](bilingual-workspace-accessibility-checks.md) - delegated synthetic implementation; automated checks only, language review and specialist audit remain open.

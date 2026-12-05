@@ -51,6 +51,7 @@ jobs:
       - name: Re-judge the retained evidence with the scenario oracle
         run: |
           python -m pip install --quiet -r ../oracle/requirements.txt
+          python -m unittest discover -s tests/seeded-defects
           python tests/seeded-defects/oracle_judge.py .seeded-evidence-ci
       - name: Summarise detection coverage
         if: always()

@@ -169,13 +169,35 @@ new attempt. Secondary confirmation is simulated (set
 path) and is not proof of regional durability. Auditors see the attempts in
 `/audit/offers/SYN-LIMIT-001` or `SYN-LIMIT-002`.
 
-The visible UI contracts had no approval records on this branch when tested.
-Local product and keyboard browser tests are not independent or model-driven
-evidence and do not establish contract acceptance. Chrome is needed for the
-browser test; it skips when `/usr/bin/google-chrome` is absent, or set
-`CHROME_PATH`. See
-[accessibility observations](docs/bilingual-accessibility.md) for scope and
-barriers. The bilingual browser tests use no Azure service or live X-Road.
+The UI-001 and UI-002 contracts and their supplier counterparts have maintainer
+approval assertions. `tests/end-to-end/bilingual-browser.test.mjs` drives all
+four journeys in a headless Chromium-based browser with the keyboard only and
+runs the axe-core WCAG 2.1 A and AA rules, accessible-name, visible-focus and
+200% / 400% zoom checks on every page visited. It finds Chrome, Chromium or
+Edge by itself (or use `CHROME_PATH`), is skipped when none is installed, and
+fails instead when `REQUIRE_BROWSER=1`. Set `BILINGUAL_EVIDENCE_DIR` to keep the
+trace and screenshots. The pipeline runs it in
+`.github/workflows/workspace-accessibility-journey.yml`. Judged against the
+approved contracts the scripted result is `inconclusive`, not a pass: language
+understanding needs a reviewer and the qualitative rubrics have no judge. No
+model-driven journey runs against these contracts. Automated checks do not
+replace a specialist accessibility audit. See
+[accessibility observations](docs/bilingual-accessibility.md) for results and
+the barriers that remain. The bilingual browser tests use no Azure service or
+live X-Road.
+
+## Seeded-defect detection lane (#102)
+
+`tests/seeded-defects/run.mjs` runs a healthy baseline and four single-fault
+builds in throwaway bubblewrap namespaces on Linux and judges them against the
+approved MUT-001 and MUT-002 contracts; `oracle_judge.py` has the scenario
+oracle re-judge the kept evidence. The pipeline runs both in
+`.github/workflows/seeded-defect-lane.yml`, which has read-only access and no
+identity, registry or environment, so a seeded build cannot be promoted. The
+promotion command accepts only attestations signed by `attested-promotion.yml`.
+The result is detection coverage of four seeded defects, not production
+safety. See [the lane description](docs/seeded-defect-lane.md) for how to run
+it, the evidence and what remains open.
 
 The staff identity can view only `CASE-002-SYNTHETIC` and cannot approve it.
 Separate fixed auditor identities can read only their assigned case through
