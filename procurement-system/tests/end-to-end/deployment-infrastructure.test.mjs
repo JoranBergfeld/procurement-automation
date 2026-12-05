@@ -212,3 +212,13 @@ test("the durable store uses private Entra-only Basic SQL with a manual geo fail
   assert.ok(resources.some((resource) => resource.type === "Microsoft.Network/privateEndpoints" &&
     resource.properties.privateLinkServiceConnections.some((connection) => connection.properties.groupIds.includes("sqlServer"))));
 });
+
+test("the Fabric KPI capacity is limited to the approved F2 SKU in Sweden Central and tagged synthetic", () => {
+  const fabric = compile("fabric-capacity.bicep");
+  const capacity = fabric.resources.find((r) => r.type === "Microsoft.Fabric/capacities");
+  assert.deepEqual(fabric.parameters.skuName.allowedValues, ["F2"]);
+  assert.deepEqual(fabric.parameters.location.allowedValues, ["swedencentral"]);
+  assert.equal(fabric.parameters.administrators.defaultValue, undefined);
+  assert.equal(capacity.tags.data, "synthetic-only");
+  assert.equal(capacity.tags.authoritative, "false");
+});
