@@ -135,6 +135,14 @@ test("a France Central standby is reported as observed, not as the contract's We
   assert.deepEqual(evidence["deployment.qualification.simulated_topology"], { primary: "Sweden Central", warm_standby: "France Central", vault_per_region: true });
 });
 
+test("promotion order follows the collected release, not an earlier release's stale inactive revision", () => {
+  const observed = snapshot();
+  const earlier = `crsynthetic.azurecr.io/procurement/officer-workspace@sha256:${"c".repeat(64)}`;
+  observed.environments["prod-sim"].regions[0].revisions.push({ name: "rev-earlier", image: earlier, created: "2026-12-03T09:00:00Z", active: false });
+  assert.deepEqual(deriveDeploymentEvidence(observed)["deployment.promotion.ordered_environment_digests"].map((stage) => stage.environment),
+    ["test", "qualification", "prod-sim"]);
+});
+
 test("missing or incomplete environment observations are inconclusive, not false", () => {
   const partial = snapshot();
   partial.environments["prod-sim"].complete = false;

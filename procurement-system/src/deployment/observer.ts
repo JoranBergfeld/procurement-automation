@@ -69,12 +69,15 @@ export function deriveDeploymentEvidence(snapshot: DeploymentSnapshot) {
   const deployedDigests = (name: string) => distinct(revisions.filter((r) => r.environment === name).flatMap((r) => digestOf(r.image) ?? []));
 
   const orderedDigests = complete
-    ? [...environments]
-        .sort(([a], [b]) => (firstDeployment(a) ?? "~").localeCompare(firstDeployment(b) ?? "~"))
+    ? environments
         .map(([name, env]) => {
           const digests = distinct(env.regions.flatMap((r) => r.revisions.filter((rev) => rev.active).map((rev) => DIGEST.exec(rev.image)?.[1] ?? rev.image)));
-          return { environment: name, digest: digests.length === 1 ? digests[0] : digests };
+          // Order by when the active release reached each environment; inactive revisions of earlier releases do not count.
+          const deployedAt = digests.length === 1 ? firstDeployment(name, digests[0]) : undefined;
+          return { entry: { environment: name, digest: digests.length === 1 ? digests[0] : digests }, deployedAt: deployedAt ?? "~" };
         })
+        .sort((a, b) => a.deployedAt.localeCompare(b.deployedAt))
+        .map(({ entry }) => entry)
     : null;
 
   const verification = complete
