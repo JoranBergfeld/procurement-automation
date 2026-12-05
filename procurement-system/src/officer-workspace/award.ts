@@ -3,6 +3,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { reviewState } from "./reviews.ts";
 import { raisePolicyEscalation } from "./escalation.ts";
+import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
+import { evaluationComparisonAgent, type ComparisonInput, type ComparisonRationale } from "../agent-runtime/evaluation.ts";
+import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun } from "../agent-runtime/runtime.ts";
 
 type Row = Record<string, any>;
 const caseId = "SYN-REVIEW-001";
@@ -30,6 +33,24 @@ function escape(value: unknown): string {
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   })[c]!);
 }
+
+function evaluationPanels(db: DatabaseSync): string {
+  const runs = db.prepare(`SELECT r.*, v.review_id FROM agent_runs r LEFT JOIN offer_reviews v ON v.agent_run_id = r.run_id
+    WHERE r.case_reference = ? AND r.agent_id = 'evaluation' ORDER BY r.started_at`).all(caseId) as Row[];
+  return runs.map((run) => {
+    const route = run.review_id ? `/officer/cases/${caseId}/reviews/agent/${run.run_id}` : `${prefix}/agent/${run.run_id}`;
+    const decisions = run.status === "proposed" ? ["approved", "rejected"].map((decision) =>
+      `<form method="post" action="${escape(route)}/decision">
+      <input type="hidden" name="output_hash" value="${escape(run.output_hash)}">
+      <input type="hidden" name="decision" value="${decision}">
+      <label>Human decision rationale <textarea name="note"></textarea></label><button>${decision === "approved" ? "Approve" : "Reject"} this exact AI output</button></form>`).join("") : "";
+    return `<article><h2>Advisory AI output ${escape(run.run_id)}</h2>
+      <p>Not an eligibility or award decision. Human approval is required. Status: ${escape(run.status)}</p>
+      <pre>${escape(run.output_json ? JSON.stringify(JSON.parse(run.output_json), null, 2) : run.problems_json)}</pre>
+      ${decisions}${run.status === "approved" ? `<form method="post" action="${escape(route)}/apply"><button>Apply approved advice</button></form>` : ""}</article>`;
+  }).join("");
+}
+
 function portal(db: DatabaseSync, review: Row): string {
   const button = (path: string, label: string) => `<form method="post" action="${path}"><button>${label}</button></form>`;
   const header = `<h1>Synthetic award workspace</h1><p>Simulated signatures are legally invalid; no legal or cryptographic effect.</p>
@@ -44,10 +65,13 @@ function portal(db: DatabaseSync, review: Row): string {
       <p>Offer: ${escape(o.offer_content)}; amount: ${escape(o.amount_eur)}</p>
       <p>Review: ${escape(o.review_status)} ${escape(r?.review_id)}; human assessment: ${escape(o.eligibility)} ${escape(o.score)}</p>
       <pre>${escape(JSON.stringify(o.evidence, null, 2))}</pre>
+      <form method="post" action="/officer/cases/${caseId}/reviews/agent">
+      <input type="hidden" name="supplier_organisation" value="${escape(o.supplier_organisation)}">
+      <input type="hidden" name="offer_version" value="${escape(o.offer_version)}"><button>Start Foundry evaluation</button></form>
       <form method="post" action="/officer/cases/${caseId}/reviews/start">
       <input type="hidden" name="supplier_organisation" value="${escape(o.supplier_organisation)}">
-      <input type="hidden" name="offer_version" value="${escape(o.offer_version)}"><button>Start synthetic review</button></form>
-      ${pending.map((item: Row) => `<form method="post" action="/officer/cases/${caseId}/reviews/${escape(item.review_id)}/complete">
+      <input type="hidden" name="offer_version" value="${escape(o.offer_version)}"><button>Scripted review (no inference)</button></form>
+      ${pending.filter((item: Row) => !item.agent_run_id).map((item: Row) => `<form method="post" action="/officer/cases/${caseId}/reviews/${escape(item.review_id)}/complete">
         <label>Simulated review result <select name="status"><option>completed</option><option>uncertain</option><option>failed</option></select></label>
         <button>Record review result ${escape(item.review_id)}</button></form>`).join("")}
       ${r && ["failed", "uncertain"].includes(r.status) ? `<form method="post" action="/officer/cases/${caseId}/reviews/manual">
@@ -68,6 +92,7 @@ function portal(db: DatabaseSync, review: Row): string {
   const latest = db.prepare("SELECT * FROM award_comparisons ORDER BY id DESC LIMIT 1").get() as Row | undefined;
   const comparison = latest && currentComparison(db, latest.comparison_id) ?
     `<h2>Current comparison ${escape(latest.comparison_id)}</h2><pre>${escape(JSON.stringify(JSON.parse(latest.snapshot), null, 2))}</pre>
+    <form method="post" action="${prefix}/agent"><input type="hidden" name="comparison_id" value="${escape(latest.comparison_id)}"><button>Request Foundry comparison rationale</button></form>
     <form method="post" action="${prefix}/inspect"><input type="hidden" name="comparison_id" value="${escape(latest.comparison_id)}"><button>Record inspection</button></form>
     <form method="post" action="${prefix}/decision"><input type="hidden" name="comparison_id" value="${escape(latest.comparison_id)}">
     <label>Selected supplier <select name="supplier_organisation">${JSON.parse(latest.snapshot).offers.filter((o: Row) => o.eligibility === "eligible")
@@ -80,7 +105,7 @@ function portal(db: DatabaseSync, review: Row): string {
     `<p>Award ${escape(a.award_id)} — ${escape(a.supplier_org)} — ${escape(a.reason)}</p>
     <form method="post" action="${prefix}/sign"><input type="hidden" name="award_id" value="${escape(a.award_id)}"><button>Simulate-sign this exact version</button></form>`).join("");
   return `${header}<p>Published criteria: ${escape(inputs.published_criteria)}</p><p>Published award rubric: ${escape(inputs.rubric?.rubric_text ?? "unavailable")}</p>${offers}
-    ${button(`${prefix}/comparison`, "Generate comparison")}${comparison}<h2>Decision history</h2>${awards}`;
+    ${button(`${prefix}/comparison`, "Generate comparison")}${comparison}${evaluationPanels(db)}<h2>Decision history</h2>${awards}`;
 }
 
 export function initAward(db: DatabaseSync): void {
@@ -109,6 +134,9 @@ export function initAward(db: DatabaseSync): void {
     );
     CREATE TABLE IF NOT EXISTS award_signatures (
       award_id TEXT PRIMARY KEY, officer TEXT NOT NULL, signed_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS award_comparison_advice (
+      run_id TEXT PRIMARY KEY, comparison_id TEXT NOT NULL, approved_by TEXT, approved_at TEXT
     );
   `);
   const procedure = db.prepare("SELECT opened_at FROM review_procedures WHERE tender_id = ?").get(caseId) as Row;
@@ -189,7 +217,8 @@ function currentComparison(db: DatabaseSync, id: string): Row | undefined {
     !blockingEscalation(db) ? comparison : undefined;
 }
 
-export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string): Promise<boolean> {
+export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
+  inference: InferenceClient = createInferenceClientFromEnv()): Promise<boolean> {
   const audit = url.pathname === `/audit/awards/${caseId}`;
   if (!audit && url.pathname !== prefix && !url.pathname.startsWith(`${prefix}/`)) return false;
   if (user !== (audit ? "auditor-award-001" : officer)) {
@@ -201,6 +230,15 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
     res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Synthetic award</title></head><body>${portal(db, review)}</body></html>`); return true;
   }
   if (!review.opening_authorized) { json(res, 409, { status: "sealed" }); return true; }
+  const agentRoute = new RegExp(`^${prefix}/agent/([0-9a-f-]+)(?:/(decision|apply|qualification))?$`).exec(url.pathname);
+  const advice = agentRoute && db.prepare("SELECT * FROM award_comparison_advice WHERE run_id = ?")
+    .get(agentRoute[1]) as Row | undefined;
+  if (agentRoute && !advice) { json(res, 404, { status: "unknown-run" }); return true; }
+  if (agentRoute && req.method === "GET" && !agentRoute[2]) {
+    const run = db.prepare("SELECT status, output_hash, output_json FROM agent_runs WHERE run_id = ?").get(agentRoute[1]) as Row;
+    json(res, 200, { run_id: agentRoute[1], status: run.status, output_hash: run.output_hash,
+      output: run.output_json ? JSON.parse(run.output_json) : null }); return true;
+  }
   if (req.method === "GET" && (audit || url.pathname === prefix)) {
     const assessments = (db.prepare("SELECT * FROM award_assessments ORDER BY id").all() as Row[])
       .map((r) => ({ assessment_id: r.assessment_id, supplier_organisation: r.supplier_org,
@@ -214,13 +252,69 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
       .map((r) => ({ award_id: r.award_id, comparison_id: r.comparison_id, supplier_organisation: r.supplier_org,
         reason: r.reason, decided_by: r.officer, prior_award_id: r.prior_award_id, correction_reason: r.correction_reason,
         created_at: r.created_at, signature: r.signer ? signature(r.award_id, r.signer, r.signed_at) : null }));
-    json(res, 200, { case_id: caseId, assessments, comparisons, awards,
+    const agentAdvice = (db.prepare(`SELECT a.*, r.status, r.output_json FROM award_comparison_advice a
+      JOIN agent_runs r ON r.run_id = a.run_id ORDER BY r.started_at`).all() as Row[])
+      .map((r) => ({ run_id: r.run_id, comparison_id: r.comparison_id, status: r.status, advisory: true,
+        current: !!currentComparison(db, r.comparison_id), approved_by: r.approved_by, approved_at: r.approved_at,
+        output: r.output_json ? JSON.parse(r.output_json) : null }));
+    json(res, 200, { case_id: caseId, assessments, comparisons, awards, agent_advice: agentAdvice,
       inspections: db.prepare("SELECT comparison_id, officer, inspected_at FROM award_inspections ORDER BY id").all() }); return true;
   }
   if (req.method !== "POST" || audit) { json(res, 405, { status: "method-not-allowed" }); return true; }
   const values = await form(req);
   review = reviewState(db);
   const now = new Date().toISOString();
+  if (agentRoute?.[2] === "qualification") {
+    const scenario = values.get("case_id") ?? "";
+    const path = values.get("path");
+    const contractHash = values.get("contract_hash") ?? "";
+    if (!["AWARD-001", "AWARD-002"].includes(scenario) || (path !== "scripted" && path !== "synthetic") ||
+      !/^[0-9a-f]{64}$/.test(contractHash)) {
+      json(res, 409, { status: "invalid-scenario-metadata" }); return true;
+    }
+    json(res, 200, qualificationAttemptFromRun(db, agentRoute[1], { caseId: scenario, path, contractHash })); return true;
+  }
+  if (agentRoute?.[2] === "decision") {
+    const decision = values.get("decision");
+    if (decision !== "approved" && decision !== "rejected") { json(res, 409, { status: "invalid-decision" }); return true; }
+    const result = decideProposal(db, { runId: agentRoute[1], decidedBy: user, authorised: user === officer,
+      decision, outputHash: values.get("output_hash"), note: values.get("note") ?? undefined });
+    json(res, result.status === "recorded" ? 201 : 409, result); return true;
+  }
+  if (agentRoute?.[2] === "apply") {
+    if (!currentComparison(db, advice!.comparison_id)) {
+      json(res, 409, { status: "blocked", reason: "stale-comparison" }); return true;
+    }
+    const result = await applyProposal(db, { runId: agentRoute[1], appliedBy: user, apply: (_proposals, output) => {
+      db.prepare("UPDATE award_comparison_advice SET approved_by = ?, approved_at = ? WHERE run_id = ?")
+        .run(user, now, agentRoute[1]);
+      const rationale = output as ComparisonRationale;
+      if (rationale.uncertainties.length) {
+        escalation(db, `agent:${evaluationComparisonAgent.agentId}`,
+          `Approved evaluation advice has material uncertainty: ${rationale.uncertainties.join("; ")}`,
+          rationale.offers.flatMap((o) => o.evidenceRefs), hash(selectedInputs(db)));
+      }
+    } });
+    json(res, result.status === "applied" ? 201 : 409, result); return true;
+  }
+  if (url.pathname === `${prefix}/agent`) {
+    const comparison = currentComparison(db, values.get("comparison_id") ?? "");
+    if (!comparison) { json(res, 409, { status: "stale-comparison" }); return true; }
+    const snapshot = JSON.parse(comparison.snapshot);
+    const input: ComparisonInput = {
+      comparisonId: comparison.comparison_id, criteriaVersion: snapshot.criteria_version,
+      publishedCriteria: snapshot.published_criteria, publishedRubric: snapshot.rubric.rubric_text,
+      offers: snapshot.offers.filter((o: Row) => o.eligibility === "eligible").map((o: Row) => ({
+        supplierOrganisation: o.supplier_organisation, offerVersion: o.offer_version, score: o.score,
+        rationale: o.rationale, evidenceRefs: o.evidence_refs,
+      })),
+    };
+    const result = await runAgent(evaluationComparisonAgent, input,
+      { db, caseReference: caseId, requestedBy: user, requesterAuthorised: user === officer, inference });
+    db.prepare("INSERT INTO award_comparison_advice (run_id, comparison_id) VALUES (?, ?)")
+      .run(result.runId, comparison.comparison_id);
+    json(res, result.status === "proposed" ? 201 : 409, result); return true;
+  }
   if (url.pathname === `${prefix}/assessment`) {
     const supplier = values.get("supplier_organisation") ?? "";
     const version = values.get("offer_version") ?? "";

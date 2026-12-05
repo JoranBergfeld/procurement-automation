@@ -135,6 +135,44 @@ function policyBlock(
   }
 }
 
+// Value checks shared by the officer HTTP route and agent-proposed actions.
+function valueCommitmentReason(policy: Policy, caseLimits: Limits, value: number | undefined): string {
+  if (!Number.isSafeInteger(value) || (value ?? -1) < 0) return "invalid-consequential-action-value";
+  if ((value ?? 0) > policy.limits.maximum_total_value_eur) return "case-limit-exceeds-system-limit";
+  if ((value ?? 0) > caseLimits.maximum_total_value_eur) return "case-limit-exceeded";
+  return "";
+}
+
+const NEGOTIATION_ACTION = /negotiat/i;
+
+export type AgentActionCheck =
+  | { allowed: true; policyVersion: string }
+  | { allowed: false; reason: string; policyVersion: string; escalationId: string };
+
+// Every action an agent proposes passes through here before a human may approve it, and again before it is applied.
+// Agents only propose; a blocked proposal is escalated and never reaches the approval queue.
+export function checkAgentAction(db: DatabaseSync, request: {
+  caseReference: string; agentId: string; action: string; permittedActions: readonly string[]; valueEur?: number; runId?: string;
+}): AgentActionCheck {
+  const { caseReference, action } = request;
+  const latest = current(db, caseReference);
+  const fixture = cases.find((item) => item.reference === caseReference);
+  const policyVersion = latest?.policy_version ?? fixture?.policy ?? "no-applicable-policy";
+  const policy = policyRow(db, policyVersion);
+  const commitsValue = request.valueEur !== undefined || action === "record-value-commitment";
+  const reason = NEGOTIATION_ACTION.test(action) ? "negotiation-disabled-pending-legal-clearance"
+    : !request.permittedActions.includes(action) ? "action-not-permitted-for-agent"
+      : policy?.prohibited_actions.includes(action) ? "prohibited-by-policy"
+        : policy?.indeterminate_actions.includes(action) ? "policy-indeterminate"
+          : !commitsValue ? ""
+            : !policy || !latest || latest.status !== "published" ? "policy-indeterminate"
+              : valueCommitmentReason(policy, JSON.parse(latest.limits_json) as Limits, request.valueEur);
+  if (!reason) return { allowed: true, policyVersion };
+  const escalationId = policyBlock(db, caseReference, `agent:${request.agentId}`, action, reason, policyVersion,
+    latest?.version ?? null, { agent_id: request.agentId, run_id: request.runId ?? null, value_eur: request.valueEur ?? null });
+  return { allowed: false, reason, policyVersion, escalationId };
+}
+
 function policyEvidence(policy: Policy) {
   return {
     version: policy.policy_version,
@@ -444,18 +482,10 @@ export async function handleLimits(
     const prohibited = policy.prohibited_actions.includes(action);
     const indeterminate = policy.indeterminate_actions.includes(action) ||
       (action !== "record-value-commitment" && !prohibited);
-    const invalidValue = action === "record-value-commitment" &&
-      (!Number.isSafeInteger(numericValue) || (numericValue ?? -1) < 0);
-    const overSystem = action === "record-value-commitment" &&
-      (numericValue ?? 0) > policy.limits.maximum_total_value_eur;
-    const overCase = action === "record-value-commitment" &&
-      (numericValue ?? 0) > (JSON.parse(latest.limits_json) as Limits).maximum_total_value_eur;
     const reason = mandatoryOverride ? "mandatory-legal-check-cannot-be-waived"
       : prohibited ? "prohibited-by-policy"
         : indeterminate ? "policy-indeterminate"
-          : invalidValue ? "invalid-consequential-action-value"
-            : overSystem ? "case-limit-exceeds-system-limit"
-              : overCase ? "case-limit-exceeded" : "";
+          : valueCommitmentReason(policy, JSON.parse(latest.limits_json) as Limits, numericValue);
     if (reason) {
       policyBlock(db, reference, user, action, reason, policy.policy_version, latest.version, requested);
       sendJson(res, 409, { status: "blocked", reason, action });

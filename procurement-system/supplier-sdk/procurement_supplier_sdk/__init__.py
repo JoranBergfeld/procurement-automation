@@ -115,6 +115,47 @@ class SupplierClient:
             "action_id": action_id, "action": "withdraw", "offer_version": offer_version,
         }, simulated_confirmation)
 
+    def ask_question(self, tender_id: str, text: str) -> dict:
+        """Ask the buyer a clarification question; the buyer decides whether to distribute an answer."""
+        self._check_tender(tender_id)
+        if not isinstance(text, str) or not text.strip() or len(text) > 2000:
+            raise ValueError("A question of at most 2000 characters is required")
+        return self._json("POST", f"/cases/{tender_id}/questions", {"text": text.strip()})
+
+    def read_clarifications(self, tender_id: str) -> list:
+        """Read the common clarifications distributed to the agent's supplier for this tender."""
+        self._check_tender(tender_id)
+        return self._json("GET", f"/cases/{tender_id}/clarifications")["clarifications"]
+
+    def read_offers(self, tender_id: str) -> dict:
+        """Read the agent's supplier offer versions, evidence and submission receipts."""
+        self._check_tender(tender_id)
+        return self._json("GET", f"/cases/{tender_id}/offers")
+
+    @staticmethod
+    def _check_tender(tender_id: str) -> None:
+        if not isinstance(tender_id, str) or not re.fullmatch(r"[A-Za-z0-9-]+", tender_id):
+            raise ValueError("Invalid tender identifier")
+
+    def _json(self, method: str, path: str, values: dict | None = None) -> dict:
+        conn = http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
+        headers = {
+            "Authorization": f"Bearer {self._agent_token}",
+            "X-Mock-Xroad-Token": self._member_token,
+        }
+        if values is not None:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        try:
+            conn.request(method, f"/gateway/{self._version}{path}",
+                         body=urlencode(values) if values is not None else None, headers=headers)
+            response = conn.getresponse()
+            payload = response.read()
+            if response.status not in (200, 201):
+                raise GatewayError(response.status)
+            return json.loads(payload.decode("utf-8"))
+        finally:
+            conn.close()
+
     def _offer_action(self, tender_id: str, values: dict, simulated_confirmation: str | None) -> dict:
         conn = http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
         headers = {
