@@ -16,7 +16,7 @@ import { handleOperations } from "./operations.ts";
 import { handleOffers } from "./offers.ts";
 import { handleClarifications } from "./clarifications.ts";
 import { handleBuyerClarification } from "./buyer-clarification.ts";
-import { handleNegotiation } from "./negotiation.ts";
+import { handleNegotiation, negotiationCaseReferences } from "./negotiation.ts";
 import { handleBuyerNegotiation } from "./buyer-negotiation.ts";
 import { handleReviews } from "./reviews.ts";
 import { handleAward } from "./award.ts";
@@ -281,7 +281,8 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
     return send(res, 200, page("Cases", `<p>Signed in as ${escape(user)}</p>
       <p><a href="/workspace/officer">Hangete ülevaatekeskus / Procurement review centre</a></p>
       <ul>${cases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.reference))}">${escape(item.reference)}</a></li>`).join("")}</ul>
-      ${user === "officer-case-001" ? `<h2>Case limits</h2><ul><li><a href="/cases/SYN-LIMIT-001/limits">SYN-LIMIT-001</a></li><li><a href="/cases/SYN-LIMIT-002/limits">SYN-LIMIT-002</a></li></ul>` : ""}
+      ${user === "officer-case-001" ? `<h2>Case limits</h2><ul><li><a href="/cases/SYN-LIMIT-001/limits">SYN-LIMIT-001</a></li><li><a href="/cases/SYN-LIMIT-002/limits">SYN-LIMIT-002</a></li></ul>
+        <h2>Negotiation</h2><ul>${negotiationCaseReferences.map((reference) => `<li><a href="/cases/${reference}/negotiation">${reference}</a></li>`).join("")}</ul>` : ""}
       ${identities[user].create ? `<h2>Create a synthetic case</h2><form method="post" action="/cases">
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>

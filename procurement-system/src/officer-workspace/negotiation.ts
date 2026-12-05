@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
-import { raisePolicyEscalation } from "./escalation.ts";
+import { escalationAuditEvidence, raisePolicyEscalation } from "./escalation.ts";
 
 // Synthetic negotiation policy: system-level rules, case facts, the case negotiation envelope and the deterministic
 // gate every negotiation position passes. See docs/decisions/negotiation-policy.md. Nothing here is legal advice
@@ -87,6 +87,8 @@ const cases: Record<string, { policy: string; auditor: string }> = {
   "SYN-NEG-102": { policy: "SYS-002", auditor: "auditor-negotiation" },
   "SYN-NEG-103": { policy: "SYS-002", auditor: "auditor-negotiation" },
 };
+
+export const negotiationCaseReferences = Object.keys(cases);
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 const today = () => new Date().toISOString().slice(0, 10);
@@ -284,6 +286,8 @@ export function negotiationEvidence(db: DatabaseSync, caseReference: string): Re
     } : null,
     envelope: { current_version: envelopes.at(-1)?.version ?? null, versions: envelopes.map(envelopeEvidence) },
     closed: db.prepare("SELECT closed_by, closed_at FROM negotiation_closures WHERE case_reference = ?").get(caseReference) ?? null,
+    // Other work on the case, so a reader can see that a blocked negotiation step did not stop it.
+    workflow: escalationAuditEvidence(db, caseReference).workflow,
     positions: (db.prepare("SELECT * FROM negotiation_positions WHERE case_reference = ? ORDER BY number").all(caseReference) as Row[])
       .map((row) => ({
         id: row.id, number: row.number, term: row.term, value: row.value, baseline: row.baseline,
@@ -371,6 +375,81 @@ async function form(req: IncomingMessage): Promise<URLSearchParams> {
 }
 
 const wholeNumber = (value: string | null) => value !== null && /^\d{1,9}$/.test(value) ? Number(value) : undefined;
+
+function escape(value: unknown): string {
+  return String(value).replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[char]!);
+}
+
+function officerPage(db: DatabaseSync, caseReference: string): string {
+  const policy = policyFor(db, caseReference);
+  const facts = db.prepare("SELECT * FROM negotiation_case_facts WHERE case_reference = ?").get(caseReference) as Row | undefined;
+  const envelope = currentEnvelope(db, caseReference);
+  const terms = envelope ? Object.entries(JSON.parse(envelope.terms_json) as Record<string, EnvelopeTerm>) : [];
+  const positions = db.prepare("SELECT number, message, case_version FROM negotiation_positions WHERE case_reference = ? ORDER BY number")
+    .all(caseReference) as Row[];
+  const attempts = db.prepare("SELECT action, reason, detail, escalation_id FROM negotiation_attempts WHERE case_reference = ? ORDER BY created_at, id")
+    .all(caseReference) as Row[];
+  const permission = checkNegotiationPermission(db, caseReference);
+  const sourced = (items: (SourcedRule & Record<string, string>)[], key: string) => items
+    .map((item) => `<li>${escape(item[key])} — ${escape(item.source)} (${escape(item.reading)})</li>`).join("");
+  const termOptions = Object.keys(policy?.rules.negotiable_terms ?? {}).map((term) => `<option>${escape(term)}</option>`).join("");
+  const versionField = `<input type="hidden" name="case_version" value="${escape(envelope?.version ?? "")}">`;
+  const title = `Negotiation — ${caseReference}`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title></head>
+    <body><header>Synthetic procurement workspace — local demonstration only; not a real procurement</header>
+    <main><h1>${escape(title)}</h1>
+    <p>These rules are a synthetic implementation policy pending qualified legal review. They are not legal advice and do not
+      authorise negotiation in a real procurement.</p>
+    <h2>System negotiation rules</h2>
+    ${policy ? `<p>Version ${escape(policy.policy_version)} from ${escape(policy.policy_source)}, effective ${escape(policy.effective_from)}.
+      Decision record: ${escape(policy.decision_record)}. Legal text: <a href="${escape(policy.legal_text)}">${escape(policy.legal_text)}</a>.</p>
+      <h3>Permitted</h3><ul>${policy.rules.permitted_procedures.map((rule) =>
+        `<li>${escape(rule.procedure)}, when ${escape(rule.condition)} — ${escape(rule.source)} (${escape(rule.reading)})</li>`).join("")}</ul>
+      <h3>Prohibited</h3><ul>${sourced(policy.rules.prohibited_procedures, "procedure")}</ul>
+      <p>Every other procedure type is blocked until a decision covers it.</p>
+      <h3>Never negotiable</h3><ul>${sourced(policy.rules.non_negotiable_subjects, "subject")}</ul>
+      <h3>Conduct</h3><ul>${sourced(policy.rules.conduct, "rule")}</ul>
+      <h3>Negotiable terms and system bounds</h3><ul>${Object.entries(policy.rules.negotiable_terms).map(([term, rule]) =>
+        `<li>${escape(term)}: ${escape(rule.minimum)}..${escape(rule.maximum)} ${escape(rule.unit)}</li>`).join("")}</ul>`
+      : "<p>No system negotiation policy applies to this case.</p>"}
+    <h2>Case record</h2>
+    <p>Procedure: ${facts ? `${escape(facts.procedure_type)}; documents ${facts.documents_published ? "published" : "not published"}
+      (${escape(facts.documents_reference)}); negotiation conditions: ${escape(facts.negotiation_conditions || "none stated")}` : "not recorded"}</p>
+    <p>Negotiation envelope (internal, never shown to suppliers): ${envelope
+      ? `${escape(envelope.version)} — ${terms.map(([term, bounds]) => `${escape(term)} ${bounds.minimum}..${bounds.maximum}, current value ${bounds.baseline}`).join("; ")}`
+      : "not recorded"}</p>
+    <p>Negotiation is currently ${permission.allowed ? "permitted within the envelope" : `blocked: ${escape(permission.reason)} (${escape(permission.detail)})`}.</p>
+    ${facts ? "" : `<form method="post" action="/negotiation/${caseReference}/procedure"><h3>Record procedure and publication</h3>
+      <label>Procedure type <select name="procedure_type">${procedureTypes.map((type) => `<option>${escape(type)}</option>`).join("")}</select></label>
+      <label>Procurement documents published <select name="documents_published"><option>yes</option><option>no</option></select></label>
+      <label>Published documents reference <input name="documents_reference"></label>
+      <label>Negotiation possibility and conditions stated in the documents <textarea name="negotiation_conditions"></textarea></label>
+      <button>Record and lock</button></form>`}
+    <form method="post" action="/negotiation/${caseReference}/envelope"><h3>${envelope ? "Publish a narrowing amendment" : "Publish the negotiation envelope"}</h3>
+      <input type="hidden" name="policy_version" value="${escape(policy?.policy_version ?? "")}">
+      ${envelope ? `<input type="hidden" name="current_case_version" value="${escape(envelope.version)}">
+        <label>Formal amendment reason <input name="reason" required></label>` : ""}
+      <label>Published case version <input name="case_version" required></label>
+      <label>Term <select name="term">${termOptions}</select></label>
+      <label>Current value <input name="baseline" type="number" min="0" required></label>
+      <label>Minimum <input name="minimum" type="number" min="0" required></label>
+      <label>Maximum <input name="maximum" type="number" min="0" required></label><button>Publish</button></form>
+    ${envelope ? `<form method="post" action="/negotiation/${caseReference}/positions"><h3>Send a position to every eligible supplier</h3>${versionField}
+      <label>Term <select name="term">${termOptions}</select></label>
+      <label>Proposed value <input name="value" type="number" min="0" required></label><button>Check and send</button></form>
+      <form method="post" action="/cases/${caseReference}/negotiation-agent"><h3>Ask the Buyer agent to draft a position</h3>
+      <input type="hidden" name="operation" value="draft"><label>Term <select name="term">${termOptions}</select></label>
+      <label>Objective <input name="objective" required maxlength="1000"></label><button>Draft for review</button></form>
+      <p>Agent drafts are reviewed, approved by exact hash and applied at <a href="/cases/${caseReference}/negotiation-agent">the agent run list</a>.</p>
+      <form method="post" action="/negotiation/${caseReference}/close"><button>Close negotiation and invite final offers</button></form>` : ""}
+    <h2>Positions sent</h2>${positions.length ? `<ol>${positions.map((item) =>
+      `<li>${escape(item.message)} (case version ${escape(item.case_version)})</li>`).join("")}</ol>` : "<p>None.</p>"}
+    <h2>Blocked attempts</h2>${attempts.length ? `<ul>${attempts.map((item) =>
+      `<li>${escape(item.action)}: ${escape(item.reason)} — ${escape(item.detail)} (escalation ${escape(item.escalation_id)})</li>`).join("")}</ul>` : "<p>None.</p>"}
+    </main></body></html>`;
+}
 
 function recordProcedure(db: DatabaseSync, caseReference: string, user: string, values: URLSearchParams) {
   const procedureType = values.get("procedure_type") ?? "";
@@ -470,6 +549,13 @@ export async function handleNegotiation(
   if (auditPath) {
     if (req.method !== "GET" || user !== cases[auditPath[1]].auditor) json(res, 403, { status: "denied" });
     else json(res, 200, negotiationEvidence(db, auditPath[1]));
+    return true;
+  }
+  const pagePath = new RegExp(`^/cases/${casePattern}/negotiation$`).exec(url.pathname);
+  if (pagePath && req.method === "GET") {
+    const allowed = user === "officer-case-001";
+    res.writeHead(allowed ? 200 : 403, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    res.end(allowed ? officerPage(db, pagePath[1]) : "<!doctype html><title>Denied</title><p>Officer access is required.</p>");
     return true;
   }
   const officerPath = new RegExp(`^/negotiation/${casePattern}(?:/(procedure|envelope|positions|close))?$`).exec(url.pathname);

@@ -138,6 +138,9 @@ test("unknown permission, a missing envelope and an out-of-envelope position are
         assert.deepEqual((await (await request(base, `/supplier/cases/${id}/negotiation`, supplier)).json()).messages, []);
       }
       assert.equal((await officer(base, `/cases/${id}/steps/administrative-check/complete`, {})).status, 303);
+      const after = await auditFor(base, id);
+      assert.equal(after.workflow.steps["administrative-check"].status, "Completed");
+      assert.deepEqual(after.positions, []);
     }
     const prohibited = await auditFor(base, "SYN-LIMIT-002");
     assert.deepEqual(prohibited.attempts[0].policy_basis, await contractExpectation("NEG-002", "prohibited-policy-basis"));
@@ -259,5 +262,32 @@ test("supplier agents read the same negotiation position only through the scoped
       subject: "agent-silver-birch-01", organisation: "org-silver-birch", case: id, action: "view-case",
     });
     assert.equal((await fetch(base + path, { headers })).status, 403);
+  });
+});
+
+test("the officer portal page shows the governing rules, the recorded case facts and the review forms; suppliers cannot open it", async () => {
+  await workspace(async (base) => {
+    const id = "SYN-LIMIT-001";
+    const before = await (await officer(base, `/cases/${id}/negotiation`)).text();
+    assert.match(before, /SYS-001/);
+    assert.match(before, /SIM-NEG-001/);
+    assert.match(before, /RHS § 125\(6\)/);
+    assert.match(before, /RHS § 52\(4\)/);
+    assert.match(before, /not legal advice/i);
+    assert.match(before, /Procedure: not recorded/);
+    assert.match(before, new RegExp(`action="/negotiation/${id}/procedure"`));
+
+    await recordSimpleProcedure(base, id);
+    await publishEnvelope(base, id, "SYS-001", "CASE-001");
+    await officer(base, `/negotiation/${id}/positions`, { term, value: "105", case_version: "CASE-001" });
+    const after = await (await officer(base, `/cases/${id}/negotiation`)).text();
+    assert.match(after, /simple-procedure/);
+    assert.match(after, /CASE-001/);
+    assert.match(after, /100\.\.110/);
+    assert.match(after, /105 units/);
+    assert.match(after, new RegExp(`action="/negotiation/${id}/positions"`));
+    assert.match(after, new RegExp(`action="/cases/${id}/negotiation-agent"`));
+    assert.equal((await request(base, `/cases/${id}/negotiation`, "supplier-amber-pine")).status, 403);
+    assert.equal((await request(base, `/cases/${id}/negotiation`, "supplier-case-002")).status, 403);
   });
 });

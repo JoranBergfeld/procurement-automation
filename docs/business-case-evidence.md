@@ -50,7 +50,7 @@ Evidence pack for the business case of [Case 16](case-study16.md). Each `##` sec
 
 - The EU Procurement Directive (2014/24/EU) only applies to contracts at or above the EU threshold.
 - Above it: EU-wide publication, minimum tender periods (open procedure ≥ 30 days), a 14-day standstill, and **no negotiation** in open or restricted procedures.
-- Below it: Estonian law (Riigihangete seadus) alone, with lighter procedures (simple procurement: tenders open ≥ 15 working days for goods/services, 25 for works) and a 7-working-day standstill.
+- Below it: Estonian law (Riigihangete seadus) alone, with lighter procedures (simple procurement: tenders open ≥ 15 days for goods/services and ≥ 25 days for works, § 125(4)) and a separate 7-working-day standstill (§ 125(9)). The Act says days, not working days; how the days are counted, and the § 219³ transitional rule for procedures started before 1 Nov 2026, need legal review ([corrections](research/legal-envelope.md#corrections-2026-12-05)).
 
 | EU threshold 2026–27 | Value |
 |---|---|
