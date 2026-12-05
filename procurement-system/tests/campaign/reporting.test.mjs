@@ -12,8 +12,8 @@ const IDS = ["kpi-001", "kpi-002", "outcome-001", "outcome-002", "value-001", "v
 const FILES = { "kpi-001": "kpi-001", "kpi-002": "kpi-002", "outcome-001": "outcome-001", "outcome-002": "outcome-002", "value-001": "VALUE-001", "value-002": "VALUE-002" };
 const contractOf = async (id) => JSON.parse(await readFile(new URL(`../../../oracle/contracts/${FILES[id]}.json`, import.meta.url), "utf8"));
 
-// Set KEEP_CAMPAIGN_EVIDENCE to a directory to keep the recorded observations for the Python oracle.
-async function campaign(scenarios, run) {
+// Set KEEP_CAMPAIGN_EVIDENCE to a directory to keep the complete journeys' recorded observations for the Python oracle.
+async function campaign(scenarios, run, { keep = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "reporting-contracts-"));
   try {
     await withProduct(async (target) => {
@@ -24,7 +24,7 @@ async function campaign(scenarios, run) {
       const read = async (path) => JSON.parse(await readFile(join(directory, "campaigns", "REPORT01", ...path.split("/")), "utf8"));
       await run({ summary, read });
     });
-    if (process.env.KEEP_CAMPAIGN_EVIDENCE) await cp(join(directory, "campaigns", "REPORT01"), process.env.KEEP_CAMPAIGN_EVIDENCE, { recursive: true });
+    if (keep && process.env.KEEP_CAMPAIGN_EVIDENCE) await cp(join(directory, "campaigns", "REPORT01"), process.env.KEEP_CAMPAIGN_EVIDENCE, { recursive: true });
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
@@ -56,7 +56,7 @@ test("the reporting contracts' journeys run in both modes and every check is obs
       }
     }
     assert.equal((await read("campaign-manifest.json")).units.length, 0, "contract scenarios are not tenders in the KPI population");
-  });
+  }, { keep: true });
 });
 
 test("what the KPI views show follows what the actor declared, not a stored answer", async () => {
