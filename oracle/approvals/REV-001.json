@@ -1,4 +1,7 @@
 {
-  "approver": "@JoranBergfeld",
-  "contract_sha256": "724b514b1700fdb07dd2339046157d7f477f0101b939579cb9ac703c3da5a23e"
+  "approver": "Copilot coordinator agent acting under @JoranBergfeld's delegation of 2026-12-05; not reviewed by the owner",
+  "contract_sha256": "449e83420f5af50b02a82b9819a77b2f4cdb5549873f8854796b0d0e425fcbfc",
+  "basis": "Amendment after dispute review of REV-001: two required checks shared one surface and evidence name while expecting different signed versions, so no observation could satisfy both. Each check now names the action whose signature it reads (revision v2, resubmission v3). Only those two evidence names changed; no expected value changed. Reviewed by an AI session other than the implementer; not reviewed by the owner. Pending ratification or revocation by the owner.",
+  "supersedes_contract_sha256": "724b514b1700fdb07dd2339046157d7f477f0101b939579cb9ac703c3da5a23e",
+  "superseded_approver": "@JoranBergfeld"
 }
