@@ -1,3 +1,7 @@
 
 # Live Fabric reconciliation evidence is reported, not committed.
 fabric-kpi-evidence.json
+
+# Python bytecode from running the oracle and Python tests.
+__pycache__/
+*.pyc
