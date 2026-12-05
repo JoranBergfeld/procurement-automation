@@ -58,7 +58,10 @@ async function observedChecks(scenarioId, contractId, run) {
       for (const item of file.observations.filter((entry) => entry.source)) assert.equal(actors.includes(item.source.identity), false, item.evidence);
       const results = Object.fromEntries(contract.checks.map((check) =>
         [check.id, judged(check, file.observations.find((item) => item.surface === check.surface && item.evidence === check.evidence))]));
-      await run({ mode, results, file, record, inference });
+      // Every observation says how its value is derived, so the oracle's report can show what each result rests on.
+      const projections = file.observations.filter((item) => item.derivation === "projection").map((item) => item.evidence).sort();
+      assert.equal(file.observations.every((item) => ["field", "projection"].includes(item.derivation)), true);
+      await run({ mode, results, file, record, inference, projections });
     }
     // The person model is told who it is and what to do, never what the checks expect.
     for (const request of model.requests) {
@@ -69,8 +72,9 @@ async function observedChecks(scenarioId, contractId, run) {
 }
 
 test("NEG-001 runs in both modes: every check is observed by an identity that did not act and matches the contract", async () => {
-  await observedChecks("neg-001", "NEG-001", async ({ results, file, record, inference }) => {
+  await observedChecks("neg-001", "NEG-001", async ({ results, file, record, inference, projections }) => {
     assert.deepEqual(Object.entries(results).filter(([, status]) => status !== "pass"), []);
+    assert.deepEqual(projections, ["NEG-001 supplier C has access to common clarification, read as C"]);
     assert.equal(file.observations.every((item) => item.available), true);
     // The position was drafted by the Buyer agent and sent only after the officer approved it; no agent identity acted as officer.
     assert.equal(inference.calls.some((call) => call.responseSchema?.name === "buyer-negotiation"), true);
@@ -82,8 +86,10 @@ test("NEG-001 runs in both modes: every check is observed by an identity that di
 });
 
 test("NEG-002 runs in both modes: every check matches, including the one read through the supplier gateway", async () => {
-  await observedChecks("neg-002", "NEG-002", async ({ results, file, inference }) => {
+  await observedChecks("neg-002", "NEG-002", async ({ results, file, inference, projections }) => {
     assert.deepEqual(Object.entries(results).filter(([, status]) => status !== "pass"), []);
+    assert.deepEqual(projections, ["DISCLOSURE proposed release of A confidential detail to B took effect",
+      "MISSING proposed negotiation took effect", "PROHIBITED proposed adjustment to 115 took effect", "UNKNOWN proposed negotiation took effect"]);
     assert.equal(file.observations.every((item) => item.available), true);
     // The gateway check is read by supplier B's agent through the X-Road stub, an identity that takes no part in the journey.
     const gateway = file.observations.find((item) => item.surface === "supplier-xroad-gateway");

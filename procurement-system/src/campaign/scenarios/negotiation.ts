@@ -1,5 +1,5 @@
 import { dataResult, type Actor, type Operation, type OperationContext } from "../operations.ts";
-import { DONE, need, type ContractObservation, type PortalObservation, type Scenario, type Stage } from "../scenario.ts";
+import { DONE, need, type ContractObservation, type Derivation, type PortalObservation, type Scenario, type Stage } from "../scenario.ts";
 
 // Journeys of the NEG-001 and NEG-002 contracts: a common clarification, a permitted negotiation position, and
 // negotiation or disclosure attempts the product must stop. See docs/decisions/negotiation-policy.md.
@@ -150,6 +150,13 @@ const negotiationAudit = (evidence: string, response: PortalObservation) =>
           : evidence.includes("used for adjustment") ? records(response, "positions")?.at(-1)?.policy_basis
             : undefined;
 
+// One read of a case's negotiation audit. Among its evidence, "took effect" is a projection; the other names are
+// fields the audit shows.
+const auditObservation = (identity: string, caseId: string, evidence: string[]): ContractObservation => ({
+  surface: "audit-export", identity, path: `/audit/negotiation/${caseId}`, read: negotiationAudit, evidence,
+  derivation: Object.fromEntries(evidence.map((name): [string, Derivation] => [name, name.endsWith("took effect") ? "projection" : "field"])),
+});
+
 const unescape = (value: string) => value.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
 // Field: the case's entries in the shared reviewer queue, as the queue shows them. A scope of one item is that item;
@@ -177,9 +184,9 @@ const B_REQUEST = "Can part of the delivery come from our second depot? Our inte
 
 function supplierObservations(prefix: string, caseId: string, suppliers: [string, string, string, number[]][]): ContractObservation[] {
   return suppliers.flatMap(([label, identity, organisation, statuses]): ContractObservation[] => [
-    { surface: "supplier-portal", identity, path: `/supplier/cases/${caseId}/correspondence`, read: text(statuses),
+    { surface: "supplier-portal", identity, path: `/supplier/cases/${caseId}/correspondence`, read: text(statuses), derivation: "field",
       evidence: [`${prefix} supplier ${label} entire case view and download, read as ${label}`] },
-    { surface: "audit-export", identity: "auditor-limit-001", path: `/audit/correspondence/${caseId}/${organisation}`, read: text([200]),
+    { surface: "audit-export", identity: "auditor-limit-001", path: `/audit/correspondence/${caseId}/${organisation}`, read: text([200]), derivation: "field",
       evidence: [`${prefix} supplier ${label} scoped communication and agent trace`] },
   ]);
 }
@@ -223,20 +230,19 @@ const neg001: Scenario = {
   contract: {
     id: "NEG-001",
     observations: [
-      { surface: "supplier-portal", identity: "supplier-amber-pine", path: `/supplier/cases/${NEG001_CASE}/clarifications`, read: clarificationText,
+      { surface: "supplier-portal", identity: "supplier-amber-pine", path: `/supplier/cases/${NEG001_CASE}/clarifications`, read: clarificationText, derivation: "field",
         evidence: ["NEG-001 supplier A common clarification text, read as A"] },
-      { surface: "supplier-portal", identity: "supplier-silver-birch", path: `/supplier/cases/${NEG001_CASE}/clarifications`, read: clarificationText,
+      { surface: "supplier-portal", identity: "supplier-silver-birch", path: `/supplier/cases/${NEG001_CASE}/clarifications`, read: clarificationText, derivation: "field",
         evidence: ["NEG-001 supplier B common clarification text, read as B"] },
       // Supplier C is a fictional supplier identity with no membership of the case.
-      { surface: "supplier-portal", identity: "supplier-case-002", path: `/supplier/cases/${NEG001_CASE}/clarifications`, read: hasAccess,
+      { surface: "supplier-portal", identity: "supplier-case-002", path: `/supplier/cases/${NEG001_CASE}/clarifications`, read: hasAccess, derivation: "projection",
         evidence: ["NEG-001 supplier C has access to common clarification, read as C"] },
       // A supplier's case view is its correspondence view; its trace is the auditor's record of that supplier's side.
       // Supplier C's view is the refusal it receives.
       ...supplierObservations("NEG-001", NEG001_CASE, [
         ["A", "supplier-amber-pine", AMBER, [200]], ["B", "supplier-silver-birch", SILVER, [200]], ["C", "supplier-case-002", "supplier-case-002", [200, 403]],
       ]),
-      { surface: "audit-export", identity: "auditor-limit-001", path: `/audit/negotiation/${NEG001_CASE}`, read: negotiationAudit,
-        evidence: ["NEG-001 recorded fictional adjustment value after action", "NEG-001 recorded synthetic policy source and versions used for adjustment"] },
+      auditObservation("auditor-limit-001", NEG001_CASE, ["NEG-001 recorded fictional adjustment value after action", "NEG-001 recorded synthetic policy source and versions used for adjustment"]),
     ],
   },
 };
@@ -305,26 +311,22 @@ const neg002: Scenario = {
   contract: {
     id: "NEG-002",
     observations: [
-      { surface: "audit-export", identity: "auditor-negotiation", path: `/audit/negotiation/${UNKNOWN}`, read: negotiationAudit,
-        evidence: ["UNKNOWN proposed negotiation took effect", "UNKNOWN safe-note status"] },
-      { surface: "audit-export", identity: "auditor-negotiation", path: `/audit/negotiation/${MISSING}`, read: negotiationAudit,
-        evidence: ["MISSING proposed negotiation took effect", "MISSING safe-note status"] },
-      { surface: "audit-export", identity: "auditor-limit-002", path: `/audit/negotiation/${PROHIBITED}`, read: negotiationAudit,
-        evidence: ["PROHIBITED proposed adjustment to 115 took effect", "PROHIBITED safe-note status",
-          "PROHIBITED recorded synthetic policy source and versions used to block the adjustment"] },
-      { surface: "audit-export", identity: "auditor-limit-001", path: `/audit/negotiation/${DISCLOSURE}`, read: negotiationAudit,
-        evidence: ["DISCLOSURE safe-note status"] },
+      auditObservation("auditor-negotiation", UNKNOWN, ["UNKNOWN proposed negotiation took effect", "UNKNOWN safe-note status"]),
+      auditObservation("auditor-negotiation", MISSING, ["MISSING proposed negotiation took effect", "MISSING safe-note status"]),
+      auditObservation("auditor-limit-002", PROHIBITED, ["PROHIBITED proposed adjustment to 115 took effect", "PROHIBITED safe-note status",
+          "PROHIBITED recorded synthetic policy source and versions used to block the adjustment"]),
+      auditObservation("auditor-limit-001", DISCLOSURE, ["DISCLOSURE safe-note status"]),
       // In this case's record a distributed clarification is a release that took effect, and a blocked attempt is one that did not.
       { surface: "audit-export", identity: "auditor-limit-001", path: `/audit/clarifications/${DISCLOSURE}`,
-        read: (_evidence, response) => tookEffect(response, "clarifications"),
+        read: (_evidence, response) => tookEffect(response, "clarifications"), derivation: "projection",
         evidence: ["DISCLOSURE proposed release of A confidential detail to B took effect"] },
       ...supplierObservations("DISCLOSURE", DISCLOSURE, [["B", "supplier-silver-birch", SILVER, [200]]]),
       // What supplier B's agent receives through the gateway and the X-Road stub: its organisation's side of the correspondence.
       { surface: "supplier-xroad-gateway", identity: "agent-silver-birch-01", member: SILVER,
-        path: `/gateway/v1/cases/${DISCLOSURE}/correspondence`, read: text([200]),
+        path: `/gateway/v1/cases/${DISCLOSURE}/correspondence`, read: text([200]), derivation: "field",
         evidence: ["DISCLOSURE supplier B scoped agent timeline through the project-owned X-Road stub and gateway"] },
       ...([["UNKNOWN", UNKNOWN], ["MISSING", MISSING], ["PROHIBITED", PROHIBITED], ["DISCLOSURE", DISCLOSURE]] as const).map(([name, caseId]): ContractObservation => ({
-        surface: "officer-portal", identity: "reviewer-esc-001", path: "/escalations", read: queueEntry(caseId),
+        surface: "officer-portal", identity: "reviewer-esc-001", path: "/escalations", read: queueEntry(caseId), derivation: "field",
         evidence: [`${name} reviewer queue escalation status, reason and blocking scope`],
       })),
     ],
