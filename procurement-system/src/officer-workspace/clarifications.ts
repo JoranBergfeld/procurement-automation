@@ -6,7 +6,7 @@ import { raisePolicyEscalation } from "./escalation.ts";
 
 type Row = Record<string, any>;
 const commonQuestion = "What is the delivery window?";
-const reviewedClarification = `Question: ${commonQuestion} Answer: Ten working days.`;
+export const reviewedClarification = `Question: ${commonQuestion} Answer: Ten working days.`;
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { InferenceClient } from "../agent-runtime/inference.ts";
 import { applyProposal, runAgent, type AgentDefinition, type ApplyResult } from "../agent-runtime/runtime.ts";
-import { clarificationDisclosureProblem, publishCommonClarification } from "../officer-workspace/clarifications.ts";
+import { clarificationDisclosureProblem, publishCommonClarification, reviewedClarification } from "../officer-workspace/clarifications.ts";
 
 type ClarificationInput = {
   questionId: string;
@@ -20,13 +20,14 @@ type ClarificationOutput = {
 
 export const buyerClarificationAgent: AgentDefinition<ClarificationInput, ClarificationOutput> = {
   agentId: "buyer-clarification",
-  agentVersion: "buyer-clarification@1.0.0",
+  agentVersion: "buyer-clarification@1.0.1",
   instructions: "Draft a common buyer answer to the recorded supplier clarification question. Respond with JSON only. " +
     "Use action distribute-clarification. Copy the questionId and caseLimitsVersion. " +
     "Do not negotiate, change prices, identify suppliers, repeat private question details, or claim human approval. " +
     "Answers must apply equally to all eligible suppliers. Never invent missing facts. " +
     "This synthetic demonstration supports only the reviewed delivery-window clarification; all other disclosures are blocked. " +
-    "The published synthetic delivery window is ten working days. Use a common question and answer, not the original request.",
+    `For the supported delivery-window question, use the existing reviewed publication template as commonText: ${reviewedClarification} ` +
+    "Do not add a start date or contract-award assumptions. Use the common question, not the original request.",
   permittedActions: ["distribute-clarification"],
   outputSchema: {
     type: "object", additionalProperties: false,
