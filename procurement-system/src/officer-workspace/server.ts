@@ -28,6 +28,7 @@ import { handleQualification } from "./qualification.ts";
 import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
 import { validateNoticeFixture } from "./notice-validation.ts";
 import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
+import { handleEffort } from "./effort.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
@@ -208,6 +209,8 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
     read: !!identities[identity] && (identities[identity].audit === reference || mayView(identity, reference)),
     approve: !!identities[identity]?.approve && mayView(identity, reference),
   }), inference)) return;
+  if (await handleEffort(db, req, res, url, user, { officer: !!identities[user]?.edit,
+    reader: ["programme-owner", "assurance-owner"].includes(user) })) return;
   if (await handleLimits(db, req, res, url, user)) return;
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleTransparency(db, req, res, url, user)) return;
