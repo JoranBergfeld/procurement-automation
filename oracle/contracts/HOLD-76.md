@@ -1,10 +1,10 @@
-# HOLD-001 and HOLD-002: draft custody scenario contracts
+# HOLD-001 and HOLD-002: custody scenario contracts
 
-**Draft; no human approval is claimed.** These separately authored, synthetic
+**Maintainer approval assertions recorded.** These separately authored, synthetic
 visible cases for #76 trace to stories 56–61 and testing decisions in #57,
 qualification decision #27, testing decisions #47 and #48, and #58 custody.
-A human must approve each exact contract hash through the protected approval
-process before it is used or #76 is closed. Disputes go to separate review;
+The assertions identify each exact contract hash, but protected approval
+custody remains unverified. Disputes go to separate review;
 feature implementers must not change expectations. No product code was used
 to author these expectations.
 

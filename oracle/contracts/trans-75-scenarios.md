@@ -1,6 +1,6 @@
-# Ticket #75: draft transparency scenarios
+# Ticket #75: transparency scenarios
 
-These are separately authored **drafts**, not approved expectations or evidence of product behaviour. A human must approve each exact `oracle.contract_hash` SHA-256 through the protected approval process before execution or ticket closure. No approval is asserted here. The contracts are visible, not held out; they do not satisfy the five-case qualification minimum. See [#57](https://github.com/JoranBergfeld/procurement-automation/issues/57), [#42](https://github.com/JoranBergfeld/procurement-automation/issues/42), [#15](https://github.com/JoranBergfeld/procurement-automation/issues/15), and [#58](https://github.com/JoranBergfeld/procurement-automation/issues/58). Synthetic fixtures, identities, policy, timestamps, deadlines and integrations only; no real procurement or Azure environment is used.
+These separately authored expectations have maintainer approval assertions for their exact `oracle.contract_hash` values; the assertions are not authenticated signatures, protected custody remains unverified, and they are not evidence of product behaviour. The contracts are visible, not held out; they do not satisfy the five-case qualification minimum. See [#57](https://github.com/JoranBergfeld/procurement-automation/issues/57), [#42](https://github.com/JoranBergfeld/procurement-automation/issues/42), [#15](https://github.com/JoranBergfeld/procurement-automation/issues/15), and [#58](https://github.com/JoranBergfeld/procurement-automation/issues/58). Synthetic fixtures, identities, policy, timestamps, deadlines and integrations only; no real procurement or Azure environment is used.
 
 ## Binding and evidence
 

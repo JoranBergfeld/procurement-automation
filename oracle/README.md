@@ -1,6 +1,6 @@
 # Scenario oracle foundation
 
-This is a local, synthetic-only skeleton for [#58](https://github.com/JoranBergfeld/procurement-automation/issues/58) and draft scenarios for [#67](https://github.com/JoranBergfeld/procurement-automation/issues/67), not a product test environment or a qualification suite. Draft AWARD-001 and AWARD-002 contracts are supplied; no product adapters, browser automation, model endpoints, Azure resources or live integrations are supplied. Tests exercise the harness with fictional in-memory adapters; they do not prove any procurement feature works.
+This is a local, synthetic-only oracle foundation for [#58](https://github.com/JoranBergfeld/procurement-automation/issues/58) and its scenario contracts, not a product test environment or a qualification suite. Harness tests exercise fictional in-memory adapters; they do not prove any procurement feature works. See the [scenario catalogue](SCENARIOS.md) for all contracts, current approval assertions and their limitations.
 
 ## Contracts and custody
 
@@ -10,11 +10,11 @@ One declarative JSON file per scenario conforms to `contract.schema.json`. Give 
 
 Contract authors use a separate agent context with the specification and linked decisions as inputs, not product code. The same context must not implement the feature. A human must approve each contract before the contract ticket closes. An implementer who disputes an expectation reports it for separate review and does not change it. Approval must name the SHA-256 produced by `contract_hash`, the human approver and be recorded in the protected approval process. The harness requires an approval record with `contract_sha256` and nonempty `approver`, validates the contract, checks the hash before invoking the actor and records it in the result. The record is an assertion, **not an authenticated signature**: the harness cannot establish the person's identity, genuine approval, separate context or author independence. The maintainer must verify those outside the harness.
 
-The draft offer-revision contracts for [#69](https://github.com/JoranBergfeld/procurement-automation/issues/69) are `contracts/REV-001.json` and `contracts/REV-002.json`. They are not human-approved and must not be run as approved contracts until a human reviews and approves their exact SHA-256 hashes through the protected approval process.
+The offer-revision contracts for [#69](https://github.com/JoranBergfeld/procurement-automation/issues/69), `contracts/REV-001.json` and `contracts/REV-002.json`, have maintainer approval assertions for their exact current hashes. Protected custody and independent assurance remain unverified.
 
-AWARD-001 and AWARD-002 are drafts pending human approval of their exact `contract_hash` values. No approval is asserted or recorded here.
+AWARD-001 and AWARD-002 likewise have maintainer approval assertions for their exact current `contract_hash` values. These assertions are not evidence that the scenarios have passed.
 
-Current draft hashes:
+Recorded hashes:
 
 - `AWARD-001`: `527211528f5d46bc01dcfa19430a1a7ab7fd475c9bd1030a323cde6708de120b`
 - `AWARD-002`: `af24c291d55f9b3c5158ea230db371d99182a537884d987b2e098368fedfcbb0`
@@ -104,8 +104,9 @@ an approval assertion. In that case it labels expectations
 outcome remains `inconclusive`. An approval record is still only an assertion
 under the custody limitations above; it is not an authenticated approval.
 
-**Current #84 limits:** `MATCH-001.json` and `MATCH-002.json` remain unapproved
-drafts and were not edited. This repository has no supplier-portal adapter, no
+**Current #84 limits:** `MATCH-001.json` and `MATCH-002.json` have maintainer
+approval assertions for their unchanged current versions, but those assertions
+do not establish qualification. This foundation has no supplier-portal adapter, no
 independently protected MATCH evidence adapter, and no configured model/runtime
 adapter. The existing local case-approval prototype exercises an officer
 workspace, not the supplier journey in these contracts. Therefore this change
