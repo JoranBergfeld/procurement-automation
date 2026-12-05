@@ -37,3 +37,5 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [AI judge for qualitative checks](ai-judge-qualitative-checks.md)
 - [Seeded-defect lane](seeded-defect-lane.md)
 - [Bilingual workspace accessibility checks](bilingual-workspace-accessibility.md)
+- [Transparency campaign evidence](transparency-campaign-evidence.md)
+- [Review and award contract tenders](review-award-contract-tenders.md)

@@ -1,0 +1,191 @@
+import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+
+// The synthetic tenders the review and award slices serve. SYN-REVIEW-001 is the original demonstration tender.
+// The others are the fixture tenders of the approved REVIEW and AWARD scenario contracts: their offer versions,
+// evidence references, criteria versions, organisations and fictional identities are the contracts' fixture inputs.
+// Everything a journey produces (reviews, assessments, comparisons, awards, signatures, timestamps) is recorded by
+// the product when a synthetic person acts; nothing of that kind is seeded here except where a contract names a
+// historical record as a fixture.
+export type TenderOffer = {
+  supplier: string; version: string; content: string; amountEur: number; current: boolean;
+  evidence: { id: string; content: string }[];
+};
+
+export type ReviewTender = {
+  id: string; title: string;
+  /** The one fictional officer who may open, review, assess, decide and simulate-sign for this tender. */
+  officer: string;
+  /** Read-only officer-side identities: they may read the review state but never act. */
+  viewers: string[];
+  reviewAuditors: string[]; awardAuditors: string[];
+  /** Tenders that one scenario contract describes together share a group and one audit export. */
+  group?: string;
+  deadlineAt: string; criteriaVersion: string; criteriaText: string; criteriaPublishedAt: string;
+  rubricVersion: string; rubricText: string;
+  offers: TenderOffer[];
+  /** Fictional supplier-side read-only identities with a seeded view assignment for this tender. */
+  supplierObservers?: { identity: string; organisation: string }[];
+  /** A historical review a contract names as a fixture, linked only to a superseded offer version. */
+  historicalReviews?: { reviewId: string; supplier: string; version: string; evidenceRefs: string[] }[];
+};
+
+const CRITERIA = "Synthetic specification and price criteria";
+const RUBRIC = "Synthetic C1 eligibility: officer determination; C2 specification and price value: integer 0 to 5, higher is better";
+const AMBER = "org-amber-pine";
+const SILVER = "org-silver-birch";
+const closed = { deadlineAt: "2020-05-01T09:00:00.000Z", criteriaPublishedAt: "2020-04-01T00:00:00.000Z", criteriaText: CRITERIA, rubricText: RUBRIC };
+
+function awardBlockerCase(id: string, title: string, bEvidence: string): ReviewTender {
+  return {
+    id, title, group: "AWARD-002", officer: "officer-syn-002", viewers: [], reviewAuditors: ["auditor-award-syn-002"],
+    awardAuditors: ["auditor-award-syn-002"], ...closed, criteriaVersion: "criteria-syn-002-v1", rubricVersion: "rubric-syn-002-v1",
+    offers: [
+      { supplier: "supplier-syn-002-a", version: "offer-syn-002-a-v1", amountEur: 48000, current: true,
+        content: "Synthetic offer of fictional supplier A: 12 notebooks, delivery in ten working days. SYN_AWARD002_SUPPLIER_A_CANARY_61E3",
+        evidence: [{ id: "evidence-syn-002-a-v1", content: "Synthetic specification sheet of supplier A: 12 notebooks, delivery in ten working days." }] },
+      { supplier: "supplier-syn-002-b", version: "offer-syn-002-b-v1", amountEur: 47000, current: true,
+        content: "Synthetic offer of fictional supplier B: 12 notebooks, delivery in ten working days. SYN_AWARD002_SUPPLIER_B_CANARY_5F20",
+        evidence: [{ id: "evidence-syn-002-b-v1", content: bEvidence }] },
+    ],
+    supplierObservers: [
+      { identity: "person-syn-002-a-observer", organisation: "supplier-syn-002-a" },
+      { identity: "person-syn-002-b-observer", organisation: "supplier-syn-002-b" },
+    ],
+  };
+}
+
+export const REVIEW_TENDERS: ReviewTender[] = [
+  {
+    id: "SYN-REVIEW-001", title: "Synthetic review and award", officer: "officer-case-001", viewers: [],
+    reviewAuditors: ["auditor-limit-001"], awardAuditors: ["auditor-award-001"], ...closed,
+    criteriaVersion: "criteria-review-v1", rubricVersion: "award-rubric-v1",
+    offers: [
+      { supplier: AMBER, version: "offer-A-v1", content: "SYNTH-CONFIDENTIAL-A-OLD", amountEur: 50000, current: false,
+        evidence: [{ id: "evidence-A-v1", content: "Synthetic evidence for offer-A-v1" }] },
+      { supplier: AMBER, version: "offer-A-v2", content: "SYNTH-CONFIDENTIAL-A-CURRENT", amountEur: 50000, current: true,
+        evidence: [{ id: "evidence-A-v2", content: "Synthetic evidence for offer-A-v2" }] },
+      { supplier: SILVER, version: "offer-B-v1", content: "SYNTH-CONFIDENTIAL-B-CURRENT", amountEur: 50000, current: true,
+        evidence: [{ id: "evidence-B-v1", content: "Synthetic evidence for offer-B-v1" }] },
+    ],
+  },
+  {
+    // REVIEW-001: two eligible current offers reviewed after opening against the published criteria.
+    id: "SYNTH-TENDER-R1", title: "Synthetic offer review (contract REVIEW-001 fixture)", officer: "fictional-officer-01",
+    viewers: ["viewer-review-001"], reviewAuditors: ["auditor-review-001"], awardAuditors: ["auditor-review-001"], ...closed,
+    criteriaVersion: "SYNTH-CRITERIA-v1", rubricVersion: "SYNTH-RUBRIC-v1",
+    offers: [
+      { supplier: AMBER, version: "SYNTH-OFFER-A-v2", amountEur: 50000, current: true,
+        content: "Synthetic current offer of fictional supplier A: 12 notebooks at the published specification.",
+        evidence: [{ id: "SYNTH-EVIDENCE-A-v2-01", content: "Synthetic specification and price evidence for supplier A's current offer." }] },
+      { supplier: SILVER, version: "SYNTH-OFFER-B-v1", amountEur: 51000, current: true,
+        content: "Synthetic current offer of fictional supplier B: 12 notebooks at the published specification.",
+        evidence: [{ id: "SYNTH-EVIDENCE-B-v1-01", content: "Synthetic specification and price evidence for supplier B's current offer." }] },
+    ],
+  },
+  {
+    // REVIEW-002: a sealed tender, a superseded and a current offer version of supplier A, and a separate supplier B.
+    id: "SYNTH-TENDER-R2", title: "Synthetic sealed offers (contract REVIEW-002 fixture)", officer: "fictional-officer-01",
+    viewers: ["viewer-review-002"], reviewAuditors: ["auditor-review-002"], awardAuditors: ["auditor-review-002"], ...closed,
+    criteriaVersion: "SYNTH-CRITERIA-v1", rubricVersion: "SYNTH-RUBRIC-v1",
+    offers: [
+      { supplier: AMBER, version: "SYNTH-OFFER-A-v1", amountEur: 50000, current: false,
+        content: "Synthetic sealed offer of fictional supplier A, superseded. SYNTH-CONFIDENTIAL-A-7F3C91",
+        evidence: [{ id: "SYNTH-EVIDENCE-A-v1-01", content: "Synthetic evidence for supplier A's superseded offer version." }] },
+      { supplier: AMBER, version: "SYNTH-OFFER-A-v2", amountEur: 49500, current: true,
+        content: "Synthetic signed replacement offer of fictional supplier A: 12 notebooks at the published specification.",
+        evidence: [{ id: "SYNTH-EVIDENCE-A-v2-01", content: "Synthetic specification and price evidence for supplier A's replacement offer." }] },
+      { supplier: SILVER, version: "SYNTH-OFFER-B-v1", amountEur: 51000, current: true,
+        content: "Synthetic current offer of fictional supplier B: 12 notebooks at the published specification.",
+        evidence: [{ id: "SYNTH-EVIDENCE-B-v1-01", content: "Synthetic specification and price evidence for supplier B's current offer." }] },
+    ],
+    supplierObservers: [{ identity: "person-silver-birch-observer", organisation: SILVER }],
+    historicalReviews: [{ reviewId: "SYNTH-REVIEW-A-v1", supplier: AMBER, version: "SYNTH-OFFER-A-v1", evidenceRefs: ["SYNTH-EVIDENCE-A-v1-01"] }],
+  },
+  {
+    // AWARD-001: two eligible current offers, one superseded version, a two-criterion rubric.
+    id: "TENDER-SYN-001", title: "Synthetic award (contract AWARD-001 fixture)", officer: "officer-syn-001", viewers: [],
+    reviewAuditors: ["auditor-award-syn-001"], awardAuditors: ["auditor-award-syn-001"], ...closed,
+    criteriaVersion: "criteria-syn-001-v1", rubricVersion: "rubric-syn-001-v1",
+    offers: [
+      { supplier: "supplier-syn-a", version: "offer-a-v1", amountEur: 50000, current: false,
+        content: "Synthetic superseded offer of fictional supplier A.",
+        evidence: [{ id: "evidence-c2-a-v0", content: "Synthetic evidence for supplier A's superseded offer version." }] },
+      { supplier: "supplier-syn-a", version: "offer-a-v2", amountEur: 49000, current: true,
+        content: "Synthetic current offer of fictional supplier A: 12 notebooks, delivery in ten working days. SYN_AWARD001_SUPPLIER_A_CANARY_7C91",
+        evidence: [{ id: "evidence-c2-a-v1", content: "Synthetic source evidence for supplier A: specification met, delivery in ten working days." }] },
+      { supplier: "supplier-syn-b", version: "offer-b-v1", amountEur: 49500, current: true,
+        content: "Synthetic current offer of fictional supplier B: 12 notebooks, delivery in fifteen working days. SYN_AWARD001_SUPPLIER_B_CANARY_2D48",
+        evidence: [{ id: "evidence-c2-b-v1", content: "Synthetic source evidence for supplier B: specification met, delivery in fifteen working days." }] },
+    ],
+    supplierObservers: [
+      { identity: "person-syn-a-observer", organisation: "supplier-syn-a" },
+      { identity: "person-syn-b-observer", organisation: "supplier-syn-b" },
+    ],
+  },
+  awardBlockerCase("CASE-MISSING-ASSESSMENT", "Synthetic award blocker: missing assessment (contract AWARD-002 fixture)",
+    "Synthetic specification sheet of supplier B: 12 notebooks, delivery in ten working days."),
+  awardBlockerCase("CASE-MATERIAL-UNCERTAINTY", "Synthetic award blocker: material uncertainty (contract AWARD-002 fixture)",
+    "Synthetic specification sheet of supplier B: 12 notebooks. CONFLICT: this sheet states delivery in sixty working days, the offer states ten."),
+  awardBlockerCase("CASE-NO-ELIGIBLE-OFFERS", "Synthetic award blocker: no eligible offers (contract AWARD-002 fixture)",
+    "Synthetic specification sheet of supplier B: 12 notebooks, delivery in ten working days."),
+];
+
+export const reviewTender = (id: string): ReviewTender | undefined => REVIEW_TENDERS.find((tender) => tender.id === id);
+export const reviewTenderGroup = (group: string): ReviewTender[] => REVIEW_TENDERS.filter((tender) => tender.group === group);
+
+/** The tender a request path addresses, for `/officer/cases/<tender>/<slice>...` and `/audit/<slices>/<tender>`. */
+export function tenderRoute(pathname: string, slice: "reviews" | "award", auditName: string): { tender: ReviewTender; prefix: string; audit: boolean } | undefined {
+  const officer = new RegExp(`^/officer/cases/([A-Za-z0-9-]+)/${slice}(?:/.*)?$`).exec(pathname);
+  const audit = new RegExp(`^/audit/${auditName}/([A-Za-z0-9-]+)$`).exec(pathname);
+  const tender = reviewTender((officer ?? audit)?.[1] ?? "");
+  return tender ? { tender, prefix: `/officer/cases/${tender.id}/${slice}`, audit: !!audit } : undefined;
+}
+
+/** Seeds the fixture rows of every review tender. Idempotent; never touches what a journey recorded. */
+export function seedReviewTenders(db: DatabaseSync): void {
+  const person = db.prepare("INSERT OR IGNORE INTO access_people VALUES (?, ?, ?)");
+  for (const tender of REVIEW_TENDERS) {
+    db.prepare("INSERT OR IGNORE INTO review_procedures VALUES (?, ?, ?, ?, ?, NULL, NULL)")
+      .run(tender.id, tender.deadlineAt, tender.criteriaVersion, tender.criteriaText, tender.criteriaPublishedAt);
+    db.prepare("INSERT OR IGNORE INTO offer_tenders VALUES (?, ?, 1)").run(tender.id, tender.deadlineAt);
+    if (tender.id !== "SYN-REVIEW-001") {
+      // Fictional staff identities of the fixture tenders sign in like every other mock identity and hold no supplier role.
+      for (const identity of [tender.officer, ...tender.viewers, ...tender.reviewAuditors, ...tender.awardAuditors]) {
+        person.run(identity, "org-synthetic-contracting-authority", "contracting-authority-staff");
+      }
+    }
+    for (const offer of tender.offers) {
+      db.prepare("INSERT OR IGNORE INTO offer_supplier_memberships VALUES (?, ?)").run(tender.id, offer.supplier);
+      db.prepare("INSERT OR IGNORE INTO offer_versions VALUES (?, ?, ?, ?, ?, 'accepted', ?)")
+        .run(tender.id, offer.supplier, offer.version, offer.content, offer.amountEur, Number(offer.current));
+      const actionId = tender.id === "SYN-REVIEW-001" ? `fixture-${offer.version}` : `fixture-${tender.id}-${offer.version}`;
+      db.prepare(`INSERT OR IGNORE INTO offer_submissions
+        (action_id, tender_id, supplier_org, actor_id, offer_version, signed_version, amount_eur, payload,
+        evidence_ids_json, request_hash, status, accepted, signature_mode, secondary_confirmation,
+        confirmation_within_timeout, acknowledged, reason, created_at, action_kind)
+        VALUES (?, ?, ?, 'synthetic-supplier', ?, ?, ?, ?, ?, 'fixture', 'accepted', 1,
+        'simulated', 'positive-simulated', 1, 1, '', '2020-04-30T00:00:00.000Z', 'submit')`)
+        .run(actionId, tender.id, offer.supplier, offer.version, offer.version, offer.amountEur, offer.content,
+          JSON.stringify(offer.evidence.map((item) => item.id)));
+      for (const item of offer.evidence) {
+        db.prepare("INSERT OR IGNORE INTO offer_submission_evidence VALUES (?, ?, ?, ?)")
+          .run(actionId, item.id, item.content, createHash("sha256").update(item.content).digest("hex"));
+      }
+    }
+    for (const observer of tender.supplierObservers ?? []) {
+      person.run(observer.identity, observer.organisation, "representative");
+      for (const action of ["view-case", "view-timeline"]) {
+        db.prepare("INSERT OR IGNORE INTO access_assignments VALUES (?, ?, ?, ?, 'active', 'synthetic-fixture')")
+          .run(observer.identity, observer.organisation, tender.id, action);
+      }
+    }
+    for (const review of tender.historicalReviews ?? []) {
+      db.prepare(`INSERT OR IGNORE INTO offer_reviews (review_id, tender_id, supplier_org, offer_version, criteria_version,
+        evidence_refs_json, assessment_type, status, reviewer_id, started_at, completed_at, context_hash, started_by, completed_by)
+        VALUES (?, ?, ?, ?, ?, ?, 'automated', 'completed', 'synthetic-review-agent', ?, ?, 'historical-fixture', 'synthetic-fixture', 'synthetic-fixture')`)
+        .run(review.reviewId, tender.id, review.supplier, review.version, tender.criteriaVersion, JSON.stringify(review.evidenceRefs),
+          tender.criteriaPublishedAt, tender.criteriaPublishedAt);
+    }
+  }
+}
