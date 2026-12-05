@@ -21,7 +21,19 @@ Implementers reported four expectations they could not meet and must not change.
 | SUBMIT-001/002 expect `secondary_confirmation: "positive-simulated"`; deployed two-region environments report the real fence | **Kept.** They are judged only where the labelled stub exists and are `not-judged` elsewhere. | The contracts are about the labelled stub by design. Real confirmation is covered by GEO-001/002 and REV-001/002. |
 | LIMIT-002 expects `blocking_scope` as a string, ESC-001 as a list | **Kept both.** One uniform reporting rule: a one-item scope is reported as that item, several items as the list. | The escalation decision ([#16](https://github.com/JoranBergfeld/procurement-automation/issues/16)) prescribes no type. The rule is lossless and is not chosen by looking at the expectation. |
 
-The amended DEPLOY-001 has hash `d71d8215e49945973d8d32fe6ac4738693a9a3d6291d54e8f5a363a67e9c1b85`, approved by the coordinating agent under delegation. It supersedes `8ae44a3eead8212b5f9e5e1b4b385713838c5061708ba8f7a824f4e62f266521`, which the owner approved.
+| REVIEW-001 `opening-precedes-review` expects two fixed instants | **Amended.** It now expects an authorised opening and a review start at or after the recorded opening. | One instant appears in no fixture and the contract declares no controlled clock, so a system that records real time could never match. The ordering and the authorisation are the substance. |
+| REV-001 has two required checks with one surface and evidence name and different expected signed versions | **Amended.** Each evidence name now names its action. No expected value changed. | One observation cannot satisfy both; the pair was unsatisfiable whatever the product did. |
+| TRANS-002 `a-unknown-integrity` is read with the expected instant as a request parameter | **Kept; that read is not accepted as evidence.** | The instant is a seeded fixture constant, so the contract is sound. Passing the expected instant in the request makes the observer supply the expected value. The fair observation is the supplier's actual view preserved before the disclosure case. |
+
+Amended hashes, each approved by the coordinating agent under delegation and each superseding a version the owner approved:
+
+| Contract | Superseded hash | Current hash |
+|---|---|---|
+| DEPLOY-001 | `8ae44a3eead8212b5f9e5e1b4b385713838c5061708ba8f7a824f4e62f266521` | `d71d8215e49945973d8d32fe6ac4738693a9a3d6291d54e8f5a363a67e9c1b85` |
+| REVIEW-001 | `7ed53eb26aa5cc25920172fa669a92c7062a6983932fb6fee5244885fc870c43` | `359b45b7d771998336cb692d67c345c4872a540cd6f8b42c11c5a25b53fb89cc` |
+| REV-001 | `724b514b1700fdb07dd2339046157d7f477f0101b939579cb9ac703c3da5a23e` | `449e83420f5af50b02a82b9819a77b2f4cdb5549873f8854796b0d0e425fcbfc` |
+
+The oracle now rejects any contract in which two required `equals` checks expect different values for one surface and evidence name. No other contract had that defect.
 
 ### 2. Applicability is per contract and lives with the oracle
 
@@ -41,7 +53,9 @@ The amended DEPLOY-001 has hash `d71d8215e49945973d8d32fe6ac4738693a9a3d6291d54e
 
 ### 5. The oracle judges campaign evidence through its own entry point
 
-`python -m oracle.campaign` replays preserved run records and observations through the existing runners and writes one verdict per contract. A failure in either mode fails the contract; a model-driven actor that did not finish leaves the scripted verdict and stays visible. Pair-level checks stay inconclusive in this version.
+`python -m oracle.campaign` replays preserved run records and observations through the existing runners and writes one verdict per contract. A failure in either mode fails the contract; a model-driven actor that did not finish leaves the scripted verdict and stays visible.
+
+MATCH-001's two pair-level checks are observed on the oracle side, clause by clause, from the two preserved campaign run records and observation files. A record that omits a precondition or a measurement fails the check. Other pair-level checks stay inconclusive.
 
 ## Consequences
 
@@ -52,11 +66,13 @@ The amended DEPLOY-001 has hash `d71d8215e49945973d8d32fe6ac4738693a9a3d6291d54e
 
 ## Open questions
 
-- The owner has to ratify or revoke the DEPLOY-001 amendment.
+- The owner has to ratify or revoke the DEPLOY-001, REVIEW-001 and REV-001 amendments.
 - Whether West Europe SQL capacity is requested or decision #24 changes.
 - Whether the three string-valued `blocking_scope` contracts are harmonised to lists at their next revision.
 - Whether UI-002's rubric should state a condition that can be met or missed.
-- A pair-level observer for MATCH-001's two pair checks.
+- Checkpoint observations in the campaign interface, so evidence that a contract says is preserved before a later step (TRANS-002, GEO-001) can be observed then.
+- The MATCH-001 clause "no claim of statistical significance or production reliability" is checked structurally and cannot detect a claim in free text.
+- OPS-002 and TRANS-001/002 expect fixed instants; the scenario author reports they are seeded fixture constants. Not independently reviewed.
 - Moving the judge deployment into infrastructure code.
 
 ## Sources

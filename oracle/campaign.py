@@ -37,8 +37,9 @@ def load_approved_contracts(contracts_dir, approvals_dir):
 
 
 def _replay(directory, contract, approval, judge, models_under_test):
-    """Turn one preserved run into an oracle run record."""
-    record = json.loads((directory / "run-record.json").read_text(encoding="utf-8"))
+    """Turn one preserved run into an oracle run record; also return what was read, for pair-level observation."""
+    record_bytes = (directory / "run-record.json").read_bytes()
+    record = json.loads(record_bytes.decode("utf-8"))
     mode = record["mode"]
     problem, observations, digest = None, [], None
     try:
@@ -75,7 +76,7 @@ def _replay(directory, contract, approval, judge, models_under_test):
     reference = f"{directory.as_posix()}/oracle-observations.json#sha256={digest}"
     metadata = {
         "environment_profile": record.get("environment_profile"), "application_version": record.get("application_version"),
-        "policy_version": record.get("policy_version") or "not-recorded", "input_profile": record.get("input_profile"),
+        "policy_version": record.get("policy_version"), "input_profile": record.get("input_profile"),
         "evidence_requirements": sorted(f"{check['surface']}:{check['evidence']}" for check in contract["checks"]),
         "execution_conditions": {"campaign_id": record.get("campaign_id"), "release": record.get("release")},
         "adapter_status": "configured", "evidence_adapter_status": "configured",
@@ -97,7 +98,84 @@ def _replay(directory, contract, approval, judge, models_under_test):
                   campaign_profile=record.get("campaign_profile"),
                   journey_source="campaign-run-record", campaign_scenario_id=record.get("scenario_id"),
                   campaign_run_status=record.get("status"))
-    return result
+    source = {"record": record, "observations": observations,
+              "reference": f"{directory.as_posix()}/run-record.json#sha256={hashlib.sha256(record_bytes).hexdigest()}"}
+    return result, source
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _claims(value):
+    """Truthy fields whose names assert statistical significance or production reliability."""
+    if isinstance(value, dict):
+        return any((("significan" in key.lower() or "production_reliab" in key.lower()) and bool(item)) or _claims(item)
+                   for key, item in value.items())
+    if isinstance(value, list):
+        return any(_claims(item) for item in value)
+    return False
+
+
+def _shared_preconditions(contract, sources, pair):
+    """MATCH-001: do the two preserved run records tie both modes to one contract, intent and set of evidence?"""
+    scripted, model = sources["scripted"]["record"], sources["model-driven"]["record"]
+    requirements = [sorted({(str(item.get("surface")), str(item.get("evidence"))) for item in sources[mode]["observations"]
+                            if isinstance(item, dict)}) for mode in MODES]
+    return {
+        "modes_labelled": scripted.get("mode") == "scripted" and model.get("mode") == "model-driven",
+        "same_contract": scripted.get("contract_id") == model.get("contract_id") == contract["id"] and _text(pair.get("contract_sha256")),
+        "same_scenario_intent": _text(scripted.get("scenario_intent_sha256"))
+        and scripted.get("scenario_intent_sha256") == model.get("scenario_intent_sha256"),
+        "same_evidence_requirements": bool(requirements[0]) and requirements[0] == requirements[1],
+        "environment_profile_recorded": all(_text(record.get("environment_profile")) for record in (scripted, model)),
+        "application_version_recorded": all(_text(record.get("application_version")) for record in (scripted, model)),
+        "policy_version_recorded": all(_text(record.get("policy_version")) for record in (scripted, model)),
+    }
+
+
+def _mode_specific_measurements(contract, sources, pair):
+    """MATCH-001: does each preserved run record keep its own outcome, duration, cost, model identity and uncertainty?"""
+    scripted, model = sources["scripted"]["record"], sources["model-driven"]["record"]
+    identity = model.get("model") if isinstance(model.get("model"), dict) else {}
+    both = (scripted, model)
+    return {
+        "outcome_per_mode": all(_text(record.get("status")) for record in both),
+        "duration_per_mode": all(_number(record.get("duration_seconds")) for record in both),
+        "cost_per_mode": all(isinstance(record.get("cost"), dict) and _number(record["cost"].get("compute_seconds")) for record in both),
+        "input_profile_per_mode": all(_text(record.get("input_profile")) for record in both),
+        "model_identity_and_version": _text(identity.get("name")) and _text(identity.get("version")),
+        "model_settings": isinstance(identity.get("settings"), dict) and bool(identity.get("settings")),
+        "served_identity_marked": isinstance(identity.get("identity_verified"), bool),
+        "scripted_run_has_no_model": scripted.get("model") is None,
+        "uncertainty_and_repetitions": all(_text(record.get("uncertainty")) and isinstance(record.get("repetitions"), int)
+                                           and record["repetitions"] >= 1 for record in both),
+        "no_significance_or_reliability_claim": not any(_claims(record) for record in both),
+    }
+
+
+# Pair-level checks the oracle can observe itself, from the two preserved campaign run records.
+PAIR_OBSERVERS = {
+    ("MATCH-001", "shared-comparison-preconditions"): _shared_preconditions,
+    ("MATCH-001", "mode-specific-measurements"): _mode_specific_measurements,
+}
+
+
+def _pair_observer(contract, sources, details):
+    def observe_pair(surface, evidence, pair):
+        check = next((item for item in contract["checks"] if item["surface"] == surface and item["evidence"] == evidence), None)
+        derive = PAIR_OBSERVERS.get((contract["id"], check["id"])) if check else None
+        if derive is None:
+            return None
+        clauses = {name: bool(value) for name, value in derive(contract, sources, pair).items()}
+        details[check["id"]] = clauses
+        return {"value": all(clauses.values()), "pair": pair,
+                "reference": "; ".join(sources[mode]["reference"] for mode in MODES)}
+    return observe_pair
 
 
 def _settled(outcome):
@@ -156,11 +234,16 @@ def evaluate_campaign(evidence_dir, campaign_id, *, contracts_dir, approvals_dir
     visible, runs, comparisons = [], [], []
     for contract_id in sorted(grouped):
         contract, approval = contracts[contract_id]
-        replayed = {mode: _replay(grouped[contract_id][mode], contract, approval, judge, models_under_test)
-                    for mode in MODES if mode in grouped[contract_id]}
+        replays = {mode: _replay(grouped[contract_id][mode], contract, approval, judge, models_under_test)
+                   for mode in MODES if mode in grouped[contract_id]}
+        replayed = {mode: result for mode, (result, _) in replays.items()}
         comparison = None
         if len(replayed) == 2:
-            comparison = {"scenario_id": contract_id, **compare_runs(replayed["scripted"], replayed["model-driven"])}
+            details = {}
+            observer = _pair_observer(contract, {mode: source for mode, (_, source) in replays.items()}, details)
+            comparison = {"scenario_id": contract_id,
+                          **compare_runs(replayed["scripted"], replayed["model-driven"], observe_pair=observer),
+                          "pair_observation": details}
             comparisons.append(comparison)
         runs.extend(replayed.values())
         decisive = next((run for run in replayed.values() if run["outcome_status"] == "fail"),

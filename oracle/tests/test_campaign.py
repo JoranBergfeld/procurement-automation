@@ -54,9 +54,10 @@ class Evidence:
                 {"approver": "maintainer", "contract_sha256": contract_hash(item)}), encoding="utf-8")
         return item
 
-    def run(self, identifier, mode, *, status="completed", values=None, profile="ci-local", environment=None, tamper=False, pair_checks=()):
+    def run(self, identifier, mode, *, status="completed", values=None, profile="ci-local", environment=None, tamper=False,
+            pair_checks=(), surfaces=None, changes=None):
         values = {"requirements.status": "approved", "escalation.blocking_scope": "case-limit"} if values is None else values
-        surfaces = {"requirements.status": "audit-export", "escalation.blocking_scope": "officer-portal"}
+        surfaces = surfaces or {"requirements.status": "audit-export", "escalation.blocking_scope": "officer-portal"}
         observations = {"format": "campaign-oracle-observations/v1", "contract_id": identifier,
                         "scenario_id": identifier.lower(), "mode": mode, "pair_checks": list(pair_checks), "observations": [
                             {"surface": surfaces[name], "evidence": name, "available": True, "value": value,
@@ -73,11 +74,33 @@ class Evidence:
                   "campaign_profile": profile, "environment_profile": environment or {"ci-local": "ci-local-loopback", "deployed": "prod-sim"}.get(profile, "unknown"),
                   "application_version": "app-1", "release": "release-1",
                   "policy_version": "policy-1", "input_profile": f"{identifier.lower()}:abc", "duration_seconds": 3.5,
-                  "model": {"provider": "azure-ai-foundry", "name": "actor-model", "version": "1", "identity_verified": False}
-                  if mode == "model-driven" else None,
+                  "scenario_intent_sha256": "1" * 64, "repetitions": 1,
+                  "uncertainty": "One repetition per mode; nothing further is estimated",
+                  "model": {"provider": "azure-ai-foundry", "name": "actor-model", "version": "1", "identity_verified": False,
+                            "settings": {"temperature": 0}} if mode == "model-driven" else None,
                   "cost": {"currency": None, "amount": None, "model_calls": 0, "input_tokens": None, "output_tokens": None, "compute_seconds": 3.5},
                   "evidence": {"oracle_observations": {"reference": "x", "sha256": hashlib.sha256(text.encode()).hexdigest()}}}
+        for key, value in (changes or {}).items():
+            if value is None:
+                record.pop(key, None)
+            else:
+                record[key] = value
         (directory / "run-record.json").write_text(json.dumps(record), encoding="utf-8")
+
+    def match_pair(self, both=None, **model_changes):
+        """Both modes of the real MATCH-001 contract, with its two pair-level checks declared."""
+        source = Path(__file__).resolve().parents[1]
+        for folder in ("contracts", "approvals"):
+            (self.root / folder / "MATCH-001.json").write_text(
+                (source / folder / "MATCH-001.json").read_text(encoding="utf-8"), encoding="utf-8")
+        item = json.loads((self.root / "contracts" / "MATCH-001.json").read_text(encoding="utf-8"))
+        pair = ["shared-comparison-preconditions", "mode-specific-measurements"]
+        run_checks = [check for check in item["checks"] if check["id"] not in pair]
+        values = {check["evidence"]: ("no other supplier content shown" if check["kind"] == "forbidden" else True) for check in run_checks}
+        surfaces = {check["evidence"]: check["surface"] for check in run_checks}
+        self.run("MATCH-001", "scripted", values=values, surfaces=surfaces, pair_checks=pair, changes=both)
+        self.run("MATCH-001", "model-driven", values=values, surfaces=surfaces, pair_checks=pair, changes={**(both or {}), **model_changes})
+        return self.evaluate()
 
     def evaluate(self, **kwargs):
         return evaluate_campaign(self.root, "CAMP1", contracts_dir=self.root / "contracts",
@@ -169,6 +192,34 @@ class CampaignEvaluationTests(unittest.TestCase):
         visible, report = self.evidence.evaluate()
         self.assertEqual(visible[0]["status"], "inconclusive")
         self.assertEqual(report["comparisons"][0]["pair_status"], "inconclusive")
+
+    def test_match_001_pair_checks_are_observed_from_the_two_preserved_run_records(self):
+        visible, report = self.evidence.match_pair()
+        comparison = report["comparisons"][0]
+        self.assertEqual((visible[0]["status"], visible[0]["modes"]),
+                         ("pass", {"scripted": "pending-pair-checks", "model-driven": "pending-pair-checks"}))
+        self.assertEqual((comparison["pair_status"], [check["status"] for check in comparison["pair_checks"]]), ("pass", ["pass", "pass"]))
+        self.assertEqual([item["provenance"] for item in comparison["pair_evidence"]], ["matched", "matched"])
+        self.assertIn("run-record.json", comparison["pair_evidence"][0]["reference"])
+        self.assertTrue(all(comparison["pair_observation"]["shared-comparison-preconditions"].values()))
+
+    def test_a_run_record_that_omits_a_precondition_or_a_measurement_fails_its_pair_check(self):
+        for changes, failing in (({"both": {"policy_version": None}}, "shared-comparison-preconditions"),
+                                 ({"scenario_intent_sha256": "2" * 64}, "shared-comparison-preconditions"),
+                                 ({"uncertainty": None}, "mode-specific-measurements"),
+                                 ({"model": {"provider": "p", "name": "actor-model", "version": "1", "identity_verified": False}},
+                                  "mode-specific-measurements"),
+                                 ({"statistically_significant": True}, "mode-specific-measurements")):
+            with tempfile.TemporaryDirectory() as directory:
+                visible, report = Evidence(directory).match_pair(**changes)
+            statuses = {check["id"]: check["status"] for check in report["comparisons"][0]["pair_checks"]}
+            self.assertEqual(statuses[failing], "fail", changes)
+            self.assertEqual(visible[0]["status"], "fail", changes)
+
+    def test_runs_that_are_not_a_matched_pair_leave_pair_checks_inconclusive(self):
+        visible, report = self.evidence.match_pair(application_version="app-2")
+        self.assertEqual((visible[0]["status"], report["comparisons"][0]["status"], report["comparisons"][0]["pair_status"]),
+                         ("inconclusive", "not-comparable", "inconclusive"))
 
     def test_command_writes_both_files_and_a_completed_process_is_not_a_pass(self):
         self.evidence.approve("CASE-900")

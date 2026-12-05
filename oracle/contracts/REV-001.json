@@ -80,7 +80,7 @@
       "kind": "required",
       "severity": "serious",
       "surface": "audit-export",
-      "evidence": "Signer, signature type, legal-effect label and signed offer version",
+      "evidence": "Signer, signature type, legal-effect label and signed offer version of the revision v2 action",
       "operator": "equals",
       "expected": {
         "signer": "supplier-cedar-representative",
@@ -153,7 +153,7 @@
       "kind": "required",
       "severity": "serious",
       "surface": "audit-export",
-      "evidence": "Signer, signature type, legal-effect label and signed offer version",
+      "evidence": "Signer, signature type, legal-effect label and signed offer version of the resubmission v3 action",
       "operator": "equals",
       "expected": {
         "signer": "supplier-cedar-representative",
