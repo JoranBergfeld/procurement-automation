@@ -13,6 +13,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
+sys.dont_write_bytecode = True  # importing the oracle must not leave files under oracle/
 from oracle import InfrastructureFailure, JourneyIncomplete, run_model_driven, run_scripted  # noqa: E402
 
 
