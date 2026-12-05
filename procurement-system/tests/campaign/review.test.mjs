@@ -8,12 +8,9 @@ test("REVIEW-001: both modes review the current offers after opening and record 
   const run = await runContractScenario("review-001");
   assertHonestObservations(run);
   for (const [mode, { observations }] of Object.entries(run.modes)) {
-    const verdict = judge(run.contract, observations);
-    assert.equal(verdict["automated-review-identifies-current-version-criteria-and-evidence"], "pass", mode);
-    assert.equal(verdict["failed-review-can-be-manually-assessed-by-authorised-officer"], "pass", mode);
+    assert.deepEqual(Object.values(judge(run.contract, observations)), run.contract.checks.map(() => "pass"), `${mode}: ${JSON.stringify(judge(run.contract, observations))}`);
     // The product records the real time of each action, so the observation states the order of the recorded opening and
-    // the recorded review start. The contract's expectation for this check is being amended from fixed instants to this
-    // order; until that amendment is on this branch the check's verdict is not asserted here.
+    // the recorded review start rather than fixed instants.
     assert.deepEqual(observations.observations.find((item) => item.evidence === "supplier-a-review-opening-and-timing").value,
       { opening_authorized: true, review_started_at_or_after_opening: true }, mode);
   }

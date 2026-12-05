@@ -50,7 +50,7 @@ Local oracle result on recorded observations (fake Foundry, fake person model, b
 
 | Contract | Result | Checks not passing |
 |---|---|---|
-| REVIEW-001 | fail against the contract version on this branch | `opening-precedes-review` (expected to pass once the amended contract is merged) |
+| REVIEW-001 | pass (against the contract as amended on 2026-12-05) | none |
 | REVIEW-002 | pass | none |
 | AWARD-001 | fail | `material-correction-is-attributable-and-preserved` (fail), `accepted-supplier-submissions-use-project-xroad-boundary` (inconclusive) |
 | AWARD-002 | fail | `human-correction-retains-flag-and-reason-without-resolving-uncertainty`, `empty-eligible-set-raises-attributable-human-escalation` |
@@ -62,11 +62,11 @@ Local oracle result on recorded observations (fake Foundry, fake person model, b
 
 ## Open questions
 
-- **REVIEW-001 timing (contract dispute, being resolved).** The contract expected the opening at
-  2032-05-01T10:00:00Z and the review one minute later, which a product that records real time cannot equal. The
-  coordinating session reported on 2026-12-05 that the contract is being amended under the owner's delegation to
-  expect `opening_authorized` and `review_started_at_or_after_opening`. That amendment is made on another branch
-  (custody rule) and is not verified here.
+- **REVIEW-001 timing (contract dispute, resolved by amendment).** The contract expected the opening at
+  2032-05-01T10:00:00Z and the review one minute later, which a product that records real time cannot equal. It was
+  amended on another branch under the owner's delegation (custody rule) to expect `opening_authorized` and
+  `review_started_at_or_after_opening`; see `docs/decisions/oracle-dispute-review-and-ai-judge.md`. The owner has
+  not yet ratified that amendment.
 - **AWARD-001 original AI score and AWARD-002 AI eligibility flag (product gap or contract dispute).** The contracts
   assume the Evaluation agent emits a C2 score and an "ineligible" flag. The agent is instructed not to decide
   eligibility and proposes no score. The owner decides whether the agent should propose advisory scores and flags.
