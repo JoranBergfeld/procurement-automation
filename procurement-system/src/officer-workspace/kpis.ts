@@ -1,9 +1,9 @@
 // This module consumes only synthetic, explicitly scoped measurement evidence.
-type Instant = { instant: string; recordedAt: string; source: string };
-type Effort = { id: string; subject: string; hours: number; kind: "measured" | "stubbed-estimate";
+export type Instant = { instant: string; recordedAt: string; source: string };
+export type Effort = { id: string; subject: string; hours: number; kind: "measured" | "stubbed-estimate";
   source: string; recordedAt: string; supersedes?: string };
-type Response = { id: string; startedAt: string; submittedAt: string | null; effortCompleteAt: string | null };
-type Unit = { id: string; workflow: string; unit: "procedure" | "call-off"; createdAt: string;
+export type Response = { id: string; startedAt: string; submittedAt: string | null; effortCompleteAt: string | null };
+export type Unit = { id: string; workflow: string; unit: "procedure" | "call-off"; createdAt: string;
   buyerEffortCompleteAt: string | null; signatureCompleteAt: string | null; publicationApplicable: boolean | null;
   initiation: Instant[]; publications: Instant[]; signatures: Instant[];
   responses: Response[]; effort: Effort[] };
