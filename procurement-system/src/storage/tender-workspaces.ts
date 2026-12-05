@@ -97,16 +97,18 @@ export function exportTenderWorkspace(root: DatabaseSync, id: string): Buffer | 
 export function tenderWorkspaceStore(
   store: WorkspaceStore, id: string, initialize: (db: DatabaseSync) => void,
 ): WorkspaceStore {
-  return {
-    run<T>(operation: (db: DatabaseSync) => T | Promise<T>) {
-      return store.run(async (root) => {
-        const image = load(root, id);
-        if (!image) throw new UnknownTenderWorkspace();
-        const result = await withImage(image, initialize, operation);
-        save(root, id, result.image);
-        return result.output;
-      });
-    },
-    async close() {},
+  const within = <T>(operation: (db: DatabaseSync) => T | Promise<T>) => async (root: DatabaseSync) => {
+    const image = load(root, id);
+    if (!image) throw new UnknownTenderWorkspace();
+    const result = await withImage(image, initialize, operation);
+    save(root, id, result.image);
+    return result.output;
   };
+  return {
+    run: (operation) => store.run(within(operation)),
+    // A tender's commit is the shared workspace's commit, so its geo-secondary confirmation is the shared one too.
+    ...(store.commit ? { commit: (operation) => store.commit!(within(operation)) } : {}),
+    ...(store.confirmOnSecondary ? { confirmOnSecondary: (commit, timeoutMs) => store.confirmOnSecondary!(commit, timeoutMs) } : {}),
+    async close() {},
+  } satisfies WorkspaceStore;
 }

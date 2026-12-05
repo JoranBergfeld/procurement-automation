@@ -109,6 +109,7 @@ module regions 'region.bicep' = [
       runtimeClientId: runtimeClientId
       sqlServer: datastore.outputs.server
       sqlDatabase: datastore.outputs.database
+      sqlGeoPartners: datastore.outputs.geoPartners
       journeyIdentityId: journeyIdentityId
       journeyPrincipalId: journeyPrincipalId
       journeyClientId: journeyClientId
@@ -134,6 +135,7 @@ module storageJobs 'storage-jobs.bicep' = {
     registryLoginServer: registryLoginServer
     primaryServer: datastore.outputs.primaryServer
     secondaryServer: datastore.outputs.secondaryServer
+    geoPartners: datastore.outputs.geoPartners
     database: datastore.outputs.database
     runtimeIdentityId: runtimeIdentityId
     runtimeClientId: runtimeClientId
