@@ -20,6 +20,7 @@ import { handleReviews } from "./reviews.ts";
 import { handleAward } from "./award.ts";
 import { handleTransparency } from "./transparency.ts";
 import { handleAuditAgent } from "./audit-agent.ts";
+import { evidenceDeliveryIdentities, handleEvidenceDelivery } from "./evidence-delivery.ts";
 import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
 import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
 import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase } from "./business-case.ts";
@@ -65,6 +66,8 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "ops-supplier-ops001-work-resume": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops001-work-cancel": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops002-paused-work": { create: false, edit: false, approve: false, view: false, audit: null },
+  ...Object.fromEntries(evidenceDeliveryIdentities.map((identity) =>
+    [identity, { create: false, edit: false, approve: false, view: false, audit: null }])),
 };
 const mockTokens = new Map<string, string>();
 
@@ -204,6 +207,7 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
   }
   if (await handleWorkspace(db, req, res, url, user ?? "", user ? identities[user] : undefined, mayView)) return;
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
+  if (await handleEvidenceDelivery(db, req, res, url, user)) return;
   if (await handleAuditAgent(db, req, res, url, user, (identity, reference) => ({
     read: !!identities[identity] && (identities[identity].audit === reference || mayView(identity, reference)),
     approve: !!identities[identity]?.approve && mayView(identity, reference),

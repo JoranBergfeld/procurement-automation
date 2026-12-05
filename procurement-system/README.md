@@ -1254,6 +1254,62 @@ retained multi-identity evidence or matched model-driven journey on an approved
 contract version was collected. Those acceptance-evidence gaps remain open.
 There is no live X-Road, Azure, real evidence delivery or legal assurance.
 
+## Synthetic evidence delivery for procurement reviews (#53)
+
+When a review application reaches the buying entity, assigned internal staff
+prepare the evidence here and file it with the review body themselves. No
+external reviewer, court or supplier gets access; there is no endpoint for them
+and the platform sends nothing. Read the
+[decision](../docs/decisions/review-evidence-delivery.md),
+[assumptions](../docs/assumptions/review-evidence-delivery.md) and
+[legal research](../docs/research/review-evidence-delivery.md) first. The
+research is not legal advice.
+
+Three fixed mock identities work on `SYN-REVIEW-001` only:
+`review-evidence-officer` (registers, assembles, exports, records delivery),
+`review-release-approver` (approves or rejects release, exports) and
+`review-evidence-auditor` (reads the audit trail only).
+
+| Step | Request | Who |
+|---|---|---|
+| Register the review body's request | `POST /evidence-delivery/requests` with `case`, `applicant`, `kind`, `received_on`, `review_reference`, `contested_decision` | officer |
+| Track deadlines | `GET /evidence-delivery/requests?as_of=YYYY-MM-DD` | any of the three |
+| Assemble a package | `POST /evidence-delivery/requests/<request>/packages` | officer |
+| Approve or reject release | `POST /evidence-delivery/packages/<package>/decision` with `decision`, `manifest_hash`, `note` | approver |
+| Export | `GET /evidence-delivery/packages/<package>/export?rendition=review-body` or `party` | officer, approver |
+| Record the filing | `POST /evidence-delivery/requests/<request>/delivery` with `delivered_on`, `channel_reference` | officer |
+| Read the audit trail | `GET /evidence-delivery/requests/<request>/audit` | auditor |
+
+`kind` sets the due date in working days from `received_on`:
+`written-response` three (RHS § 194(5)), `additional-evidence` two (§ 194(9)),
+`suspension-position` one (§ 193(3)). Supply `due_on` and `due_basis` to use a
+date set by the review body instead. `court-request` always needs both; no
+court term is computed. The holiday list is an unverified assumption.
+
+A package reads the case's authoritative records only, never Fabric, KPI
+output, agent runs or model-written summaries. Its manifest lists a SHA-256
+hash per record (over key-sorted JSON), a hash per rendition, the covered
+record classes and `completeness: "unknown"`. The `review-body` rendition holds
+every collected record with its supplier scope. The `party` rendition holds the
+applicant's own records and the common procedure record, with a manifest
+extract and a withheld statement that reveals no other supplier, record or
+count. Whether the law requires more disclosure to a party is left to an
+officer with legal advice.
+
+Release needs the approver, who cannot be the assembler, and the exact manifest
+hash. If any collected record changed after assembly the package is refused as
+`stale-package` and must be assembled again. Nothing exports before release.
+Overdue packages can still be released; the request shows `overdue` and a late
+filing is recorded as `after-deadline`. A recorded delivery is a staff
+attestation, not something the platform observed.
+
+Known gaps: the manifest, hash-chained audit trail and records share one
+database and application, so they do not protect against someone who controls
+it. The party copy is not redacted field by field and business-secret marking
+is not modelled. Court-stage rules, the filing channel, signatures, retention
+and deadline reminders are not implemented. Tests are scripted local checks
+with mock identities; they are not independent evidence or legal assurance.
+
 ## Synthetic procurement KPI reconciliation
 
 ### Fabric KPI reporting (#100)

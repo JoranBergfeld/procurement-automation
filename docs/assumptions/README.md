@@ -23,3 +23,4 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Procurement records and retention](records-and-retention.md)
 - [X-Road service scope and registration](xroad-service.md)
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)
+- [Review evidence delivery](review-evidence-delivery.md)
