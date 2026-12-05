@@ -24,6 +24,10 @@ Implementers reported four expectations they could not meet and must not change.
 | REVIEW-001 `opening-precedes-review` expects two fixed instants | **Amended.** It now expects an authorised opening and a review start at or after the recorded opening. | One instant appears in no fixture and the contract declares no controlled clock, so a system that records real time could never match. The ordering and the authorisation are the substance. |
 | REV-001 has two required checks with one surface and evidence name and different expected signed versions | **Amended.** Each evidence name now names its action. No expected value changed. | One observation cannot satisfy both; the pair was unsatisfiable whatever the product did. |
 | TRANS-002 `a-unknown-integrity` is read with the expected instant as a request parameter | **Kept; that read is not accepted as evidence.** | The instant is a seeded fixture constant, so the contract is sound. Passing the expected instant in the request makes the observer supply the expected value. The fair observation is the supplier's actual view preserved before the disclosure case. |
+| AWARD-002 names the reviewer role `authorised-procurement-reviewer`, action `human review` and `append_only: true` | **Amended, role only**, to `procurement-reviewer`. The action and the append-only statement are kept. | Three other contracts and the escalation decision name the one shared queue's role `procurement-reviewer`. No other contract names the open escalation's action, so the product reports the contract's wording; translating a product value in the observer is not allowed. |
+| AWARD-001 and REVIEW-002 expect specific record identifiers | **Kept; officer-assigned references are fair under conditions.** | The identifiers are names: the checks would be as strict with any other unique name and test binding between records. |
+| DEPLOY-002 judged against a real failover drill | **Kept; judged only on a controlled-clock exercise.** | The contract prescribes a controlled clock, identities, a missed recovery time and an unknown recovery point. A real drill has real values and is separate measured evidence. |
+| GEO-001/002 fixture offers renamed by the observer | **Kept; the rename is not accepted.** | Fixture names are seeded or given by the acting supplier. Renaming another contract's fixture records per contract is translation by the observer. |
 
 Amended hashes, each approved by the coordinating agent under delegation and each superseding a version the owner approved:
 
@@ -32,6 +36,7 @@ Amended hashes, each approved by the coordinating agent under delegation and eac
 | DEPLOY-001 | `8ae44a3eead8212b5f9e5e1b4b385713838c5061708ba8f7a824f4e62f266521` | `d71d8215e49945973d8d32fe6ac4738693a9a3d6291d54e8f5a363a67e9c1b85` |
 | REVIEW-001 | `7ed53eb26aa5cc25920172fa669a92c7062a6983932fb6fee5244885fc870c43` | `359b45b7d771998336cb692d67c345c4872a540cd6f8b42c11c5a25b53fb89cc` |
 | REV-001 | `724b514b1700fdb07dd2339046157d7f477f0101b939579cb9ac703c3da5a23e` | `449e83420f5af50b02a82b9819a77b2f4cdb5549873f8854796b0d0e425fcbfc` |
+| AWARD-002 | `af24c291d55f9b3c5158ea230db371d99182a537884d987b2e098368fedfcbb0` | `8855af31d6aa893e4f47134651a519d71a3c1eb8b0a9ffb4091743c2dd415e11` |
 
 The oracle now rejects any contract in which two required `equals` checks expect different values for one surface and evidence name. No other contract had that defect.
 
@@ -71,7 +76,7 @@ MATCH-001's two pair-level checks are observed on the oracle side, clause by cla
 
 ## Open questions
 
-- The owner has to ratify or revoke the DEPLOY-001, REVIEW-001 and REV-001 amendments.
+- The owner has to ratify or revoke the DEPLOY-001, REVIEW-001, REV-001 and AWARD-002 amendments.
 - Whether West Europe SQL capacity is requested or decision #24 changes.
 - Whether the three string-valued `blocking_scope` contracts are harmonised to lists at their next revision.
 - Whether UI-002's rubric should state a condition that can be met or missed.
