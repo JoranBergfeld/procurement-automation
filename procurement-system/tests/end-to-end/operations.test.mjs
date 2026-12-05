@@ -107,8 +107,8 @@ test("unauthorised resolutions are denied without changing state, deadlines or c
       current_deadline: "2031-04-15T12:00:00Z",
     }]);
     assert.deepEqual(evidence.events.slice(-2).map(({ action, result, actor }) => ({ action, result, actor })), [
-      { action: "resolve", result: "denied", actor: "ops-unauthorised-001" },
-      { action: "resolve", result: "denied", actor: "ops-unauthorised-001" },
+      { action: "resume", result: "denied", actor: "ops-unauthorised-001" },
+      { action: "cancel", result: "denied", actor: "ops-unauthorised-001" },
     ]);
 
     const traceResponse = await request(base, "/operations/traces/OPS-002", "ops-trace-reader-002");
@@ -151,7 +151,7 @@ test("an authorised reviewer records decisions before resuming one item and canc
     assert.equal(evidence.escalation.status, "Resolved");
     const resumeEvents = evidence.events.filter((event) => event.work_id === "ops001-work-resume").slice(-2);
     assert.deepEqual(resumeEvents.map(({ action, result, outcome, authority }) => ({ action, result, outcome, authority })), [
-      { action: "decision-proceed", result: "authorised", outcome: "proceed", authority: "authorised" },
+      { action: "decision-proceed", result: "authorised", outcome: "authorised-proceed", authority: "authorised" },
       { action: "work-state", result: "authorised", outcome: "resumed", authority: "authorised" },
     ]);
     assert.ok(resumeEvents[0].created_at <= resumeEvents[1].created_at);
@@ -197,5 +197,33 @@ test("supplier response failure is surfaced to operators and recoverable through
     const audit = await (await request(base, "/operations/audit/OPS-001", "ops-auditor-001")).json();
     assert.ok(audit.events.some((event) => event.action === "supplier-notification" && event.result === "failed"));
     assert.ok(audit.events.some((event) => event.action === "notification-retry" && event.result === "recovered"));
+  });
+});
+
+test("the incident's escalation record keeps how it was routed, for an operator who took no part, after it is resolved", async () => {
+  await workspace(async (base) => {
+    const reason = "A dependency outage requires review before affected work can continue.";
+    const record = () => request(base, "/operations/incidents/OPS-001/escalation", "ops-reviewer-001");
+    assert.deepEqual(await (await record()).json(), { synthetic_only: true, incident: "OPS-001", escalation: null, history: [] });
+
+    assert.equal((await post(base, "/operations/incidents/OPS-001/pause", "ops001-pause-administrator", { reason })).status, 303);
+    for (const [id, outcome] of [["ops001-work-resume", "proceed"], ["ops001-work-cancel", "stop"]]) {
+      assert.equal((await post(base, `/operations/work/${id}/resolve`, "ops001-procurement-reviewer",
+        { outcome, reason: "The synthetic reviewer recorded this resolution." })).status, 303);
+    }
+    const routed = { reason, responsible_role: "procurement-reviewer", blocking_scope: ["ops001-work-resume", "ops001-work-cancel"] };
+    const view = await (await record()).json();
+    assert.deepEqual(view.escalation, { status: "Resolved", ...routed });
+    assert.deepEqual(view.history.map(({ recorded_at, ...entry }) => entry), [{ status: "Open", ...routed }, { status: "Resolved", ...routed }]);
+    assert.ok(view.history[0].recorded_at <= view.history[1].recorded_at);
+
+    const evidence = await (await request(base, "/operations/audit/OPS-001", "ops-auditor-001")).json();
+    assert.deepEqual([...new Set(evidence.events.filter((event) => event.action !== "supplier-notification").map((event) => `${event.actor}/${event.actor_role}`))],
+      ["ops001-pause-administrator/platform-administrator", "ops001-procurement-reviewer/procurement-reviewer"]);
+    for (const identity of ["ops-unauthorised-001", "ops002-unauthorised-resolver", "ops-auditor-001", "ops-supplier-ops001-work-resume"]) {
+      assert.equal((await request(base, "/operations/incidents/OPS-001/escalation", identity)).status, 403, `${identity} has no incident console`);
+    }
+    assert.equal((await post(base, "/operations/work/ops002-paused-work/resolve", "ops001-pause-administrator",
+      { outcome: "proceed", reason: "An administrator is not the reviewer." })).status, 403, "an administrator cannot resolve");
   });
 });

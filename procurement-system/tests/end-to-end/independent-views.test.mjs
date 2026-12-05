@@ -80,3 +80,52 @@ test("a procurement reviewer reads a case's effective limits and blocked attempt
       maximum_total_value_eur: "80000", reason: "A reviewer is not the officer" })).status, 403, "a reviewer still cannot change case limits");
   });
 });
+
+test("an independent access auditor reads an organisation's access record with each actor's role, and can change nothing", async () => {
+  await product(async ({ get, post }) => {
+    const grant = { subject: "agent-amber-pine-01", organisation: "org-amber-pine", case: "tender-amber-17", action: "view-case" };
+    assert.equal((await post("admin-amber-pine", "/access/grants", grant)).status, 303);
+    assert.equal((await get("agent-amber-pine-01", "/gateway/v1/cases/tender-amber-29", "org-amber-pine")).status, 403);
+
+    const audit = await get("access-auditor-001", "/audit/access/org-amber-pine");
+    assert.equal(audit.status, 200);
+    assert.deepEqual(audit.json.events.map(({ actor, actor_role, subject, case_id, action, event, result, reason }) =>
+      ({ actor, actor_role, subject, case_id, action, event, result, reason })), [
+      { actor: "admin-amber-pine", actor_role: "supplier-administrator", subject: "agent-amber-pine-01", case_id: "tender-amber-17",
+        action: "view-case", event: "grant", result: "accepted", reason: "" },
+      { actor: "agent-amber-pine-01", actor_role: "supplier-agent", subject: "agent-amber-pine-01", case_id: "tender-amber-29",
+        action: "view-case", event: "authorization", result: "denied", reason: "no-current-assignment" },
+    ]);
+    assert.ok(audit.json.events.every((event) => !Number.isNaN(Date.parse(event.created_at))));
+    assert.deepEqual(audit.json.assignments.filter((item) => item.case_id === "tender-amber-17"),
+      [{ subject: "agent-amber-pine-01", case_id: "tender-amber-17", action: "view-case", status: "active", granted_by: "admin-amber-pine" }]);
+
+    assert.equal((await get("access-auditor-001", "/audit/access/org-cedar")).status, 403, "an auditor is scoped to its organisations");
+    assert.equal((await get("admin-amber-pine", "/audit/access/org-amber-pine")).status, 403, "the independent view is not the administrator's own export");
+    assert.equal((await get("access-auditor-001", "/access/audit")).status, 403);
+    assert.equal((await post("access-auditor-001", "/access/grants", { ...grant, case: "tender-amber-29" })).status, 403, "an auditor cannot grant");
+    assert.equal((await post("access-auditor-001", "/audit/access/org-amber-pine")).status, 403);
+  });
+});
+
+test("the access auditor sees how the portal would authorise a person's next action, including after a revocation", async () => {
+  await product(async ({ get, post }) => {
+    const edit = { subject: "officer-cedar", organisation: "org-cedar", case: "case-cedar-41", action: "edit-case" };
+    const status = async (identity = "access-auditor-002", subject = "officer-cedar") =>
+      get(identity, `/access/authorization-status?subject=${subject}&case=case-cedar-41&action=edit-case`);
+    assert.equal((await status()).json.authorization, "denied");
+    await post("admin-cedar", "/access/grants", edit);
+    assert.deepEqual((await status()).json, { synthetic_only: true, subject: "officer-cedar", case: "case-cedar-41", action: "edit-case", authorization: "allowed" });
+    await post("admin-cedar", "/access/revoke", edit);
+    assert.equal((await status()).json.authorization, "denied-revoked");
+    assert.equal((await post("officer-cedar", "/cases/case-cedar-41/edit", { version: "case-cedar-41-REQ-V1", quantity: "11" })).text, "denied-revoked",
+      "the status is the answer the portal gives the person");
+
+    assert.equal((await status("access-auditor-001")).status, 403);
+    assert.equal((await status("officer-cedar")).status, 403);
+    assert.equal((await status("access-auditor-002", "agent-amber-pine-01")).status, 403, "only people of the auditor's organisations");
+    const cedar = (await get("access-auditor-002", "/audit/access/org-cedar")).json;
+    assert.equal(cedar.events.find((event) => event.event === "grant").actor_role, "entity-administrator");
+    assert.equal(cedar.events.find((event) => event.event === "authorization").actor_role, "entity-officer");
+  });
+});
