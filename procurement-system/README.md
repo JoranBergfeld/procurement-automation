@@ -7,9 +7,9 @@ the application; anyone with local access can impersonate them. The server
 binds to loopback only. Do not expose it on a network or use it for real data.
 
 **Scenario approval status (2026-12-05):** The maintainer has accepted all 64
-exact scenario versions. The 62 new approval assertions and catalogue are on
-the separate [scenario-only commit](https://github.com/JoranBergfeld/procurement-automation/commit/3a7c7e1ef5c3dbf2eec967cf65198ddda4a10974),
-not yet merged into this branch; they are not authenticated signatures.
+exact scenario versions. The 62 new approval assertions and catalogue were
+recorded in the separate [scenario-only commit](https://github.com/JoranBergfeld/procurement-automation/commit/3a7c7e1ef5c3dbf2eec967cf65198ddda4a10974)
+and are now included here; they are not authenticated signatures.
 Protected oracle custody remains unresolved. Statements below about unapproved
 contracts describe the branch and evidence at the time of those exercises.
 Approval alone does not establish acceptance, qualification, legal permission
