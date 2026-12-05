@@ -222,6 +222,51 @@ service is used.
 
 ## Synthetic clarifications for ticket #94
 
+### Model-driven Buyer Negotiation agent: clarification only
+
+The case-study L3 buyer agent is `src/agents/buyer-clarification.ts`. It uses
+the shared `AgentDefinition`/`runAgent` runtime and centrally configured
+Foundry inference (`FOUNDRY_OPENAI_ENDPOINT`, `FOUNDRY_MODEL_DEPLOYMENT`,
+`FOUNDRY_MODEL_NAME`, `FOUNDRY_MODEL_VERSION`). An unconfigured or unavailable
+model fails closed; there is no deterministic drafting fallback.
+
+An officer uses `GET /cases/{case}/clarification-agent` to review recorded
+runs and `POST` to the same endpoint with URL-encoded fields:
+
+| Operation | Fields | Effect |
+|---|---|---|
+| `draft` | `question_id` | Drafts an answer to a recorded, tender-scoped question; does not publish. |
+| `approve` / `reject` | `run_id`, `output_hash`, optional `note` | Records the human decision bound to the reviewed output. |
+| `apply` | `run_id` | Rechecks approval, pause, policy and the current disclosure/case-version gate before common distribution. |
+| `qualification` | `run_id`, `scenario_id` (`NEG-001` or `NEG-002`), `path` (`scripted` or `synthetic`), `contract_hash` (SHA-256) | Exports a #92 attempt through `qualificationAttemptFromRun`; correctness and qualitative outcome remain inconclusive. |
+
+Only the existing fictional officer identity can draft, review, decide or apply.
+Supplier agents can ask questions through the existing gateway but cannot approve
+buyer answers. Model context excludes supplier identity metadata, offers and
+internal limits. Question text is delimited untrusted data, never authority.
+The runtime blocks any negotiation or price/value-change action, even if the
+model proposes it. No agent output changes an offer or case limits.
+
+The existing synthetic disclosure allowlist is deliberately retained: only
+the reviewed delivery-window answer can be distributed. Unsupported questions,
+invented answers, private disclosures, schema violations and mismatched
+question/version references fail closed. This is model-driven drafting behind
+a deterministic disclosure gate, not a general confidentiality classifier.
+Publication records the human actor, `agent-run:<id>` approval basis, recipients
+and applicable policy/case versions.
+
+`tests/agent-runtime/buyer-clarification.test.mjs` injects a fake
+`InferenceClient` and exercises the runtime and officer HTTP handler, with
+supplier-scoped observations checked against the unchanged draft NEG-001
+clarification expectations. The handler test supplies fictional identities
+directly; it does not test login or browser interaction. These tests are not a
+live-model journey, a complete NEG-001/002 oracle run, or qualification evidence.
+NEG-001's permitted-negotiation expectations remain intentionally unmet until
+#56; the contracts remain unapproved and unchanged.
+See [the scope decision](../docs/decisions/buyer-clarification-agent.md).
+
+### Existing supplier correspondence surfaces
+
 For `SYN-LIMIT-001` and `SYN-LIMIT-002`, a currently assigned eligible
 supplier representative can submit a question at
 `POST /supplier/cases/{case}/questions` after case limits are published, and
@@ -230,8 +275,9 @@ officer can inspect questions and post a common clarification at
 `/cases/{case}/clarifications`. Distribution atomically snapshots all eligible
 organisations; supplier representatives and scoped, authorised supplier agents
 can read the same common text at their respective `/supplier/cases/{case}/clarifications`
-and `/gateway/cases/{case}/clarifications` endpoints. The gateway is read-only;
-agents cannot submit or approve clarifications through it.
+and `/gateway/cases/{case}/clarifications` endpoints. The clarification
+resource is read-only; supplier agents ask questions through
+`POST /gateway/v1/cases/{case}/questions` but cannot submit or approve answers.
 
 This is deliberately a **narrow synthetic fixture**, not general-purpose
 disclosure approval: only the fixed delivery-window question and answer in
