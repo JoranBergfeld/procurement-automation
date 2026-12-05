@@ -1,4 +1,4 @@
-# The image needs only package.json, package-lock.json and src/ (see Dockerfile).
+# The image needs only package.json, package-lock.json, src/ and scripts/prepare-eforms-sdk.mjs (see Dockerfile).
 # Keep local state, credentials and evidence out of the build context.
 .azure
 **/.azure
@@ -47,3 +47,5 @@ recovery-exercise.jsonl
 **/.pytest_cache
 **/.venv
 .git
+.eforms-sdk
+**/.eforms-sdk

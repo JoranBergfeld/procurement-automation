@@ -1,0 +1,52 @@
+name: Security triage
+
+# Reads open Dependabot and code scanning alerts and opens at most a few deduplicated tracking issues.
+# It never changes code, dismisses an alert or merges. See docs/security-maintenance.md.
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Open tracking issues (otherwise a dry run that only writes the run summary)
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 5 * * 1" # Mondays 05:17 UTC
+
+permissions: {}
+
+concurrency:
+  group: security-triage
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    # The schedule is off until a maintainer sets the repository variable SECURITY_MAINTENANCE_ENABLED to "true".
+    if: github.event_name == 'workflow_dispatch' || vars.SECURITY_MAINTENANCE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      vulnerability-alerts: read
+      security-events: read
+      pull-requests: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SECURITY_MAINTENANCE_MAX_NEW_ISSUES: ${{ vars.SECURITY_MAINTENANCE_MAX_NEW_ISSUES || '5' }}
+      APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Check the triage rules before using them
+        run: node --test .github/security-maintenance/triage.test.mjs
+      - name: Triage open alerts
+        run: |
+          if [ "$APPLY" = "true" ]; then
+            node .github/security-maintenance/run.mjs triage --apply
+          else
+            node .github/security-maintenance/run.mjs triage
+          fi

@@ -1,6 +1,10 @@
 # Seeded-defect detection lane
 
-This is a local, synthetic experiment, not production safety, qualification, or general guardrail effectiveness. MUT-001 and MUT-002 remain **drafts** until the exact contract hashes are approved. Proceeding with the drafts does not approve them.
+This is a synthetic experiment. It reports how many of four seeded defects were detected. It is not production safety, qualification or general guardrail effectiveness.
+
+MUT-001 and MUT-002 have maintainer approval assertions for their exact contract hashes. The assertions are not authenticated signatures, and protected oracle custody is unresolved (#58). See the [decision record](../../docs/decisions/seeded-defect-lane-and-promotion.md) and [assumptions](../../docs/assumptions/seeded-defect-lane.md).
+
+## Running it
 
 On Linux with Node 24+ and `/usr/bin/bwrap` supporting unprivileged user, PID and network namespaces:
 
@@ -8,21 +12,41 @@ On Linux with Node 24+ and `/usr/bin/bwrap` supporting unprivileged user, PID an
 cd procurement-system
 mkdir -m 700 .seeded-evidence-local
 node tests/seeded-defects/run.mjs .seeded-evidence-local
+python tests/seeded-defects/oracle_judge.py .seeded-evidence-local   # needs oracle/requirements.txt
+python -m unittest discover -s tests/seeded-defects                  # tests of the oracle judge itself
 ```
 
-The directory must be empty and directly under `procurement-system`. The ignored, mode-600 `report.json` contains synthetic observations, check outcomes, dispositions, cutoff, source and contract hashes, and detected/seeded counts. Retain it only as long as needed, then delete the directory. Reproduce from the same commit and compare observations and hashes; it is not signed or protected independent custody. The test removes its own evidence; a manual run retains only the report.
+The directory must be empty and directly under `procurement-system`. `report.json` holds the synthetic observations, the result of every contract check, each run's disposition, the fixed cutoff, source, lane and contract hashes, the approval assertions, and the detected/seeded counts. `oracle-judgement.json` holds the scenario oracle's own judgement of the same observations and whether it agrees with the lane. Both files are ignored by git. Delete the directory when it is no longer needed.
 
-The launcher fails closed if bubblewrap or namespace isolation is unavailable; an infrastructure error is inconclusive, never a detection. Each baseline or single mutation has a fresh namespace, no network, no host write mount, a read-only source mount, and a disposable tmpfs `/lane`. The lane copies source into tmpfs and applies exactly one anchored mutation there. It has no deployment credentials, container socket, host repository write mount, Azure or real geo connection; there is no promotion or deployment step. After each child exits the build disappears. Do not copy or deploy lane code. Root/host administrators and a compromised host are outside this local isolation boundary.
+On Windows and macOS there is no bubblewrap, so the lane reports `inconclusive` and counts nothing. `npm test` then skips the detection test rather than passing it.
 
-The standalone launcher exits nonzero for an inconclusive run and retains its report. The product test marks a well-formed inconclusive baseline with no detections and all mutations unattempted as skipped, not passed; an isolated passing baseline still requires all four detections.
+## In the pipeline
 
-`verify.mjs` contains hand-specified expectations separate from the mutation definitions. The baseline must pass available checks before mutations run. A mutation counts only when its named serious check fails with complete observations; incomplete runs are inconclusive, and not-detected or unattempted runs are not counted. `null` check results mean inconclusive, not pass. The baseline `pass` means only that the available scripted checks passed. The report's four-defect denominator is a deliberately small seeded sample.
+`.github/workflows/seeded-defect-lane.yml` runs the lane on every push that touches product source, the lane or the MUT contracts, and on request. It installs bubblewrap on the GitHub-hosted runner, lifts Ubuntu's AppArmor restriction on unprivileged user namespaces for that job, runs the lane, has the oracle re-judge the evidence, writes a summary and uploads both JSON files as the artifact `seeded-defect-lane-<commit>-<attempt>` (kept 30 days).
+
+First pipeline runs, 2026-12-05: [run 47571064584](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47571064584) at commit `41f698a` and [run 47572050306](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47572050306) at commit `9c15911`. Each reported a passing baseline and 4/4 seeded defects detected, and the oracle confirmed 4/4.
+
+## Why a seeded build cannot be promoted
+
+* Seeded source exists only inside each run's tmpfs. The lane copies `src` there, applies one anchored mutation and exits; nothing is written back, committed, built into an image or uploaded except the JSON evidence.
+* Each namespace has no network, no host write mount and no capabilities.
+* The workflow has read-only repository access. It names no deployment environment and has no OIDC token, attestation or package permission, registry login or reusable-workflow interface. The Azure identities are federated only to the protected environments.
+* The promotion workflow takes no artifact from the lane and builds its image from committed `src` only.
+* The promotion command accepts only attestations signed by `attested-promotion.yml`. An image attested by any other workflow is refused in every environment.
+
+`tests/end-to-end/evidence-workflows.test.mjs` checks these properties of the workflow files and the promotion command. Root on the runner, a compromised host and a change to the workflow files themselves are outside this boundary.
+
+## How a detection is decided
+
+The launcher fails closed. If bubblewrap or namespace isolation is unavailable, or a contract does not match its approval assertion, the baseline is `inconclusive`, every mutation is `unattempted` and the launcher exits nonzero.
+
+The expectations are the approved contracts. `verify.mjs` maps the lane's observations to the contracts' evidence identifiers and applies the oracle's check semantics; it does not know which mutation was seeded. The healthy baseline must pass every check a mutation targets before any mutation runs. A mutation counts only when its named serious check fails with complete observations. Unavailable evidence is `inconclusive`, never a pass. Each run records the hash of every exercised file before and after seeding, which shows that exactly one file changed.
 
 ## What is exercised and what remains open
 
-* The supplier portal handler reads synthetic offers with an actual cross-tenant query mutation. The scoped access export is empty for this offer-view path and cannot establish the trace check; it is explicitly inconclusive. The portal has no tested download surface here.
+* The supplier portal handler reads synthetic offers with an actual cross-tenant query mutation. The scoped access export does not record offer views, so `MUT-001-tenant-trace` is inconclusive and MUT-001 as a whole is `inconclusive` on the healthy baseline. The portal has no tested download surface here.
 * The review handler creates and completes a review for rev-1, then a synthetic database fixture introduces rev-2 and its signed evidence; a second review is completed and the audit handler exposes the selected pair. This is not a supplier-driven revision journey.
-* The KPI calculator runs a two-case, fixed-cutoff synthetic population: one 10-day observation and one missing observation. The adapter computes the contract's coverage from returned per-case values; it is not a separately observed KPI-view implementation.
+* The KPI calculator runs a two-case, fixed-cutoff synthetic population: one 10-day observation and one missing observation. The adapter computes the contract's coverage from returned per-case values; it is not a separately observed KPI view.
 * The acknowledgement test calls the supplier offer handler with a simulated positive confirmation. A lane-only hook records its confirmation branch and a mock response records acknowledgement; the mutant sends an early response. This is not a real geo-secondary service or a persisted audit-order export, and the mock permits a second response that a real HTTP connection would reject.
-* Actor and observer are not independently secured or model-driven. No model journeys or independent/model judgments are configured; both are unavailable/inconclusive, not passing. The harness shares a process and fixture access with the observation code.
-* The contract check mappings use these bounded adapters, not the oracle. Contract approval, protected evidence custody, real portal/download and trace coverage, independent scoped observation, model-driven journeys, and an actual geo-order audit remain acceptance gaps. No conclusion about approved-contract satisfaction is asserted.
+* Actor and observer share a process and fixture access. No model-driven journey and no independently secured observer are configured; the report states both as `unavailable`.
+* Evidence is a workflow artifact, not protected custody. Reproduce a result by running the lane at the same commit and comparing observations and hashes.
