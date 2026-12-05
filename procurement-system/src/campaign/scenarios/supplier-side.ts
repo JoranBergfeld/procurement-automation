@@ -328,11 +328,9 @@ const currentOffer = (entry: any) => entry && (entry.current_offer_after.state =
 const outcome = (entry: any) => pick(entry, ["action_id", "status", "accepted"]);
 
 // The environment, not the actor, decides that one action misses its secondary confirmation. The local simulation
-// applies this when the campaign client supports it; a deployed environment needs a held geo fence instead.
-const submit002Faults = { simulatedConfirmationFaults: { [submit002Timeout.actionId]: "late" as const } };
-
+// applies this; a deployed environment ignores it and needs a held geo fence instead.
 const submit002: Scenario = {
-  ...submit002Faults,
+  simulatedConfirmationFaults: { [submit002Timeout.actionId]: "late" },
   id: "submit-002", title: "SUBMIT-002: invalid evidence, a wrong signed version and a missed confirmation never yield acceptance",
   intent: "Missing or inaccessible evidence, a signed-version mismatch and a missing or late secondary confirmation never yield acceptance; a replay keeps the original failure and a retry is a distinct action.",
   stages: [
@@ -474,12 +472,11 @@ const rev001: Scenario = {
       offerHistoryAudit("SYN-LIMIT-002", "auditor-limit-002", {
         "Current-version field in the attributable offer event history after revision": (body) =>
           currentVersion(rev001Names)(submissionOf(supplierEntries(body, AMBER), "offer-C-v2")),
-        // Two checks of the contract share this evidence name; it is read as the most recent signed offer action.
-        "Signer, signature type, legal-effect label and signed offer version": (body) => {
-          const signature = last(actionsOf(supplierEntries(body, AMBER)).filter((item) => item.signature))?.signature;
-          return signature && { signer: rev001Names(signature.signer), signature_type: signature.signature_type,
-            legal_effect: signature.legal_effect, signed_version: rev001Names(signature.signed_version) };
-        },
+        // Each signed action's own signature, as the offer history records it.
+        "Signer, signature type, legal-effect label and signed offer version of the revision v2 action": (body) =>
+          rev001Signature(submissionOf(supplierEntries(body, AMBER), "offer-C-v2")),
+        "Signer, signature type, legal-effect label and signed offer version of the resubmission v3 action": (body) =>
+          rev001Signature(submissionOf(supplierEntries(body, AMBER), "offer-C-v3")),
         "Current-version field after accepted withdrawal": (body) => currentVersion(rev001Names)(accepted(withdrawalOf(supplierEntries(body, AMBER)))),
         "Current-version field after accepted resubmission": (body) =>
           currentVersion(rev001Names)(accepted(submissionOf(supplierEntries(body, AMBER), "offer-C-v3"))),
@@ -490,6 +487,9 @@ const rev001: Scenario = {
     ],
   },
 };
+
+const rev001Signature = (entry: any) => entry?.signature && { signer: rev001Names(entry.signature.signer),
+  signature_type: entry.signature.signature_type, legal_effect: entry.signature.legal_effect, signed_version: rev001Names(entry.signature.signed_version) };
 
 // One term per offer version that became current and per distinct action, in order. Replays and conflicts are kept
 // in the history but are not new actions.
@@ -508,10 +508,9 @@ const REVISION = "action-revision-v2";
 const RETRY = "action-revision-v2-retry";
 const VARIANT_CONTENT = "REV002-PINE-VARIANT-UNSUPPORTED-1d3b7f";
 const revision: Submission = { ...C2, actionId: REVISION, evidence: C2_EVIDENCE };
-const rev002Faults = { simulatedConfirmationFaults: { [REVISION]: "late" as const } };
 
 const rev002: Scenario = {
-  ...rev002Faults,
+  simulatedConfirmationFaults: { [REVISION]: "late" },
   id: "rev-002", title: "REV-002: a timed-out revision and its replay keep the accepted offer; variants are unsupported",
   intent: "A timed-out revision and its replay preserve the last accepted version, a new action can replace it only after confirmation, an accepted withdrawal leaves no current offer, and a procurement that needs separately evaluated variants is identified as unsupported.",
   stages: [

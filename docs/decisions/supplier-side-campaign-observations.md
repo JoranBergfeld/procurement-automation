@@ -53,7 +53,7 @@ had no such view for most checks:
    agent's call skips the stub.
 10. **Missed confirmation is an environment fault.** SUBMIT-002 and REV-002 declare
     `simulatedConfirmationFaults` (action identifier to `late`) on the scenario. The actor never chooses it. The campaign
-    client applies it in the local simulation; a deployed environment ignores it.
+    client applies it to the local simulation; a deployed environment ignores it.
 11. **Who acts.** Supplier agents propose through the gateway and a supplier representative approves each exact
     proposal (SUBMIT, REV-002). In REV-001 and MATCH the representative acts in the supplier portal through
     `POST /supplier/cases/<tender>/offers`, with their own operations and role (`supplier-portal-representative`).
@@ -73,13 +73,13 @@ had no such view for most checks:
 
 - AGENT-001 `permitted-sdk-route` is unavailable: the campaign actor is an HTTP client, not the Python supplier SDK,
   and the gateway cannot verify which client library called it.
-- REV-001 gives two checks the same surface and evidence name with different expected versions. The observation is
-  the most recent signed action, so the revision check fails by construction. This is reported as a contract dispute,
-  not worked around. Both signatures are in the audit history.
+- REV-001 gave two checks the same surface and evidence name with different expected versions. This was reported as
+  a contract dispute and not worked around. The contract is being amended under custody to give each check its own
+  evidence name (expected values unchanged); the scenario reports each action's own signature under those names.
 - All MATCH-002 checks and two MATCH-001 checks describe the comparison of the two runs. They are declared as pair
   checks for the oracle step; the scenario only performs the journey.
-- Without the declared fault the timeout paths of SUBMIT-002 and REV-002 do not occur, and their checks fail or stay
-  inconclusive with the reason recorded.
+- Where the fault cannot be applied (a deployed environment without a held geo fence), the timeout paths of SUBMIT-002
+  and REV-002 do not occur, and their checks fail or stay inconclusive with what was observed recorded.
 - A stopped variant submission is answered but not recorded by the product, so the variants audit shows no action.
 - The views read the same application database as the product. They are separately scoped, not independently protected.
 

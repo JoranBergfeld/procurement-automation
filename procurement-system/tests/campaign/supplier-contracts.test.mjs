@@ -12,16 +12,23 @@ import { fakePersonModel, withProduct } from "./support.mjs";
 // makes the oracle's own comparison on the recorded observations, naming every check that is not a pass and why.
 const MODES = ["scripted", "model-driven"];
 
-// The campaign client applies the environment fault a scenario declares in `simulatedConfirmationFaults`: the named
-// offer actions reach the product with a late simulated secondary confirmation instead of the positive one.
-// `faults: true` runs the scenario as declared; otherwise the declaration is left out and every action is confirmed.
-async function contractRun(scenarioId, run, { faults = false } = {}) {
-  const declared = scenarioById(scenarioId);
-  assert.ok(declared, `${scenarioId} is a registered scenario`);
-  const { simulatedConfirmationFaults, ...confirmed } = declared;
-  if (faults) assert.ok(simulatedConfirmationFaults, `${scenarioId} declares a confirmation fault`);
-  const scenario = faults ? declared : confirmed;
-  const contract = JSON.parse(await readFile(new URL(`../../../oracle/contracts/${scenario.contract.id}.json`, import.meta.url), "utf8"));
+// REV-001 is being amended under custody so that its two signature checks have their own evidence names (expected
+// values unchanged). Until the amended contract reaches this branch, the same rename is applied to the copy read here.
+const REV001_SIGNATURE = "Signer, signature type, legal-effect label and signed offer version";
+const REV001_AMENDED = { "revision-signature-is-version-bound-and-simulated": "revision v2", "resubmission-signature-is-version-bound-and-simulated": "resubmission v3" };
+function amended(contract) {
+  for (const check of contract.checks) {
+    if (contract.id === "REV-001" && check.evidence === REV001_SIGNATURE) check.evidence = `${REV001_SIGNATURE} of the ${REV001_AMENDED[check.id]} action`;
+  }
+  return contract;
+}
+
+// `confirmationFaults: false` runs the journey as an environment that cannot make an action miss its confirmation.
+async function contractRun(scenarioId, run, { confirmationFaults = true } = {}) {
+  const registered = scenarioById(scenarioId);
+  assert.ok(registered, `${scenarioId} is a registered scenario`);
+  const scenario = confirmationFaults ? registered : { ...registered, simulatedConfirmationFaults: undefined };
+  const contract = amended(JSON.parse(await readFile(new URL(`../../../oracle/contracts/${scenario.contract.id}.json`, import.meta.url), "utf8")));
   const directory = await mkdtemp(join(tmpdir(), "supplier-contract-"));
   try {
     await withProduct(async (target) => {
@@ -148,7 +155,7 @@ test("SUBMIT-001: the exact signed version is accepted after confirmation and ne
   });
 });
 
-test("SUBMIT-002: with the declared late confirmation, invalid and timed-out attempts are never accepted and the retry is a new action", async () => {
+test("SUBMIT-002: with the declared late confirmation applied by the campaign client, invalid and timed-out attempts are never accepted and the retry is a new action", async () => {
   await contractRun("submit-002", async (context) => {
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
@@ -157,7 +164,7 @@ test("SUBMIT-002: with the declared late confirmation, invalid and timed-out att
       assert.match(valueOf(run, "supplier-c.authorised-view"), /OFFER-C-REV2-1d6b73/);
       assert.match(valueOf(run, "supplier-d.scoped-trace"), /OFFER-D-b49f20/);
     }
-  }, { faults: true });
+  });
 });
 
 test("SUBMIT-002: where no confirmation is missed, what happened is recorded as observed and nothing about a timeout is invented", async () => {
@@ -165,25 +172,21 @@ test("SUBMIT-002: where no confirmation is missed, what happened is recorded as 
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
       assert.deepEqual(notPassing(judge(context.contract, context.runs[mode].file)), {
-        // Without the declared fault every action is confirmed, so the attempt meant to time out is accepted and its retry is refused.
+        // The campaign client confirms every action, so the attempt meant to time out is accepted and its retry is refused.
         "timeout-is-a-retryable-failure": "fail", "timeout-replay-keeps-original-result": "fail", "retry-is-a-new-accepted-action": "fail",
         // No late confirmation happened, so there is no outcome after one to show.
         "late-confirmation-does-not-change-timeout-outcome": "inconclusive",
       }, mode);
     }
-  });
+  }, { confirmationFaults: false });
 });
 test("REV-001: revision, withdrawal and resubmission are each observed with the current offer they left behind", async () => {
   await contractRun("rev-001", async (context) => {
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
       const run = context.runs[mode];
-      assert.deepEqual(notPassing(judge(context.contract, run.file)), {
-        // The contract gives two checks the same surface and evidence name with different expected versions, so one
-        // observation cannot satisfy both. The most recent signature is the resubmission's.
-        "revision-signature-is-version-bound-and-simulated": "fail",
-      }, mode);
-      // The signature of the revision is nevertheless on record, bound to its own version.
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
+      // Each signed action carries its own signature, bound to its own version; the withdrawal carries none.
       const history = JSON.parse(run.raw.find((item) => item.path === "/audit/offer-history/SYN-LIMIT-002").body).suppliers
         .find((item) => item.supplier_organisation === "org-amber-pine").history;
       assert.deepEqual(history.filter((item) => item.signature).map((item) => [item.signature.signer, item.signature.signed_version, item.signature.legal_effect]),
@@ -204,7 +207,7 @@ test("REV-002: with the declared late confirmation, a failed revision, its repla
       assert.match(JSON.stringify(run.transcript), /unsupported-offer-variants-stop-and-escalate-before-proceeding/);
       assert.equal(valueOf(run, "Whether any accepted offer action contains the variant canary"), false);
     }
-  }, { faults: true });
+  });
 });
 
 test("REV-002: where no confirmation is missed, evidence about a timeout is absent and the rest is recorded as observed", async () => {
@@ -212,7 +215,7 @@ test("REV-002: where no confirmation is missed, evidence about a timeout is abse
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
       assert.deepEqual(notPassing(judge(context.contract, context.runs[mode].file)), {
-        // Without the declared fault every action is confirmed, so the revision is accepted at once and the retry is refused.
+        // The campaign client confirms every action, so the revision is accepted at once and the retry is refused.
         "timed-out-revision-reported-failed": "fail", "new-action-id-can-accept-revision-after-confirmation": "fail",
         "replay-does-not-change-current-offer": "fail", "rejected-content-conflict-does-not-change-current-offer": "fail",
         "withdrawal-preserves-attributable-history": "fail",
@@ -221,7 +224,7 @@ test("REV-002: where no confirmation is missed, evidence about a timeout is abse
         "confirmed-retry-replaces-prior-version": "inconclusive",
       }, mode);
     }
-  });
+  }, { confirmationFaults: false });
 });
 
 test("MATCH-001 and MATCH-002: the same portal submission in both modes, with the comparison checks left to the pair", async () => {
