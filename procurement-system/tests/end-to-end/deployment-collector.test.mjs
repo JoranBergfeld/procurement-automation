@@ -1,15 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { collectEnvironment } from "../../src/deployment/collector.ts";
+import { collectEnvironment, readLedgers } from "../../src/deployment/collector.ts";
 
 const SUB = "00000000-0000-0000-0000-000000000001";
 const IMAGE = "cr.azurecr.io/procurement/officer-workspace@sha256:" + "b".repeat(64);
 const IMMUTABLE_SUBJECT = "repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:qualification";
 
 function collectReport(environments, failures = {}) {
+  const directory = mkdtempSync(join(tmpdir(), "collector-"));
+  const emptyLedger = join(directory, "promotion-ledger.jsonl");
+  writeFileSync(emptyLedger, "");
   const hook = `import child from "node:child_process";
     import { EventEmitter } from "node:events";
     import { syncBuiltinESMExports } from "node:module";
@@ -45,8 +50,9 @@ function collectReport(environments, failures = {}) {
     "--import", `data:text/javascript,${encodeURIComponent(hook)}`,
     fileURLToPath(new URL("../../scripts/collect-deployment-evidence.mjs", import.meta.url)),
     "--subscription", SUB, "--environments", environments,
-    "--ledger", fileURLToPath(new URL("unused-collector-test-ledger.jsonl", import.meta.url)),
+    "--ledger", emptyLedger,
   ], { encoding: "utf8", timeout: 60000 });
+  rmSync(directory, { recursive: true, force: true });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
@@ -235,4 +241,17 @@ test("SQL permission evidence is collected only from successful probe jobs with 
   const unknownFreshness = await collectEnvironment({ runner: missingExecutionTime, subscriptionId: SUB, environment: "qualification" });
   assert.equal(unknownFreshness.datastore.runtime, undefined);
   assert.match(unknownFreshness.datastore.error, /execution time/);
+});
+
+test("several promotion ledgers are read in the given order, and a named ledger that is missing is an error", () => {
+  const directory = mkdtempSync(join(tmpdir(), "ledgers-"));
+  try {
+    const earlier = join(directory, "earlier.jsonl");
+    const current = join(directory, "current.jsonl");
+    writeFileSync(earlier, '{"environment":"prod-sim","step":"attestation-verification"}\n\n');
+    writeFileSync(current, '{"environment":"test","step":"provision"}\r\n{"environment":"test","step":"private-journey"}\r\n');
+    assert.deepEqual(readLedgers([earlier, current]).map((r) => `${r.environment}/${r.step}`),
+      ["prod-sim/attestation-verification", "test/provision", "test/private-journey"]);
+    assert.throws(() => readLedgers([earlier, join(directory, "absent.jsonl")]), /absent\.jsonl/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });

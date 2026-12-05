@@ -73,6 +73,7 @@ output runtimeIdentityId string = runtimeIdentity.outputs.resourceId
 output runtimePrincipalId string = runtimeIdentity.outputs.principalId
 output journeyIdentityId string = journeyIdentity.outputs.resourceId
 output journeyPrincipalId string = journeyIdentity.outputs.principalId
+output journeyClientId string = journeyIdentity.outputs.clientId
 output deploymentPrincipalId string = deploymentIdentity.outputs.principalId
 output deploymentClientId string = deploymentIdentity.outputs.clientId
 output oidcSubject string = oidcSubject

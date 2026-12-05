@@ -23,6 +23,7 @@ test("identity and migration selectors require SQL observations tied to each dep
       },
     };
   }
+  for (const [env, minute] of [["test", 0], ["qualification", 10], ["prod-sim", 20]]) observed.ledger.push(migrationStep(env, minute));
   const evidence = deriveDeploymentEvidence(observed);
   assert.deepEqual(evidence["deployment.identity.isolation"], {
     distinct_runtime_identities: true, distinct_migration_identities: true, migration_separate_from_runtime: true,
@@ -135,6 +136,14 @@ test("a France Central standby is reported as observed, not as the contract's We
   assert.deepEqual(evidence["deployment.qualification.simulated_topology"], { primary: "Sweden Central", warm_standby: "France Central", vault_per_region: true });
 });
 
+test("promotion order follows the collected release, not an earlier release's stale inactive revision", () => {
+  const observed = snapshot();
+  const earlier = `crsynthetic.azurecr.io/procurement/officer-workspace@sha256:${"c".repeat(64)}`;
+  observed.environments["prod-sim"].regions[0].revisions.push({ name: "rev-earlier", image: earlier, created: "2026-12-03T09:00:00Z", active: false });
+  assert.deepEqual(deriveDeploymentEvidence(observed)["deployment.promotion.ordered_environment_digests"].map((stage) => stage.environment),
+    ["test", "qualification", "prod-sim"]);
+});
+
 test("missing or incomplete environment observations are inconclusive, not false", () => {
   const partial = snapshot();
   partial.environments["prod-sim"].complete = false;
@@ -174,4 +183,52 @@ test("a tag deployment, a revision older than verification, or live-integration 
   assert.equal(evidence["deployment.promotion.any_deployment_before_attestation_verification"], true);
   assert.equal(evidence["deployment.exercise.real_data_or_live_ria_connection_observed"], true);
   assert.equal(evidence["deployment.promotion.attestation_verification"][1].before_deployment, false);
+});
+
+const migrationStep = (environment, minute, stepImage = image, outcome = "Succeeded") => ({
+  recorded_by: "promotion-pipeline", environment, step: "schema-migration", outcome, image: stepImage,
+  at: `2026-12-04T12:${String(minute).padStart(2, "0")}:30Z`, details: { job: `job-${environment}-migrate` },
+});
+
+test("a release needing no new migration proves earlier migrations' replication waits completed before its own deployment", () => {
+  const earlier = `crsynthetic.azurecr.io/procurement/officer-workspace@sha256:${"b".repeat(64)}`;
+  const observed = snapshot();
+  for (const [name, env] of Object.entries(observed.environments)) {
+    const permissions = { client_id: `runtime-client-${name}`, database_user: "procurement_runtime", create_table: 0,
+      control_database: 0, alter_any_schema: 0, alter_schema: 0, read_checkpoint: 1, update_checkpoint: 1 };
+    const metadata = { source: "azure-sql", observed_at: "2026-12-04T13:00:00Z", database: "procurement", store: "whole-sqlite-checkpoint-in-one-azure-sql-row" };
+    env.datastore = {
+      runtime: { ...metadata, permissions },
+      migration: { ...metadata, permissions: { ...permissions, client_id: `migration-client-${name}`, database_user: "procurement_migration",
+        create_table: 1, alter_schema: 1, read_checkpoint: 0, update_checkpoint: 0 },
+        migrations: migrations.map((m) => ({ version: m.version, checksum: m.checksum,
+          applied_by: m.version === 0 ? "bootstrap-admin" : "procurement_migration",
+          applied_at: "2026-12-03T08:00:00Z", replication_confirmed_at: "2026-12-03T08:01:00Z", image: earlier })) },
+    };
+    // A stale revision of an earlier release predates the migrations; only the active release's deployment matters.
+    env.regions[0].revisions.push({ name: `rev-${name}-stale`, image: earlier, created: "2026-12-03T07:00:00Z", active: false });
+  }
+  const wait = () => deriveDeploymentEvidence(observed)["deployment.migration.evidence"]?.replication_wait_completed_before_deploy;
+  assert.equal(wait(), false, "the active release must itself record its migration step");
+  for (const [env, minute] of [["test", 0], ["qualification", 10], ["prod-sim", 20]]) observed.ledger.push(migrationStep(env, minute));
+  assert.equal(wait(), true);
+
+  const prodSimStep = observed.ledger.find((r) => r.environment === "prod-sim" && r.step === "schema-migration");
+  prodSimStep.at = "2026-12-04T12:22:00Z";
+  assert.equal(wait(), false, "a migration step after the release's deployment is not a wait before it");
+  prodSimStep.at = "2026-12-04T12:20:30Z";
+  prodSimStep.outcome = "Failed";
+  assert.equal(wait(), false);
+  prodSimStep.outcome = "Succeeded";
+  prodSimStep.image = earlier;
+  assert.equal(wait(), false, "another release's migration step does not speak for the active release");
+  prodSimStep.image = image;
+
+  const record = observed.environments.qualification.datastore.migration.migrations[1];
+  record.replication_confirmed_at = "2026-12-04T12:15:00Z";
+  assert.equal(wait(), false, "replication confirmed after the active revision was created");
+  record.replication_confirmed_at = null;
+  assert.equal(wait(), false);
+  record.replication_confirmed_at = "2026-12-03T07:59:00Z";
+  assert.equal(wait(), false, "confirmation cannot precede the migration it confirms");
 });

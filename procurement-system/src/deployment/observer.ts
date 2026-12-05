@@ -69,12 +69,15 @@ export function deriveDeploymentEvidence(snapshot: DeploymentSnapshot) {
   const deployedDigests = (name: string) => distinct(revisions.filter((r) => r.environment === name).flatMap((r) => digestOf(r.image) ?? []));
 
   const orderedDigests = complete
-    ? [...environments]
-        .sort(([a], [b]) => (firstDeployment(a) ?? "~").localeCompare(firstDeployment(b) ?? "~"))
+    ? environments
         .map(([name, env]) => {
           const digests = distinct(env.regions.flatMap((r) => r.revisions.filter((rev) => rev.active).map((rev) => DIGEST.exec(rev.image)?.[1] ?? rev.image)));
-          return { environment: name, digest: digests.length === 1 ? digests[0] : digests };
+          // Order by when the active release reached each environment; inactive revisions of earlier releases do not count.
+          const deployedAt = digests.length === 1 ? firstDeployment(name, digests[0]) : undefined;
+          return { entry: { environment: name, digest: digests.length === 1 ? digests[0] : digests }, deployedAt: deployedAt ?? "~" };
         })
+        .sort((a, b) => a.deployedAt.localeCompare(b.deployedAt))
+        .map(({ entry }) => entry)
     : null;
 
   const verification = complete
@@ -176,13 +179,21 @@ export function deriveDeploymentEvidence(snapshot: DeploymentSnapshot) {
     primary_only: true,
     migration_identity_used: environments.every(([, env]) =>
       env.datastore!.migration!.migrations!.filter((r) => r.version > 0).every((r) => r.applied_by === env.datastore!.migration!.permissions.database_user)),
+    // The active release must record its own successful migration step before it was deployed; its observed
+    // migration set equals the release's, so a release needing nothing new says so. Every applied migration,
+    // whichever release applied it, must have confirmed replication before the active release was deployed.
     replication_wait_completed_before_deploy: environments.every(([name, env]) => {
-      const first = firstDeployment(name);
-      return first !== undefined && env.datastore!.migration!.migrations!.every((r) =>
-        r.image === revisions.find((rev) => rev.environment === name && rev.active)?.image &&
+      const active = distinct(revisions.filter((rev) => rev.environment === name && rev.active).map((rev) => digestOf(rev.image)));
+      if (active.length !== 1 || active[0] === undefined) return false;
+      const first = firstDeployment(name, active[0]);
+      if (first === undefined) return false;
+      const deployedAt = Date.parse(first);
+      const step = snapshot.ledger.some((r) => r.environment === name && r.step === "schema-migration" &&
+        r.outcome === "Succeeded" && digestOf(r.image) === active[0] && Date.parse(r.at) < deployedAt);
+      return step && env.datastore!.migration!.migrations!.every((r) =>
         r.replication_confirmed_at !== null && Number.isFinite(Date.parse(r.replication_confirmed_at)) &&
         Date.parse(r.applied_at) <= Date.parse(r.replication_confirmed_at) &&
-        Date.parse(r.replication_confirmed_at) < Date.parse(first));
+        Date.parse(r.replication_confirmed_at) < deployedAt);
     }),
   } : null;
 

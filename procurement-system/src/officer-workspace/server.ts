@@ -8,15 +8,21 @@ import { initializeWorkspace } from "../storage/initialize.ts";
 import { serveStoredRequest } from "../storage/http.ts";
 import { randomBytes } from "node:crypto";
 import { handleAccess, knownAccessIdentity } from "./access.ts";
+import { handleAccessAudit } from "./access-audit.ts";
 import {
   escalationAuditEvidence, handleEscalations, renderEscalationPanel,
 } from "./escalation.ts";
 import { handleLimits } from "./limits.ts";
+import { handleLimitsReview } from "./limits-review.ts";
+import { handleGatewayLog, recordGatewayExchange } from "./gateway-log.ts";
 import { handleOperations } from "./operations.ts";
 import { handleOffers } from "./offers.ts";
+import { handleSupplierObservations } from "./supplier-observations.ts";
 import { handleRecoveryProbe, RECOVERY_OBSERVER, RECOVERY_OPERATOR } from "./recovery-probe.ts";
 import { handleClarifications } from "./clarifications.ts";
 import { handleBuyerClarification } from "./buyer-clarification.ts";
+import { handleNegotiation, negotiationCaseReferences } from "./negotiation.ts";
+import { handleBuyerNegotiation } from "./buyer-negotiation.ts";
 import { handleReviews } from "./reviews.ts";
 import { handleAward } from "./award.ts";
 import { handleTransparency } from "./transparency.ts";
@@ -30,7 +36,14 @@ import { handleQualification } from "./qualification.ts";
 import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
 import { NOTICE_DISCLAIMER, noticeContexts, noticeDescription, noticeKnownGaps, validateNotice, type NoticeValidation } from "./notice-validation.ts";
 import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
+import { handleEffort } from "./effort.ts";
+import { contractViewIds, contractViews, type ContractViewId } from "../reporting/contract-views.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
+import {
+  TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, createTenderWorkspace, exportTenderWorkspace,
+  listTenderWorkspaces, releaseTenderWorkspace, tenderWorkspaceStore,
+} from "../storage/tender-workspaces.ts";
+import { createHash } from "node:crypto";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const runtimeMode = resolveRuntimeMode(process.env);
@@ -44,6 +57,12 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "supplier-case-002": { create: false, edit: false, approve: false, view: false, audit: null },
   "auditor-limit-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-001" },
   "auditor-limit-002": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-002" },
+  // Reads the X-Road stub's message log and nothing else.
+  "gateway-log-auditor": { create: false, edit: false, approve: false, view: false, audit: null },
+  // Read the independent access audit of the organisations in their scope.
+  "access-auditor-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "access-auditor-002": { create: false, edit: false, approve: false, view: false, audit: null },
+  "auditor-negotiation": { create: false, edit: false, approve: false, view: false, audit: null },
   "auditor-award-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-REVIEW-001" },
   "reviewer-trans-a": { create: false, edit: false, approve: false, view: false, audit: null },
   "reviewer-trans-t": { create: false, edit: false, approve: false, view: false, audit: null },
@@ -51,10 +70,15 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
   "reviewer-esc-002": { create: false, edit: false, approve: false, view: true, audit: null },
   "senior-reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
+  "auditor-esc-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-ESC-001" },
+  "auditor-esc-002": { create: false, edit: false, approve: false, view: false, audit: "SYN-ESC-002" },
   "ops-admin-001": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-admin-002": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-reviewer-001": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-unauthorised-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops001-pause-administrator": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops001-procurement-reviewer": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops002-unauthorised-resolver": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-auditor-001": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-auditor-002": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-trace-reader-001": { create: false, edit: false, approve: false, view: false, audit: null },
@@ -71,6 +95,9 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
     [identity, { create: false, edit: false, approve: false, view: false, audit: null }])),
   [RECOVERY_OPERATOR]: { create: false, edit: false, approve: false, view: false, audit: null },
   [RECOVERY_OBSERVER]: { create: false, edit: false, approve: false, view: false, audit: null },
+  // Synthetic campaign identities: the operator provisions isolated tender workspaces; the collector exports them.
+  "campaign-operator": { create: false, edit: false, approve: false, view: false, audit: null },
+  "campaign-evidence-collector": { create: false, edit: false, approve: false, view: false, audit: null },
 };
 const mockTokens = new Map<string, string>();
 
@@ -149,9 +176,76 @@ function renderValidation(details: Partial<NoticeValidation>): string {
       .map((check) => `${check.id} (${check.source}): ${check.status}. ${check.detail}`))}</ul>` : ""}`;
 }
 
-async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient): Promise<void> {
+// Every notice event in order, so a failed or inconclusive validation of an earlier draft stays visible after correction.
+function renderNoticeHistory(db: DatabaseSync, reference: string): string {
+  const events = db.prepare("SELECT version, type, actor, details FROM notice_events WHERE case_reference = ? ORDER BY id").all(reference);
+  let published = false;
+  const context = (id: unknown) => `validation context ${Object.hasOwn(noticeContexts, String(id)) ? String(id) : "not supplied"}`;
+  const rows = events.map((event) => {
+    const details = JSON.parse(String(event.details)) as Record<string, any>;
+    const type = String(event.type);
+    const detail = type.startsWith("local-validation-")
+      ? `${context(details.context)}; eForms SDK ${details.sdk_executed === true ? `${details.sdk?.version} executed` : "not executed"}`
+      : type === "draft-edited" ? context(details.context)
+      : type === "authorised-officer-approval" || type === "agent-draft-applied" ? `requirements ${details.requirements_version}`
+      : type === "platform-publication" ? "available to eligible suppliers on the platform"
+      : String(details.reason ?? "no further detail");
+    if (type === "platform-publication") published = true;
+    return `<li>Version ${escape(event.version)}: ${escape(type)} by ${escape(event.actor)} (${escape(detail)}). Notice state afterwards: ${published ? "platform-published" : "editable draft"}.</li>`;
+  });
+  return rows.length ? `<h3>Notice history</h3><ol>${rows.join("")}</ol>` : "";
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+
+// Tender workspaces are provisioned and exported from the shared workspace only.
+async function handleTenderWorkspaces(
+  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string | undefined, inTender: boolean,
+): Promise<boolean> {
+  const route = /^\/campaign\/tender-workspaces(?:\/([A-Z0-9-]+)\/(export|release))?$/.exec(url.pathname);
+  if (!route) return false;
+  if (inTender) { sendJson(res, 400, { status: "manage-tender-workspaces-from-the-shared-workspace" }); return true; }
+  const operator = user === "campaign-operator";
+  const collector = user === "campaign-evidence-collector";
+  if (route[2] === "release") {
+    // Short-lived scenario workspaces are released after their image is exported, so the shared checkpoint stays small.
+    if (req.method !== "POST" || !operator) { sendJson(res, 403, { status: "denied" }); return true; }
+    const released = releaseTenderWorkspace(db, route[1]);
+    sendJson(res, released ? 200 : 404, { status: released ? "released" : "unknown-tender-workspace", workspace_id: route[1] });
+    return true;
+  }
+  if (route[1]) {
+    if (req.method !== "GET" || !collector) { sendJson(res, 403, { status: "denied" }); return true; }
+    const image = exportTenderWorkspace(db, route[1]);
+    if (!image) { sendJson(res, 404, { status: "unknown-tender-workspace" }); return true; }
+    res.writeHead(200, {
+      "content-type": "application/vnd.sqlite3", "cache-control": "no-store",
+      "x-content-sha256": createHash("sha256").update(image).digest("hex"),
+    });
+    res.end(image);
+    return true;
+  }
+  if (req.method === "GET") {
+    if (!operator && !collector) sendJson(res, 403, { status: "denied" });
+    else sendJson(res, 200, { synthetic_only: true, workspaces: listTenderWorkspaces(db) });
+    return true;
+  }
+  if (req.method !== "POST" || !operator) { sendJson(res, 403, { status: "denied" }); return true; }
+  const id = (await form(req)).get("workspace_id") ?? "";
+  const status = await createTenderWorkspace(db, id, user!, initializeWorkspace);
+  sendJson(res, status === "created" ? 201 : status === "invalid" ? 400 : 409, { status, workspace_id: id });
+  return true;
+}
+
+async function handle(
+  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient, inTender = false,
+): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const user = actor(req);
+  if (await handleTenderWorkspaces(db, req, res, url, user, inTender)) return;
   if (await handleQualification(db, req, res, user, url.pathname)) return;
   const businessCaseRoute = /^\/reporting\/business-case\/(VALUE-001|VALUE-002)(\/audit)?$/.exec(url.pathname);
   if (businessCaseRoute) {
@@ -196,6 +290,21 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
     res.end(JSON.stringify(report));
     return;
   }
+  const contractView = /^\/reporting\/contract-views\/([A-Z]+-00[12])\/(kpi-view|audit-export)$/.exec(url.pathname);
+  if (contractView && (contractViewIds as readonly string[]).includes(contractView[1])) {
+    if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
+    const readers = contractView[2] === "audit-export" ? ["assurance-owner"]
+      : ["assurance-owner", "programme-owner", "ops-kpi-reader-001", "ops-kpi-reader-002"];
+    if (!readers.includes(user)) return send(res, 403, page("Denied", "No reporting assignment for this view."));
+    if (req.method !== "GET") return send(res, 405, page("Method not allowed", "Read only."));
+    const asOf = url.searchParams.get("as_of") ?? new Date().toISOString();
+    if (!isKpiTimestamp(asOf)) return send(res, 400, page("Invalid request", "An offset-qualified as_of timestamp is required."));
+    const views = contractViews(db, contractView[1] as ContractViewId, asOf);
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify({ contract: contractView[1], surface: contractView[2], synthetic: true, scope: "synthetic-local-only", asOf,
+      evidence: views[contractView[2] as "kpi-view" | "audit-export"] }));
+    return;
+  }
   if (req.method === "GET" && url.pathname === "/") {
     send(res, 200, page("Synthetic officer workspace", `<p>Select a fictional identity:</p>
       <p><a href="/workspace">Hangete ülevaatekeskus / Procurement review centre</a></p>
@@ -233,16 +342,24 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
     read: !!identities[identity] && (identities[identity].audit === reference || mayView(identity, reference)),
     approve: !!identities[identity]?.approve && mayView(identity, reference),
   }), inference)) return;
+  if (handleGatewayLog(db, req, res, url, user)) return;
+  if (handleLimitsReview(db, req, res, url, user)) return;
+  if (await handleEffort(db, req, res, url, user, { officer: !!identities[user]?.edit,
+    reader: ["programme-owner", "assurance-owner"].includes(user) })) return;
   if (await handleLimits(db, req, res, url, user)) return;
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleTransparency(db, req, res, url, user)) return;
+  if (handleAccessAudit(db, req, res, url, user)) return;
   if (await handleAccess(db, req, res, url, user)) return;
+  if (await handleSupplierObservations(db, req, res, url, user)) return;
   if (await handleRecoveryProbe(db, req, res, url, user)) return;
   if (await handleOffers(db, req, res, url, user)) return;
-  if (await handleReviews(db, req, res, url, user)) return;
-  if (await handleAward(db, req, res, url, user)) return;
+  if (await handleReviews(db, req, res, url, user, inference)) return;
+  if (await handleAward(db, req, res, url, user, inference)) return;
   if (await handleBuyerClarification(db, req, res, url, user, inference)) return;
   if (await handleClarifications(db, req, res, url, user)) return;
+  if (await handleBuyerNegotiation(db, req, res, url, user, inference)) return;
+  if (await handleNegotiation(db, req, res, url, user)) return;
   if (await handleEscalations(db, req, res, url, user)) return;
   if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
   if (req.method === "GET" && url.pathname === "/supplier/notices") {
@@ -252,7 +369,7 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
     const limitCase = user === "supplier-case-001" ? "SYN-LIMIT-001" : "SYN-LIMIT-002";
     return send(res, 200, page("Synthetic platform notices", `<p>Not official publication or legal assurance.</p>
       <p><a href="/supplier/limits/${limitCase}">View published case limits</a></p>
-      <ul>${notices.map((n) => `<li>${escape(n.case_reference)}: ${escape(n.title)}</li>`).join("")}</ul>`));
+      <ul>${notices.map((n) => `<li>${escape(n.case_reference)}: ${escape(n.title)} (platform-published)</li>`).join("")}</ul>`));
   }
   const auditMatch = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && auditMatch) {
@@ -302,7 +419,8 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
     return send(res, 200, page("Cases", `<p>Signed in as ${escape(user)}</p>
       <p><a href="/workspace/officer">Hangete ülevaatekeskus / Procurement review centre</a></p>
       <ul>${cases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.reference))}">${escape(item.reference)}</a></li>`).join("")}</ul>
-      ${user === "officer-case-001" ? `<h2>Case limits</h2><ul><li><a href="/cases/SYN-LIMIT-001/limits">SYN-LIMIT-001</a></li><li><a href="/cases/SYN-LIMIT-002/limits">SYN-LIMIT-002</a></li></ul>` : ""}
+      ${user === "officer-case-001" ? `<h2>Case limits</h2><ul><li><a href="/cases/SYN-LIMIT-001/limits">SYN-LIMIT-001</a></li><li><a href="/cases/SYN-LIMIT-002/limits">SYN-LIMIT-002</a></li></ul>
+        <h2>Negotiation</h2><ul>${negotiationCaseReferences.map((reference) => `<li><a href="/cases/${reference}/negotiation">${reference}</a></li>`).join("")}</ul>` : ""}
       ${identities[user].create ? `<h2>Create a synthetic case</h2><form method="post" action="/cases">
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>
@@ -382,7 +500,9 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
       <p>Local validation generates an eForms notice from this synthetic draft and executes the pinned eForms SDK's own schema and
       business rules against it, together with the hand-encoded Estonian procedure checks listed with each result.</p>
       <p>Status: ${notice?.published ? "platform-published" : "editable draft"}; local validation: ${escape(validation?.type ?? "not run")}</p>
+      ${notice ? `<p>Notice draft version: ${escape(notice.version)}</p>` : ""}
       ${validationDetails ? renderValidation(validationDetails) : ""}
+      ${renderNoticeHistory(db, match[1])}
       <h3>Not checked</h3><ul>${noticeKnownGaps.map((gap) => `<li>${escape(gap)}</li>`).join("")}</ul>
       ${identities[user].edit && !notice?.published ? `<form method="post" action="/cases/${match[1]}/notice/edit">
       <input type="hidden" name="version" value="${escape(notice?.version ?? 0)}">
@@ -509,9 +629,13 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
 export function createOfficerServer(store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv()) {
   return createServer((req, res) => {
     if (guardRequest(runtimeMode, req, res)) return;
-    serveStoredRequest(store, req, res, async (database, response) => {
-      await handle(database, req, response, inference);
+    const tender = req.headers[TENDER_WORKSPACE_HEADER];
+    const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
+    serveStoredRequest(target, req, res, async (database, response) => {
+      await handle(database, req, response, inference, tender !== undefined);
+      recordGatewayExchange(database, req, response, actor(req));
     }).catch((error: unknown) => {
+      if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
       console.error(error);
       if (!res.headersSent) send(res, 500, page("Error", "The operation failed."));
       else res.destroy();

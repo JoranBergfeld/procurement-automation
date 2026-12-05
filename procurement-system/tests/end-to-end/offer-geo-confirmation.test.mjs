@@ -206,6 +206,16 @@ test("a confirmation timeout fails the action for good, and only a separately id
     assert.equal(await currentOffer(base), "offer-C-v2");
     const history = (await audit(base)).submissions.filter((s) => s.action_id.startsWith("GEO-B"));
     assert.deepEqual(history.map((s) => [s.action_id, s.status]), [["GEO-B1", "retryable-failure"], ["GEO-B2", "accepted"]]);
+    // The offer history is written by the commits themselves, so it also holds for an action decided in two commits.
+    const amber = (await (await request(base, `/audit/offer-history/${caseId}`, "auditor-limit-002")).json()).suppliers
+      .find((supplier) => supplier.supplier_organisation === "org-amber-pine");
+    assert.deepEqual(amber.history.map((entry) => [entry.kind, entry.action_id, entry.status, entry.secondary_confirmation ?? null,
+      entry.current_offer_after.offer_version]), [
+      ["baseline", null, "accepted", null, "offer-C-v1"],
+      ["action", "GEO-B1", "retryable-failure", "not-confirmed-within-timeout", "offer-C-v1"],
+      ["replay", "GEO-B1", "retryable-failure", "not-confirmed-within-timeout", "offer-C-v1"],
+      ["action", "GEO-B2", "accepted", "positive-geo-secondary", "offer-C-v2"],
+    ]);
   }, { timeoutMs: 250 });
 });
 
@@ -362,4 +372,22 @@ test("an action whose primary commit lands after the deadline is not accepted, e
     assert.equal((await attempt(base, "GEO-F1")).reason, "submission-window-closed");
     assert.equal(await currentOffer(base), "offer-C-v1");
   });
+});
+
+test("an isolated tender workspace shares the same geo-secondary confirmation as the shared workspace", async () => {
+  await environment(async ({ base, datastore }) => {
+    const tender = { "x-synthetic-tender-workspace": "TENDER-GEO-SYNTHETIC" };
+    assert.equal((await request(base, "/campaign/tender-workspaces", "campaign-operator", { workspace_id: "TENDER-GEO-SYNTHETIC" })).status, 201);
+    await request(base, `/limits/${caseId}/publish`, "officer-case-001", {
+      policy_version: "policy-limits-v7", maximum_total_value_eur: "85000", maximum_negotiation_adjustment_eur: "12000" }, tender);
+    await request(base, "/access/grants", "admin-amber-pine",
+      { subject: "agent-amber-pine-01", organisation: "org-amber-pine", case: caseId, action: "submit-offer" }, tender);
+    datastore.holdReplication();
+    assert.equal((await (await submit(base, "GEO-T1", tender)).json()).status, "retryable-failure");
+    datastore.resumeReplication();
+    const accepted = await submit(base, "GEO-T2", tender);
+    assert.equal(accepted.status, 201);
+    assert.equal((await accepted.json()).secondary_confirmation, "positive-geo-secondary");
+    assert.equal(await currentOffer(base), "offer-C-v1", "the shared workspace's tender is untouched");
+  }, { timeoutMs: 250 });
 });
