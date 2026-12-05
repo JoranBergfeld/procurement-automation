@@ -10,3 +10,4 @@ requires-python = ">=3.10"
 
 [project.optional-dependencies]
 agent-framework = ["agent-framework>=1.26,<2"]
+agent-framework-live = ["agent-framework>=1.26,<2", "agent-framework-openai>=1.18", "azure-identity>=1.17"]
