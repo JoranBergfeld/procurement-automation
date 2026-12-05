@@ -35,7 +35,7 @@ async function twoRegionRun(scenarioId, contractId, timeoutMs) {
   await once(server, "listening");
   try {
     const summary = await runCampaign({
-      campaignId: "GEOTWO", target: { target: `http://127.0.0.1:${server.address().port}`, warmupSeconds: 0 },
+      campaignId: "GEOTWO", profile: "developer-local", target: { target: `http://127.0.0.1:${server.address().port}`, warmupSeconds: 0 },
       environmentProfile: "modelled-two-region", applicationVersion: "test", release: null, scenarios: [scenarioById(scenarioId)],
       modes: ["scripted"], model: null, evidence: new DirectoryEvidenceStore(directory),
     });

@@ -26,7 +26,7 @@ for (const [scenarioId, contractId, unobserved] of [
     try {
       await withProduct(async (target) => {
         const summary = await runCampaign({
-          campaignId: "GEOLOCAL", target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
+          campaignId: "GEOLOCAL", profile: "developer-local", target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
           environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios: [scenario],
           modes: ["scripted", "model-driven"], model: fakePersonModel([scenario]), evidence: new DirectoryEvidenceStore(directory),
         });

@@ -2,7 +2,7 @@
 
 - **Question (issue #28):** Does regional failover need an explicit check that procurement evidence referenced by recovered decisions is available and consistent with the recovered workflow state? If so, what should it cover, when should it run, and how should missing evidence be handled?
 - **Access date for every source:** 2026-12-05. Microsoft Learn pages, page text read. Repository state at commit `c1d7453` plus the changes of the same branch.
-- **Also used:** one planned failover and failback of the isolated sandbox failover group on 2026-12-05 (section 5). It is one observation, not a measurement series.
+- **Also used:** two planned failovers and failbacks of the isolated sandbox failover group on 2026-12-05 (section 5). They are two observations, not a measurement series.
 - **Out of scope / not done:** no unplanned (forced) failover, no Blob Storage or SQL Ledger deployment, no measurement of replication lag, no legal assessment of what counts as evidence. The shared environments were not touched.
 
 ## 1. Verdict
@@ -57,13 +57,14 @@ So in the current design the failure in row two of the table cannot arise from r
 
 B and C are complementary. C is right for the few actions that must never outlive their evidence (supplier offers). B covers everything else and is the only one that also catches non-replication causes.
 
-## 5. One live observation
+## 5. Two live observations
 
-On 2026-12-05 the isolated sandbox group (`rg-procurement-datastore-synthetic`, Sweden Central primary, France Central standby, Basic tier, manual failover group) was failed over and back with the new exercise:
+On 2026-12-05 the isolated sandbox group (`rg-procurement-datastore-synthetic`, Sweden Central primary, France Central standby, Basic tier, manual failover group) was failed over and back twice with the new exercise:
 
-- Planned failover took 82 s and failback 80 s, both without data loss.
-- A marker offer acknowledged 32 s before the failover was readable in the standby region with its evidence hash verified. A second offer was then acknowledged there with the confirmation running in the reverse direction.
-- An ordinary record written 32 s before the failover was present afterwards.
+- Planned failover took 82 s and 54 s, failback 80 s both times, all without data loss.
+- In each run a marker offer acknowledged about half a minute before the failover was readable in the standby region with its evidence hash verified. A second offer was then acknowledged there with the confirmation running in the reverse direction.
+- An ordinary record written about half a minute before each failover was present afterwards.
+- In the second run the check of section 6 ran in each region: consistent before the outage (8 decisions), after failover (9) and after failback (10).
 
 This shows the single-store design behaving as section 3 predicts in a planned failover. It says nothing about a forced failover, and nothing about a second store.
 

@@ -178,3 +178,26 @@ test("in a Container Apps environment the journey output is read from the worksp
   ]);
   assert.ok(calls.filter((call) => !call.startsWith("az rest")).every((call) => call.includes("--resource-group rg --subscription sub")));
 });
+
+test("the drill's evidence can be laid out as a one-run campaign whose recorded hashes match the files", async () => {
+  const { recoveryCampaignEvidence } = await import("../../src/deployment/recovery-observations.ts");
+  const { createHash } = await import("node:crypto");
+  const { log, input } = sandbox();
+  await runRegionalRecoveryExercise(input);
+  const logText = log.map((event) => JSON.stringify(event)).join("\n");
+  const options = { campaignId: "DEPLOY-002-LIVE", operator: "recovery-operator-002", operatorType: "human", environment: "qualification", applicationVersion: "test", logText };
+  const files = recoveryCampaignEvidence(log, { ...options, restored: true, reason: "" });
+  const run = "campaigns/DEPLOY-002-LIVE/tenders/deploy-002-regional-recovery-exercise/scripted";
+  const summary = JSON.parse(files["campaigns/DEPLOY-002-LIVE/summary.json"]);
+  const record = JSON.parse(files[`${run}/run-record.json`]);
+  const observations = JSON.parse(files[`${run}/oracle-observations.json`]);
+  assert.equal(record.status, "completed");
+  assert.equal(record.contract_id, "DEPLOY-002");
+  assert.equal(observations.format, "campaign-oracle-observations/v1");
+  const sha = (text) => createHash("sha256").update(text).digest("hex");
+  assert.equal(summary.runs[0].evidence.oracle_observations.sha256, sha(files[`${run}/oracle-observations.json`]));
+  assert.equal(summary.runs[0].evidence.observations.sha256, sha(files[`${run}/observations.json`]));
+  assert.equal(observations.observations.find((item) => item.evidence === "recovery.report.ledger_digest.sla_backed_15_minute_guarantee").value, false);
+  const stopped = JSON.parse(recoveryCampaignEvidence(log, { ...options, restored: false, reason: "the standby region did not serve the journey" })[`${run}/run-record.json`]);
+  assert.equal(stopped.status, "incomplete");
+});

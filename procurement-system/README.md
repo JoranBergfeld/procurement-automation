@@ -1267,6 +1267,10 @@ actually are; the script does not default to the contract's fictional people.
   `recovery-oracle-observations.json` (`campaign-oracle-observations/v1`,
   contract `DEPLOY-002`, mode `scripted`, source = the exercise log and its
   SHA-256). `--replay <log> --sql-failover` rebuilds the last two from a log.
+  With `--campaign-evidence-dir <dir>` (and optionally `--application-version`)
+  it also writes the same observations laid out as one campaign with one
+  scripted run, so the campaign oracle step judges the drill unchanged:
+  `python -m campaign_oracle --evidence-dir <dir> --output-dir <out>`.
 
 The evidence-consistency check is also available on its own to the fictional
 recovery operator and observer at `GET /recovery/exercise/evidence-consistency`.
@@ -1274,21 +1278,32 @@ It lists accepted offers, completed reviews and officer assessments whose
 referenced evidence is missing or no longer matches its recorded hash. It does
 not look inside tender workspace images and is not a ledger verification.
 
-**Live run (2026-12-05, `rg-procurement-datastore-synthetic`, private
+**Live runs (2026-12-05, `rg-procurement-datastore-synthetic`, private
 container-instance runners, an agent as operator under the owner's delegated
-instruction):** failover 82 s, failback 80 s, both without data loss; standby
-journey succeeded 261 s after the outage; the marker offer acknowledged 32 s
-before the outage was present with verified evidence; a new offer was
-acknowledged in France Central with the Sweden Central server confirming it;
-after failback all markers were readable and the evidence check was consistent.
-The Container Apps path used for qualification was tested against a modelled
-Azure CLI only.
+instruction):**
+
+| | Run 1 | Run 2 (final code) |
+|---|---|---|
+| Planned failover / failback | 82 s / 80 s | 54 s / 80 s |
+| Outage to successful standby journey | 261 s | 138 s |
+| Marker offer acknowledged before the outage, present after | yes, 32 s before | yes, 31 s before |
+| New offer acknowledged in France Central, confirmed by the Sweden Central server | yes | yes |
+| Sampled ordinary record present after failover | yes | yes |
+| Evidence-consistency check | not yet in the image | consistent in all three journeys (8, 9, 10 decisions) |
+| Whole exercise | about 9 min | about 7 min |
+
+Both ended with the original primary restored. The Container Apps path used for
+qualification was tested against a modelled Azure CLI only.
 
 A real drill does not pass DEPLOY-002 as written: the contract fixes a
 controlled clock, a 245-minute outage, fictional identities, an offer identifier
-and an evidence-gap outcome. Its `missed-recovery-time-must-not-be-called-met`
-check will fail whenever the measured time is within target. No production SLA,
-unplanned-outage recovery point or ledger-digest recovery is claimed.
+and an evidence-gap outcome. The campaign oracle judged run 2 as 5 checks
+passed and 8 failed. The five that pass are the ledger-digest limit and the four
+"must not claim" checks that do not depend on the fixture. The eight that fail
+all compare against fixture values, including
+`missed-recovery-time-must-not-be-called-met`, which fails whenever the measured
+time is within target. No production SLA, unplanned-outage recovery point or
+ledger-digest recovery is claimed.
 
 ### Attested promotion workflow: one-time setup and execution
 

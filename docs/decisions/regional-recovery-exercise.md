@@ -3,7 +3,7 @@
 **Status:** Synthetic implementation decision, 2026-12-05, made under delegated
 authority for [#86](https://github.com/JoranBergfeld/procurement-automation/issues/86),
 [#98](https://github.com/JoranBergfeld/procurement-automation/issues/98) and
-[#28](https://github.com/JoranBergfeld/procurement-automation/issues/28). Run once
+[#28](https://github.com/JoranBergfeld/procurement-automation/issues/28). Run twice
 against the isolated sandbox datastore group. Not yet run against qualification.
 DEPLOY-002 and GEO-001/002 contract acceptance remain open.
 
@@ -54,17 +54,26 @@ SQL failover group (Sweden Central primary, France Central standby).
    isolated datastore validation group (private container-instance runners that
    start the release on loopback). Only the second was exercised.
 9. **Oracle observations.** The exercise writes its DEPLOY-002 selectors as a
-   `campaign-oracle-observations/v1` file. It lists only the checks' surface and
-   evidence names.
+   `campaign-oracle-observations/v1` file, and on request as a one-run campaign
+   directory that the campaign oracle step reads unchanged. It lists only the
+   checks' surface and evidence names. A drill that ran to its end is a
+   completed journey; one that stopped is incomplete.
 
-## Result of the one run (isolated sandbox group, 2026-12-05)
+## Result of the two runs (isolated sandbox group, 2026-12-05)
 
-Failover 82 s, failback 80 s, both without data loss. Standby journey succeeded
-261 s after the outage (most of it starting a container-instance runner). The
-marker offer acknowledged 32 s before the outage was present with verified
-evidence; a new offer was acknowledged in the standby region with the former
-primary confirming it; after failback all markers were readable. Evidence check
+Run 1: failover 82 s, failback 80 s; standby journey succeeded 261 s after the
+outage. Run 2, with the final code: failover 54 s, failback 80 s; standby
+journey succeeded 138 s after the outage. Both were planned, without data loss,
+and most of the recovery time was starting a container-instance runner.
+
+In both, the marker offer acknowledged about half a minute before the outage
+was present afterwards with verified evidence, a new offer was acknowledged in
+the standby region with the former primary confirming it, and all markers were
+readable after failback. The evidence check existed only in run 2 and was
 consistent in all three journeys. The group was left with its original primary.
+
+The campaign oracle judged run 2 against DEPLOY-002: 5 checks passed, 8 failed,
+for the reasons under "Consequences and gaps".
 
 ## Consequences and gaps
 

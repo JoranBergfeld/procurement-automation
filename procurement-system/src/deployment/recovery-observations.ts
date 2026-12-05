@@ -90,3 +90,51 @@ export function recoveryOracleObservations(log: RegionalEvent[], source: { ident
     }),
   };
 }
+
+const SCENARIO = "deploy-002-regional-recovery-exercise";
+
+/**
+ * The same observations laid out as one campaign with one scripted run, so the campaign oracle step can judge the
+ * drill unchanged: `python -m campaign_oracle --evidence-dir <dir> --output-dir <out>`. Returns file paths relative
+ * to that directory. A drill that did not restore the workflow is an incomplete journey, whatever it observed.
+ */
+export function recoveryCampaignEvidence(log: RegionalEvent[], options: {
+  campaignId: string; operator: string; operatorType: string; environment: string; applicationVersion: string; logText: string; restored: boolean; reason: string;
+}): Record<string, string> {
+  if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,60}$/.test(options.campaignId)) throw new Error("The exercise id must be letters, digits and hyphens to name its evidence directory");
+  const run = `tenders/${SCENARIO}/scripted`;
+  const observations = JSON.stringify(recoveryOracleObservations(log, { identity: options.operator, path: `${run}/observations.json`, logText: options.logText }), null, 2);
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+  const opened = log.find((event) => event.type === "exercise-opened"), last = log.at(-1);
+  const at = (event: RegionalEvent | undefined) => event && "at" in event ? Date.parse(String(event.at)) : NaN;
+  const duration = Number.isFinite(at(opened)) && Number.isFinite(at(last)) ? Math.round((at(last) - at(opened)) / 1000) : null;
+  const evidence = {
+    oracle_observations: { reference: `campaigns/${options.campaignId}/${run}/oracle-observations.json`, sha256: sha(observations) },
+    observations: { reference: `campaigns/${options.campaignId}/${run}/observations.json`, sha256: sha(options.logText) },
+  };
+  const record = {
+    synthetic_only: true, campaign_id: options.campaignId, scenario_id: SCENARIO, contract_id: "DEPLOY-002", mode: "scripted",
+    status: options.restored ? "completed" : "incomplete", reason: options.restored ? null : options.reason,
+    workspace: "not-applicable", environment_profile: `${options.environment}-regional-sql-failover`,
+    application_version: options.applicationVersion, policy_version: "not-applicable", input_profile: "regional-recovery-exercise-real-clock",
+    // The contract's actor surface is the officer portal; a real failover is an operator action through the Azure CLI.
+    surface: "azure-cli-and-private-regional-journeys", browser: "not-used", model: null, model_runtime_status: "not-applicable",
+    duration_seconds: duration, repetitions: 1, uncertainty: null,
+    cost: { currency: null, amount: null, input_tokens: null, output_tokens: null, compute_seconds: null },
+    stages: [{ id: "regional-recovery-exercise", status: options.restored ? "completed" : "incomplete",
+      actor: { role: "recovery-operator", identity: options.operator, type: options.operatorType },
+      actions: log.map((event) => ({ operation: "phase" in event ? `${event.type}:${event.phase}` : event.type })) }],
+    evidence,
+  };
+  const summary = {
+    synthetic_only: true, campaign_id: options.campaignId, campaign_profile: "regional-recovery-exercise",
+    status: record.status, runs: [{ scenario_id: SCENARIO, mode: "scripted", status: record.status, evidence }],
+  };
+  const root = `campaigns/${options.campaignId}`;
+  return {
+    [`${root}/summary.json`]: JSON.stringify(summary, null, 2),
+    [`${root}/${run}/run-record.json`]: JSON.stringify(record, null, 2),
+    [`${root}/${run}/oracle-observations.json`]: observations,
+    [`${root}/${run}/observations.json`]: options.logText,
+  };
+}

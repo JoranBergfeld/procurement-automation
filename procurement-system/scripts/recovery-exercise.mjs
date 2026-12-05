@@ -2,11 +2,12 @@
 //   --replay <log.jsonl>   rebuilds evidence from a recorded or controlled-clock log.
 //   --sql-failover         fails the SQL failover group over and back around a regional journey (see README).
 //   otherwise              the earlier workflow-only exercise: prints the plan, and --execute deactivates the primary app.
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { buildRecoveryEvidence, runRecoveryExercise } from "../src/deployment/recovery.ts";
 import { buildRegionalRecoveryEvidence, runRegionalRecoveryExercise } from "../src/deployment/regional-recovery.ts";
 import { containerAppsPlatform, containerInstancePlatform } from "../src/deployment/recovery-platforms.ts";
-import { recoveryOracleObservations } from "../src/deployment/recovery-observations.ts";
+import { recoveryCampaignEvidence, recoveryOracleObservations } from "../src/deployment/recovery-observations.ts";
 import { args, clock, confirmSubscription, fail, runner } from "./cli.mjs";
 
 const options = args({
@@ -20,15 +21,33 @@ const options = args({
   "failover-group": { type: "string" }, "primary-server": { type: "string" }, "standby-server": { type: "string" },
   "no-failback": { type: "boolean", default: false },
   evidence: { type: "string", default: "recovery-evidence.json" }, observations: { type: "string", default: "recovery-oracle-observations.json" },
+  "campaign-evidence-dir": { type: "string" }, "application-version": { type: "string", default: "not-recorded" },
 });
 const report = (log) => process.stdout.write(`${JSON.stringify({ contract: "DEPLOY-002", evidence: buildRecoveryEvidence(log), synthetic_only: true, contract_approved: false }, null, 2)}\n`);
 const parse = (path) => readFileSync(path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
 function regionalReport(log, logPath, operator) {
   const evidence = { contract: "DEPLOY-002", exercise_kind: "regional-sql-failover", evidence: buildRegionalRecoveryEvidence(log), synthetic_only: true, contract_approved: false };
+  const logText = readFileSync(logPath, "utf8");
   writeFileSync(options.evidence, `${JSON.stringify(evidence, null, 2)}\n`);
-  writeFileSync(options.observations, `${JSON.stringify(recoveryOracleObservations(log, { identity: operator, path: logPath, logText: readFileSync(logPath, "utf8") }), null, 2)}\n`);
+  writeFileSync(options.observations, `${JSON.stringify(recoveryOracleObservations(log, { identity: operator, path: logPath, logText }), null, 2)}\n`);
   process.stdout.write(`${JSON.stringify(evidence, null, 2)}\nEvidence: ${options.evidence}\nOracle observations: ${options.observations}\nLog: ${logPath}\n`);
+  if (options["campaign-evidence-dir"]) {
+    const opened = log.find((e) => e.type === "exercise-opened"), initiated = log.find((e) => e.type === "failover-initiated");
+    const stopped = log.find((e) => e.type === "exercise-stopped");
+    const files = recoveryCampaignEvidence(log, {
+      campaignId: opened?.exercise ?? "unknown-exercise", operator, operatorType: initiated?.actor_type ?? "unknown",
+      environment: opened?.environment ?? options.environment, applicationVersion: options["application-version"], logText,
+      // The journey is complete when the drill ran to its end; what it then observed is for the oracle to judge.
+      restored: log.some((e) => e.type === "workflow-restored") && !stopped, reason: stopped?.reason ?? "the exercise did not restore the workflow",
+    });
+    for (const [path, text] of Object.entries(files)) {
+      const target = join(options["campaign-evidence-dir"], ...path.split("/"));
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, text);
+    }
+    process.stdout.write(`Campaign-shaped evidence for the oracle step: ${options["campaign-evidence-dir"]}\n`);
+  }
 }
 
 try {
