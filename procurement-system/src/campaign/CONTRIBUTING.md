@@ -1,0 +1,145 @@
+# Adding a campaign scenario
+
+A scenario performs one journey through the product's real routes, once with a
+scripted actor and once with a model-driven actor, and records what separately
+scoped read-only identities observe afterwards. The Python oracle judges those
+observations later, in the workflow. A scenario never judges itself.
+
+Scenario authors add files in `scenarios/` and tests in `tests/campaign/`. Do
+not change `runner.ts`, `actors.ts`, `client.ts`, `evidence.ts`, `oci.ts`,
+`job.ts`, the infrastructure or the workflows. Do not change `oracle/` on a
+branch that changes `procurement-system/` (the custody rule).
+
+## The interface
+
+`scenario.ts` holds the types. A module in `scenarios/` exports:
+
+```ts
+export const SCENARIOS: Scenario[];       // required
+export const OPERATIONS: Operation[];     // optional, operations only this family needs
+```
+
+Modules are discovered automatically by `registry.ts`. There is no shared list
+to edit, so two authors do not conflict.
+
+A `Scenario` has:
+
+- `id`: lower-case kebab, unique across modules. Use the contract id in lower
+  case (`case-001`).
+- `stages`: each stage has one `actor` (`role`, fictional `identity`, optional
+  `organisation`), a `persona`, a `goal` and scripted `steps`.
+- `contract`: the oracle contract the journey is bound to and how its checks
+  are observed.
+- `tender`: only for whole tenders that feed the KPI export. Contract
+  scenarios leave it out.
+
+`scenarios/case.ts` is the worked example (contract CASE-001, both modes).
+
+### Steps and operations
+
+A step names an operation and builds its arguments:
+
+```ts
+{ operation: "approve_requirements",
+  args: (m) => ({ reference, version: need(m.read_case?.requirements_version, "The corrected version") }) }
+```
+
+`m` holds the latest result of each earlier operation in the same stage, keyed
+by operation name. Wrap any value that comes from an earlier result in
+`need(...)`: if it is missing, the stage ends as `incomplete` instead of
+sending a made-up value.
+
+An operation is one request to a product route and returns what the product
+answered (`http_status` plus the fields a person would read). Shared
+operations are in `operations.ts`. Declare family-specific ones in your module
+with `OPERATIONS`; names are global and a duplicate name is an error. Use
+`context.client.call(identity, method, path, { form, member })`; pass `member`
+(the supplier organisation) to go through the supplier-agent gateway and the
+X-Road stub. Supplier agents must use the gateway, never a portal route.
+
+The same operations are the model-driven actor's tools, filtered by the
+actor's `role`. Write each `description` and parameter description for a
+person who has never seen the code.
+
+### Persona and goal
+
+The model-driven actor receives only `persona` and `goal`. Give it the task
+inputs a real person would have (references, quantities, the question to
+ask). Never include check ids, expected outcomes, canary names or what the
+product "should" answer. End the goal with `DONE`.
+
+Agents propose and humans approve. Do not give an agent role an operation
+that approves, decides, signs or awards.
+
+### Contract observations
+
+```ts
+contract: {
+  id: "CASE-001",
+  observations: [{
+    surface: "audit-export",                       // the check's surface, verbatim
+    evidence: ["case.creation.reference", ...],    // the checks' evidence names, verbatim
+    identity: "auditor-case-001",                  // read-only, never an acting persona
+    path: "/audit/cases/CASE-001-SYNTHETIC",
+    read: dotted,                                  // (evidence, response) => observed value | undefined
+  }],
+  pairChecks: [],        // check ids that describe the scripted/model-driven pair
+  unavailable: [],       // { surface, evidence, reason } for checks the product cannot show
+}
+```
+
+Copy `surface` and `evidence` from the contract's checks. Do not copy
+`expected`, and do not branch on it. `read` returns the observed value, or
+`undefined` when the view does not provide it. For prose evidence names write
+a `read` that computes the observation the prose describes from the response
+(a boolean, or the page text for a `contains` check). If the product has no
+view for a check, list it under `unavailable` with the reason. Never return a
+guessed value: an unavailable observation stays inconclusive in the oracle,
+which is the honest result.
+
+Each scenario runs in its own freshly seeded tender workspace per mode, so
+fixture ids such as `CASE-001-SYNTHETIC` can be reused freely.
+
+## What is written
+
+For every run the runner writes, under
+`campaigns/<campaign>/tenders/<scenario>/<mode>/`:
+
+- `run-record.json`: status, stages, the content-free list of actions,
+  model, cost, versions. Statuses: `completed`, `incomplete`,
+  `infrastructure-failure`.
+- `oracle-observations.json`: what the oracle step reads.
+
+  ```json
+  { "format": "campaign-oracle-observations/v1", "contract_id": "CASE-001",
+    "scenario_id": "case-001", "mode": "scripted", "pair_checks": [],
+    "observations": [
+      { "surface": "audit-export", "evidence": "requirements.status",
+        "available": true, "value": "approved",
+        "source": { "identity": "auditor-case-001", "path": "/audit/cases/CASE-001-SYNTHETIC",
+                    "http_status": 200, "response_sha256": "…" } },
+      { "surface": "officer-portal", "evidence": "…", "available": false,
+        "reason": "…", "source": null } ] }
+  ```
+
+- `observations.json` (raw responses), `actor-transcript.json`,
+  `requests.json`, `workspace.sqlite`.
+
+## Testing a scenario locally
+
+```sh
+cd procurement-system
+npm run typecheck
+node --test tests/campaign/*.test.mjs
+```
+
+Add a test next to `tests/campaign/campaign.test.mjs`. `support.mjs` gives you
+`withProduct` (the real server on loopback with a fake Foundry behind the
+product's agents) and `fakePersonModel` (plays the model-driven actor by
+performing your scripted steps as tool calls). The CASE-001 test shows the
+pattern: run both modes, then check that every contract check is observed
+under its own surface and evidence name by an identity that did not act.
+
+To try a scenario against real models, run the job locally (see the campaign
+section of `procurement-system/README.md`) with
+`CAMPAIGN_SCENARIOS=<your-scenario-id>`.
