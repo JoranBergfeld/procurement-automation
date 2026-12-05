@@ -201,3 +201,16 @@ test("the drill's evidence can be laid out as a one-run campaign whose recorded 
   const stopped = JSON.parse(recoveryCampaignEvidence(log, { ...options, restored: false, reason: "the standby region did not serve the journey" })[`${run}/run-record.json`]);
   assert.equal(stopped.status, "incomplete");
 });
+
+test("a release whose journey does not report the evidence check is not failed over at all", async () => {
+  const { calls, log, input } = sandbox();
+  const older = { ...input.platform, runJourney: async (role) => {
+    const run = await input.platform.runJourney(role);
+    delete run.output.evidence_consistency;
+    return run;
+  } };
+  const result = await runRegionalRecoveryExercise({ ...input, platform: older });
+  assert.equal(result.status, "aborted-before-outage");
+  assert.ok(!calls.some((call) => call.includes("set-primary") || call === "platform outage"));
+  assert.equal(buildRegionalRecoveryEvidence(log)["recovery.exercise.outcome"], null);
+});

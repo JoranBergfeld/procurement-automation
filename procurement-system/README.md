@@ -1400,6 +1400,9 @@ actually are; the script does not default to the contract's fictional people.
 - **Duration.** About 9 minutes in the isolated group. Expect 15 to 35 minutes
   in qualification: each failover took about 80 s, and each of the three
   journeys' output is read from Log Analytics, which can lag by minutes.
+- **Release needed.** The environment must run a release that contains this
+  exercise's journey (evidence check and sampled record in its output). An older
+  release is detected by the first journey and nothing is failed over.
 - **While it runs** the primary application is stopped. Do not run a tender
   campaign against the same environment.
 - **If it stops early** (exit code 1) SQL may be left failed over and the

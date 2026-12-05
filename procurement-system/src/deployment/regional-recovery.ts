@@ -118,6 +118,10 @@ export async function runRegionalRecoveryExercise(input: RegionalExerciseInput) 
   if (first.status !== "Succeeded" || !accepted(marker)) {
     return stop("no marker offer was acknowledged in the primary region, so nothing was failed over", "aborted-before-outage");
   }
+  // An older release does not report these, and the exercise would then stop after the failover instead of before it.
+  if (first.output?.evidence_consistency?.status !== "consistent" || !first.output.case_reference || !first.output.journey_cases_readable_before) {
+    return stop("the primary journey did not report a consistent evidence check and its sampled record, so nothing was failed over", "aborted-before-outage");
+  }
 
   const outage = await input.platform.injectOutage();
   await input.record({ type: "outage-injected", region: input.platform.primaryRegion, at: input.clock(), revision: outage });
