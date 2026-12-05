@@ -19,6 +19,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Fabric KPI reporting](fabric-kpi-reporting.md)
 - [Foundry inference](foundry-inference.md)
 - [KPI measurement evidence](kpi-measurement-evidence.md)
+- [Offer geo-confirmation](offer-geo-confirmation.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)
 - [Qualification report: protected oracle results](qualification-protected-results.md)
 - [Procurement records and retention](records-and-retention.md)
