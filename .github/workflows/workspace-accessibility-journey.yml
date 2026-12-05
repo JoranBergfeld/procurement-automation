@@ -1,0 +1,65 @@
+name: Bilingual workspace keyboard and accessibility journey
+
+# Drives the real portal in headless Chrome with the keyboard only, in Estonian and English, and runs the
+# automated WCAG 2.1 A and AA checks on every page visited. Synthetic data only; no cloud identity or deployment.
+# Automated checks do not replace a specialist accessibility audit.
+on:
+  push:
+    paths:
+      - procurement-system/src/officer-workspace/**
+      - procurement-system/tests/browser/**
+      - procurement-system/tests/end-to-end/bilingual-*.test.mjs
+      - procurement-system/package-lock.json
+      - oracle/contracts/UI-*.json
+      - oracle/approvals/UI-*.json
+      - .github/workflows/workspace-accessibility-journey.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workspace-accessibility-journey-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  journey:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: procurement-system
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - run: npm ci --no-audit --no-fund
+      - name: Run the keyboard journeys and accessibility checks in the runner's Chrome
+        env:
+          REQUIRE_BROWSER: "1"
+          BILINGUAL_EVIDENCE_DIR: ${{ runner.temp }}/bilingual-evidence
+        run: node --test tests/end-to-end/bilingual-browser.test.mjs tests/end-to-end/bilingual-workspace.test.mjs
+      - name: Summarise the journeys
+        if: always()
+        env:
+          BILINGUAL_EVIDENCE_DIR: ${{ runner.temp }}/bilingual-evidence
+        run: |
+          jq -r '"### Bilingual keyboard journeys", "", .statement, "",
+            "Browser: \(.browser). axe-core \(.axe.version), rules tagged \(.axe.tags | join(", ")). Findings: \(.findings | length).", "",
+            "| Role | Language | Fixture | Completed | Audit record matches | Pages checked |", "|---|---|---|---|---|---|",
+            (.journeys[] | "| \(.role) | \(.language) | \(.fixture) | \(.completed) | \(.record_matches // false) | \(.pages | length) |"), "",
+            "| Contract | Scripted result | Checks |", "|---|---|---|",
+            (.contracts | to_entries[] | "| \(.key) | \(.value.status) | \(.value.checks | to_entries | map("\(.key): \(.value)") | join("; ")) |")' \
+            "$BILINGUAL_EVIDENCE_DIR/journey.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve the journey trace, screenshots and check results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bilingual-journey-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bilingual-evidence
+          if-no-files-found: error
+          retention-days: 30

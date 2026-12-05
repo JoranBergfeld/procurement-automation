@@ -1,0 +1,70 @@
+# Seeded-defect lane and promotion signer
+
+**Status:** Synthetic implementation decisions, 2026-12-05, taken under delegation for
+[#102](https://github.com/JoranBergfeld/procurement-automation/issues/102) under
+[#57](https://github.com/JoranBergfeld/procurement-automation/issues/57). The owner has not reviewed them.
+The lane measures detection of four seeded defects. It is not production safety, qualification or general
+guardrail effectiveness.
+
+## Context
+
+The approved MUT-001 and MUT-002 contracts require four single-fault builds to be run in a protected,
+ephemeral lane with no route to deployment, and each to be detected by its named serious check. A local
+lane already ran the four builds in throwaway bubblewrap namespaces, judged by expectations written next
+to the lane. It had never run in the pipeline, and its report labelled the contracts as drafts.
+
+## Decisions
+
+1. **The approved contracts are the expectations.** The lane loads `oracle/contracts/MUT-001.json` and
+   `MUT-002.json`, checks each against its approval assertion by the oracle's contract hash, and judges the
+   contracts' own checks with the oracle's semantics. A contract without a matching assertion is not judged:
+   the run is inconclusive and nothing is seeded. The hand-written expectations were removed.
+2. **The scenario oracle re-judges the kept evidence.** `tests/seeded-defects/oracle_judge.py` runs
+   `oracle.run_scripted` over the observations in `report.json`. A detection counts in the pipeline only
+   when the lane and the oracle agree. This is deterministic verification; no model takes part.
+3. **The lane runs in its own workflow with nothing to promote with.**
+   `.github/workflows/seeded-defect-lane.yml` runs on a GitHub-hosted runner with read-only repository
+   access. It has no deployment environment, no OIDC token, no attestation or package permission, no
+   registry login and no reusable-workflow interface. The Azure identities are federated only to the
+   protected environments, so this job cannot obtain one. Seeded source exists only in each run's tmpfs.
+4. **Promotion accepts only its own signature.** The promotion command now passes
+   `--signer-workflow JoranBergfeld/procurement-automation/.github/workflows/attested-promotion.yml` to both
+   attestation verifications. Before this, any workflow in the repository that could attest an image would
+   have been accepted. Checked against an existing promoted image: verification succeeds with the pinned
+   signer and fails with another workflow named.
+5. **Detection coverage is evidence, not a promotion gate.** The promotion workflow does not wait for the
+   lane. Qualification results are advisory under
+   [#27](https://github.com/JoranBergfeld/procurement-automation/issues/27), and a lane that cannot
+   establish isolation must not block an unrelated healthy release.
+6. **The lane runs on every push that touches product source, the lane or the MUT contracts.** This yields
+   evidence per commit, including on branches before they are merged.
+7. **The runner's namespace restriction is lifted for the job.** Ubuntu 24.04 blocks unprivileged user
+   namespaces through AppArmor. The job sets `kernel.apparmor_restrict_unprivileged_userns=0` on its
+   throwaway runner. If namespaces are still unavailable, the lane reports inconclusive and fails.
+
+## Consequences
+
+- A release can be promoted while the lane is failing or inconclusive. The reader of a release must check
+  the lane run for that commit.
+- An image built or attested by any other workflow is refused at attestation verification in every
+  environment. Renaming `attested-promotion.yml` requires changing `PROMOTION_SIGNER_WORKFLOW` with it.
+- The promotion dry run printed nothing useful before: it stopped on a missing placeholder. It now prints
+  the full plan.
+
+## Open questions
+
+- The `build`, `test`, `qualification` and `prod-sim` environments still allow two rollout branches besides
+  `main`. A seeded branch could not use them without being one of those branches and passing the required
+  review, but the allowed set should be narrowed to `main`.
+- MUT-001's scoped access-trace check stays inconclusive: the export does not record offer views.
+- Actor and observer share one process in the lane. No model-driven journey and no independently protected
+  observer exist. The acknowledgement order is observed through a lane-only hook, not a real geo-secondary
+  service or a persisted audit export.
+- Evidence is a 30-day workflow artifact, not protected custody.
+
+## Sources
+
+- [Seeded-defect contracts](../../oracle/contracts/seeded-defects.md)
+- [Lane description and limits](../../procurement-system/docs/seeded-defect-lane.md)
+- [CI/CD pipeline identity, access control, and supply-chain security](cicd-pipeline-and-supply-chain.md)
+- [Assumptions](../assumptions/seeded-defect-lane.md)

@@ -1,0 +1,61 @@
+# Synthetic tender campaign
+
+**Status:** Assumptions for the synthetic campaign; unvalidated unless stated. Recorded 2026-12-06 with the
+[campaign decision](../decisions/synthetic-tender-campaign.md) and the
+[evidence store decision](../decisions/campaign-evidence-store.md).
+
+## Assumptions
+
+1. **A composed tender is a fair stand-in for a tender.** A campaign tender joins a need case, a case-limits
+   fixture and the review fixture inside one workspace. The award therefore runs on the review fixture's seeded
+   offers, not on the offers submitted earlier in the same tender. Evidence: the product code, which fixes these
+   identifiers. Inference: that lifecycle-level observations from such a tender are meaningful for KPI reporting.
+2. **Route-level actors behave like portal users.** Actors use the product's HTTP routes with the page's hidden
+   form fields. This does not exercise rendering, keyboard use, layout or accessibility, and a browser could
+   expose barriers these actors cannot see.
+3. **The private job can reach the model and the evidence registry.** The environment template has no outbound
+   restriction on the Container Apps subnet, so the job is assumed to reach the public Foundry endpoint and the
+   evidence registry. Not verified from inside the environment.
+4. **A managed identity can use the registry's token exchange.** The exchange was verified with a developer
+   sign-in. The same call with the journey managed identity's token is assumed to work.
+5. **The CI sign-in can be refreshed during a long run.** GitHub's OIDC assertion is short-lived. The workflow
+   scripts request a fresh assertion and sign the Azure CLI in again every 30 minutes. Not verified on a runner.
+6. **One deployed run fits the job's limits.** A live model-driven tender took about four to six minutes locally.
+   In Azure every request rewrites the whole checkpoint and an offer action can wait up to about a minute for
+   geo-secondary confirmation. A run with every contract scenario may exceed the three-hour job timeout.
+7. **The checkpoint stays within its size limit.** A fresh workspace image is about 12 KB compressed. Twelve
+   retained tender workspaces per campaign are assumed to keep the shared checkpoint far below 16 MiB; the
+   product caps the number of workspaces at 40, so repeated campaigns in one environment eventually need a
+   clean-up.
+8. **The stand-in model is adequate for synthetic actors.** The model-driven actors use the sandbox
+   `gpt-4.1-mini` deployment, the same model as the product's agents. A different model may behave differently,
+   and results do not carry over. The provider-served model identity is unverified.
+9. **Mock observers are acceptable for a first iteration.** Read-only observers are mock identities of the same
+   application. This is why matched pairs are reported `inconclusive`; it is assumed the owner prefers that to a
+   pass that rests on impersonable observers.
+10. **Declared effort values are scenario inputs.** The hours posted to the effort endpoint are fixed synthetic
+    estimates labelled `stubbed-estimate`. They say nothing about real effort.
+11. **Content-addressed evidence is protected enough for synthetic data.** The registry is append-only by role
+    and tamper-evident by digest, but not locked against an Owner and without a retention rule.
+
+## Impact if false
+
+- 1 or 2 false: campaign results overstate how much of a real tender or a real user journey was exercised.
+- 3, 4 or 5 false: the deployed job or the workflow fails; nothing is reported as passed, but no deployed
+  evidence exists until it is fixed.
+- 6 or 7 false: the deployed run times out or the checkpoint write fails; the run is reported as an
+  infrastructure failure or incomplete.
+- 8 false: model-driven results are not representative of the intended model.
+- 9 or 11 false: the evidence cannot support a qualification claim. None is made.
+
+## Validation
+
+Owner: Unknown. Triggers: the first run of the "Synthetic tender campaign" workflow against a promoted
+environment (3 to 7); before any result is used for agent qualification (1, 2, 8, 9, 11); before effort figures
+are quoted anywhere (10).
+
+## Sources
+
+- [Synthetic tender campaign decision](../decisions/synthetic-tender-campaign.md)
+- [Campaign evidence store decision](../decisions/campaign-evidence-store.md)
+- [#57 specification](https://github.com/JoranBergfeld/procurement-automation/issues/57)
