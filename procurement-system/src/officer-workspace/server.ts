@@ -13,7 +13,7 @@ import {
 } from "./escalation.ts";
 import { handleLimits } from "./limits.ts";
 import { handleOperations } from "./operations.ts";
-import { handleOffers } from "./offers.ts";
+import { EXERCISE_CONTROLLER, handleOffers } from "./offers.ts";
 import { handleRecoveryProbe, RECOVERY_OBSERVER, RECOVERY_OPERATOR } from "./recovery-probe.ts";
 import { handleClarifications } from "./clarifications.ts";
 import { handleBuyerClarification } from "./buyer-clarification.ts";
@@ -71,6 +71,7 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "ops-supplier-ops001-work-resume": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops001-work-cancel": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops002-paused-work": { create: false, edit: false, approve: false, view: false, audit: null },
+  [EXERCISE_CONTROLLER]: { create: false, edit: false, approve: false, view: false, audit: null },
   [RECOVERY_OPERATOR]: { create: false, edit: false, approve: false, view: false, audit: null },
   [RECOVERY_OBSERVER]: { create: false, edit: false, approve: false, view: false, audit: null },
   // Synthetic campaign identities: the operator provisions isolated tender workspaces; the collector exports them.

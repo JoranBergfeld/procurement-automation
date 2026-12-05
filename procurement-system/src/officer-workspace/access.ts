@@ -6,6 +6,8 @@ const people: Record<string, { organisation: string; kind: string }> = {
   "admin-amber-pine": { organisation: "org-amber-pine", kind: "administrator" },
   "agent-amber-pine-01": { organisation: "org-amber-pine", kind: "agent" },
   "supplier-amber-pine": { organisation: "org-amber-pine", kind: "representative" },
+  // A second fictional Amber Pine person who only reads, so the supplier's own view can be observed by someone who did not act.
+  "supplier-amber-pine-reader": { organisation: "org-amber-pine", kind: "representative" },
   "admin-silver-birch": { organisation: "org-silver-birch", kind: "administrator" },
   "agent-silver-birch-01": { organisation: "org-silver-birch", kind: "agent" },
   "supplier-silver-birch": { organisation: "org-silver-birch", kind: "representative" },

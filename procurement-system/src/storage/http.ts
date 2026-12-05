@@ -4,10 +4,17 @@ import type { CheckpointCommit, SecondaryConfirmation, WorkspaceStore } from "./
 
 type Continuation = (db: DatabaseSync, confirmation: SecondaryConfirmation, response: ServerResponse) => void | Promise<void>;
 
+/**
+ * A synthetic exercise schedule for one deferred request. It can only postpone the start of the real secondary
+ * confirmation, and so delay or fail the request; it can never confirm anything. `during` runs at its offset while
+ * the confirmation is held.
+ */
+export type ConfirmationHold = { holdMs: number; during?: { afterMs: number; run: (db: DatabaseSync) => void | Promise<void> }[] };
+
 class BufferedResponse extends ServerResponse {
   body = Buffer.alloc(0);
   ended = false;
-  deferred?: { timeoutMs: number; resolve: Continuation };
+  deferred?: { timeoutMs: number; resolve: Continuation; hold?: ConfirmationHold };
   gate?: { timeoutMs: number; withheld: unknown };
 
   override writeHead(status: number, reasonOrHeaders?: string | OutgoingHttpHeaders | OutgoingHttpHeader[], headers?: OutgoingHttpHeaders | OutgoingHttpHeader[]): this {
@@ -41,9 +48,9 @@ class BufferedResponse extends ServerResponse {
  * continuation then decides the outcome in a second commit. Returns false when this response is not served
  * through the durable boundary, so the caller must fail closed.
  */
-export function deferUntilSecondaryConfirmation(res: ServerResponse, timeoutMs: number, resolve: Continuation): boolean {
+export function deferUntilSecondaryConfirmation(res: ServerResponse, timeoutMs: number, resolve: Continuation, hold?: ConfirmationHold): boolean {
   if (!(res instanceof BufferedResponse)) return false;
-  res.deferred = { timeoutMs, resolve };
+  res.deferred = { timeoutMs, resolve, ...(hold && hold.holdMs > 0 ? { hold } : {}) };
   return true;
 }
 
@@ -88,8 +95,32 @@ export async function serveStoredRequest(
     if (!buffered.ended && !buffered.deferred) throw new Error("Handler did not complete its response");
   })).commit;
   if (buffered.deferred) {
-    const { timeoutMs, resolve } = buffered.deferred;
-    const confirmation = await confirm(store, committed, timeoutMs);
+    const { timeoutMs, resolve, hold } = buffered.deferred;
+    let confirmation: SecondaryConfirmation;
+    if (!hold) {
+      confirmation = await confirm(store, committed, timeoutMs);
+    } else {
+      // The fence itself stays real; only its start is postponed. Held past the timeout the action has already
+      // failed, and what the secondary holds afterwards is recorded as a late confirmation.
+      const started = Date.now();
+      const until = (offset: number) => new Promise((done) => setTimeout(done, Math.max(offset - (Date.now() - started), 0)));
+      const held = Math.min(hold.holdMs, timeoutMs);
+      for (const point of [...(hold.during ?? [])].sort((a, b) => a.afterMs - b.afterMs).filter((p) => p.afterMs < held)) {
+        await until(point.afterMs);
+        try { await commit(async (db) => { await point.run(db); }); } catch (error) { console.error(error); }
+      }
+      await until(held);
+      if (hold.holdMs < timeoutMs) {
+        const observed = await confirm(store, committed, timeoutMs - hold.holdMs);
+        confirmation = { ...observed, elapsed_ms: Date.now() - started, timeout_ms: timeoutMs, held_ms: hold.holdMs };
+      } else {
+        const late = await confirm(store, committed, timeoutMs);
+        confirmation = {
+          ...late, confirmed: false, confirmed_at: null, elapsed_ms: timeoutMs, timeout_ms: timeoutMs, held_ms: hold.holdMs,
+          failure: "confirmation-not-started-within-timeout-under-exercise-schedule", late_confirmation: late,
+        };
+      }
+    }
     for (let attempt = 1; ; attempt++) {
       // The action is already committed; only its outcome is being recorded, so a stale-writer conflict is retried.
       const response = new BufferedResponse(req);

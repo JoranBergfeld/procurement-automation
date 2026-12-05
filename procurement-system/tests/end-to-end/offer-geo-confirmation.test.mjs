@@ -10,72 +10,13 @@ import { DatabaseSync } from "node:sqlite";
 process.env.WORKSPACE_STORAGE = "azure-sql-checkpoint";
 process.env.OFFER_CONFIRMATION_RESOLUTION_GRACE_MS = "100";
 
+const { regionalDatastore } = await import("../support/regional-datastore.mjs");
 const { openCheckpointWorkspace } = await import("../../src/storage/checkpoint.ts");
 const { initializeWorkspace } = await import("../../src/storage/initialize.ts");
 const { createOfficerServer } = await import("../../src/officer-workspace/server.ts");
 
 const caseId = "SYN-LIMIT-002";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// Azure SQL and its geo-secondary are unavailable locally. This models only their boundary: an atomic
-// compare-and-set on the primary and a secondary that holds a committed version once replication reaches it.
-function regionalDatastore(seed, { hasSecondary = true } = {}) {
-  let primary = { version: 1, bytes: seed };
-  let secondary = { version: 1 };
-  let held = false;
-  let commitsUntilHold = Infinity;
-  let commitsUntilOutage = Infinity;
-  let primaryClock = () => new Date();
-  const waiters = new Set();
-  const replicate = () => {
-    if (held) return;
-    secondary = { version: primary.version };
-    for (const wake of waiters) wake();
-    if (--commitsUntilHold <= 0) held = true;
-  };
-  const repository = {
-    async load() { return { ...primary }; },
-    async compareExchange(expected, bytes) {
-      if (primary.version !== expected) throw new Error("Checkpoint conflict");
-      if (--commitsUntilOutage <= 0) { commitsUntilOutage = Infinity; throw new Error("Primary unavailable"); }
-      primary = { version: expected + 1, bytes };
-      replicate();
-      return { committedAt: primaryClock().toISOString() };
-    },
-    async close() {},
-  };
-  if (hasSecondary) {
-    repository.confirmOnSecondary = async (commit, timeoutMs) => {
-      const started = Date.now();
-      while (secondary.version < commit.version) {
-        const remaining = timeoutMs - (Date.now() - started);
-        if (remaining <= 0) break;
-        await new Promise((resolve) => {
-          const wake = () => { clearTimeout(timer); waiters.delete(wake); resolve(); };
-          const timer = setTimeout(wake, remaining);
-          waiters.add(wake);
-        });
-      }
-      const confirmed = secondary.version >= commit.version;
-      return {
-        confirmed, method: "modelled-secondary-read", checkpoint_version: commit.version, checkpoint_sha256: commit.sha256,
-        primary_committed_at: commit.committedAt, primary_server: "modelled-primary", secondary_server: "modelled-secondary",
-        secondary_version: secondary.version, secondary_observed_at: new Date().toISOString(),
-        confirmed_at: confirmed ? new Date().toISOString() : null,
-        elapsed_ms: Date.now() - started, timeout_ms: timeoutMs, failure: confirmed ? null : "secondary-behind-at-timeout",
-      };
-    };
-  }
-  return {
-    repository,
-    holdReplication() { held = true; },
-    holdReplicationAfter(commits) { commitsUntilHold = commits; },
-    failCommit(nth) { commitsUntilOutage = nth; },
-    setPrimaryClock(clock) { primaryClock = clock; },
-    resumeReplication() { held = false; commitsUntilHold = Infinity; replicate(); },
-    versions: () => ({ primary: primary.version, secondary: secondary.version }),
-  };
-}
 
 async function environment(run, { mode = "geo-secondary", timeoutMs = 5000, hasSecondary = true } = {}) {
   if (mode) process.env.OFFER_CONFIRMATION_MODE = mode; else delete process.env.OFFER_CONFIRMATION_MODE;
@@ -380,4 +321,44 @@ test("an isolated tender workspace shares the same geo-secondary confirmation as
     assert.equal((await accepted.json()).secondary_confirmation, "positive-geo-secondary");
     assert.equal(await currentOffer(base), "offer-C-v1", "the shared workspace's tender is untouched");
   }, { timeoutMs: 250 });
+});
+
+const schedule = (base, identity, values) => request(base, "/synthetic/offer-exercise-schedule", identity, { tender: caseId, ...values });
+
+test("an exercise schedule holds the real fence across the deadline, and the snapshot evaluated meanwhile is not final", async () => {
+  await environment(async ({ base }) => {
+    assert.equal((await schedule(base, "officer-case-001", { hold_ms: "600" })).status, 403, "only the exercise controller sets a schedule");
+    assert.equal((await schedule(base, "offer-exercise-controller",
+      { hold_ms: "900", deadline_after_commit_ms: "300", snapshot_after_commit_ms: "600" })).status, 201);
+    const response = await submit(base, "GEO-A1");
+    assert.equal(response.status, 201);
+    assert.equal((await response.json()).secondary_confirmation, "positive-geo-secondary");
+
+    const evidence = await audit(base);
+    const receipt = evidence.submissions.find((s) => s.action_id === "GEO-A1").confirmation;
+    const deadline = evidence.deadline_snapshot.deadline_at;
+    assert.ok(receipt.primary_committed_at < deadline && deadline < receipt.confirmed_at, "committed before, confirmed after the deadline");
+    assert.equal(receipt.held_ms, 900);
+    assert.deepEqual(evidence.deadline_snapshot_history.map((entry) => [entry.trigger, entry.snapshot_final, entry.reason, entry.pending_actions.map((a) => a.action_id)]),
+      [["exercise-schedule-checkpoint", false, "pending-offer-confirmations", ["GEO-A1"]]]);
+    assert.ok(evidence.deadline_snapshot_history[0].as_of > deadline && evidence.deadline_snapshot_history[0].as_of < receipt.confirmed_at);
+    assert.equal(evidence.deadline_snapshot.snapshot_final, true);
+    assert.equal(evidence.exercise_schedule[0].consumed_by_action, "GEO-A1");
+  });
+});
+
+test("held past the timeout the action fails, the real fence is recorded only as a late confirmation, and the replay is audited", async () => {
+  await environment(async ({ base }) => {
+    await schedule(base, "offer-exercise-controller", { hold_ms: "300" });
+    const failed = await (await submit(base, "GEO-B1")).json();
+    assert.equal(failed.status, "retryable-failure");
+    assert.deepEqual(await (await submit(base, "GEO-B1")).json(), failed);
+    const recorded = await attempt(base, "GEO-B1");
+    assert.equal(recorded.confirmation.confirmed, false);
+    assert.equal(recorded.confirmation.late_confirmation.confirmed, true, "the secondary did hold the commit, after the timeout");
+    assert.ok(Date.parse(recorded.confirmation.late_confirmation.confirmed_at) - Date.parse(recorded.confirmation.primary_committed_at) >= 300);
+    assert.deepEqual(recorded.replays.map((replay) => [replay.status, replay.accepted]), [["retryable-failure", false]]);
+    assert.equal(await currentOffer(base), "offer-C-v1");
+    assert.equal((await (await submit(base, "GEO-B2")).json()).status, "accepted", "the next action is not held");
+  }, { timeoutMs: 300 });
 });
