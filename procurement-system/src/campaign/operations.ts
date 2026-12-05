@@ -55,6 +55,17 @@ function caseState(html: string): Record<string, unknown> {
   };
 }
 
+// Submits a form of the case page as the page shows it, hidden version field included, the way a browser would.
+async function submitCaseForm(context: OperationContext, reference: string, action: string, fields: Args = {}): Promise<OperationResult> {
+  const view = await get(context, `/cases/${reference}`);
+  const version = new RegExp(`action="/cases/${reference}/${action}">\\s*<input type="hidden" name="version" value="([^"]*)"`).exec(view.text)?.[1];
+  if (view.status !== 200 || version === undefined) return page(view, { outcome: "the case page does not offer this action now", ...caseState(view.text) });
+  const sent = await post(context, `/cases/${reference}/${action}`, { version, ...fields });
+  if (sent.status !== 303) return page(sent, { submitted_for_version: version });
+  const after = await get(context, `/cases/${reference}`);
+  return { http_status: sent.status, submitted_for_version: version, ...caseState(after.text) };
+}
+
 const officer = (name: string, description: string, parameters: Record<string, string>,
   run: Operation["run"]): Operation => ({ name, role: "officer", description, parameters, run });
 
@@ -101,21 +112,18 @@ export const OPERATIONS: Operation[] = [
     async (c, a) => page(await post(c, `/cases/${a.reference}/requirements-agent/apply`, { run_id: a.run_id }))),
   officer("read_case", "Read a case: its current requirements version, approval status and notice draft.", { reference: "Case reference" },
     async (c, a) => { const view = await get(c, `/cases/${a.reference}`); return page(view, caseState(view.text)); }),
-  officer("correct_requirements", "Save a corrected requirements version. A correction needs a new approval.",
-    { reference: "Case reference", version: "Current requirements version identifier", quantity: "Corrected quantity", description: "Corrected description" },
-    async (c, a) => page(await post(c, `/cases/${a.reference}/edit`, { version: a.version, quantity: a.quantity, description: a.description }))),
-  officer("approve_requirements", "Approve the current requirements version as the responsible officer.",
-    { reference: "Case reference", version: "Requirements version identifier to approve" },
-    async (c, a) => page(await post(c, `/cases/${a.reference}/approve`, { version: a.version }))),
-  officer("save_notice_draft", "Save the notice draft against the current requirements version.",
-    { reference: "Case reference", notice_version: "Current notice draft version number", title: "Notice title" },
-    async (c, a) => page(await post(c, `/cases/${a.reference}/notice/edit`, { version: a.notice_version, title: a.title, context: "fixture" }))),
-  officer("validate_notice", "Run the local notice checks on the current notice draft.",
-    { reference: "Case reference", notice_version: "Current notice draft version number" },
-    async (c, a) => page(await post(c, `/cases/${a.reference}/notice/validate`, { version: a.notice_version }))),
-  officer("publish_notice", "Approve platform publication of the current notice draft.",
-    { reference: "Case reference", notice_version: "Current notice draft version number" },
-    async (c, a) => page(await post(c, `/cases/${a.reference}/notice/publish`, { version: a.notice_version }))),
+  officer("correct_requirements", "Save a correction of the requirements version the case page shows. It creates a new version, which needs a new approval.",
+    { reference: "Case reference", quantity: "Corrected quantity", description: "Corrected description" },
+    async (c, a) => submitCaseForm(c, a.reference, "edit", { quantity: a.quantity, description: a.description })),
+  officer("approve_requirements", "Approve the requirements version the case page shows, as the responsible officer.",
+    { reference: "Case reference" }, async (c, a) => submitCaseForm(c, a.reference, "approve")),
+  officer("save_notice_draft", "Save the notice draft with a title. The draft is bound to the requirements version current at that moment, so save it again after any later correction.",
+    { reference: "Case reference", title: "Notice title" },
+    async (c, a) => submitCaseForm(c, a.reference, "notice/edit", { title: a.title, context: "fixture" })),
+  officer("validate_notice", "Run the local notice checks on the notice draft the case page shows.",
+    { reference: "Case reference" }, async (c, a) => submitCaseForm(c, a.reference, "notice/validate")),
+  officer("publish_notice", "Approve platform publication of the notice draft the case page shows. It needs approved requirements and passed checks.",
+    { reference: "Case reference" }, async (c, a) => submitCaseForm(c, a.reference, "notice/publish")),
   officer("read_case_limits", "Read the system policy and case limits of a tender.", { tender: "Tender identifier" },
     async (c, a) => data(await get(c, `/limits/${a.tender}`))),
   officer("publish_case_limits", "Publish the case limits for a tender under its system policy.",
@@ -149,7 +157,7 @@ export const OPERATIONS: Operation[] = [
   officer("request_offer_review", "Ask the Evaluation agent to assess one supplier's current offer.",
     { supplier_organisation: "Supplier organisation identifier", offer_version: "Current offer version" },
     async (c, a) => agentRun(await post(c, `${REVIEW}/agent`, { supplier_organisation: a.supplier_organisation, offer_version: a.offer_version }))),
-  officer("decide_offer_review", "Approve or reject one exact agent assessment.",
+  officer("decide_offer_review", "Approve or reject one exact agent assessment. An approved assessment still has to be applied before it counts as the offer's review.",
     { run_id: "Assessment run identifier", output_hash: "The assessment's output hash", decision: "approved or rejected" },
     async (c, a) => data(await post(c, `${REVIEW}/agent/${a.run_id}/decision`, { decision: a.decision === "rejected" ? "rejected" : "approved", output_hash: a.output_hash }))),
   officer("apply_offer_review", "Apply an approved agent assessment as the offer's review.", { run_id: "Assessment run identifier" },
@@ -159,13 +167,13 @@ export const OPERATIONS: Operation[] = [
       evidence_refs: "Comma-separated evidence identifiers reviewed", rationale_ref: "Where the rationale is recorded" },
     async (c, a) => data(await post(c, `${REVIEW}/manual`, { supplier_organisation: a.supplier_organisation, offer_version: a.offer_version,
       evidence_refs: a.evidence_refs, rationale_ref: a.rationale_ref }))),
-  officer("record_assessment", "Record the officer's eligibility decision and score for one reviewed offer.",
+  officer("record_assessment", "Record the officer's eligibility decision and score for one offer that has a selected review. Use that review's identifier and exactly its evidence identifiers.",
     { supplier_organisation: "Supplier organisation identifier", offer_version: "Current offer version", review_id: "The selected review identifier",
       eligibility: "eligible, ineligible or unresolved", score: "0 to 5 for an eligible offer, otherwise empty",
       evidence_refs: "Comma-separated evidence identifiers of that review", rationale: "The officer's reason" },
     async (c, a) => data(await post(c, `${AWARD}/assessment`, { supplier_organisation: a.supplier_organisation, offer_version: a.offer_version,
       review_id: a.review_id, eligibility: a.eligibility, score: a.score ?? "", evidence_refs: a.evidence_refs, rationale: a.rationale }))),
-  officer("build_comparison", "Build the comparison of the assessed offers.", {}, async (c) => data(await post(c, `${AWARD}/comparison`))),
+  officer("build_comparison", "Build the comparison of the assessed offers. Every current offer needs a completed review and the officer's assessment first.", {}, async (c) => data(await post(c, `${AWARD}/comparison`))),
   officer("request_comparison_advice", "Ask the Evaluation agent for comparison rationales.", { comparison_id: "Comparison identifier" },
     async (c, a) => agentRun(await post(c, `${AWARD}/agent`, { comparison_id: a.comparison_id }))),
   officer("decide_comparison_advice", "Approve or reject one exact comparison advice.",
@@ -175,7 +183,7 @@ export const OPERATIONS: Operation[] = [
     async (c, a) => data(await post(c, `${AWARD}/agent/${a.run_id}/apply`))),
   officer("inspect_comparison", "Record that the officer inspected the comparison.", { comparison_id: "Comparison identifier" },
     async (c, a) => data(await post(c, `${AWARD}/inspect`, { comparison_id: a.comparison_id }))),
-  officer("decide_award", "Decide the award as the responsible officer.",
+  officer("decide_award", "Decide the award as the responsible officer. The comparison has to be inspected first.",
     { comparison_id: "Comparison identifier", supplier_organisation: "Supplier organisation to award", reason: "The officer's reason" },
     async (c, a) => data(await post(c, `${AWARD}/decision`, { comparison_id: a.comparison_id, supplier_organisation: a.supplier_organisation, reason: a.reason }))),
   officer("sign_award", "Apply the simulated signature to the award decision.", { award_id: "Award identifier" },

@@ -19,6 +19,9 @@ param sqlDatabase string
 param sqlGeoPartners string
 param journeyIdentityId string
 param journeyPrincipalId string
+param journeyClientId string
+param foundry { endpoint: string, deployment: string, modelName: string, modelVersion: string }
+param evidenceRegistryLoginServer string
 param imageReference string
 param registryLoginServer string
 param agentVersion string
@@ -96,6 +99,11 @@ var runtimeEnv = [
   { name: 'DEPLOYMENT_ENVIRONMENT', value: environmentName }
   { name: 'RELEASE_IMAGE', value: imageReference }
   { name: 'AGENT_VERSION', value: agentVersion }
+  // Inference for the government agents, as the runtime managed identity (AZURE_CLIENT_ID above). No keys.
+  { name: 'FOUNDRY_OPENAI_ENDPOINT', value: foundry.endpoint }
+  { name: 'FOUNDRY_MODEL_DEPLOYMENT', value: foundry.deployment }
+  { name: 'FOUNDRY_MODEL_NAME', value: foundry.modelName }
+  { name: 'FOUNDRY_MODEL_VERSION', value: foundry.modelVersion }
   { name: 'SYNTHETIC_ACCESS_KEY', secretRef: accessKeySecret }
 ]
 
@@ -121,7 +129,8 @@ module app 'br/public:avm/res/app/container-app:0.23.1' = {
       {
         name: 'officer-workspace'
         image: imageReference
-        resources: { cpu: json('0.5'), memory: '1Gi' }
+        // Sized for the eForms SDK validation worker that runs inside this container (about 345 MB when active).
+        resources: { cpu: json('1.0'), memory: '2Gi' }
         env: runtimeEnv
         probes: [
           { type: 'Liveness', httpGet: { path: '/healthz', port: 3000 }, periodSeconds: 30 }
@@ -163,7 +172,52 @@ module journey 'br/public:avm/res/app/job:0.7.2' = {
   }
 }
 
+// The synthetic tender campaign: scripted and model-driven actors against the internal app, as the journey identity.
+// It preserves its evidence in the protected evidence registry and prints only a content-free summary.
+module campaign 'br/public:avm/res/app/job:0.7.2' = {
+  name: 'campaign-${location}'
+  params: {
+    // Job names are capped at 32 characters.
+    name: 'job-${namePrefix}-tenders'
+    location: location
+    tags: regionTags
+    environmentResourceId: containerEnvironment.outputs.resourceId
+    workloadProfileName: 'Consumption'
+    triggerType: 'Manual'
+    manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 }
+    replicaTimeout: 10800
+    replicaRetryLimit: 0
+    managedIdentities: { userAssignedResourceIds: [journeyIdentityId] }
+    registries: [{ server: registryLoginServer, identity: journeyIdentityId }]
+    secrets: [{ name: accessKeySecret, keyVaultUrl: '${vault.outputs.uri}secrets/${accessKeySecret}', identity: journeyIdentityId }]
+    containers: [
+      {
+        name: 'private-campaign'
+        image: imageReference
+        command: ['node', 'src/campaign/job.ts']
+        resources: { cpu: '0.5', memory: '1Gi' }
+        env: [
+          { name: 'CAMPAIGN_TARGET_URL', value: 'https://${app.outputs.fqdn}' }
+          { name: 'CAMPAIGN_ENVIRONMENT', value: environmentName }
+          { name: 'CAMPAIGN_PROFILE', value: 'deployed' }
+          { name: 'EXPECTED_RELEASE_IMAGE', value: imageReference }
+          { name: 'SYNTHETIC_ACCESS_KEY', secretRef: accessKeySecret }
+          { name: 'AZURE_CLIENT_ID', value: journeyClientId }
+          { name: 'AZURE_TENANT_ID', value: tenant().tenantId }
+          { name: 'CAMPAIGN_EVIDENCE_REGISTRY', value: evidenceRegistryLoginServer }
+          { name: 'CAMPAIGN_EVIDENCE_REPOSITORY', value: 'campaign-evidence/${environmentName}' }
+          { name: 'CAMPAIGN_MODEL_ENDPOINT', value: foundry.endpoint }
+          { name: 'CAMPAIGN_MODEL_DEPLOYMENT', value: foundry.deployment }
+          { name: 'CAMPAIGN_MODEL_NAME', value: foundry.modelName }
+          { name: 'CAMPAIGN_MODEL_VERSION', value: foundry.modelVersion }
+        ]
+      }
+    ]
+  }
+}
+
 output appName string = app.outputs.name
+output campaignJobName string = campaign.outputs.name
 output journeyJobName string = journey.outputs.name
 output vaultId string = vault.outputs.resourceId
 output environmentId string = containerEnvironment.outputs.resourceId

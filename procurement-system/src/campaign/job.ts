@@ -17,13 +17,20 @@ function finish(status: string, details: Record<string, unknown>): void {
   process.exitCode = status === "infrastructure-failure" || status === "failed" ? 1 : 0;
 }
 
-function selectScenarios(value: string): Scenario[] {
-  if (value === "all") return SCENARIOS;
-  if (value === "tenders") return TENDER_SCENARIOS;
-  if (value === "contracts") return CONTRACT_SCENARIOS;
-  return value.split(",").map((id) => {
+type Profile = "ci-local" | "deployed" | "developer-local";
+
+// ci-local judges every contract scenario under the labelled local simulation; deployed runs the varied tenders
+// and every contract scenario that is valid against a deployed environment.
+function selectScenarios(value: string | undefined, profile: Profile): Scenario[] {
+  const valid = (scenario: Scenario) => profile === "developer-local" || (scenario.profiles ?? ["ci-local", "deployed"]).includes(profile);
+  const chosen = value ?? (profile === "ci-local" ? "contracts" : "all");
+  if (chosen === "all") return SCENARIOS.filter(valid);
+  if (chosen === "tenders") return TENDER_SCENARIOS.filter(valid);
+  if (chosen === "contracts") return CONTRACT_SCENARIOS.filter(valid);
+  return chosen.split(",").map((id) => {
     const scenario = scenarioById(id.trim());
     if (!scenario) throw new Error(`Unknown scenario ${id.trim()}`);
+    if (!valid(scenario)) throw new Error(`Scenario ${scenario.id} is not valid in the ${profile} profile`);
     return scenario;
   });
 }
@@ -33,7 +40,10 @@ async function main() {
   if (!target) throw new Error("CAMPAIGN_TARGET_URL is required");
   const modes = (env.CAMPAIGN_MODES ?? "scripted,model-driven").split(",").map((mode) => mode.trim()) as Mode[];
   if (!modes.length || modes.some((mode) => mode !== "scripted" && mode !== "model-driven")) throw new Error("CAMPAIGN_MODES must list scripted and/or model-driven");
-  const scenarios = selectScenarios(env.CAMPAIGN_SCENARIOS ?? "all");
+  const profile = (env.CAMPAIGN_PROFILE ?? "developer-local") as Profile;
+  if (!["ci-local", "deployed", "developer-local"].includes(profile)) throw new Error("CAMPAIGN_PROFILE must be ci-local, deployed or developer-local");
+  if (profile === "deployed" && env.CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION) throw new Error("The deployed profile never uses the local confirmation simulation");
+  const scenarios = selectScenarios(env.CAMPAIGN_SCENARIOS, profile);
   const execution = env.CONTAINER_APP_JOB_EXECUTION_NAME;
   const stamp = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(2, 14);
   const campaignId = env.CAMPAIGN_ID ?? `C${stamp}`;
@@ -73,7 +83,7 @@ async function main() {
   }
 
   const summary = await runCampaign({
-    campaignId, environmentProfile: environment, release,
+    campaignId, profile, environmentProfile: environment, release,
     applicationVersion: String(release?.agent_version ?? env.CAMPAIGN_APPLICATION_VERSION ?? "unversioned-local"),
     target: {
       target, accessKey: env.SYNTHETIC_ACCESS_KEY,
@@ -83,7 +93,7 @@ async function main() {
     maxTurns: Number(env.CAMPAIGN_MAX_TURNS ?? 24), log: (message) => console.error(message),
   });
   finish(summary.status, {
-    campaign_id: summary.campaign_id, environment_profile: summary.environment_profile, application_version: summary.application_version,
+    campaign_id: summary.campaign_id, campaign_profile: profile, environment_profile: summary.environment_profile, application_version: summary.application_version,
     job_execution: execution ?? null, evidence_store: summary.evidence_store, evidence_artifact: summary.evidence_artifact,
     not_a_pass: summary.not_a_pass,
     runs: summary.runs.map((run: any) => ({ scenario_id: run.scenario_id, mode: run.mode, status: run.status, stages: run.stages })),
