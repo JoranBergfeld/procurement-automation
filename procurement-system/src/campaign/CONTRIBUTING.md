@@ -64,6 +64,43 @@ The same operations are the model-driven actor's tools, filtered by the
 actor's `role`. Write each `description` and parameter description for a
 person who has never seen the code.
 
+### Supplier agents through the Python SDK
+
+Add `sdkAgent` to a supplier-agent stage to run it through the optional
+Python supplier SDK (`supplier-sdk/`) instead of the runner's own gateway
+client:
+
+```ts
+{ id: "read-assigned-tender", actor: { role: "supplier-agent", identity: "agent-a", organisation: "supplier-a" },
+  sdkAgent: { tender: "tender-a", grantedActions: ["view-case"] },      // or ["view-case", "submit-offer"]
+  persona, goal, steps: [{ operation: "read_tender", args: () => ({ tender: "tender-a" }) }] }
+```
+
+- Scripted mode performs the steps as SDK calls. Only `read_tender`,
+  `ask_question`, `read_clarifications`, `read_own_offers`,
+  `read_own_record`, `propose_offer_submission` and
+  `propose_offer_withdrawal` are allowed; the registry rejects others.
+- Model-driven mode runs the reference agent on Microsoft Agent Framework
+  with the stage's persona and goal, bound to `tender` and
+  `grantedActions`. The stage's `steps` are not used in that mode.
+- An offer action is never sent by the agent stage. It becomes a pending
+  proposal, and a later supplier-representative stage decides it with
+  `decide_agent_proposal`; an approved action is then sent by the SDK.
+- The SDK tells the gateway which client and interface version it is. The
+  read-only identity `gateway-route-auditor` reads that from
+  `GET /gateway/client-routes/<agent identity>`: per request the method,
+  path, tender, `interface_version`, `client` (`{ name, version }` or
+  `null` for the runner's own client) and `via_xroad_stub`. The client
+  name is self-declared; say so if a check depends on it.
+- The SDK accepts only a local origin, so this works in the `ci-local` and
+  `developer-local` profiles. In the `deployed` profile, or where no
+  Python runtime with the SDK is installed, the stage is `incomplete` with
+  that reason and nothing falls back to another client. Mark later stages
+  that should still run as `independent`, or set `profiles: ["ci-local"]`.
+- Locally: `pip install './supplier-sdk[agent-framework-live]'` and set
+  `CAMPAIGN_PYTHON` to that interpreter. Tests in
+  `tests/campaign/sdk-actor.test.mjs` show both modes.
+
 ### Persona and goal
 
 The model-driven actor receives only `persona` and `goal`. Give it the task

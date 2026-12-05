@@ -14,6 +14,7 @@ import { initQualification } from "../officer-workspace/qualification.ts";
 import { initAgentRuntime } from "../agent-runtime/runtime.ts";
 import { initRequirements } from "../officer-workspace/requirements.ts";
 import { initTenderWorkspaces } from "./tender-workspaces.ts";
+import { initGatewayClients } from "../officer-workspace/gateway-clients.ts";
 import { initEvidenceDelivery } from "../officer-workspace/evidence-delivery.ts";
 
 export function initializeWorkspace(db: DatabaseSync): void {
@@ -64,5 +65,6 @@ export function initializeWorkspace(db: DatabaseSync): void {
   initAgentRuntime(db);
   initRequirements(db);
   initTenderWorkspaces(db);
+  initGatewayClients(db);
   initEvidenceDelivery(db);
 }

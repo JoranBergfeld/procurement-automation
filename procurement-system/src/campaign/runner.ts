@@ -3,6 +3,7 @@ import { InfrastructureError, ProductClient, type TargetOptions } from "./client
 import { notAttempted, runModelStage, runScriptedStage, type Mode, type StageOutcome, type ToolChatModel } from "./actors.ts";
 import type { EvidenceReference, EvidenceStore } from "./evidence.ts";
 import type { PendingSubmission } from "./operations.ts";
+import { SdkActors, runSdkStage, type SdkModel } from "./sdk-actor.ts";
 import { dotted, type CampaignProfile, type ContractObservation, type Scenario, type TenderBinding } from "./scenario.ts";
 
 // Runs synthetic tenders end to end through the product surfaces of one environment, once with scripted actors and
@@ -22,6 +23,8 @@ export type CampaignOptions = {
   modes: Mode[];
   evidence: EvidenceStore;
   model: ToolChatModel | null;
+  /** The model deployment for supplier agents that run on Agent Framework through the Python SDK actor. */
+  supplierAgentModel?: SdkModel | null;
   maxTurns?: number;
   log?: (message: string) => void;
 };
@@ -217,6 +220,7 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
     ...(scenario.simulatedConfirmationFaults ? { simulatedConfirmationFaults: scenario.simulatedConfirmationFaults } : {}) });
   let observations: Observation[] = [];
   let failure: string | null = null;
+  const sdkActors = new SdkActors();
   try {
     const root = new ProductClient(options.target);
     const created = await root.call("campaign-operator", "POST", "/campaign/tender-workspaces", { form: { workspace_id: workspace } });
@@ -228,7 +232,9 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
     for (const stage of scenario.stages) {
       if (stopped) { record.stages.push(notAttempted(stage, stopped).outcome); continue; }
       client.forgetSessions();
-      const run = mode === "scripted" ? await runScriptedStage(stage, client, pending)
+      const run = stage.sdkAgent ? await runSdkStage({ stage, mode, client, pending, actors: sdkActors, model: options.supplierAgentModel ?? null,
+        simulatedConfirmation: options.target.simulatedSecondaryConfirmation, faults: scenario.simulatedConfirmationFaults })
+        : mode === "scripted" ? await runScriptedStage(stage, client, pending)
         : await runModelStage(stage, client, pending, options.model!, options.maxTurns ?? 24);
       record.stages.push(run.outcome);
       transcripts[stage.id] = run.transcript;
@@ -292,6 +298,8 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
   } catch (error) {
     if (!(error instanceof InfrastructureError)) throw error;
     failure = error.message;
+  } finally {
+    sdkActors.close();
   }
   const statuses = record.stages.map((stage: StageOutcome) => stage.status);
   if (failure) return finish("infrastructure-failure", failure);

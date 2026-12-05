@@ -27,6 +27,8 @@ export type StageOutcome = {
   status: "completed" | "actor-reported-blocked" | "incomplete" | "infrastructure-failure" | "not-attempted";
   reason: string | null; actions: ActionRecord[]; duration_ms: number;
   model_calls: number; input_tokens: number; output_tokens: number; served_model: string | null;
+  /** Present when the stage ran through the Python supplier SDK instead of the runner's own client. */
+  supplier_agent_runtime?: { kind: string; python: string; sdk_version: string; interface_versions: string[]; agent_framework: string | null };
 };
 
 export type StageRun = { outcome: StageOutcome; transcript: unknown[] };

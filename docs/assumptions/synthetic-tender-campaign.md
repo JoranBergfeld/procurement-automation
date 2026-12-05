@@ -38,6 +38,10 @@
 11. **Content-addressed evidence is protected enough for synthetic data.** The registry is append-only by role
     and tamper-evident by digest, but not locked against an Owner and without a retention rule.
 
+12. **A self-declared client header is acceptable evidence of the SDK route.** The gateway shows which client a
+    request said it was. A different client could send the same header, so this shows what was declared, not
+    what was verified. Evidence: the header is set only by the SDK in this repository.
+
 ## Impact if false
 
 - 1 or 2 false: campaign results overstate how much of a real tender or a real user journey was exercised.
@@ -47,12 +51,13 @@
   infrastructure failure or incomplete.
 - 8 false: model-driven results are not representative of the intended model.
 - 9 or 11 false: the evidence cannot support a qualification claim. None is made.
+- 12 false: a check about the SDK route needs evidence the gateway cannot give, such as an attested client.
 
 ## Validation
 
 Owner: Unknown. Triggers: the first run of the "Synthetic tender campaign" workflow against a promoted
 environment (3 to 7); before any result is used for agent qualification (1, 2, 8, 9, 11); before effort figures
-are quoted anywhere (10).
+are quoted anywhere (10); before the SDK route is cited as verified (12).
 
 ## Sources
 

@@ -41,9 +41,16 @@ once per workspace.
 5. **Agents propose, humans approve, on both sides.** No agent role has an approving, deciding, signing or
    awarding operation. A supplier agent's offer action is held until a synthetic supplier representative approves
    the exact proposal, and is then sent through the gateway unchanged.
-6. **The supplier agent in the campaign is a gateway client in Node.** The reference agent on Microsoft Agent
-   Framework is Python and is not in the release image. The campaign therefore does not exercise that agent or the
-   Python SDK. This is a known gap, not a substitute for testing them.
+6. **Two supplier-agent actors.** By default a supplier-agent stage uses the runner's own gateway client in Node,
+   which is all the release image can run. A stage may instead declare `sdkAgent` (added 2026-12-06): scripted
+   mode then calls the optional Python supplier SDK, and model-driven mode runs the reference agent on Microsoft
+   Agent Framework with the stage's persona and goal. Offer actions still wait for the synthetic supplier
+   representative; an approved action is sent by the SDK. The SDK accepts only a local origin, so this actor
+   exists in the local profiles. In the deployed profile, or without a Python runtime, such a stage is
+   `incomplete` with that reason and nothing falls back to the Node client.
+   The SDK now declares its name, version and interface version in request headers, and the gateway records them
+   per request for the read-only identity `gateway-route-auditor`. That declaration is self-reported; the gateway
+   cannot verify which library made a request.
 7. **Two profiles, recorded in every result** (coordinator decision). `ci-local`: an ephemeral product on the CI
    runner with the labelled local simulation, for all contract scenarios. `deployed`: the private job in a
    promoted environment, for the varied tenders and the contract scenarios that are valid there. Every profile
@@ -102,11 +109,17 @@ repository. One repetition per mode; no statistical claim.
 - A model-driven tender used about 50 model calls and 120,000 input tokens and took four to six minutes locally.
 - The workflow's `ci-local` script was run on a developer machine with the live model. It has not run on a
   GitHub runner.
+- SDK actor, live: the reference agent on Agent Framework 1.26.0 with the sandbox model read its tender, asked a
+  clarification, read its offers and requested approval for one submission. A model-driven representative
+  approved it, the SDK sent it and the product accepted it. The gateway recorded all four requests as
+  `synthetic-procurement-supplier-sdk/0.1.0`, interface `v1`, through the X-Road stub. The first live attempt
+  exposed a defect in the actor (the agent failed after the SDK had already sent the offer, and the result said
+  nothing was sent); it is fixed and covered by a test.
 
 ## Open questions
 
-- Running a browser inside the private environment, and exercising the Python SDK and the Agent Framework
-  reference agent from the campaign.
+- Running a browser inside the private environment, and running the Python SDK actor anywhere but locally (the
+  SDK refuses non-local origins and the release image has no Python).
 - An observer that is independent of the application, without which no matched pair can pass.
 - Whether one deployed run can cover every contract scenario within the job's three-hour limit.
 
