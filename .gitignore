@@ -1,3 +1,4 @@
 
 # Live Fabric reconciliation evidence is reported, not committed.
 fabric-kpi-evidence.json
+__pycache__/

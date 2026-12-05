@@ -24,3 +24,25 @@ jobs:
             echo "Custody check is not present on the base branch; maintainer bootstrap review required."
             exit 1
           fi
+      - name: Verify exact-hash approvals for every public contract
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git show "$BASE_SHA:oracle/custody.py" 2>/dev/null | grep -q "verify-approvals"; then
+            git show "$BASE_SHA:oracle/custody.py" > "$RUNNER_TEMP/oracle-custody.py"
+            python3 "$RUNNER_TEMP/oracle-custody.py" verify-approvals "$GITHUB_WORKSPACE"
+          else
+            echo "::notice::The base branch has no approval verifier yet; using this pull request's copy for the bootstrap run."
+            python3 oracle/custody.py verify-approvals "$GITHUB_WORKSPACE"
+          fi
+
+  oracle-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Run the oracle harness tests
+        run: |
+          python3 -m pip install --quiet --user -r oracle/requirements.txt
+          git config --global user.email "oracle-tests@example.test"
+          git config --global user.name "Oracle tests"
+          python3 -m unittest discover -s oracle/tests
