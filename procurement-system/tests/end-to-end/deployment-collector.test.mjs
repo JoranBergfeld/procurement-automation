@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { collectEnvironment } from "../../src/deployment/collector.ts";
 
@@ -134,6 +135,7 @@ test("a failed read marks the environment incomplete instead of inventing absenc
 test("SQL permission evidence is collected only from successful probe jobs with the expected managed identity", async () => {
   const azure = fakeAzure();
   const runner = async (command, args) => {
+    for (const arg of args) assert.doesNotMatch(arg, /[|&<>^]/, "Windows runs az through cmd.exe, which would interpret these");
     const key = args.slice(0, 3).join(" ");
     if (key === "containerapp job list") return { exitCode: 0, stdout: JSON.stringify(["runtime", "migration"].map((role) => ({
       name: `job-probe-${role}`, tags: { "procurement-store-job": `probe-${role}` },
@@ -149,7 +151,9 @@ test("SQL permission evidence is collected only from successful probe jobs with 
       assert.equal(args[args.indexOf("--url") + 1], "https://api.loganalytics.io/v1/workspaces/ws-customer/query");
       assert.equal(args[args.indexOf("--resource") + 1], "https://api.loganalytics.io");
       assert.equal(args[args.indexOf("--subscription") + 1], SUB);
-      const { query } = JSON.parse(args[args.indexOf("--body") + 1]);
+      const body = args[args.indexOf("--body") + 1];
+      assert.match(body, /^@/, "the query body is passed by file so cmd.exe never parses KQL pipes");
+      const { query } = JSON.parse(readFileSync(body.slice(1), "utf8"));
       const role = /JobName == 'job-probe-(\w+)'/.exec(query)[1];
       assert.match(query, /ContainerGroupName startswith 'probe-execution-'/);
       assert.match(query, new RegExp(`ContainerName == 'sql-probe-${role}'`));

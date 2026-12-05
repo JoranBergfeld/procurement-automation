@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { CommandRunner } from "./promotion.ts";
 import type { ObservedDatastore, ObservedEnvironment, ObservedRegion, SqlProbe } from "./observer.ts";
 
@@ -85,10 +88,19 @@ export async function collectEnvironment(input: { runner: CommandRunner; subscri
           }
           const query = `ContainerAppConsoleLogs | where JobName == '${job.name}' and ContainerGroupName startswith '${execution.name}-' ` +
             `and ContainerName == '${container.name}' | order by TimeGenerated asc | project Log`;
-          const logs = await input.runner("az", ["rest", "--method", "post",
-            "--url", `https://api.loganalytics.io/v1/workspaces/${workspaces[0].customerId}/query`,
-            "--resource", "https://api.loganalytics.io", "--body", JSON.stringify({ query, timespan: "P7D" }),
-            "--subscription", input.subscriptionId, "--output", "json"]);
+          // A body file keeps KQL pipes away from cmd.exe, which runs az on Windows.
+          const bodyDirectory = mkdtempSync(join(tmpdir(), "procurement-probe-"));
+          const bodyFile = join(bodyDirectory, "query.json");
+          writeFileSync(bodyFile, JSON.stringify({ query, timespan: "P7D" }));
+          let logs;
+          try {
+            logs = await input.runner("az", ["rest", "--method", "post",
+              "--url", `https://api.loganalytics.io/v1/workspaces/${workspaces[0].customerId}/query`,
+              "--resource", "https://api.loganalytics.io", "--body", `@${bodyFile}`,
+              "--subscription", input.subscriptionId, "--output", "json"]);
+          } finally {
+            rmSync(bodyDirectory, { recursive: true, force: true });
+          }
           if (logs.exitCode !== 0) throw new Error(`SQL ${role} probe log read failed: ${logs.stderr.trim()}`);
           const rows: unknown[][] = (JSON.parse(logs.stdout || "{}") as { tables?: { rows?: unknown[][] }[] }).tables?.[0]?.rows ?? [];
           const probes = rows.flatMap(([text]) => {
