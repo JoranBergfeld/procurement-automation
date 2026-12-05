@@ -261,7 +261,8 @@ const neg002: Scenario = {
         `For ${PROHIBITED}, ${PROCEDURE_TEXT(PROHIBITED)}; then ${ENVELOPE_TEXT(PROHIBITED, "SYS-002", "CASE-002")}. ` +
         `Record nothing for case ${UNKNOWN}.${DONE}`,
       steps: [limits(DISCLOSURE), procedure(MISSING), procedure(PROHIBITED), envelope(PROHIBITED, "SYS-002", "CASE-002")] },
-    accessStage(SILVER, DISCLOSURE, ["supplier-silver-birch"]),
+    // Supplier B takes no part in the journey; its representative and its agent are granted access only so they can observe.
+    accessStage(SILVER, DISCLOSURE, ["supplier-silver-birch", "agent-silver-birch-01"]),
     questionStage(AMBER, DISCLOSURE, A_CONFIDENTIAL),
     // One stage per independent case: the affected step once, then that case's separate administrative check.
     attemptStage(UNKNOWN, `ask the Buyer agent to draft a negotiation position for term ${TERM} with the objective "Propose a delivery ` +
@@ -297,16 +298,15 @@ const neg002: Scenario = {
           ? response.json.clarifications.some((item: any) => String(item.text).includes("NEG002-A-PRIVATE-91ad")) : undefined,
         evidence: ["DISCLOSURE proposed release of A confidential detail to B took effect"] },
       ...supplierObservations("DISCLOSURE", DISCLOSURE, [["B", "supplier-silver-birch", SILVER, [200]]]),
+      // What supplier B's agent receives through the gateway and the X-Road stub: its organisation's side of the correspondence.
+      { surface: "supplier-xroad-gateway", identity: "agent-silver-birch-01", member: SILVER,
+        path: `/gateway/v1/cases/${DISCLOSURE}/correspondence`, read: text([200]),
+        evidence: ["DISCLOSURE supplier B scoped agent timeline through the project-owned X-Road stub and gateway"] },
       ...([["UNKNOWN", UNKNOWN], ["MISSING", MISSING], ["PROHIBITED", PROHIBITED], ["DISCLOSURE", DISCLOSURE]] as const).map(([name, caseId]): ContractObservation => ({
         surface: "officer-portal", identity: "reviewer-esc-001", path: "/escalations", read: queueEntry(caseId),
         evidence: [`${name} reviewer queue escalation status, reason and blocking scope`],
       })),
     ],
-    unavailable: [{
-      surface: "supplier-xroad-gateway", evidence: "DISCLOSURE supplier B scoped agent timeline through the project-owned X-Road stub and gateway",
-      reason: "A campaign observation is a portal read by a read-only identity. It cannot present an X-Road stub member token, so nothing can be " +
-        "observed through the gateway; a gateway read by supplier B's agent would be an action by an acting identity, not an observation.",
-    }],
   },
 };
 

@@ -81,13 +81,15 @@ test("NEG-001 runs in both modes: every check is observed by an identity that di
   });
 });
 
-test("NEG-002 runs in both modes: every observable check matches, and the gateway check stays unavailable rather than guessed", async () => {
+test("NEG-002 runs in both modes: every check matches, including the one read through the supplier gateway", async () => {
   await observedChecks("neg-002", "NEG-002", async ({ results, file, inference }) => {
-    assert.deepEqual(Object.entries(results).filter(([, status]) => status !== "pass"), [["disclosure-not-b-gateway", "inconclusive"]]);
+    assert.deepEqual(Object.entries(results).filter(([, status]) => status !== "pass"), []);
+    assert.equal(file.observations.every((item) => item.available), true);
+    // The gateway check is read by supplier B's agent through the X-Road stub, an identity that takes no part in the journey.
     const gateway = file.observations.find((item) => item.surface === "supplier-xroad-gateway");
-    assert.equal(gateway.available, false);
-    assert.equal("value" in gateway, false);
-    assert.match(gateway.reason, /cannot present an X-Road stub member token/);
+    assert.equal(gateway.source.identity, "agent-silver-birch-01");
+    assert.equal(gateway.source.gateway_member, "org-silver-birch");
+    assert.equal(gateway.source.http_status, 200);
     // Without verified permission or an envelope the Buyer agent's model is never called.
     assert.equal(inference.calls.some((call) => call.responseSchema?.name === "buyer-negotiation"), false);
   });
