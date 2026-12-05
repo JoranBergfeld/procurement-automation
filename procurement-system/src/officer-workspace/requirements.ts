@@ -4,6 +4,7 @@ import type { InferenceClient } from "../agent-runtime/inference.ts";
 import { requirementStructuringAgent, type RequirementOutput } from "../agents/requirements.ts";
 import { applyProposal, decideProposal, isAgentActor, runAgent, type AgentRunContext, type ApplyResult } from "../agent-runtime/runtime.ts";
 import { validateAgainstSchema } from "../agent-runtime/schema.ts";
+import { noticeContexts } from "./notice-validation.ts";
 
 type Snapshot = { requirementVersion: string | null; noticeVersion: number; published: boolean };
 
@@ -28,7 +29,7 @@ function snapshot(db: DatabaseSync, reference: string): Snapshot {
   return { requirementVersion: version?.id ?? null, noticeVersion: notice?.version ?? 0, published: Boolean(notice?.published) };
 }
 
-export async function proposeRequirements(context: AgentRunContext, validationContext: "fixture" | "missing") {
+export async function proposeRequirements(context: AgentRunContext, validationContext: string) {
   const item = context.db.prepare("SELECT need FROM cases WHERE reference = ?").get(context.caseReference) as { need: string } | undefined;
   if (!item) throw new Error("Case not found");
   const before = snapshot(context.db, context.caseReference);
@@ -108,7 +109,8 @@ export async function handleRequirementAgent(db: DatabaseSync, req: IncomingMess
   const send = (status: number, content: string) => {
     res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Requirement Structuring agent</title></head>
-      <body><h1>Requirement Structuring agent (L3)</h1><p>Synthetic local draft only; not official publication or legal assurance.</p>
+      <body><h1>Requirement Structuring agent (L3)</h1><p>Synthetic local draft only; not official publication or legal assurance. A proposal is offered only when its notice passes
+      local validation with the pinned eForms SDK; that is not TED approval or proof of legal compliance.</p>
       <p>Agents propose; humans approve. Accepting a proposal does not approve requirements or publication.</p>
       ${content}<p><a href="/cases/${options.caseReference}">Back to case</a></p></body></html>`);
   };
@@ -120,7 +122,7 @@ export async function handleRequirementAgent(db: DatabaseSync, req: IncomingMess
       .all(options.caseReference, requirementStructuringAgent.agentId);
     return send(200, `${options.canEdit ? `<form method="post" action="${path}/propose">
       <label>Validation context <select name="context"><option value="missing">Missing (inconclusive)</option>
-      <option value="fixture">Synthetic fixture only; SDK not executed</option></select></label>
+      ${Object.entries(noticeContexts).map(([id, context]) => `<option value="${escape(id)}">${escape(context.label)}</option>`).join("")}</select></label>
       <button>Request model-driven proposal</button></form>` : ""}
       ${runs.map((run) => `<article><h2>Run ${escape(run.run_id)}: ${escape(run.status)}</h2>
         ${run.output_json ? `<pre>${escape(run.output_json)}</pre>` : ""}
@@ -145,7 +147,7 @@ export async function handleRequirementAgent(db: DatabaseSync, req: IncomingMess
   const values = new URLSearchParams(body);
   if (operation === "propose") {
     const context = values.get("context") ?? "missing";
-    if (context !== "fixture" && context !== "missing") return send(400, "Invalid validation context.");
+    if (context !== "missing" && !Object.hasOwn(noticeContexts, context)) return send(400, "Invalid validation context.");
     if (snapshot(db, options.caseReference).published) return send(409, "Published requirements are locked.");
     await proposeRequirements({
       db, caseReference: options.caseReference, requestedBy: options.user, requesterAuthorised: options.canEdit,
