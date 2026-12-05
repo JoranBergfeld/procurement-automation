@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { evaluationAgent, type EvaluationAssessment } from "../agent-runtime/evaluation.ts";
 import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun } from "../agent-runtime/runtime.ts";
+import { hasPendingOfferActions } from "./offers.ts";
 
 type Row = Record<string, any>;
 const caseId = "SYN-REVIEW-001";
@@ -175,7 +176,9 @@ export async function handleReviews(
   const procedure = db.prepare("SELECT * FROM review_procedures WHERE tender_id = ?").get(caseId) as Row;
   if (req.method === "POST" && url.pathname === `${prefix}/open`) {
     const now = new Date().toISOString();
-    if (procedure.opened_at || now < procedure.deadline_at || now < procedure.criteria_published_at) {
+    // Opening is the deadline snapshot in use: it waits for supplier actions still awaiting their secondary outcome.
+    if (procedure.opened_at || now < procedure.deadline_at || now < procedure.criteria_published_at ||
+        hasPendingOfferActions(db, caseId)) {
       json(res, 409, { status: "opening-not-permitted" }); return true;
     }
     db.prepare("UPDATE review_procedures SET opened_at = ?, opened_by = ? WHERE tender_id = ?")

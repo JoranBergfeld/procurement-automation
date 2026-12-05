@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
+import { deferUntilSecondaryConfirmation, releaseAfterSecondaryConfirmation } from "../storage/http.ts";
+import type { SecondaryConfirmation } from "../storage/workspace.ts";
 
 type Row = Record<string, any>;
 
@@ -82,8 +84,41 @@ function digest(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
+export type OfferConfirmationPolicy =
+  | { kind: "simulated" }
+  | { kind: "geo-secondary"; timeoutMs: number; graceMs: number }
+  | { kind: "single-region" }
+  | { kind: "unavailable" };
+
+const GEO_CONFIRMED = "positive-geo-secondary";
+const SINGLE_REGION = "not-applicable-single-region";
+const PENDING = "pending-confirmation";
+
+/**
+ * How a supplier offer action is confirmed. Local SQLite keeps the labelled simulation. Durable checkpoint
+ * storage acknowledges only under an explicitly declared deployment mode; anything else fails closed.
+ */
+export function offerConfirmationPolicy(env: NodeJS.ProcessEnv = process.env): OfferConfirmationPolicy {
+  if (env.WORKSPACE_STORAGE !== "azure-sql-checkpoint") return { kind: "simulated" };
+  const positive = (value: string | undefined, fallback: number) => {
+    const parsed = Number(value ?? fallback);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  };
+  if (env.OFFER_CONFIRMATION_MODE === "geo-secondary") {
+    return {
+      kind: "geo-secondary",
+      timeoutMs: positive(env.OFFER_CONFIRMATION_TIMEOUT_MS, 30_000),
+      graceMs: positive(env.OFFER_CONFIRMATION_RESOLUTION_GRACE_MS, 15_000),
+    };
+  }
+  if (env.OFFER_CONFIRMATION_MODE === "single-region-primary-commit") return { kind: "single-region" };
+  return { kind: "unavailable" };
+}
+
 function attemptResponse(attempt: Row): Record<string, unknown> {
-  const unproven = process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint" && !!attempt.acknowledged;
+  // An acknowledgement carried into durable storage is honoured only with an actual receipt or the declared single-region mode.
+  const unproven = process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint" && !!attempt.acknowledged &&
+    ![GEO_CONFIRMED, SINGLE_REGION].includes(String(attempt.secondary_confirmation));
   return {
     action_id: attempt.action_id,
     status: unproven ? "secondary-evidence-unavailable" : attempt.status,
@@ -182,6 +217,10 @@ export function initOffers(db: DatabaseSync): void {
   if (!columns.some((column) => column.name === "action_kind")) {
     db.exec("ALTER TABLE offer_submissions ADD COLUMN action_kind TEXT NOT NULL DEFAULT 'submit'");
   }
+  // Kept beside the action rather than on it, so the action row keeps the shape earlier fixtures copy positionally.
+  db.exec(`CREATE TABLE IF NOT EXISTS offer_confirmations (
+    action_id TEXT PRIMARY KEY REFERENCES offer_submissions(action_id), confirmation_json TEXT NOT NULL, resolved_at TEXT NOT NULL
+  )`);
   const tender = db.prepare("INSERT OR IGNORE INTO offer_tenders VALUES (?, ?, 1)");
   const membership = db.prepare("INSERT OR IGNORE INTO offer_supplier_memberships VALUES (?, ?)");
   for (const fixture of tenders) {
@@ -205,6 +244,36 @@ export function initOffers(db: DatabaseSync): void {
   }
 }
 
+/** The case-scoped audit view of every offer action, its confirmation receipt and its protected evidence. */
+export function offerAudit(db: DatabaseSync, caseId: string): Record<string, unknown> {
+  const attempts = db.prepare(`SELECT s.*, c.confirmation_json, c.resolved_at FROM offer_submissions s
+    LEFT JOIN offer_confirmations c ON c.action_id = s.action_id WHERE s.tender_id = ? ORDER BY s.created_at, s.action_id`)
+    .all(caseId) as Row[];
+  return {
+    case_id: caseId,
+    offers: (db.prepare(`SELECT supplier_org AS supplier_organisation, offer_version, status, current
+      FROM offer_versions WHERE tender_id = ? ORDER BY supplier_org, offer_version`).all(caseId) as Row[])
+      .map((offer) => ({ ...offer, current: !!offer.current })),
+    conflicts: db.prepare(`SELECT action_id, supplier_org AS supplier_organisation, actor_id, reason, created_at
+      FROM offer_action_conflicts WHERE tender_id = ? ORDER BY id`).all(caseId),
+    submissions: attempts.map((attempt) => ({
+      ...attemptResponse(attempt),
+      supplier_organisation: attempt.supplier_org,
+      actor_id: attempt.actor_id,
+      signature_legal_effect: "none",
+      amount_eur: attempt.amount_eur,
+      case_limits_version: attempt.case_limits_version,
+      case_policy_version: attempt.case_policy_version,
+      reason: attempt.reason,
+      created_at: attempt.created_at,
+      ...(attempt.confirmation_json ? { confirmation: JSON.parse(String(attempt.confirmation_json)), resolved_at: attempt.resolved_at } : {}),
+      protected_evidence: attempt.action_kind === "withdraw" || attempt.status === PENDING
+        ? { availability: "not-applicable" } : protectedEvidence(db, attempt),
+    })),
+    ...(offerConfirmationPolicy().kind === "simulated" ? {} : { deadline_snapshot: deadlineSnapshot(db, caseId) }),
+  };
+}
+
 export async function handleOffers(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
 ): Promise<boolean> {
@@ -213,6 +282,7 @@ export async function handleOffers(
     else json(res, 200, { status: "unsupported-offer-variants-stop-and-escalate-before-proceeding" });
     return true;
   }
+  settleExpiredOfferActions(db);
   const supplierPath = /^\/supplier\/cases\/(SYN-LIMIT-00[12]|SYN-REVIEW-001)\/offers$/.exec(url.pathname);
   if (req.method === "GET" && supplierPath) {
     const caseId = supplierPath[1];
@@ -232,28 +302,13 @@ export async function handleOffers(
       json(res, 403, { status: "denied" });
       return true;
     }
-    const attempts = db.prepare("SELECT * FROM offer_submissions WHERE tender_id = ? ORDER BY created_at, action_id")
-      .all(caseId) as Row[];
-    json(res, 200, {
-      case_id: caseId,
-      offers: (db.prepare(`SELECT supplier_org AS supplier_organisation, offer_version, status, current
-        FROM offer_versions WHERE tender_id = ? ORDER BY supplier_org, offer_version`).all(caseId) as Row[])
-        .map((offer) => ({ ...offer, current: !!offer.current })),
-      conflicts: db.prepare(`SELECT action_id, supplier_org AS supplier_organisation, actor_id, reason, created_at
-        FROM offer_action_conflicts WHERE tender_id = ? ORDER BY id`).all(caseId),
-      submissions: attempts.map((attempt) => ({
-        ...attemptResponse(attempt),
-        supplier_organisation: attempt.supplier_org,
-        actor_id: attempt.actor_id,
-        signature_legal_effect: "none",
-        amount_eur: attempt.amount_eur,
-        case_limits_version: attempt.case_limits_version,
-        case_policy_version: attempt.case_policy_version,
-        reason: attempt.reason,
-        created_at: attempt.created_at,
-        protected_evidence: attempt.action_kind === "withdraw" ? { availability: "not-applicable" } : protectedEvidence(db, attempt),
-      })),
-    });
+    json(res, 200, offerAudit(db, caseId));
+    return true;
+  }
+  const snapshotPath = /^\/officer\/cases\/(SYN-LIMIT-00[12]|SYN-REVIEW-001)\/deadline-snapshot$/.exec(url.pathname);
+  if (req.method === "GET" && snapshotPath) {
+    if (user !== "officer-case-001") json(res, 403, { status: "denied" });
+    else json(res, 200, deadlineSnapshot(db, snapshotPath[1]));
     return true;
   }
 
@@ -284,21 +339,156 @@ export async function handleOffers(
   }
   const values = await form(req);
   const confirmation = req.headers["x-synthetic-secondary-confirmation"];
-  const result = recordOfferAction(db, caseId, member, user, values, typeof confirmation === "string" ? confirmation : "");
-  json(res, result.status, result.body);
+  completeOfferAction(db, res, recordOfferAction(db, caseId, member, user, values, typeof confirmation === "string" ? confirmation : ""),
+    (response, result) => json(response, result.status, result.body));
   return true;
 }
 
-export type OfferActionResult = { status: number; body: Record<string, unknown> };
+/**
+ * Sends the outcome of `recordOfferAction` on any supplier surface. A pending action is resolved only after the
+ * geo-secondary is asked to confirm its commit, and an acceptance is released only once the secondary also holds
+ * the recorded outcome. Without that durable boundary the action fails closed.
+ */
+export function completeOfferAction(
+  db: DatabaseSync, res: ServerResponse, result: OfferActionResult,
+  respond: (response: ServerResponse, result: OfferActionResult) => void,
+): void {
+  const policy = offerConfirmationPolicy();
+  if (policy.kind !== "geo-secondary") return respond(res, result);
+  const release = (response: ServerResponse, outcome: OfferActionResult) => {
+    const withheld = { action_id: outcome.body.action_id, status: "acknowledgement-withheld", accepted: false, acknowledged: false,
+      reason: "secondary-does-not-yet-hold-the-recorded-outcome", replay: "same-action-id" };
+    if (outcome.body.accepted === true && !releaseAfterSecondaryConfirmation(response, policy.timeoutMs, withheld)) {
+      return respond(response, { status: 503, body: withheld });
+    }
+    respond(response, outcome);
+  };
+  const actionId = result.pendingActionId;
+  if (!actionId) return release(res, result);
+  const deferred = deferUntilSecondaryConfirmation(res, policy.timeoutMs,
+    (later, confirmation, response) => release(response, resolveOfferAction(later, actionId, confirmation)));
+  if (!deferred) {
+    release(res, resolveOfferAction(db, actionId, {
+      confirmed: false, method: "none", checkpoint_version: null, checkpoint_sha256: null, primary_committed_at: null,
+      primary_server: null, secondary_server: null, secondary_version: null, secondary_observed_at: null, confirmed_at: null,
+      elapsed_ms: 0, timeout_ms: policy.timeoutMs, failure: "geo-secondary-confirmation-unavailable",
+    }));
+  }
+}
+
+function applyAcceptedAction(db: DatabaseSync, attempt: Row): void {
+  const { action_id: actionId, tender_id: caseId, supplier_org: member, offer_version: offerVersion } = attempt;
+  if (attempt.action_kind === "withdraw") {
+    db.prepare(`UPDATE offer_versions SET current = 0, status = 'withdrawn'
+      WHERE tender_id = ? AND supplier_org = ? AND offer_version = ?`).run(caseId, member, offerVersion);
+    return;
+  }
+  const evidenceIds = JSON.parse(String(attempt.evidence_ids_json)) as string[];
+  const snapshot = db.prepare(`SELECT evidence_id, content FROM offer_evidence
+    WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND evidence_id IN (${evidenceIds.map(() => "?").join(",")})`)
+    .all(caseId, member, offerVersion, ...evidenceIds) as Row[];
+  const protect = db.prepare(`INSERT INTO offer_submission_evidence
+    (action_id, evidence_id, content_snapshot, content_sha256) VALUES (?, ?, ?, ?)`);
+  for (const item of snapshot) protect.run(actionId, item.evidence_id, item.content, digest(String(item.content)));
+  db.prepare("UPDATE offer_versions SET current = 0 WHERE tender_id = ? AND supplier_org = ?").run(caseId, member);
+  db.prepare(`INSERT INTO offer_versions
+    (tender_id, supplier_org, offer_version, content, amount_eur, status, current)
+    VALUES (?, ?, ?, ?, ?, 'accepted', 1)
+    ON CONFLICT(tender_id, supplier_org, offer_version) DO UPDATE SET content=excluded.content,
+      amount_eur=excluded.amount_eur, status='accepted', current=1`)
+    .run(caseId, member, offerVersion, attempt.payload, attempt.amount_eur);
+}
+
+/**
+ * A pending action left without an outcome (an interrupted request, or a failover that carried only the action)
+ * was never acknowledged, so once its timeout and resolution grace have passed it is a failed attempt.
+ */
+export function settleExpiredOfferActions(db: DatabaseSync, now: Date = new Date()): void {
+  const policy = offerConfirmationPolicy();
+  if (policy.kind !== "geo-secondary") return;
+  const cutoff = new Date(now.getTime() - policy.timeoutMs - policy.graceMs).toISOString();
+  const expired = db.prepare(`SELECT action_id FROM offer_submissions WHERE status = '${PENDING}' AND created_at < ?`).all(cutoff) as Row[];
+  for (const { action_id: actionId } of expired) {
+    db.prepare(`UPDATE offer_submissions SET status = 'retryable-failure', reason = 'secondary-confirmation-not-within-timeout',
+      secondary_confirmation = 'unresolved-at-timeout' WHERE action_id = ?`).run(actionId);
+    db.prepare("INSERT OR REPLACE INTO offer_confirmations VALUES (?, ?, ?)").run(actionId,
+      JSON.stringify({ confirmed: false, failure: "no-outcome-recorded-within-timeout", timeout_ms: policy.timeoutMs }), now.toISOString());
+  }
+}
+
+/** Decides a pending action from what the geo-secondary was observed to hold for its commit. */
+export function resolveOfferAction(db: DatabaseSync, actionId: string, confirmation: SecondaryConfirmation): OfferActionResult {
+  const attempt = db.prepare("SELECT * FROM offer_submissions WHERE action_id = ?").get(actionId) as Row | undefined;
+  if (!attempt) throw new Error("Unknown offer action");
+  if (attempt.status !== PENDING) return { status: 200, body: attemptResponse(attempt) };
+  const tender = db.prepare("SELECT deadline_at FROM offer_tenders WHERE tender_id = ?").get(attempt.tender_id) as Row | undefined;
+  // The primary's own commit time decides timeliness; a commit that landed after the deadline is not a pre-deadline action.
+  const late = !!confirmation.primary_committed_at && !!tender &&
+    new Date(confirmation.primary_committed_at) > new Date(String(tender.deadline_at));
+  const outcome = !confirmation.confirmed
+    ? { status: "retryable-failure", reason: "secondary-confirmation-not-within-timeout", label: "not-confirmed-within-timeout" }
+    : late ? { status: "blocked", reason: "submission-window-closed", label: GEO_CONFIRMED }
+      : { status: "accepted", reason: "", label: GEO_CONFIRMED };
+  const accepted = Number(outcome.status === "accepted");
+  db.exec("BEGIN");
+  try {
+    db.prepare(`UPDATE offer_submissions SET status = ?, accepted = ?, acknowledged = ?, secondary_confirmation = ?,
+      confirmation_within_timeout = ?, reason = ? WHERE action_id = ?`)
+      .run(outcome.status, accepted, accepted, outcome.label, Number(confirmation.confirmed), outcome.reason, actionId);
+    db.prepare("INSERT OR REPLACE INTO offer_confirmations VALUES (?, ?, ?)")
+      .run(actionId, JSON.stringify(confirmation), new Date().toISOString());
+    if (accepted) applyAcceptedAction(db, attempt);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  const resolved = db.prepare("SELECT * FROM offer_submissions WHERE action_id = ?").get(actionId) as Row;
+  return { status: accepted ? 201 : 200, body: attemptResponse(resolved) };
+}
+
+export function hasPendingOfferActions(db: DatabaseSync, caseId: string): boolean {
+  settleExpiredOfferActions(db);
+  return !!db.prepare(`SELECT 1 FROM offer_submissions WHERE tender_id = ? AND status = '${PENDING}' LIMIT 1`).get(caseId);
+}
+
+/**
+ * The offers that count at the deadline. It is not final before the deadline or while any committed action still
+ * awaits its geo-secondary outcome; offer content stays sealed.
+ */
+export function deadlineSnapshot(db: DatabaseSync, caseId: string, now: Date = new Date()): Record<string, unknown> {
+  settleExpiredOfferActions(db, now);
+  const tender = db.prepare("SELECT deadline_at FROM offer_tenders WHERE tender_id = ?").get(caseId) as Row | undefined;
+  const pending = db.prepare(`SELECT action_id, supplier_org AS supplier_organisation, created_at FROM offer_submissions
+    WHERE tender_id = ? AND status = '${PENDING}' ORDER BY created_at, action_id`).all(caseId) as Row[];
+  const passed = !!tender && now >= new Date(String(tender.deadline_at));
+  const final = passed && pending.length === 0;
+  const offers = final ? (db.prepare(`SELECT v.supplier_org AS supplier_organisation, v.offer_version,
+      (SELECT s.action_id FROM offer_submissions s WHERE s.tender_id = v.tender_id AND s.supplier_org = v.supplier_org
+        AND s.offer_version = v.offer_version AND s.accepted = 1 AND s.action_kind = 'submit'
+        ORDER BY s.created_at DESC, s.action_id DESC LIMIT 1) AS supplier_action_id
+    FROM offer_versions v WHERE v.tender_id = ? AND v.status = 'accepted' AND v.current = 1
+    ORDER BY v.supplier_org`).all(caseId) as Row[]).map((offer) => ({ ...offer, timely: true })) : [];
+  return {
+    case_id: caseId, deadline_at: tender?.deadline_at ?? null, as_of: now.toISOString(), snapshot_final: final,
+    reason: final ? null : !passed ? "deadline-not-reached" : "pending-offer-confirmations",
+    pending_actions: pending.map((action) => ({ action_id: action.action_id, supplier_organisation: action.supplier_organisation })),
+    offers,
+  };
+}
+
+export type OfferActionResult = { status: number; body: Record<string, unknown>; pendingActionId?: string };
 
 /**
  * The single supplier offer lifecycle shared by every permitted surface. Callers must already have checked the
- * actor's current authority. `confirmationMode` is the simulated secondary-confirmation result ("positive",
- * "late" or anything else for missing); it is never proof of an actual geo-secondary receipt.
+ * actor's current authority and must send the result through `completeOfferAction`. `confirmationMode` is the
+ * simulated secondary-confirmation result ("positive", "late" or anything else for missing) used only by local
+ * SQLite; it is never proof of an actual geo-secondary receipt and is ignored by durable storage.
  */
 export function recordOfferAction(
   db: DatabaseSync, caseId: string, member: string, user: string, values: URLSearchParams, confirmationMode: string,
 ): OfferActionResult {
+  settleExpiredOfferActions(db);
   const procedure = db.prepare("SELECT * FROM offer_procedure WHERE tender_id = ?").get(caseId) as Row | undefined;
   if (procedure?.requires_variants) {
     return { status: 409, body: { status: "unsupported-offer-variants-stop-and-escalate-before-proceeding" } };
@@ -326,10 +516,8 @@ export function recordOfferAction(
         VALUES (?, ?, ?, ?, 'action-id-conflict', ?)`).run(actionId, caseId, member, user, new Date().toISOString());
       return { status: 409, body: { status: "action-id-conflict" } };
     }
-    if (process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint" && previous.acknowledged) {
-      return { status: 503, body: attemptResponse(previous) };
-    }
-    return { status: 200, body: attemptResponse(previous) };
+    const replay = attemptResponse(previous);
+    return { status: previous.acknowledged && !replay.acknowledged ? 503 : 200, body: replay };
   }
 
   const now = new Date();
@@ -354,8 +542,12 @@ export function recordOfferAction(
   const limit = db.prepare(`SELECT status, limits_json, version, policy_version FROM case_limit_versions
     WHERE case_reference = ? ORDER BY version_number DESC LIMIT 1`).get(caseId) as Row | undefined;
   const maximum = limit ? Number((JSON.parse(String(limit.limits_json)) as { maximum_total_value_eur: number }).maximum_total_value_eur) : 0;
+  const policy = offerConfirmationPolicy();
   let blocked: string | undefined;
   if (!tender || now > new Date(String(tender.deadline_at))) blocked = "submission-window-closed";
+  // One supplier's actions on a tender are decided in commit order, so a second waits for the first outcome.
+  else if (db.prepare(`SELECT 1 FROM offer_submissions WHERE tender_id = ? AND supplier_org = ? AND status = '${PENDING}' LIMIT 1`)
+    .get(caseId, member)) blocked = "prior-action-pending-confirmation";
   else if (!version) blocked = "offer-version-unavailable";
   else if (action === "withdraw" && !version.current) blocked = "offer-version-not-current";
   else if (action === "withdraw") { /* No offer content or price is changed by withdrawal. */ }
@@ -366,14 +558,17 @@ export function recordOfferAction(
   else if (!evidenceValid) blocked = "required-evidence-missing-or-inaccessible";
   else if (limit?.status !== "published" || amount > maximum) blocked = "case-limit-not-satisfied";
 
-  const confirmationRequired = process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint" || !!tender?.secondary_confirmation_required;
+  const confirmationRequired = policy.kind !== "simulated" || !!tender?.secondary_confirmation_required;
   // Configuration and healthy replication links are not transaction-specific secondary receipts.
-  if (process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint") confirmationMode = "missing";
-  const confirmationStatus = !confirmationRequired ? "not-required" :
-    confirmationMode === "positive" ? "positive-simulated" :
-      confirmationMode === "late" ? "late-positive-simulated" : "missing";
-  const timedOut = !blocked && confirmationRequired && confirmationMode !== "positive";
-  const status = blocked ? "blocked" : timedOut ? "retryable-failure" : "accepted";
+  if (policy.kind !== "simulated") confirmationMode = "missing";
+  const awaitsSecondary = !blocked && policy.kind === "geo-secondary";
+  const singleRegion = !blocked && policy.kind === "single-region";
+  const confirmationStatus = awaitsSecondary ? "pending" : singleRegion ? SINGLE_REGION :
+    !confirmationRequired ? "not-required" :
+      confirmationMode === "positive" ? "positive-simulated" :
+        confirmationMode === "late" ? "late-positive-simulated" : "missing";
+  const timedOut = !blocked && !awaitsSecondary && !singleRegion && confirmationRequired && confirmationMode !== "positive";
+  const status = blocked ? "blocked" : awaitsSecondary ? PENDING : timedOut ? "retryable-failure" : "accepted";
   const accepted = status === "accepted";
   const createdAt = now.toISOString();
   const attempt = {
@@ -381,7 +576,7 @@ export function recordOfferAction(
     offer_version: offerVersion, signed_version: signedVersion, amount_eur: amount, payload,
     evidence_ids_json: JSON.stringify(evidenceIds), request_hash: requestHash, status, accepted: Number(accepted),
     signature_mode: action === "withdraw" ? "not-applicable" : "simulated", secondary_confirmation: blocked ? "not-requested" : confirmationStatus,
-    confirmation_within_timeout: Number(accepted && (!confirmationRequired || confirmationMode === "positive")),
+    confirmation_within_timeout: Number(accepted && !singleRegion && (!confirmationRequired || confirmationMode === "positive")),
     acknowledged: Number(accepted), reason: blocked ?? (timedOut ? "secondary-confirmation-not-within-timeout" : ""),
     created_at: createdAt,
   };
@@ -399,28 +594,11 @@ export function recordOfferAction(
         attempt.confirmation_within_timeout, attempt.acknowledged, attempt.reason, attempt.created_at,
         limit?.version ?? null, limit?.policy_version ?? null, action,
       );
-    if (accepted && action === "withdraw") {
-      db.prepare(`UPDATE offer_versions SET current = 0, status = 'withdrawn'
-        WHERE tender_id = ? AND supplier_org = ? AND offer_version = ?`).run(caseId, member, offerVersion);
-    } else if (accepted) {
-      const snapshot = db.prepare(`SELECT evidence_id, content FROM offer_evidence
-        WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND evidence_id IN (${evidenceIds.map(() => "?").join(",")})`)
-        .all(caseId, member, offerVersion, ...evidenceIds) as Row[];
-      const protect = db.prepare(`INSERT INTO offer_submission_evidence
-        (action_id, evidence_id, content_snapshot, content_sha256) VALUES (?, ?, ?, ?)`);
-      for (const item of snapshot) protect.run(actionId, item.evidence_id, item.content, digest(String(item.content)));
-      db.prepare("UPDATE offer_versions SET current = 0 WHERE tender_id = ? AND supplier_org = ?").run(caseId, member);
-      db.prepare(`INSERT INTO offer_versions
-        (tender_id, supplier_org, offer_version, content, amount_eur, status, current)
-        VALUES (?, ?, ?, ?, ?, 'accepted', 1)
-        ON CONFLICT(tender_id, supplier_org, offer_version) DO UPDATE SET content=excluded.content,
-          amount_eur=excluded.amount_eur, status='accepted', current=1`)
-        .run(caseId, member, offerVersion, payload, amount);
-    }
+    if (accepted) applyAcceptedAction(db, attempt);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
   }
-  return { status: accepted ? 201 : 200, body: attemptResponse(attempt) };
+  return { status: accepted ? 201 : 200, body: attemptResponse(attempt), ...(awaitsSecondary ? { pendingActionId: actionId } : {}) };
 }
