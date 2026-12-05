@@ -51,7 +51,7 @@ export const OPERATIONS: Operation[] = [
     description: "Read a case: the current requirements version and its approval status, and the notice draft's current version number, " +
       "whether it is still an editable draft, its latest local validation result and the validation feedback.",
     parameters: REFERENCE, run: readCase },
-  { name: "approve_case_requirements", role: "notice-officer",
+  { name: "approve_requirements_for_notice", role: "notice-officer",
     description: "Approve the current requirements version as the responsible officer.",
     parameters: { ...REFERENCE, version: "Requirements version identifier to approve" },
     run: async (context, args) => pageResult(await context.client.call(context.actor.identity, "POST", `/cases/${args.reference}/approve`, { form: { version: args.version } })) },
@@ -204,7 +204,7 @@ export const SCENARIOS: Scenario[] = [{
     steps: [
       { operation: "create_case_for_notice", args: () => ({ reference: first, need: NEED_ONE, draft_quantity: "10" }) },
       read(first),
-      { operation: "approve_case_requirements", args: (m) => ({ reference: first, version: requirementsVersion(m) }) },
+      { operation: "approve_requirements_for_notice", args: (m) => ({ reference: first, version: requirementsVersion(m) }) },
       read(first),
       { operation: "save_notice_draft_with_context", args: (m) => ({ reference: first, notice_version: draftVersion(m), title: "", context: "fixture" }) },
     ],
@@ -261,7 +261,7 @@ export const SCENARIOS: Scenario[] = [{
     steps: [
       { operation: "create_case_for_notice", args: () => ({ reference: second, need: NEED_TWO, draft_quantity: "1" }) },
       read(second),
-      { operation: "approve_case_requirements", args: (m) => ({ reference: second, version: requirementsVersion(m) }) },
+      { operation: "approve_requirements_for_notice", args: (m) => ({ reference: second, version: requirementsVersion(m) }) },
       read(second),
       { operation: "save_notice_draft_with_context", args: (m) => ({ reference: second, notice_version: draftVersion(m), title: INCOMPLETE_TITLE, context: "missing" }) },
       read(second),
