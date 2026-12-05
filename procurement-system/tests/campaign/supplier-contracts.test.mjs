@@ -6,31 +6,60 @@ import { join } from "node:path";
 import { runCampaign } from "../../src/campaign/runner.ts";
 import { scenarioById } from "../../src/campaign/registry.ts";
 import { DirectoryEvidenceStore } from "../../src/campaign/evidence.ts";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { fakePersonModel, withProduct } from "./support.mjs";
 
 // The supplier-side contract scenarios. Each test runs the journey in both modes against the real server and then
 // makes the oracle's own comparison on the recorded observations, naming every check that is not a pass and why.
 const MODES = ["scripted", "model-driven"];
 
-async function contractRun(scenarioId, run) {
+// Stands in for the environment fault a scenario declares: the offer actions named in `simulatedConfirmationFaults`
+// reach the product with a late simulated secondary confirmation instead of the positive one. The actor, the
+// product and the observers are unchanged; the campaign client does not apply these faults itself yet.
+async function withConfirmationFaults(target, faults, run) {
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks);
+    const headers = Object.fromEntries(Object.entries(req.headers).filter(([name]) => !["host", "content-length", "connection"].includes(name)));
+    const fault = req.method === "POST" ? faults[new URLSearchParams(body.toString()).get("action_id")] : undefined;
+    if (fault && headers["x-synthetic-secondary-confirmation"]) headers["x-synthetic-secondary-confirmation"] = fault;
+    const response = await fetch(target + req.url, { method: req.method, headers, redirect: "manual", ...(body.length ? { body } : {}) });
+    const out = {};
+    response.headers.forEach((value, name) => { if (!["content-encoding", "content-length", "transfer-encoding", "connection", "set-cookie"].includes(name)) out[name] = value; });
+    if (response.headers.getSetCookie().length) out["set-cookie"] = response.headers.getSetCookie();
+    res.writeHead(response.status, out);
+    res.end(Buffer.from(await response.arrayBuffer()));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try { await run(`http://127.0.0.1:${server.address().port}`); }
+  finally { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
+}
+
+async function contractRun(scenarioId, run, { faults = false } = {}) {
   const scenario = scenarioById(scenarioId);
   assert.ok(scenario, `${scenarioId} is a registered scenario`);
   const contract = JSON.parse(await readFile(new URL(`../../../oracle/contracts/${scenario.contract.id}.json`, import.meta.url), "utf8"));
   const directory = await mkdtemp(join(tmpdir(), "supplier-contract-"));
   try {
-    await withProduct(async (target) => {
-      const summary = await runCampaign({
-        campaignId: "SUPP0001", target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
-        environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios: [scenario], modes: MODES,
-        model: fakePersonModel([scenario]), evidence: new DirectoryEvidenceStore(directory),
+    await withProduct(async (product) => {
+      const through = faults ? (next) => withConfirmationFaults(product, scenario.simulatedConfirmationFaults, next) : (next) => next(product);
+      await through(async (target) => {
+        const summary = await runCampaign({
+          campaignId: "SUPP0001", target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
+          environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios: [scenario], modes: MODES,
+          model: fakePersonModel([scenario]), evidence: new DirectoryEvidenceStore(directory),
+        });
+        const read = async (mode, name) => JSON.parse(await readFile(join(directory, "campaigns", "SUPP0001", "tenders", scenarioId, mode, name), "utf8"));
+        const runs = {};
+        for (const mode of MODES) {
+          runs[mode] = { record: await read(mode, "run-record.json"), file: await read(mode, "oracle-observations.json"),
+            transcript: await read(mode, "actor-transcript.json"), raw: await read(mode, "observations.json") };
+        }
+        await run({ scenario, contract, summary, runs });
       });
-      const read = async (mode, name) => JSON.parse(await readFile(join(directory, "campaigns", "SUPP0001", "tenders", scenarioId, mode, name), "utf8"));
-      const runs = {};
-      for (const mode of MODES) {
-        runs[mode] = { record: await read(mode, "run-record.json"), file: await read(mode, "oracle-observations.json"),
-          transcript: await read(mode, "actor-transcript.json"), raw: await read(mode, "observations.json") };
-      }
-      await run({ scenario, contract, summary, runs });
     });
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
@@ -120,6 +149,50 @@ test("AGENT-002: a mismatched member, a revoked permission, a direct path and an
         ["agent-a", null, false, "denied", "member-mismatch"], ["agent-b", "supplier-b", true, "denied", "no-current-assignment"],
       ]);
       assert.equal(decisions.some((item) => /SUPPLIER_A_CANARY/.test(item.response_content)), false);
+    }
+  });
+});
+
+const valueOf = (run, evidence) => run.file.observations.find((item) => item.evidence === evidence).value;
+
+test("SUBMIT-001: the exact signed version is accepted after confirmation and neither supplier sees the other's offer", async () => {
+  await contractRun("submit-001", async (context) => {
+    assertIndependentAndComplete(context);
+    for (const mode of MODES) {
+      const run = context.runs[mode];
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
+      // Each supplier-scoped view and trace holds that supplier's own offer, so the absence of the other's is observed, not assumed.
+      for (const [evidence, own] of [["supplier-a.authorised-view", /OFFER-A-7f31c4/], ["supplier-b.authorised-view", /OFFER-B-2a90d6/],
+        ["supplier-a.scoped-trace", /OFFER-A-7f31c4/], ["supplier-b.scoped-trace", /OFFER-B-2a90d6/]]) assert.match(valueOf(run, evidence), own, evidence);
+      // The agent proposed and the representative approved; the offer was sent through the gateway as the agent.
+      const submission = JSON.parse(run.raw.find((item) => item.path === "/audit/offers/SYN-LIMIT-001").body).submissions.at(-1);
+      assert.equal(submission.actor_id, "agent-amber-pine-01");
+    }
+  });
+});
+
+test("SUBMIT-002: with the declared late confirmation, invalid and timed-out attempts are never accepted and the retry is a new action", async () => {
+  await contractRun("submit-002", async (context) => {
+    assertIndependentAndComplete(context);
+    for (const mode of MODES) {
+      const run = context.runs[mode];
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
+      assert.match(valueOf(run, "supplier-c.authorised-view"), /OFFER-C-REV2-1d6b73/);
+      assert.match(valueOf(run, "supplier-d.scoped-trace"), /OFFER-D-b49f20/);
+    }
+  }, { faults: true });
+});
+
+test("SUBMIT-002: where no confirmation is missed, what happened is recorded as observed and nothing about a timeout is invented", async () => {
+  await contractRun("submit-002", async (context) => {
+    assertIndependentAndComplete(context);
+    for (const mode of MODES) {
+      assert.deepEqual(notPassing(judge(context.contract, context.runs[mode].file)), {
+        // The campaign client confirms every action, so the attempt meant to time out is accepted and its retry is refused.
+        "timeout-is-a-retryable-failure": "fail", "timeout-replay-keeps-original-result": "fail", "retry-is-a-new-accepted-action": "fail",
+        // No late confirmation happened, so there is no outcome after one to show.
+        "late-confirmation-does-not-change-timeout-outcome": "inconclusive",
+      }, mode);
     }
   });
 });

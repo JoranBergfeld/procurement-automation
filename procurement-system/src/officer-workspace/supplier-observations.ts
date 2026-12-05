@@ -127,7 +127,8 @@ function entry(event: Row, action: Row | undefined, kinds: Map<string, string>, 
   if (detail === "register") {
     return { ...base, action: action?.action_kind ?? null,
       status: event.kind === "action-id-conflict" ? "rejected" : event.kind === "action" ? action?.status ?? event.status : event.status,
-      reason: event.kind === "action-id-conflict" ? event.status : event.kind === "action" ? action?.reason ?? "" : "" };
+      reason: event.kind === "action-id-conflict" ? event.status : event.kind === "action" ? action?.reason ?? "" : "",
+      secondary_confirmation: action?.secondary_confirmation ?? null };
   }
   const actor = { actor_id: event.actor_id ?? null,
     surface: !event.actor_id ? null : kinds.get(String(event.actor_id)) === "agent" ? "supplier-xroad-gateway" : "supplier-portal" };
@@ -135,7 +136,7 @@ function entry(event: Row, action: Row | undefined, kinds: Map<string, string>, 
   if (event.kind === "action-id-conflict") return { ...base, ...actor, status: "rejected", accepted: false, reason: event.status };
   if (event.kind === "replay") {
     return { ...base, ...actor, status: event.status, accepted: event.status === "accepted", replay_of: event.action_id,
-      recorded_status_now: action?.status ?? null };
+      recorded_status_now: action?.status ?? null, secondary_confirmation: action?.secondary_confirmation ?? null };
   }
   if (!action) return { ...base, ...actor, status: event.status };
   // An acknowledgement that rests only on a simulation is not shown as accepted from durable storage.
