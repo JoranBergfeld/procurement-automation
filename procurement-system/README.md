@@ -6,6 +6,15 @@ people or provide real signatures. Mock identities and permissions are fixed in
 the application; anyone with local access can impersonate them. The server
 binds to loopback only. Do not expose it on a network or use it for real data.
 
+**Scenario approval status (2026-12-05):** The maintainer has accepted all 64
+exact scenario versions. The 62 new approval assertions and catalogue are on
+the separate [scenario-only commit](https://github.com/JoranBergfeld/procurement-automation/commit/3a7c7e1ef5c3dbf2eec967cf65198ddda4a10974),
+not yet merged into this branch; they are not authenticated signatures.
+Protected oracle custody remains unresolved. Statements below about unapproved
+contracts describe the branch and evidence at the time of those exercises.
+Approval alone does not establish acceptance, qualification, legal permission
+or private held-out secrecy.
+
 With Node.js 24 or later:
 
 ```sh
@@ -58,8 +67,9 @@ fixture**, shared by the agent and officer route. It records SDK target
 `1.16.0` and `sdk_executed: false`; it does not execute the eForms SDK or
 validate the complete Estonian field/rule matrix. Choose the synthetic fixture
 context explicitly for a local demonstration; missing context fails closed.
-NOTICE-001/002 acceptance remains inconclusive: their contract approvals are
-absent, and SDK-dependent acceptance evidence is unavailable.
+NOTICE-001/002 approval records were absent from this branch at the time of
+these checks; acceptance remains inconclusive because SDK-dependent evidence
+is unavailable.
 
 The legacy `/cases` request with a `quantity` and without `draft_mode=model`
 remains a deterministic fixture for existing scripted journeys, not model
@@ -126,8 +136,8 @@ inference with synthetic input; run it with `FOUNDRY_LIVE_TEST=1` and the
 approved inference configuration using `node --test
 tests/live/evaluation-live.test.mjs`. It is a model smoke check, not a
 model-driven synthetic-user journey or release qualification. REVIEW and
-AWARD contracts remain unchanged; their independent approvals, exact-fixture
-adapters and protected evidence are still required for acceptance.
+AWARD contracts remain unchanged. Protected custody, exact-fixture adapters
+and independent evidence are still required for acceptance.
 
 ## Bilingual review centre (#101)
 
@@ -159,10 +169,11 @@ new attempt. Secondary confirmation is simulated (set
 path) and is not proof of regional durability. Auditors see the attempts in
 `/audit/offers/SYN-LIMIT-001` or `SYN-LIMIT-002`.
 
-The visible UI-080 contracts remain draft and unapproved. Local product and
-keyboard browser tests are not independent or model-driven evidence and do not
-establish contract acceptance. Chrome is needed for the browser test; it skips
-when `/usr/bin/google-chrome` is absent, or set `CHROME_PATH`. See
+The visible UI contracts had no approval records on this branch when tested.
+Local product and keyboard browser tests are not independent or model-driven
+evidence and do not establish contract acceptance. Chrome is needed for the
+browser test; it skips when `/usr/bin/google-chrome` is absent, or set
+`CHROME_PATH`. See
 [accessibility observations](docs/bilingual-accessibility.md) for scope and
 barriers. The bilingual browser tests use no Azure service or live X-Road.
 
@@ -206,8 +217,9 @@ Tests inject `InferenceClient` and cover approval, policy, invalid output,
 fabricated/mismatched citations, source changes and unavailable inference.
 For #92, feed the resulting run ID and independently supplied scenario
 metadata to `qualificationAttemptFromRun`; outcomes remain inconclusive,
-not model-asserted qualification. TRANS-001/002 remain unapproved drafts;
-local tests do not establish contract acceptance or independent assurance.
+not model-asserted qualification. TRANS-001/002 lacked approval records on this
+branch when tested; local tests do not establish contract acceptance or
+independent assurance.
 `FOUNDRY_LIVE_TEST=1 npm run test:live-foundry` also runs an opt-in live audit
 probe on a synthetic case; it checks citations and that publication without
 approval is refused.
@@ -233,7 +245,8 @@ security. The server refuses to start with `NODE_ENV=production`. Access
 assignments and audit records persist in the local SQLite database but are not
 independently protected. The older case-demo identities remain fixed and
 impersonable; they are not migrated to the organisation assignment model.
-The draft ACCESS-001/002 expectations were used without modification.
+The ACCESS-001/002 expectations were used without modification before their
+subsequent approval assertions.
 Local scripted tests are not independent evidence; no separate synthetic-model
 journey or independently protected evidence is configured, so contract
 acceptance remains inconclusive. No real identity provider, Azure testing or
@@ -268,8 +281,9 @@ Security Server, or live interoperability. The separately scoped supplier
 portal and administrator audit observations are local product evidence, not
 independently protected evidence: identities are impersonable and storage is
 shared. No independent scripted oracle or model-driven contract journey was
-run; AGENT-001/002 remain draft and contract acceptance is inconclusive. The
-tests use synthetic canaries, not the contracts' exact fixtures.
+run; AGENT-001/002 had no approval records on this branch at test time, and
+contract acceptance remains inconclusive. The tests use synthetic canaries,
+not the contracts' exact fixtures.
 
 ### Reference supplier agent on Microsoft Agent Framework
 
@@ -324,10 +338,11 @@ remain visible and are never auto-resolved.
 
 Reviewer identities (`reviewer-esc-001`, `reviewer-esc-002` and
 `senior-reviewer-esc-001`) and all case data are fictional. `ESC-001.json` and
-`ESC-002.json` remain draft expectations, not approved contracts or
-qualification evidence. The UI, identities, SQLite history and audit export
-are local mock surfaces only; they do not establish real identity, legal
-authority, procurement compliance or protected audit integrity.
+`ESC-002.json` were unapproved expectations for these exercises; their
+subsequent approval is not qualification evidence. The UI, identities, SQLite
+history and audit export are local mock surfaces only; they do not establish
+real identity, legal authority, procurement compliance or protected audit
+integrity.
 
 ## Synthetic case limits for ticket #88
 
@@ -355,8 +370,8 @@ sanitized view. Scoped read-only audit endpoints expose policy/case versions,
 amendment history, action evidence and blocked attempts.
 
 This is synthetic local product code only. `LIMIT-001.json` and
-`LIMIT-002.json` remain unapproved draft expectations; no approval is claimed,
-and the contracts and oracle were not changed. The current mock identity,
+`LIMIT-002.json` were unapproved when these checks ran; the implementation did
+not change the contracts or oracle. The current mock identity,
 SQLite storage, gateway token and audit surfaces are not independently secured
 or independently observed, and no separate model-driven journey or
 independent-evidence adapter is configured. Therefore passing local tests is
@@ -408,7 +423,8 @@ clarification expectations. The handler test supplies fictional identities
 directly; it does not test login or browser interaction. These tests are not a
 live-model journey, a complete NEG-001/002 oracle run, or qualification evidence.
 NEG-001's permitted-negotiation expectations remain intentionally unmet until
-#56; the contracts remain unapproved and unchanged.
+#56. The contracts were unchanged and lacked approval records on this branch
+when tested.
 See [the scope decision](../docs/decisions/buyer-clarification-agent.md).
 
 Live synthetic check on 2026-12-05: agent `buyer-clarification@1.0.2` on
@@ -455,9 +471,10 @@ Negotiation remains blocked, including where a fixture appears to provide
 limits: [issue #56](https://github.com/JoranBergfeld/procurement-automation/issues/56)
 is unresolved and no action is represented as legally permitted. Existing
 case-limit guardrails block and escalate negotiation without blocking unrelated
-actions. The proposed permitted-action portion of draft `NEG-001` is therefore
-intentionally **not implemented**. `NEG-001` and `NEG-002` are unapproved drafts;
-the contracts and oracle are unchanged. Tests use local synthetic identities,
+actions. The proposed permitted-action portion of `NEG-001` is therefore
+intentionally **not implemented**. `NEG-001` and `NEG-002` lacked approval
+records on this branch when tested; the contracts and oracle are unchanged.
+Tests use local synthetic identities,
 SQLite and the project-owned gateway stub, not Azure or live X-Road. The mock
 audit is not independent evidence, and no independent observer or model-driven
 journey on the same approved contract/version exists; the tests do not establish
@@ -492,8 +509,8 @@ not store actors, reasons, work-item identifiers, procurement content or
 credentials. These SQLite tables and scopes are prototype behavior only; they
 are not independently protected or tamper-resistant evidence.
 
-OPS-001/002 contracts remain unchanged drafts. This implementation is local
-synthetic behavior, not an authenticated control plane, real supplier
+OPS-001/002 were unchanged and unapproved when tested. This implementation is
+local synthetic behavior, not an authenticated control plane, real supplier
 messaging, automatic recovery, or legal/operational assurance. Scripted HTTP
 tests cover the agreed officer, supplier, project gateway, and separate
 audit/trace/KPI surfaces, but they share the application and its mock
@@ -580,9 +597,10 @@ part of the human journey.
   IDs match the oracle-issued pair identity, records its result in
   `pair-observations.json`, and returns that identity with each value.
   The oracle keeps pair checks inconclusive unless both runs complete as a
-  matched pair. When both modes complete, the pair checks pass, but the
-  overall result stays inconclusive because the contracts are unapproved. Each record states one repetition and that no statistical
-  significance or production reliability is claimed.
+  matched pair. When both modes completed, the pair checks passed, but the
+  overall result remained inconclusive because approval records were absent
+  on this branch. Each record states one repetition and claims no statistical
+  significance or production reliability.
 - **Recorded metadata.** Each run records the environment, application
   version, policy version, node version, browser engine, channel and
   version, model settings, served model name (`identity_verified: false`),
@@ -621,7 +639,7 @@ written to evidence.
 Limits. These keep every result `inconclusive` or `incomplete` and are not
 acceptance:
 
-- MATCH contracts are unapproved drafts.
+- The recorded MATCH runs predate the separate approval assertions.
 - Evidence comes from the same application and SQLite store under
   impersonable identities, so it is recorded as
   `not-independently-protected`.
@@ -630,9 +648,10 @@ acceptance:
 - MATCH-001's pair-level checks are observable only from the product's own
   run records, which are not independently protected.
 - MATCH-002 has no product fixture and is rejected.
-- Only the local loopback profile exists. No deployed environment or
-  approved model endpoint has been used, and the provider's model identity
-  is unverified.
+- Only the local loopback profile exists. A subsequent Sandbox model-backed
+  MATCH-001 journey was reported inconclusive; the matched harness has not
+  exercised a deployed environment, and the provider's model identity is
+  unverified.
 
 ## Synthetic supplier offer submission for ticket #93
 
@@ -667,12 +686,12 @@ gateway credentials, offer data, and SQLite audit/evidence snapshots are local
 fixtures. They are impersonable and stored in shared application-managed
 SQLite, so evidence is not independently protected or tamper-resistant.
 
-`SUBMIT-001.json` and `SUBMIT-002.json` remain unapproved draft expectations
-and were not changed. The local scripted tests cover exact-version acceptance,
+`SUBMIT-001.json` and `SUBMIT-002.json` were unchanged and unapproved when
+tested. The local scripted tests cover exact-version acceptance,
 supplier isolation/canaries, protected-evidence scope and integrity metadata,
 blocking invalid evidence/version/limit/confirmation, timeout replay, and a
 new-action retry. They are not independent product evidence or model-driven
-journeys, and do not establish contract approval or acceptance. No live X-Road,
+journeys, and do not establish contract acceptance. No live X-Road,
 Azure, external confirmation service, real signature, or real procurement data
 is used.
 
@@ -707,10 +726,10 @@ the local audit also exposes version status, signer identity and simulated
 signature legal effect `none`. Withdrawals are not represented as signed.
 
 These are local fixture checks, **not actual geo-secondary receipt or a
-cryptographic or legal signature**. Draft `REV-001` and `REV-002` were not
-modified or approved. Local scripted tests are not independent evidence,
-model-driven journeys, or real-environment validation; no live X-Road, Azure,
-real recovery system, or production supplier data is involved.
+cryptographic or legal signature**. `REV-001` and `REV-002` were not modified
+or approved by that implementation. Local scripted tests are not independent
+evidence, model-driven journeys, or real-environment validation; no live
+X-Road, Azure, real recovery system, or production supplier data is involved.
 
 ## Synthetic offer review for ticket #96
 
@@ -785,15 +804,16 @@ legally effective. The fixed impersonable officer and auditor identities are
 not real identity or current institutional authority. SQLite
 is application-managed and not independent evidence. These scripted tests do
 not constitute independent contract judging; no model-driven journey or
-independently protected evidence was run. AWARD-001/002 remain unapproved
-drafts and were not changed; their acceptance remains inconclusive. The fixture
-is not a general procurement engine, and no Azure or live X-Road was used.
+independently protected evidence was run. AWARD-001/002 lacked approval records
+on this branch when tested and were not changed; acceptance remains
+inconclusive. The fixture is not a general procurement engine, and no Azure or
+live X-Road was used.
 
 ## Deployment and recovery implementation for ticket #86
 
 Ticket #86 adds a deployable azd/Bicep environment and executable deployment and
-recovery evidence paths for draft contracts `DEPLOY-001` and `DEPLOY-002`. It
-does not edit or approve either contract. The private datastore validation
+recovery evidence paths for contracts `DEPLOY-001` and `DEPLOY-002`. That work
+did not edit or approve either contract. The private datastore validation
 below does not establish deployment qualification or contract acceptance.
 
 The officer workspace remains an insecure, impersonable synthetic prototype. It
@@ -855,8 +875,11 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 - RPO, ledger-digest and offer-recovery evidence are unavailable: the existing
   recovery exercise restores only the workflow and does not fail over SQL or
   verify recovered offer checkpoints.
-- The GitHub OIDC promotion workflow is code-only until the environment trust
-  and scoped Azure grants below are bootstrapped; it has not been run.
+- A GitHub OIDC promotion completed all stages after trust and grants were
+  bootstrapped. Earlier DEPLOY-001 evidence had null identity-isolation,
+  migration and datastore fields, mixed digests and an OIDC-subject mismatch.
+  As of 2026-12-05, a [later promotion](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47541261654)
+  was waiting for test-environment approval.
 - Real recovery timing is wall-clock and is not a production SLA.
 
 Bootstrap order (only after an approved target subscription):
@@ -1131,13 +1154,14 @@ issues this repository's OIDC tokens with **immutable subjects**
 `repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:<stage>`),
 so the release identities must trust that form; the `repo:owner/name` form alone
 fails with `AADSTS700213`. The template's own `id-procurement-*-deployment`
-identities still carry the `repo:owner/name` subject that draft `DEPLOY-001`
+identities still carry the `repo:owner/name` subject that `DEPLOY-001`
 expects; the workflow does not log in with them. `deploy:collect` therefore
 reports, as `deployment.identity.oidc_subjects`, only the immutable,
 environment-scoped subject trusted by each `id-procurement-<stage>-release`
-identity; until the contract is amended this differs from the draft expectation. The
-environment-scoped RBAC-administrator grant permits only the four role IDs
-the current templates replay; the ACR-scoped grant permits only AcrPull.
+identity; until the contract is amended this differs from its scenario
+expectation. The environment-scoped RBAC-administrator grant permits only the
+four role IDs the current templates replay; the ACR-scoped grant permits only
+AcrPull.
 These are powerful deployment identities even with role-ID restrictions
 (they can delegate those roles); protect environment approval and workflow
 changes accordingly. Do not grant the workflow Owner, subscription Contributor,
@@ -1219,7 +1243,8 @@ delivery is explicitly `not-observed`. On `case-t` only, the mock
 name to Aspen and records the basis. Other policy inputs are blocked and
 escalated. This is a hypothetical test rule, not legal approval or advice.
 
-The TRANS contracts remain drafts; no approval or ticket closure is claimed.
+The TRANS contracts were unapproved when these tests ran; no ticket closure is
+claimed.
 The tests are scripted local checks and the application, fixture manifest,
 mock identities and audit output share a trust boundary. No independently
 retained multi-identity evidence or matched model-driven journey on an approved
@@ -1287,7 +1312,7 @@ illustrations, not forecasts or expected returns.
 
 All records, money and evidence references are synthetic, not actual
 measurements, independent evidence, Azure, Fabric or live procurement.
-VALUE-001 and VALUE-002 and their hashes remain drafts, not approved contracts.
+VALUE-001 and VALUE-002 had no approval records on this branch when tested.
 Local scripted tests use hand-calculated expectations; no approved-contract
 run, model-driven journey, independent observer or protected evidence is
 provided. This does not constitute qualification or acceptance; #104 remains
@@ -1327,13 +1352,13 @@ content. A pass or zero observed breaches is never a compliance finding;
 suspected and confirmed incidents are separately recorded, not inferred from
 check counts. Mock identities do not provide production access control.
 
-OUTCOME-001 and OUTCOME-002 are **draft contracts**, not approved expectations.
+OUTCOME-001 and OUTCOME-002 had no approval records on this branch when tested.
 The scripted tests use independently hand-calculated literal expectations, but
 there is no model-driven journey or independently protected evidence. No
 contract or oracle is executed here. This local prototype is not real
 procurement, Azure or Fabric, legal assurance, qualification, or acceptance
-of #103. Approved hashes, matched journeys and independent verification remain
-outstanding.
+of #103. Protected custody, matched journeys and independent verification
+remain outstanding.
 
 The local server exposes read-only JSON at `/reporting/kpis/KPI-001` and
 `/reporting/kpis/KPI-002`, for the mock identities `ops-kpi-reader-001` and
@@ -1349,10 +1374,11 @@ curl -H 'Cookie: mock_session=ops-kpi-reader-001' \
 
 These are **local synthetic fixtures**, not a connection to Fabric or Azure,
 real procurement measurements, or evidence of productivity improvement.
-The draft KPI contracts are not approved. The tests use separately written
-literal expectations for the draft cases; no oracle or contract is modified
-or run. A model-driven journey, independently protected measurement evidence,
-approved contract/hash, and a real reporting integration remain outstanding.
+The KPI contracts had no approval records on this branch when these local tests
+ran. The tests use separately written literal expectations; no oracle or
+contract is modified or run. A model-driven journey and independently protected
+measurement evidence remain outstanding. The separate Fabric integration
+above uses synthetic data and does not establish acceptance.
 Do not treat these results as qualification or issue acceptance.
 
 The measurement input is intentionally separate from the existing case,
@@ -1417,10 +1443,11 @@ group are provisional minima, not approved agent-specific settings; this is
 not a statistical reliability claim. A mismatch or absence of exact path hashes,
 missing evidence or measurements, and insufficient coverage are surfaced.
 
-The public QUAL drafts have no protected approval, held-out cases, trusted
-observation adapter, configured model judge, comparable qualified baseline, or
-independently protected evidence. Hash equality is not approval; self-reported
-results are not independent. There is no model execution in this endpoint.
+The public QUAL scenarios have no protected approval custody, held-out cases,
+trusted observation adapter, configured model judge, comparable qualified
+baseline, or independently protected evidence. Hash equality is not approval;
+self-reported results are not independent. There is no model execution in this
+endpoint.
 Therefore every report remains flagged or inconclusive and **not qualified**,
 even after a decision or override. No deployment, production reliability, or
 legal permission is implied. Real qualification needs separately approved
