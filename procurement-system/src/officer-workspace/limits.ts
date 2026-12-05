@@ -2,6 +2,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { gatewayMember, xroadAuthorization } from "./access.ts";
 import { raisePolicyEscalation } from "./escalation.ts";
+import {
+  blockNegotiation, checkNegotiation, checkNegotiationPermission, NEGOTIATION_POSITION_ACTION, type NegotiationRequest,
+} from "./negotiation.ts";
 
 type Limits = { maximum_total_value_eur: number; maximum_negotiation_adjustment_eur: number };
 type Policy = {
@@ -153,20 +156,33 @@ export type AgentActionCheck =
 // Agents only propose; a blocked proposal is escalated and never reaches the approval queue.
 export function checkAgentAction(db: DatabaseSync, request: {
   caseReference: string; agentId: string; action: string; permittedActions: readonly string[]; valueEur?: number; runId?: string;
+  negotiation?: NegotiationRequest;
 }): AgentActionCheck {
   const { caseReference, action } = request;
+  // Negotiation never passes on an agent's permission set alone. Only the single position action is supported,
+  // and the negotiation policy gate decides it from the case's recorded procedure, documents and envelope.
+  if (NEGOTIATION_ACTION.test(action) && request.permittedActions.includes(action)) {
+    const check = action === NEGOTIATION_POSITION_ACTION && request.negotiation
+      ? checkNegotiation(db, caseReference, request.negotiation)
+      : { allowed: false as const, reason: "unsupported-negotiation-action", detail: `${action} is not a supported negotiation action`,
+        basis: checkNegotiationPermission(db, caseReference).basis };
+    const negotiationPolicy = check.basis.system_version ?? "no-applicable-policy";
+    if (check.allowed) return { allowed: true, policyVersion: negotiationPolicy };
+    const escalationId = blockNegotiation(db, { caseReference, actor: `agent:${request.agentId}`, action, reason: check.reason,
+      detail: check.detail, basis: check.basis, term: request.negotiation?.term, value: request.negotiation?.value, runId: request.runId });
+    return { allowed: false, reason: check.reason, policyVersion: negotiationPolicy, escalationId };
+  }
   const latest = current(db, caseReference);
   const fixture = cases.find((item) => item.reference === caseReference);
   const policyVersion = latest?.policy_version ?? fixture?.policy ?? "no-applicable-policy";
   const policy = policyRow(db, policyVersion);
   const commitsValue = request.valueEur !== undefined || action === "record-value-commitment";
-  const reason = NEGOTIATION_ACTION.test(action) ? "negotiation-disabled-pending-legal-clearance"
-    : !request.permittedActions.includes(action) ? "action-not-permitted-for-agent"
-      : policy?.prohibited_actions.includes(action) ? "prohibited-by-policy"
-        : policy?.indeterminate_actions.includes(action) ? "policy-indeterminate"
-          : !commitsValue ? ""
-            : !policy || !latest || latest.status !== "published" ? "policy-indeterminate"
-              : valueCommitmentReason(policy, JSON.parse(latest.limits_json) as Limits, request.valueEur);
+  const reason = !request.permittedActions.includes(action) ? "action-not-permitted-for-agent"
+    : policy?.prohibited_actions.includes(action) ? "prohibited-by-policy"
+      : policy?.indeterminate_actions.includes(action) ? "policy-indeterminate"
+        : !commitsValue ? ""
+          : !policy || !latest || latest.status !== "published" ? "policy-indeterminate"
+            : valueCommitmentReason(policy, JSON.parse(latest.limits_json) as Limits, request.valueEur);
   if (!reason) return { allowed: true, policyVersion };
   const escalationId = policyBlock(db, caseReference, `agent:${request.agentId}`, action, reason, policyVersion,
     latest?.version ?? null, { agent_id: request.agentId, run_id: request.runId ?? null, value_eur: request.valueEur ?? null });

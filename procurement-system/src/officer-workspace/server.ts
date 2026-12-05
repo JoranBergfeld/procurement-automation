@@ -16,6 +16,8 @@ import { handleOperations } from "./operations.ts";
 import { handleOffers } from "./offers.ts";
 import { handleClarifications } from "./clarifications.ts";
 import { handleBuyerClarification } from "./buyer-clarification.ts";
+import { handleNegotiation } from "./negotiation.ts";
+import { handleBuyerNegotiation } from "./buyer-negotiation.ts";
 import { handleReviews } from "./reviews.ts";
 import { handleAward } from "./award.ts";
 import { handleTransparency } from "./transparency.ts";
@@ -42,6 +44,7 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "supplier-case-002": { create: false, edit: false, approve: false, view: false, audit: null },
   "auditor-limit-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-001" },
   "auditor-limit-002": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-002" },
+  "auditor-negotiation": { create: false, edit: false, approve: false, view: false, audit: null },
   "auditor-award-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-REVIEW-001" },
   "reviewer-trans-a": { create: false, edit: false, approve: false, view: false, audit: null },
   "reviewer-trans-t": { create: false, edit: false, approve: false, view: false, audit: null },
@@ -217,6 +220,8 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
   if (await handleAward(db, req, res, url, user)) return;
   if (await handleBuyerClarification(db, req, res, url, user, inference)) return;
   if (await handleClarifications(db, req, res, url, user)) return;
+  if (await handleBuyerNegotiation(db, req, res, url, user, inference)) return;
+  if (await handleNegotiation(db, req, res, url, user)) return;
   if (await handleEscalations(db, req, res, url, user)) return;
   if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
   if (req.method === "GET" && url.pathname === "/supplier/notices") {
