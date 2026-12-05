@@ -44,7 +44,15 @@ test("promotion takes nothing from the lane and ships only committed product sou
     }
   }
   const copies = readFileSync(new URL("../../Dockerfile", import.meta.url), "utf8").split(/\r?\n/).filter((line) => line.startsWith("COPY"));
-  assert.deepEqual(copies, ["COPY package.json package-lock.json ./", "COPY src ./src"]);
+  // The eForms build stage copies only the pinned SDK lock and its preparation script; the final stage adds its output.
+  assert.deepEqual(copies, [
+    "COPY package.json package-lock.json ./",
+    "COPY scripts/prepare-eforms-sdk.mjs ./scripts/prepare-eforms-sdk.mjs",
+    "COPY src/eforms/eforms-sdk.lock.json ./src/eforms/eforms-sdk.lock.json",
+    "COPY package.json package-lock.json ./",
+    "COPY src ./src",
+    "COPY --from=eforms /app/.eforms-sdk ./.eforms-sdk",
+  ]);
 });
 
 test("the promotion command accepts only attestations signed by the promotion workflow itself", () => {
