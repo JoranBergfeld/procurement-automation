@@ -12,6 +12,8 @@ export type DeployedCampaignInput = {
   subscriptionId: string;
   registry: string;
   output: string;
+  /** Optional scenario selection for this execution only (CAMPAIGN_SCENARIOS); the job's own definition is not changed. */
+  scenarios?: string;
   runner: CommandRunner;
   pull: (options: { registry: string; repository: string; reference: string; output: string }) => Promise<{ digest: string; files: string[] }>;
   sleep?: (ms: number) => Promise<void>;
@@ -43,7 +45,21 @@ export async function runDeployedCampaign(input: DeployedCampaignInput): Promise
   const result: DeployedCampaignResult = { status: "job-not-started", environment: input.environment, job, execution: null,
     job_status: null, evidence: null, reason: null };
 
-  const started = await input.runner("az", ["containerapp", "job", "start", "--name", job, ...scope, "--output", "json"]);
+  let started: CommandResult;
+  if (input.scenarios) {
+    if (!/^[a-z0-9*,-]{1,2000}$/.test(input.scenarios)) return { ...result, reason: "The scenario selection may contain only scenario ids, commas and a trailing *" };
+    // One execution with one extra setting: start the job with its own container definition plus CAMPAIGN_SCENARIOS.
+    const shown = await input.runner("az", ["containerapp", "job", "show", "--name", job, ...scope, "--output", "json"]);
+    if (shown.exitCode !== 0) return { ...result, reason: `The campaign job could not be read: ${shown.stderr.trim().slice(-400)}` };
+    const definition = JSON.parse(shown.stdout);
+    const container = definition.properties?.template?.containers?.[0];
+    if (!definition.id || !container) return { ...result, reason: "The campaign job has no container definition" };
+    const env = [...(container.env ?? []).filter((item: { name: string }) => item.name !== "CAMPAIGN_SCENARIOS"), { name: "CAMPAIGN_SCENARIOS", value: input.scenarios }];
+    started = await input.runner("az", ["rest", "--method", "post", "--url", `https://management.azure.com${definition.id}/start?api-version=2024-03-01`,
+      "--body", JSON.stringify({ containers: [{ ...container, env }] }), "--output", "json"]);
+  } else {
+    started = await input.runner("az", ["containerapp", "job", "start", "--name", job, ...scope, "--output", "json"]);
+  }
   if (started.exitCode !== 0) return { ...result, reason: `The campaign job could not be started: ${started.stderr.trim().slice(-400)}` };
   const execution = String(JSON.parse(started.stdout).name ?? "");
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(execution)) return { ...result, reason: "The job start did not return an execution name" };

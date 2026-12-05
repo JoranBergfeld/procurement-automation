@@ -29,6 +29,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Procurement records and retention](records-and-retention.md)
 - [X-Road service scope and registration](xroad-service.md)
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)
+- [Synthetic tender campaign](synthetic-tender-campaign.md)
 - [Review evidence delivery](review-evidence-delivery.md)
 - [Security maintenance](security-maintenance.md)
 - [Supplier-side campaign observations](supplier-side-campaign-observations.md)
@@ -36,3 +37,5 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [AI judge for qualitative checks](ai-judge-qualitative-checks.md)
 - [Seeded-defect lane](seeded-defect-lane.md)
 - [Bilingual workspace accessibility checks](bilingual-workspace-accessibility.md)
+- [Transparency campaign evidence](transparency-campaign-evidence.md)
+- [Review and award contract tenders](review-award-contract-tenders.md)

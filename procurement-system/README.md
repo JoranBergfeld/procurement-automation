@@ -968,6 +968,137 @@ acceptance:
   exercised a deployed environment, and the provider's model identity is
   unverified.
 
+## Synthetic tender campaign for ticket #84
+
+The campaign (`src/campaign/`) runs synthetic tenders and oracle-contract
+journeys end to end through the product's real routes, once with scripted
+actors and once with model-driven actors, and preserves the evidence outside
+the environment. It records what happened; the oracle judges it afterwards.
+A completed journey, a zero exit code or a green workflow is not a pass.
+See [the decision](../docs/decisions/synthetic-tender-campaign.md),
+[the evidence store decision](../docs/decisions/campaign-evidence-store.md)
+and [the assumptions](../docs/assumptions/synthetic-tender-campaign.md).
+
+**What runs.** Six varied tenders (`src/campaign/scenarios/tenders.ts`) and
+the contract scenarios in the same folder (`case.ts` is CASE-001, the worked
+example). Each tender goes from need through agent-structured requirements,
+officer correction and approval, notice checks and platform publication,
+case limits, supplier access grants, a supplier agent through the gateway
+and X-Road stub, clarification, offer submission approved by a supplier
+representative, opening, agent-assisted review, human assessment,
+comparison, human award, simulated signature, the supplier's record and an
+audit summary. The tenders vary the policy fixture, the number of
+participating suppliers and the risk path: missing evidence, revision,
+withdrawal and resubmission, case limits above the system limit, a blocked
+negotiation request, a hostile supplier question, cross-supplier access
+attempts, a revoked agent, a signature-version mismatch, an unsupported
+variants procedure and a late offer.
+
+**Tender workspaces.** Every run gets its own freshly seeded workspace in the
+application, selected with the `x-synthetic-tender-workspace` header.
+`campaign-operator` creates one with `POST /campaign/tender-workspaces`
+(`workspace_id` such as `TENDER-C1-T01-S-SYNTHETIC`), lists them with
+`GET` and releases one with `POST .../<id>/release`.
+`campaign-evidence-collector` exports one as a SQLite image with
+`GET /campaign/tender-workspaces/<id>/export`. Images live inside the shared
+workspace and its Azure SQL checkpoint. At most 40 exist at a time. They
+isolate synthetic runs from each other; they are not a security boundary.
+
+**Run it locally** (Node 24, from `procurement-system`). Start the product
+with the `FOUNDRY_*` settings above if the product's agents should use the
+real model, then:
+
+```sh
+CAMPAIGN_TARGET_URL=http://127.0.0.1:3000 CAMPAIGN_EVIDENCE_DIR=<dir-outside-the-checkout> \
+CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION=positive CAMPAIGN_SCENARIOS=open-two-suppliers,case-001 \
+npm run campaign
+```
+
+| Setting | Meaning |
+|---|---|
+| `CAMPAIGN_TARGET_URL` | The product to act on. Required. |
+| `CAMPAIGN_EVIDENCE_DIR` or `CAMPAIGN_EVIDENCE_REGISTRY` | Where evidence goes. One is required; without it the job refuses to run. |
+| `CAMPAIGN_PROFILE` | `ci-local`, `deployed` or `developer-local` (default). Recorded in every result. |
+| `CAMPAIGN_SCENARIOS` | `all`, `tenders`, `contracts` or a comma-separated list of scenario ids. |
+| `CAMPAIGN_MODES` | `scripted,model-driven` (default) or one of them. |
+| `CAMPAIGN_MODEL_ENDPOINT`, `_DEPLOYMENT`, `_NAME`, `_VERSION` | The model that plays the synthetic people. Locally also set `AZURE_TENANT_ID` and `FOUNDRY_AZURE_SUBSCRIPTION_ID` for the Azure CLI sign-in. Without a model, model-driven runs are recorded as `incomplete` and no endpoint is called. |
+| `CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION` | Local simulation only (`positive`). Refused in the `deployed` profile. |
+| `CAMPAIGN_MAX_TURNS` | Model turns per stage, default 24. |
+| `SYNTHETIC_ACCESS_KEY`, `EXPECTED_RELEASE_IMAGE` | For a private deployment: the access key and the release the job expects to find. |
+
+The job prints one content-free JSON line. `npm run campaign` exits 0 when
+the campaign ran and its evidence is preserved, and 1 on an infrastructure
+failure.
+
+**Evidence.** Under `campaigns/<campaign>/`: `summary.json`,
+`campaign-manifest.json` and, per run in
+`tenders/<scenario>/<mode>/`, `run-record.json` (content-free),
+`oracle-observations.json` (for contract scenarios), `observations.json`,
+`actor-transcript.json`, `requests.json` and `workspace.sqlite`.
+`campaign-manifest.json` is the input of the KPI reports: one unit per tender
+run with its `image`, `imageSha256`, `mode`, `fixtures`
+(`needCase`, `limitsTender`, `reviewTender`) and declared labels. Every
+tender appears once per mode; the two are one tender run twice. Labels such
+as `workflow` are campaign-declared, not product state.
+
+**Judging.** From the repository root, with `oracle/requirements.txt`
+installed:
+
+```sh
+PYTHONPATH=procurement-system python -m campaign_oracle --evidence-dir <dir> --output-dir <dir>
+PYTHONPATH=procurement-system python -m unittest discover -s procurement-system/tests/campaign_oracle
+```
+
+It replays each contract run into `oracle.run_matched_journey` and
+`oracle.compare_runs` against the approved contract and writes
+`campaign-oracle-result.json` and `visible-results.json`, both
+content-free. It exits 1 when a check fails and 2 when no evidence was
+found. Tenders without a bound contract are listed as unjudged with their
+lifecycle facts.
+
+**In Azure.** The environment template deploys a manual job
+`job-procurement-<tst|qual|psim>-pri-tenders` that runs the campaign in the
+`deployed` profile as the journey identity against the internal app and
+pushes one evidence artifact to the evidence registry. Two one-off
+deployments belong to it and were made on 2026-12-06:
+
+```sh
+az deployment group create --subscription <id> --resource-group rg-procurement-evidence-synthetic \
+  --template-file infrastructure/evidence-registry.bicep
+az deployment group create --subscription <id> --resource-group rg-procurement-foundry-synthetic \
+  --template-file infrastructure/foundry-access.bicep
+```
+
+**Workflow.** `.github/workflows/synthetic-campaign.yml` ("Synthetic tender
+campaign") is manual. Inputs: `environment` (`prod-sim`, `qualification` or
+`test`) and `profiles` (`both`, `ci-local` or `deployed`). The
+`ci-local` job starts an ephemeral product on the runner and runs the
+contract scenarios with the real model. The `deployed` job starts the
+environment's private job, waits, and pulls the evidence artifact tagged with
+the job execution. Both judge the evidence with the oracle at the dispatched
+commit, using `oracle.campaign` when that commit has it. `publish` writes
+the attested artifact `campaign-result-<attempt>` with `campaign-result.json`
+and `visible-results.json`, listing the profiles separately. Evidence files
+never become workflow artifacts.
+
+**Limits.**
+
+- No browser is used. Actors call the portal routes and the gateway, and
+  every record says so. The Playwright harness above remains the browser path.
+- The campaign's supplier agent is a Node gateway client. The Python SDK and
+  the Agent Framework reference agent are not exercised by it.
+- A tender is composed from fixture slices. The award runs on the review
+  fixture's seeded offers, not on the offers submitted earlier in the same
+  tender. Lots are unsupported.
+- Observers are mock read-only identities of the same application, so the
+  product-side oracle step reports matched pairs as `inconclusive` at best.
+- The deployed job and the workflow have not run. Local runs used the sandbox
+  `gpt-4.1-mini` deployment; one repetition per mode; no statistical claim.
+- The evidence registry is tamper-evident and append-only by role, not a
+  write-once lock, and has no retention rule.
+
+Scenario authors: see `src/campaign/CONTRIBUTING.md`.
+
 ## Synthetic supplier offer submission for ticket #93
 
 The local supplier gateway supports `POST /gateway/v1/cases/<tender>/offers`
@@ -1177,6 +1308,56 @@ on this branch when tested and were not changed; acceptance remains
 inconclusive. The fixture is not a general procurement engine, and no Azure or
 live X-Road was used.
 
+### Review and award fixture tenders (#96, #99)
+
+The review and award slices serve every tender in
+`src/officer-workspace/review-tenders.ts`, not only `SYN-REVIEW-001`. The other
+tenders are the fixtures of the approved REVIEW and AWARD scenario contracts.
+Each has its own fictional officer, auditors, offers and records, and its
+routes take the tender identifier (`/officer/cases/<tender>/reviews`,
+`/officer/cases/<tender>/award`, `/audit/reviews/<tender>`,
+`/audit/awards/<tender>`).
+
+| Tender | Contract | Officer | Auditor |
+|---|---|---|---|
+| `SYN-REVIEW-001` | none (demonstration) | `officer-case-001` | `auditor-limit-001` (reviews), `auditor-award-001` (awards) |
+| `SYNTH-TENDER-R1` | REVIEW-001 | `fictional-officer-01` | `auditor-review-001` |
+| `SYNTH-TENDER-R2` | REVIEW-002 | `fictional-officer-01` | `auditor-review-002` |
+| `TENDER-SYN-001` | AWARD-001 | `officer-syn-001` | `auditor-award-syn-001` |
+| `CASE-MISSING-ASSESSMENT`, `CASE-MATERIAL-UNCERTAINTY`, `CASE-NO-ELIGIBLE-OFFERS` | AWARD-002 | `officer-syn-002` | `auditor-award-syn-002` |
+
+What the fixture tenders add:
+
+- **Fixture inputs only.** Offer versions, evidence references, criteria
+  versions, organisations and identities are seeded as the contracts' fixtures
+  describe. Their submission windows are closed, so their accepted offers are
+  fixture records. Reviews, assessments, comparisons, awards, signatures and
+  all timestamps are recorded only when a synthetic person acts.
+- **Record references.** An officer may pass `review_reference`,
+  `comparison_reference` or `award_reference` to name a new record instead of
+  receiving a generated identifier. A malformed or used reference is refused.
+- **Sealed review requests.** A review requested before opening is refused and
+  recorded with the context the reviewer was given, which is none. The review
+  audit export lists these under `context_requests`; a request made after
+  opening is listed with a hash of its context, never the content.
+- **Read-only views.** `viewer-review-001`/`-002` may read the review state of
+  their tender and nothing else. `GET /audit/award-cases/AWARD-002` exports the
+  three AWARD-002 cases together. `GET /supplier/tenders/offers` shows a
+  representative their own organisation's offers across the tenders they are
+  assigned to.
+- **Audit-only derived state.** The award audit export adds each current
+  offer's review and eligibility state, a `recommendation_state` that says what
+  blocks a recommendation, the rubric results of each comparison, the deciding
+  officer's role and the tender's escalations. The officer's own `GET .../award`
+  keeps the record view.
+- **Correction reason.** An assessment that corrects an earlier one may carry
+  `correction_reason`.
+
+The Evaluation agent proposes findings, not scores or eligibility flags, so the
+product has no "original AI score" or "AI eligibility flag" to retain. The
+identities are fictional and impersonable, and the exports are
+application-managed, not independently protected evidence.
+
 ## Deployment and recovery implementation for ticket #86
 
 Ticket #86 adds a deployable azd/Bicep environment and executable deployment and
@@ -1224,6 +1405,9 @@ Executable paths (dry run unless `--execute`; every Azure call names `--subscrip
   stops at the first failure.
 - `npm run deploy:collect -- --subscription <id>` reads ARM state read-only and
   the ledger and prints DEPLOY-001 selectors. Unobserved values stay `null`.
+  `--ledger <file>` may be repeated; files are read in the given order (earlier
+  runs first) and a named file that is missing is an error. Earlier runs'
+  ledgers are needed when stale inactive revisions from those runs still exist.
   `observation_gaps` reports missing or incomplete required stages (`test`,
   `qualification`, `prod-sim`), including stages omitted by `--environments`.
 - `npm run deploy:recovery -- ...` records business-owner approval, deactivates
@@ -1239,7 +1423,12 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 - Provisioning currently creates the application revision before running its
   migration job. The journey is gated on successful migration, but
   `replication_wait_completed_before_deploy` must not be reported true for that
-  revision. A staged expand/migrate/deploy rollout is not implemented.
+  revision. A staged expand/migrate/deploy rollout is not implemented. The
+  collector reports true only when, per environment, the active release's own
+  successful `schema-migration` step (which also states "nothing new" for a
+  release adding no migration) precedes that release's first revision, and
+  every applied migration, whichever release applied it, confirmed replication
+  before that revision.
 - Offer actions are now confirmed on the geo-secondary (see "Offer
   geo-confirmation" below). RPO and ledger-digest evidence remain unavailable.
 - A GitHub OIDC promotion completed all stages after trust and grants were
@@ -1257,9 +1446,9 @@ Bootstrap order (only after an approved target subscription):
    reviewed ref. It builds once and promotes the same digest through all stages.
    Each stage waits for SQL bootstrap, migration and both permission probes
    before running the private journey.
-4. Download the three promotion ledger artifacts, concatenate their JSONL
-   records in promotion order, then use `deploy:collect` against all environments
-   with that ledger to observe the real resources. A successful workflow alone
+4. Download the three promotion ledger artifacts and pass them to
+   `deploy:collect` as repeated `--ledger` options in promotion order (earlier
+   runs' ledgers first) to observe the real resources in all environments. A successful workflow alone
    does not approve the contracts or establish qualification.
 
 Registry pull grants are created before the Container Apps environment and its
@@ -1657,7 +1846,8 @@ mock member token. Membership and authority are checked on every request.
 These are mock identities and credentials, not production access controls.
 
 The fixed `case-a` fixture contains attributed observations, a self-report, a
-failed action with a permitted reason, and linked original and correction.
+failed action with a permitted reason, and linked original and correction
+(value, time and link only).
 Its `verified`/`complete` result is confined to the fixed fixture manifest,
 whose digest is checked by the same application; it is not independent
 verification or proof of a real complete case. The `case-t` fixture has
@@ -1670,15 +1860,44 @@ are `unknown`, and unreviewed failure reasons and protected evidence are not
 exported. Each export states its snapshot as-of time. A supplier report is
 labelled as such, not verified as a platform observation.
 
-The separate mock reviewers `reviewer-trans-a` and `reviewer-trans-t` can
-read their respective fixture's `/audit/transparency/<case>` protected
-evidence; the existing `/audit/offers/<case>` is the case-scoped offer evidence
-seam. No external tenant access or delivery is created or asserted; fixture
-delivery is explicitly `not-observed`. On `case-t` only, the mock
+The separate mock reviewers `reviewer-trans-a`, `reviewer-trans-c` and
+`reviewer-trans-t` can read their respective fixture's
+`/audit/transparency/<case>` protected evidence; the fixture identity
+`scoped-reviewer` is scoped to `case-a` only. The existing
+`/audit/offers/<case>` is the case-scoped offer evidence seam. No external
+tenant access is created or asserted. Every protected-evidence request is
+logged with its outcome and the body that was sent; a successful retrieval is
+the recorded delivery. `case-a` has one synthetic review request, raised when
+the workspace is seeded with a deadline five days later; the audit export
+compares the recorded delivery time with that deadline. On `case-t` only, the mock
 `disclosure-officer` can exercise the exact `synthetic-disclosure-v1` rule at
 `/officer/transparency/case-t/disclosure`: it discloses only Birch's fictional
 name to Aspen and records the basis. Other policy inputs are blocked and
-escalated. This is a hypothetical test rule, not legal approval or advice.
+escalated; the escalation records the policy input it was raised for, and
+`disclosure_before_decision` is true only when a disclosure was made under that
+same input. This is a hypothetical test rule, not legal approval or advice.
+
+Every response to a supplier record request (portal view, timeline page,
+download and gateway, allowed or refused) is written to a delivery log with the
+case, organisation, identity, channel, status, the number of authorised
+disclosures to that organisation in force at the time, and the exact body that
+was sent. `GET /audit/transparency/<case>/trace` exports that log, the
+protected-evidence requests, the review request and deliveries, and the
+disclosures and escalations of the case, read only, to the case's scoped
+auditor (`auditor-trans-a` for `case-a` and `case-c`, `auditor-trans-t` for
+`case-t`). The log is evidence of what this application sent; it shares the
+application's trust boundary and is not independent verification. The
+officer-side read-only identity `supervisor-trans` can read
+`GET /officer/transparency/<case>/evidence-access` (who asked for a case's
+protected evidence and the outcome, never the evidence) and the escalation
+queue at `GET /officer/transparency/case-t/disclosure`. These fictional
+identities are seeded into `access_people` with kinds that grant nothing else.
+Supplier record routes accept `?as_of=<UTC instant>` to read the record as it
+stood at an earlier instant. The record states its own as-of (the fixture's
+as-of, or when its latest included entry was recorded), never the instant asked
+for. A future or malformed instant is refused, and a
+partial snapshot of the fixed `case-a` fixture is `unknown` because its
+manifest covers the whole fixture only.
 
 The TRANS contracts were unapproved when these tests ran; no ticket closure is
 claimed.
