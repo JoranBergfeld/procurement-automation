@@ -11,3 +11,6 @@ recovery-exercise.jsonl
 
 # Python bytecode from the matched-journey runner.
 __pycache__/
+
+# Prepared eForms SDK artefacts (scripts/prepare-eforms-sdk.mjs); rebuilt from the pinned lock.
+.eforms-sdk/

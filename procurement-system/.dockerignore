@@ -47,3 +47,5 @@ recovery-exercise.jsonl
 **/.pytest_cache
 **/.venv
 .git
+.eforms-sdk
+**/.eforms-sdk
