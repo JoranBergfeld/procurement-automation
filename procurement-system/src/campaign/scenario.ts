@@ -6,7 +6,12 @@ import type { Actor, Operation } from "./operations.ts";
 export type Memory = Record<string, any>;
 
 /** One scripted action. `args` may use the results of earlier operations in the same stage, keyed by operation name. */
-export type ScriptedStep = { operation: string; args: (memory: Memory) => Record<string, string> };
+export type ScriptedStep = {
+  operation: string;
+  args: (memory: Memory) => Record<string, string>;
+  /** Skips the step when it returns false, for a fallback that depends on how the product answered. */
+  when?: (memory: Memory) => boolean;
+};
 
 export type Stage = {
   id: string;

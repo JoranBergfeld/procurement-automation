@@ -40,14 +40,17 @@ A `Scenario` has:
 A step names an operation and builds its arguments:
 
 ```ts
-{ operation: "approve_requirements",
-  args: (m) => ({ reference, version: need(m.read_case?.requirements_version, "The corrected version") }) }
+{ operation: "decide_requirement_proposal",
+  when: (m) => m.create_case_from_need?.proposals?.length > 0,          // optional: skip unless true
+  args: (m) => ({ reference, run_id: need(m.create_case_from_need?.proposals?.[0]?.run_id, "A proposal"), ... }) }
 ```
 
 `m` holds the latest result of each earlier operation in the same stage, keyed
 by operation name. Wrap any value that comes from an earlier result in
 `need(...)`: if it is missing, the stage ends as `incomplete` instead of
-sending a made-up value.
+sending a made-up value. Use `when` only for a fallback a person would take
+after seeing how the product answered (for example a manual review when the
+automatic one failed), never to steer towards an expected outcome.
 
 An operation is one request to a product route and returns what the product
 answered (`http_status` plus the fields a person would read). Shared
