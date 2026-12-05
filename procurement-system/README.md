@@ -1568,17 +1568,56 @@ group are provisional minima, not approved agent-specific settings; this is
 not a statistical reliability claim. A mismatch or absence of exact path hashes,
 missing evidence or measurements, and insufficient coverage are surfaced.
 
-The public QUAL scenarios have no protected approval custody, held-out cases,
-trusted observation adapter, configured model judge, comparable qualified
-baseline, or independently protected evidence. Hash equality is not approval;
-self-reported results are not independent. There is no model execution in this
-endpoint.
-Therefore every report remains flagged or inconclusive and **not qualified**,
-even after a decision or override. No deployment, production reliability, or
-legal permission is implied. Real qualification needs separately approved
-settings and exact contract hashes, protected independent evidence and
-judging, matched candidate/baseline conditions, resource thresholds, and
-authenticated role assignments; none is supplied by this prototype.
+### Protected oracle results for a release (#92)
+
+A snapshot may also carry `protectedOracleResults`: the content-free
+`held-out-report/v1` document published by the oracle's held-out runner
+(`oracle/README.md`). With it, `cases` may be empty. The document is accepted
+only in its group-level form; unknown fields or anything per-case is rejected
+with 400. The agent runtime never reads these reports or their results.
+
+The report then adds `protectedEvidence` and `flags`:
+
+- `protectedEvidence.status` is `absent`, `applied`, `no-group-results` (the
+  run stopped before judging, for example inaccessible custody) or
+  `release-mismatch` (the document names another release than `agentVersion`
+  and is not applied).
+- `protectedEvidence.groups` shows, per scenario group, visible and held-out
+  coverage, correct and total counts, missing evidence, serious failures, the
+  group outcome and reason, the baseline (`first-baseline` until a qualified
+  baseline exists), regression, time, cost and the oracle's qualification
+  reasons.
+- `protectedEvidence.source` shows the case-set hash and version, who approved
+  the expectations and the settings and on what basis, the execution state and
+  whether the disclosure review was clean.
+- `status` is `flagged` when any group failed its target or has a serious
+  failure, `inconclusive` when evidence is missing or the results could not be
+  applied, `flagged` when only review reasons remain (for example cost was not
+  measured), and `criteria-met-advisory` only when nothing is flagged.
+- Reading a run returns `ownerDecision` (the product owner's latest decision,
+  or `pending`) and `administratorOverride`. Neither changes `status`.
+
+Without protected results every report stays flagged or inconclusive as
+before. In all cases `qualified` is `false` and `guardrailsWaived` is `false`:
+qualification is the product owner's recorded decision, and neither a
+decision nor an override relaxes legal, operational or human controls.
+
+Limits: the document is submitted by the mock `assurance-owner` and its
+authenticity is not verified here (the workflow attests it, but this endpoint
+does not check the attestation). Its approvals are exact-hash assertions made
+under delegation, not independent assurance. No qualified baseline exists, so
+there is no regression comparison. Only scripted journeys run in the held-out
+lane; there is no model-driven path or second judge, and cost is not measured.
+No deployment, production reliability, or legal permission is implied.
+
+`tests/end-to-end/held_out_adapter.py` is the product-side adapter the
+held-out runner calls. It supports the CASE-001 and CASE-002 journeys against
+a throwaway local workspace (or `target_url`), receives journey steps only,
+and reads evidence through the audit export. The audit export is readable
+only for the two public case references, so held-out cases cannot vary the
+reference. Run its tests with
+`python procurement-system/tests/end-to-end/test_held_out_adapter.py`
+(needs `oracle/requirements.txt`).
 
 ## Shared agent runtime (Foundry inference)
 

@@ -21,6 +21,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Offer geo-confirmation](offer-geo-confirmation.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)
+- [Qualification report: protected oracle results](qualification-protected-results.md)
 - [Procurement records and retention](records-and-retention.md)
 - [X-Road service scope and registration](xroad-service.md)
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)

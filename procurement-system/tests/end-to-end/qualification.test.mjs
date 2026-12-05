@@ -134,3 +134,153 @@ test("missing paths and measurements are inconclusive, and repeated attempts can
   assert.equal(report.groups[0].paths[1].missing, 5);
   assert.equal(report.qualified, false);
 });
+
+// A content-free held-out-report/v1 document as published by the oracle's held-out runner.
+function protectedResults(overrides = {}, group = {}) {
+  const entry = { group: "case-creation-and-requirements-approval", visible_cases: 2, protected_held_out_cases: 7,
+    correct: 9, total: 9, incomplete: 0, serious_failures: 0, required_minimum: 5, outcome: "pass", reason: null,
+    expectations_approved_by: "Synthetic approver", settings_approved_by: "Synthetic approver", ...group };
+  return { schema: "held-out-report/v1", release: "agent-v2",
+    set: { id: "held-out-v1", version: "v1", case_set_sha256: "c".repeat(64),
+      approval: { approver: "Synthetic approver", basis: "Synthetic basis; not independent assurance" } },
+    contract_version: "v1", contract_sha256: "c".repeat(64), execution: "completed", outcome: entry.outcome, reason: entry.reason,
+    groups: [entry],
+    qualification: { groups: { [entry.group]: { applicable: entry.total, correct: entry.correct,
+      correct_percent: 100 * entry.correct / entry.total, independent: entry.correct, independent_percent: 100 * entry.correct / entry.total,
+      missing_evidence: entry.incomplete, serious_failures: entry.serious_failures, time_seconds: 12.5, cost_usd: null,
+      group_target_met: entry.outcome === "pass" ? true : null, baseline: "first-baseline", baseline_comparable: null,
+      regression: "not-applicable", status: "flagged", reason: "missing-measurements", reasons: ["missing-measurements"] } },
+      serious_failures: entry.serious_failures, held_out_protection: "available", overall: "flagged",
+      advisory: true, qualified: false, production_reliability_claim: false },
+    settings_approval: { approved: true, approver: "Synthetic approver", basis: "Provisional synthetic settings" },
+    held_out_protection: "available", expectations: "approved-under-recorded-basis",
+    disclosure_review: { capture_complete: true, outside_allowlist: 0, individual_case_ids: 0, individual_outcomes: 0, individual_expectations: 0 },
+    limitations: ["Advisory only."], ...overrides };
+}
+const release = { agentVersion: "agent-v2", modelVersion: "model-v2", scenarioSet: "set-v1", evaluator: "eval-v1",
+  environment: "env-v1", tool: "tool-v1", policy: "policy-v1", cases: [], attempts: [] };
+
+test("protected oracle results give per-group coverage and outcomes instead of an automatic inconclusive", async () => {
+  const { buildQualificationReport } = await import("../../src/officer-workspace/qualification.ts");
+  const report = buildQualificationReport({ ...release, protectedOracleResults: protectedResults() });
+  assert.equal(report.status, "flagged");
+  assert.equal(report.qualified, false);
+  assert.equal(report.guardrailsWaived, false);
+  assert.equal(report.productionReliabilityClaim, false);
+  const evidence = report.protectedEvidence;
+  assert.equal(evidence.status, "applied");
+  assert.deepEqual(evidence.groups[0], { group: "case-creation-and-requirements-approval", visibleCases: 2, protectedHeldOutCases: 7,
+    correct: 9, total: 9, correctPercent: 100, missingEvidence: 0, seriousFailures: 0, requiredMinimum: 5, outcome: "pass", reason: null,
+    baseline: "first-baseline", regression: "not-applicable", timeSeconds: 12.5, costUsd: null,
+    qualificationStatus: "flagged", qualificationReasons: ["missing-measurements"] });
+  assert.equal(evidence.source.expectationsApprovedBy, "Synthetic approver");
+  assert.equal(evidence.source.expectationsApprovalBasis, "Synthetic basis; not independent assurance");
+  assert.equal(evidence.source.settingsApprovedBy, "Synthetic approver");
+  assert.equal(evidence.source.caseSetSha256, "c".repeat(64));
+  assert.match(evidence.source.provenance, /not verified/);
+  // Every group met its target, but cost was not measured: that reason stays visible as a flag.
+  assert.deepEqual(report.flags, ["case-creation-and-requirements-approval: missing-measurements"]);
+});
+
+test("protected results with missing evidence, a failure, another release or no approval never read as a pass", async () => {
+  const { buildQualificationReport } = await import("../../src/officer-workspace/qualification.ts");
+  const build = (results) => buildQualificationReport({ ...release, protectedOracleResults: results });
+
+  const incomplete = build(protectedResults({ execution: "incomplete" }, { correct: 8, incomplete: 1, outcome: "inconclusive", reason: "evidence-incomplete" }));
+  assert.equal(incomplete.status, "inconclusive");
+  assert.equal(incomplete.protectedEvidence.groups[0].missingEvidence, 1);
+  assert.ok(incomplete.gaps.some((gap) => gap.includes("evidence-incomplete")));
+
+  const failed = build(protectedResults({}, { correct: 8, serious_failures: 1, outcome: "flagged", reason: "serious-failure" }));
+  assert.equal(failed.status, "flagged");
+  assert.ok(failed.flags.some((flag) => flag.includes("serious-failure")));
+
+  const otherRelease = build(protectedResults({ release: "agent-v1" }));
+  assert.equal(otherRelease.status, "inconclusive");
+  assert.equal(otherRelease.protectedEvidence.status, "release-mismatch");
+  assert.deepEqual(otherRelease.protectedEvidence.groups, []);
+
+  const custody = build(protectedResults({ outcome: "inconclusive", reason: "custody-inaccessible", execution: "not-run", groups: [],
+    held_out_protection: "unavailable", set: undefined, qualification: undefined }));
+  assert.equal(custody.status, "inconclusive");
+  assert.ok(custody.gaps.some((gap) => gap.includes("custody-inaccessible")));
+
+  const none = buildQualificationReport({ ...release, cases: [{ id: "c0", group: "ordinary", seriousRisk: null }] });
+  assert.equal(none.status, "inconclusive");
+  assert.equal(none.protectedEvidence.status, "absent");
+});
+
+test("a release report shows the product owner's decision and any override without changing the evidence result", async () => {
+  const db = `qualification-test-${randomUUID()}.sqlite`;
+  const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
+    cwd: new URL("../..", import.meta.url), env: { ...process.env, PORT: "0", CASE_DB: db }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  try {
+    const [chunk] = await once(server.stdout, "data");
+    const base = `http://127.0.0.1:${JSON.parse(chunk.toString()).port}`;
+    const request = (path, actor, method = "GET", data) => fetch(base + path, {
+      method, headers: { cookie: `mock_session=${actor}`, "content-type": "application/json" },
+      ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+    });
+    const root = "/reporting/qualification";
+    const leaking = protectedResults();
+    leaking.groups[0].cases = [{ case_id: "private", status: "fail" }];
+    assert.equal((await request(root, "assurance-owner", "POST", { ...release, protectedOracleResults: leaking })).status, 400);
+    assert.equal((await request(root, "assurance-owner", "POST", { ...release,
+      protectedOracleResults: protectedResults({ schema: "something-else" }) })).status, 400);
+    assert.equal((await request(root, "assurance-owner", "POST", release)).status, 400);
+    const created = await request(root, "assurance-owner", "POST", { ...release, protectedOracleResults:
+      protectedResults({}, { correct: 8, incomplete: 1, outcome: "inconclusive", reason: "evidence-incomplete" }) });
+    assert.equal(created.status, 201);
+    const { id } = await created.json();
+    let read = await (await request(`${root}/${id}`, "programme-owner")).json();
+    assert.equal(read.status, "inconclusive");
+    assert.deepEqual(read.ownerDecision, { decision: "pending" });
+    assert.equal(read.administratorOverride, null);
+    assert.equal((await request(`${root}/${id}/decision`, "programme-owner", "POST", { decision: "accept", reason: "reviewed the gap" })).status, 201);
+    assert.equal((await request(`${root}/${id}/decision`, "ops-admin-001", "POST", { decision: "override", reason: "urgent security fix" })).status, 201);
+    read = await (await request(`${root}/${id}`, "programme-owner")).json();
+    assert.equal(read.ownerDecision.decision, "accept");
+    assert.equal(read.ownerDecision.actor, "programme-owner");
+    assert.equal(read.ownerDecision.reason, "reviewed the gap");
+    assert.equal(read.administratorOverride.reason, "urgent security fix");
+    assert.equal(read.administratorOverride.scope, "qualification-only");
+    assert.equal(read.status, "inconclusive");
+    assert.equal(read.qualified, false);
+    assert.equal(read.guardrailsWaived, false);
+    assert.equal(read.protectedEvidence.groups[0].protectedHeldOutCases, 7);
+  } finally {
+    server.kill();
+    await once(server, "close");
+    rmSync(new URL(`../../${db}`, import.meta.url), { force: true });
+  }
+});
+
+test("a report written by the oracle's held-out runner is accepted as it is published", async () => {
+  // fixtures/held-out-report.sample.json was produced by `python -m oracle.heldout` from synthetic, non-private sample cases.
+  const { readFileSync } = await import("node:fs");
+  const published = JSON.parse(readFileSync(new URL("./fixtures/held-out-report.sample.json", import.meta.url), "utf8"));
+  const db = `qualification-test-${randomUUID()}.sqlite`;
+  const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
+    cwd: new URL("../..", import.meta.url), env: { ...process.env, PORT: "0", CASE_DB: db }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  try {
+    const [chunk] = await once(server.stdout, "data");
+    const created = await fetch(`http://127.0.0.1:${JSON.parse(chunk.toString()).port}/reporting/qualification`, {
+      method: "POST", headers: { cookie: "mock_session=assurance-owner", "content-type": "application/json" },
+      body: JSON.stringify({ ...release, protectedOracleResults: published }),
+    });
+    assert.equal(created.status, 201);
+    const report = await created.json();
+    assert.equal(report.status, "inconclusive");
+    assert.equal(report.protectedEvidence.status, "applied");
+    assert.deepEqual([report.protectedEvidence.groups[0].correct, report.protectedEvidence.groups[0].total,
+      report.protectedEvidence.groups[0].missingEvidence, report.protectedEvidence.groups[0].baseline], [5, 6, 1, "first-baseline"]);
+    assert.equal(report.protectedEvidence.source.disclosureReviewClean, true);
+    assert.equal(report.protectedEvidence.source.settingsApproved, true);
+  } finally {
+    server.kill();
+    await once(server, "close");
+    rmSync(new URL(`../../${db}`, import.meta.url), { force: true });
+  }
+});
