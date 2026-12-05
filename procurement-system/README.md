@@ -17,13 +17,66 @@ npm start
 ```
 
 Open `http://127.0.0.1:3000`, select the fictional officer, and create a
-synthetic case. A reference must end in `-SYNTHETIC`. The "agent" is a
+synthetic case. A reference must end in `-SYNTHETIC`. The quantity-only case demo uses a
 deterministic mock: the entered draft quantity is its initial output, not an
 AI inference. Review it, save a correction, and explicitly approve the current
 version. Edits create new versions, and a later edit requires a new approval.
 SQLite stores the synthetic need, versions, decisions and approval attempts in
 `cases.sqlite`; set `CASE_DB` to choose another file. This is a local prototype
 schema, not the planned production ledger or migration strategy.
+
+## Foundry Evaluation agent (L2, #96 and #99)
+
+The synthetic award portal at
+`/officer/cases/SYN-REVIEW-001/award/portal` now offers **Start Foundry
+evaluation** after the authorised officer opens offers. Configure inference
+with the central `FOUNDRY_*` environment described in
+[the runtime decision](../docs/decisions/foundry-agent-runtime.md).
+Without a configured or available model, the review fails visibly and the
+officer can perform the existing manual fallback. **Scripted review (no
+inference)** remains available for deterministic scenario tests; it is not an
+AI agent.
+
+Evaluation implements two bounded tasks on the same `evaluation@1.0.0`
+runtime/version pin: supplier-isolated current-offer assessment, and internal
+comparison rationale over human-assessed eligible offers. The supported
+criteria are the existing synthetic specification/price fixture, not an
+arbitrary legal rubric. Offer findings cite only that offer's evidence IDs.
+Comparison input contains published criteria, human scores, rationales and
+evidence IDs, not raw cross-supplier bid content or confidential case limits.
+Unknown criteria, malformed output and altered reference scores fail closed.
+Rationale correctness still requires human inspection; schema validation is
+not assurance that natural-language findings are true.
+
+The portal displays retained AI output separately from human eligibility,
+score and award decisions. Approve or reject the exact output hash, then
+apply the approved advice; policy and current-input checks run again.
+Delayed advice cannot replace a manual review or human correction.
+Approved material comparison uncertainty raises an escalation and blocks the
+award recommendation until authorised resolution. The existing deterministic
+comparison, human award and simulated-signature routes remain authoritative.
+Agents never exclude a supplier, change a score, award, sign or negotiate.
+
+The officer API also exposes `POST reviews/agent` (supplier organisation and
+offer version) and `POST award/agent` (current comparison ID), relative to the
+`/officer/cases/SYN-REVIEW-001` case path. `GET <route>/<run-id>` returns retained output and its hash;
+`POST <route>/<run-id>/decision` accepts `decision` and `output_hash`, and
+`POST <route>/<run-id>/apply` applies only recorded human approval.
+`POST <route>/<run-id>/qualification` accepts `case_id` (REVIEW-001/002 or
+AWARD-001/002 respectively), `path` (`scripted` or `synthetic`) and
+`contract_hash` from the independent scenario runner. It uses
+`qualificationAttemptFromRun`: outcome and qualitative remain inconclusive,
+independent completion is false, and cost remains unknown. Supplied scenario
+metadata is not itself authenticated approval or correctness evidence.
+
+Fake-inference HTTP tests live in `tests/agent-runtime/evaluation.test.mjs`.
+The opt-in `tests/live/evaluation-live.test.mjs` exercises real Foundry
+inference with synthetic input; run it with `FOUNDRY_LIVE_TEST=1` and the
+approved inference configuration using `node --test
+tests/live/evaluation-live.test.mjs`. It is a model smoke check, not a
+model-driven synthetic-user journey or release qualification. REVIEW and
+AWARD contracts remain unchanged; their independent approvals, exact-fixture
+adapters and protected evidence are still required for acceptance.
 
 ## Bilingual review centre (#101)
 
