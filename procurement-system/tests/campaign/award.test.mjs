@@ -71,7 +71,7 @@ test("AWARD-002: both modes are blocked by a missing assessment, an unresolved u
       required_action: "review-escalation", raised_by: "officer-syn-002" });
     // Every case was really refused a comparison, and the three cases are separate stages by the same officer.
     for (const stage of record.stages) {
-      assert.equal(stage.actions.find((action) => action.operation === "build_tender_comparison").http_status, 409, stage.id);
+      assert.equal(stage.actions.find((action) => action.operation === "build_tender_comparison").http_status, 409, stage.stage_id);
     }
     for (const side of ["a", "b"]) assert.match(value(observations, `supplier-${side}/authorised-tender-timeline`).value, new RegExp(`offer-syn-002-${side}-v1`));
   }

@@ -1,5 +1,5 @@
 import { dataResult, type Actor, type Operation, type OperationContext } from "../operations.ts";
-import { DONE, need, type Memory, type PortalObservation, type Scenario, type ScriptedStep, type Stage } from "../scenario.ts";
+import { DONE, need, oneOrList, type Memory, type PortalObservation, type Scenario, type ScriptedStep, type Stage } from "../scenario.ts";
 import { TENDER_OFFICER } from "./review.ts";
 
 // Award journeys of oracle contracts AWARD-001 and AWARD-002 on their fixture tenders (see
@@ -257,7 +257,7 @@ function readAward002(evidence: string, response: PortalObservation): unknown {
     if (!escalation) return undefined;
     // The escalation as the audit export states it. The export names the role and the required action in its own
     // words and makes no statement about the record being append-only.
-    return { state: escalation.status, reason: escalation.reason, blocking_scope: escalation.blocking_scope.join(","),
+    return { state: escalation.status, reason: escalation.reason, blocking_scope: oneOrList(escalation.blocking_scope),
       responsible_role: escalation.responsible_role, required_action: escalation.required_action, raised_by: escalation.raised_by };
   }
   return undefined;

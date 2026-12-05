@@ -21,11 +21,10 @@ token. The product had no view from which those questions could be answered afte
   made by a second representative that the supplier's administrator adds during the journey and that never acts.
 - **As-of reads.** Supplier record routes accept an as-of instant, so the record as it stood before a later
   disclosure can still be read through the portal. Such a read states the record's own as-of (the fixture's as-of, or
-  when its latest included entry was recorded), never the instant that was asked for. The TRANS-002 journey records
-  an instant itself just before the disclosure officer's first request and supplier A's reader asks for that
-  instant; the scenario holds no fixture instant. This follows the custody ruling of 2026-12-05 relayed by the
-  coordinating session: an observer must not supply a value the contract expects. A checkpoint observation taken
-  before the disclosure stage would replace it if the campaign core comes to support one.
+  when its latest included entry was recorded), never the instant that was asked for. The campaign does not use it:
+  under the custody ruling of 2026-12-05 relayed by the coordinating session, an observer must not supply a value the
+  contract expects. Each supplier's portal page in TRANS-002 is instead read as a checkpoint right after the last
+  stage before the disclosure officer acts, with no instant asked for. The scenario holds no fixture instant.
 - **Fixture alignment.** The baked-in fixtures follow the approved contracts' fixture vocabulary: reviewer identity
   `scoped-reviewer`, disclosure recipient reported as the case party `supplier-a` next to its organisation, case C
   protected evidence that exists and is out of scope, and an original entry and correction in case A without
