@@ -329,7 +329,7 @@ const outcome = (entry: any) => pick(entry, ["action_id", "status", "accepted"])
 
 // The environment, not the actor, decides that one action misses its secondary confirmation. The local simulation
 // applies this when the campaign client supports it; a deployed environment needs a held geo fence instead.
-const submit002Faults = { simulatedConfirmationFaults: { [submit002Timeout.actionId]: "late" } };
+const submit002Faults = { simulatedConfirmationFaults: { [submit002Timeout.actionId]: "late" as const } };
 
 const submit002: Scenario = {
   ...submit002Faults,
@@ -508,7 +508,7 @@ const REVISION = "action-revision-v2";
 const RETRY = "action-revision-v2-retry";
 const VARIANT_CONTENT = "REV002-PINE-VARIANT-UNSUPPORTED-1d3b7f";
 const revision: Submission = { ...C2, actionId: REVISION, evidence: C2_EVIDENCE };
-const rev002Faults = { simulatedConfirmationFaults: { [REVISION]: "late" } };
+const rev002Faults = { simulatedConfirmationFaults: { [REVISION]: "late" as const } };
 
 const rev002: Scenario = {
   ...rev002Faults,
