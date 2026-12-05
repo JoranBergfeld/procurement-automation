@@ -18,7 +18,7 @@ export type JourneyOptions = {
 };
 type Details = Record<string, unknown>;
 const MARKER_OPERATOR = "recovery-operator-002";
-const SHOWN_MARKERS = 20;
+const SHOWN = 10;
 
 export async function runJourney(options: JourneyOptions): Promise<{ status: "succeeded" | "failed"; details: Details }> {
   const { target, accessKey: key, expectedImage } = options;
@@ -74,7 +74,7 @@ export async function runJourney(options: JourneyOptions): Promise<{ status: "su
         action_id: actionId, http_status: response.status, status: body.status ?? null, acknowledged: body.acknowledged ?? null,
         secondary_confirmation: body.secondary_confirmation ?? null, submitted_at: submittedAt, responded_at: new Date().toISOString(),
       },
-      readable_before_marker: { total: readable.length, accepted: readable.filter((s) => s.status === "accepted").length, latest: readable.slice(-SHOWN_MARKERS) },
+      readable_before_marker: { total: readable.length, accepted: readable.filter((s) => s.status === "accepted").length, latest: readable.slice(-SHOWN) },
     };
   }
 
@@ -87,6 +87,9 @@ export async function runJourney(options: JourneyOptions): Promise<{ status: "su
       return { status: "failed", details: { reason: "running release does not match the expected synthetic release", release } };
     }
   }
+  // Earlier journey cases this region can read: ordinary records that are not fenced on the geo-secondary.
+  const listing = await call("/cases");
+  const earlier = listing.status === 200 ? [...new Set((await listing.text()).match(/JOURNEY-\d+-SYNTHETIC/g) ?? [])].sort() : null;
   const reference = `JOURNEY-${Date.now()}-SYNTHETIC`;
   const created = await call("/cases", {
     method: "POST",
@@ -99,7 +102,11 @@ export async function runJourney(options: JourneyOptions): Promise<{ status: "su
   if (readBack.status !== 200) throw new Error(`case read-back returned ${readBack.status}`);
   let offer: Details;
   try { offer = await offerRecovery(); } catch (error) { offer = { status: "unavailable", reason: (error as Error).message }; }
-  const details = { case_reference: reference, case_created_at: createdAt, release, offer_recovery: offer };
+  const details = {
+    case_reference: reference, case_created_at: createdAt, release,
+    journey_cases_readable_before: earlier ? { total: earlier.length, latest: earlier.slice(-SHOWN) } : null,
+    offer_recovery: offer,
+  };
   // The offer boundary is reported on every run but decides the outcome only when the caller requires it.
   if (options.requireOfferConfirmation && offer.status !== "accepted") {
     return { status: "failed", details: { reason: "the recovery marker offer was not acknowledged", ...details } };
