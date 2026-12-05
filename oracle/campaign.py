@@ -98,6 +98,15 @@ def _replay(directory, contract, approval, judge, models_under_test):
                   campaign_profile=record.get("campaign_profile"),
                   journey_source="campaign-run-record", campaign_scenario_id=record.get("scenario_id"),
                   campaign_run_status=record.get("status"))
+    # How each check's observation was derived, as the campaign declared it: a product field, or a state projection.
+    derivation = {"projection": [], "field": [], "undeclared": []}
+    for check in sorted(contract["checks"], key=lambda item: item["id"]):
+        if check["id"] in (record.get("pair_checks") or []):
+            continue
+        declared = {item.get("derivation") for item in observations if isinstance(item, dict)
+                    and item.get("surface") == check["surface"] and item.get("evidence") == check["evidence"]}
+        derivation["projection" if "projection" in declared else "field" if declared == {"field"} else "undeclared"].append(check["id"])
+    result["evidence_derivation"] = derivation
     source = {"record": record, "observations": observations,
               "reference": f"{directory.as_posix()}/run-record.json#sha256={hashlib.sha256(record_bytes).hexdigest()}"}
     return result, source
