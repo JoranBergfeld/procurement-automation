@@ -853,6 +853,11 @@ foreach ($stage in @('build', 'test', 'qualification', 'prod-sim')) {
   $identityName = "id-procurement-$stage-release"
   $identity = az identity create --name $identityName --resource-group $group --location swedencentral --subscription $subscription | ConvertFrom-Json
   az identity federated-credential create --name "github-$stage" --identity-name $identityName --resource-group $group --issuer 'https://token.actions.githubusercontent.com' --subject "repo:${repository}:environment:$stage" --audiences 'api://AzureADTokenExchange' --subscription $subscription
+  # This repository issues immutable OIDC subjects (repo:Owner@id/name@id:...); trust the subject GitHub actually presents.
+  $prefix = gh api "repos/$repository/actions/oidc/customization/sub" --jq .sub_claim_prefix
+  if ($prefix -ne "repo:$repository") {
+    az identity federated-credential create --name "github-$stage-immutable" --identity-name $identityName --resource-group $group --issuer 'https://token.actions.githubusercontent.com' --subject "${prefix}:environment:$stage" --audiences 'api://AzureADTokenExchange' --subscription $subscription
+  }
   $principal = $identity.principalId
   if ($stage -eq 'build') {
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role AcrPush --scope $registry --subscription $subscription
@@ -869,7 +874,15 @@ foreach ($stage in @('build', 'test', 'qualification', 'prod-sim')) {
 }
 ```
 
-Check each command's exit status and allow time for RBAC propagation. The
+Check each command's exit status and allow time for RBAC propagation. GitHub
+issues this repository's OIDC tokens with **immutable subjects**
+(`gh api repos/<repo>/actions/oidc/customization/sub` reports
+`use_immutable_subject: true`, e.g.
+`repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:<stage>`),
+so the release identities must trust that form; the `repo:owner/name` form alone
+fails with `AADSTS700213`. The template's own `id-procurement-*-deployment`
+identities still carry the `repo:owner/name` subject that draft `DEPLOY-001`
+expects; the workflow does not log in with them. The
 environment-scoped RBAC-administrator grant permits only the four role IDs
 the current templates replay; the ACR-scoped grant permits only AcrPull.
 These are powerful deployment identities even with role-ID restrictions
