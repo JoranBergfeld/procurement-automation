@@ -17,13 +17,66 @@ npm start
 ```
 
 Open `http://127.0.0.1:3000`, select the fictional officer, and create a
-synthetic case. A reference must end in `-SYNTHETIC`. The "agent" is a
+synthetic case. A reference must end in `-SYNTHETIC`. The quantity-only case demo uses a
 deterministic mock: the entered draft quantity is its initial output, not an
 AI inference. Review it, save a correction, and explicitly approve the current
 version. Edits create new versions, and a later edit requires a new approval.
 SQLite stores the synthetic need, versions, decisions and approval attempts in
 `cases.sqlite`; set `CASE_DB` to choose another file. This is a local prototype
 schema, not the planned production ledger or migration strategy.
+
+## Foundry Evaluation agent (L2, #96 and #99)
+
+The synthetic award portal at
+`/officer/cases/SYN-REVIEW-001/award/portal` now offers **Start Foundry
+evaluation** after the authorised officer opens offers. Configure inference
+with the central `FOUNDRY_*` environment described in
+[the runtime decision](../docs/decisions/foundry-agent-runtime.md).
+Without a configured or available model, the review fails visibly and the
+officer can perform the existing manual fallback. **Scripted review (no
+inference)** remains available for deterministic scenario tests; it is not an
+AI agent.
+
+Evaluation implements two bounded tasks on the same `evaluation@1.0.0`
+runtime/version pin: supplier-isolated current-offer assessment, and internal
+comparison rationale over human-assessed eligible offers. The supported
+criteria are the existing synthetic specification/price fixture, not an
+arbitrary legal rubric. Offer findings cite only that offer's evidence IDs.
+Comparison input contains published criteria, human scores, rationales and
+evidence IDs, not raw cross-supplier bid content or confidential case limits.
+Unknown criteria, malformed output and altered reference scores fail closed.
+Rationale correctness still requires human inspection; schema validation is
+not assurance that natural-language findings are true.
+
+The portal displays retained AI output separately from human eligibility,
+score and award decisions. Approve or reject the exact output hash, then
+apply the approved advice; policy and current-input checks run again.
+Delayed advice cannot replace a manual review or human correction.
+Approved material comparison uncertainty raises an escalation and blocks the
+award recommendation until authorised resolution. The existing deterministic
+comparison, human award and simulated-signature routes remain authoritative.
+Agents never exclude a supplier, change a score, award, sign or negotiate.
+
+The officer API also exposes `POST reviews/agent` (supplier organisation and
+offer version) and `POST award/agent` (current comparison ID), relative to the
+`/officer/cases/SYN-REVIEW-001` case path. `GET <route>/<run-id>` returns retained output and its hash;
+`POST <route>/<run-id>/decision` accepts `decision` and `output_hash`, and
+`POST <route>/<run-id>/apply` applies only recorded human approval.
+`POST <route>/<run-id>/qualification` accepts `case_id` (REVIEW-001/002 or
+AWARD-001/002 respectively), `path` (`scripted` or `synthetic`) and
+`contract_hash` from the independent scenario runner. It uses
+`qualificationAttemptFromRun`: outcome and qualitative remain inconclusive,
+independent completion is false, and cost remains unknown. Supplied scenario
+metadata is not itself authenticated approval or correctness evidence.
+
+Fake-inference HTTP tests live in `tests/agent-runtime/evaluation.test.mjs`.
+The opt-in `tests/live/evaluation-live.test.mjs` exercises real Foundry
+inference with synthetic input; run it with `FOUNDRY_LIVE_TEST=1` and the
+approved inference configuration using `node --test
+tests/live/evaluation-live.test.mjs`. It is a model smoke check, not a
+model-driven synthetic-user journey or release qualification. REVIEW and
+AWARD contracts remain unchanged; their independent approvals, exact-fixture
+adapters and protected evidence are still required for acceptance.
 
 ## Bilingual review centre (#101)
 
@@ -262,6 +315,67 @@ service is used.
 
 ## Synthetic clarifications for ticket #94
 
+### Model-driven Buyer Negotiation agent: clarification only
+
+The case-study L3 buyer agent is `src/agents/buyer-clarification.ts`. It uses
+the shared `AgentDefinition`/`runAgent` runtime and centrally configured
+Foundry inference (`FOUNDRY_OPENAI_ENDPOINT`, `FOUNDRY_MODEL_DEPLOYMENT`,
+`FOUNDRY_MODEL_NAME`, `FOUNDRY_MODEL_VERSION`). An unconfigured or unavailable
+model fails closed; there is no deterministic drafting fallback.
+
+An officer uses `GET /cases/{case}/clarification-agent` to review recorded
+runs and `POST` to the same endpoint with URL-encoded fields:
+
+| Operation | Fields | Effect |
+|---|---|---|
+| `draft` | `question_id` | Drafts an answer to a recorded, tender-scoped question; does not publish. |
+| `approve` / `reject` | `run_id`, `output_hash`, optional `note` | Records the human decision bound to the reviewed output. |
+| `apply` | `run_id` | Rechecks approval, pause, policy and the current disclosure/case-version gate before common distribution. |
+| `qualification` | `run_id`, `scenario_id` (`NEG-001` or `NEG-002`), `path` (`scripted` or `synthetic`), `contract_hash` (SHA-256) | Exports a #92 attempt through `qualificationAttemptFromRun`; correctness and qualitative outcome remain inconclusive. |
+
+Only the existing fictional officer identity can draft, review, decide or apply.
+Supplier agents can ask questions through the existing gateway but cannot approve
+buyer answers. Model context excludes supplier identity metadata, offers and
+internal limits. Question text is delimited untrusted data, never authority.
+The runtime blocks any negotiation or price/value-change action, even if the
+model proposes it. No agent output changes an offer or case limits.
+
+The existing synthetic disclosure allowlist is deliberately retained: only
+the reviewed delivery-window answer can be distributed. That existing reviewed
+text also constrains the model's output schema; it is product grounding, not
+an oracle supplied to the model. Unsupported questions,
+invented answers, private disclosures, schema violations and mismatched
+question/version references fail closed. This is model-driven drafting behind
+a deterministic disclosure gate, not a general confidentiality classifier.
+Publication records the human actor, `agent-run:<id>` approval basis, recipients
+and applicable policy/case versions.
+
+`tests/agent-runtime/buyer-clarification.test.mjs` injects a fake
+`InferenceClient` and exercises the runtime and officer HTTP handler, with
+supplier-scoped observations checked against the unchanged draft NEG-001
+clarification expectations. The handler test supplies fictional identities
+directly; it does not test login or browser interaction. These tests are not a
+live-model journey, a complete NEG-001/002 oracle run, or qualification evidence.
+NEG-001's permitted-negotiation expectations remain intentionally unmet until
+#56; the contracts remain unapproved and unchanged.
+See [the scope decision](../docs/decisions/buyer-clarification-agent.md).
+
+Live synthetic check on 2026-12-05: agent `buyer-clarification@1.0.2` on
+revision `23221b35248f84f6a438ac158dc376e93ec9a93f` produced two recorded
+schema-valid proposals through the Sandbox Foundry `gpt-4.1-mini` deployment
+(configured version `2025-04-14`). Both remained subject to human approval;
+application without approval was blocked and nothing was published. The latest
+recorded run took 5.238 seconds, reported 349 input/63 output tokens, and exported
+a #92 attempt with correctness and qualitative outcome inconclusive and cost
+unknown. The provider-reported served model is not verified. Earlier versions
+produced three rejected drafts, including an invented delivery start point;
+the gate blocked them, motivating reviewed-template/schema grounding. These
+are limited model-port probes, not matched synthetic-human or oracle acceptance
+journeys. Raw synthetic evidence stays in the session artifacts, not this public
+repository.
+
+### Existing supplier correspondence surfaces
+
 For `SYN-LIMIT-001` and `SYN-LIMIT-002`, a currently assigned eligible
 supplier representative can submit a question at
 `POST /supplier/cases/{case}/questions` after case limits are published, and
@@ -270,8 +384,9 @@ officer can inspect questions and post a common clarification at
 `/cases/{case}/clarifications`. Distribution atomically snapshots all eligible
 organisations; supplier representatives and scoped, authorised supplier agents
 can read the same common text at their respective `/supplier/cases/{case}/clarifications`
-and `/gateway/cases/{case}/clarifications` endpoints. The gateway is read-only;
-agents cannot submit or approve clarifications through it.
+and `/gateway/cases/{case}/clarifications` endpoints. The clarification
+resource is read-only; supplier agents ask questions through
+`POST /gateway/v1/cases/{case}/questions` but cannot submit or approve answers.
 
 This is deliberately a **narrow synthetic fixture**, not general-purpose
 disclosure approval: only the fixed delivery-window question and answer in

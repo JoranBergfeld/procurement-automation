@@ -13,6 +13,7 @@ import { handleLimits } from "./limits.ts";
 import { handleOperations } from "./operations.ts";
 import { handleOffers } from "./offers.ts";
 import { handleClarifications } from "./clarifications.ts";
+import { handleBuyerClarification } from "./buyer-clarification.ts";
 import { handleReviews } from "./reviews.ts";
 import { handleAward } from "./award.ts";
 import { handleTransparency } from "./transparency.ts";
@@ -33,6 +34,7 @@ const store = storageMode === "azure-sql-checkpoint"
   ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env))
   : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
 let db: DatabaseSync;
+const inference = createInferenceClientFromEnv();
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
   "officer-case-001": { create: true, edit: true, approve: true, view: true, audit: null },
@@ -217,6 +219,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (await handleOffers(db, req, res, url, user)) return;
   if (await handleReviews(db, req, res, url, user)) return;
   if (await handleAward(db, req, res, url, user)) return;
+  if (await handleBuyerClarification(db, req, res, url, user, inference)) return;
   if (await handleClarifications(db, req, res, url, user)) return;
   if (await handleEscalations(db, req, res, url, user)) return;
   if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
