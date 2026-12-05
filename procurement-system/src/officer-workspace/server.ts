@@ -31,6 +31,11 @@ import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
 import { NOTICE_DISCLAIMER, noticeContexts, noticeDescription, noticeKnownGaps, validateNotice, type NoticeValidation } from "./notice-validation.ts";
 import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
+import {
+  TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, createTenderWorkspace, exportTenderWorkspace,
+  listTenderWorkspaces, releaseTenderWorkspace, tenderWorkspaceStore,
+} from "../storage/tender-workspaces.ts";
+import { createHash } from "node:crypto";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const runtimeMode = resolveRuntimeMode(process.env);
@@ -71,6 +76,9 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
     [identity, { create: false, edit: false, approve: false, view: false, audit: null }])),
   [RECOVERY_OPERATOR]: { create: false, edit: false, approve: false, view: false, audit: null },
   [RECOVERY_OBSERVER]: { create: false, edit: false, approve: false, view: false, audit: null },
+  // Synthetic campaign identities: the operator provisions isolated tender workspaces; the collector exports them.
+  "campaign-operator": { create: false, edit: false, approve: false, view: false, audit: null },
+  "campaign-evidence-collector": { create: false, edit: false, approve: false, view: false, audit: null },
 };
 const mockTokens = new Map<string, string>();
 
@@ -149,9 +157,56 @@ function renderValidation(details: Partial<NoticeValidation>): string {
       .map((check) => `${check.id} (${check.source}): ${check.status}. ${check.detail}`))}</ul>` : ""}`;
 }
 
-async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient): Promise<void> {
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+
+// Tender workspaces are provisioned and exported from the shared workspace only.
+async function handleTenderWorkspaces(
+  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string | undefined, inTender: boolean,
+): Promise<boolean> {
+  const route = /^\/campaign\/tender-workspaces(?:\/([A-Z0-9-]+)\/(export|release))?$/.exec(url.pathname);
+  if (!route) return false;
+  if (inTender) { sendJson(res, 400, { status: "manage-tender-workspaces-from-the-shared-workspace" }); return true; }
+  const operator = user === "campaign-operator";
+  const collector = user === "campaign-evidence-collector";
+  if (route[2] === "release") {
+    // Short-lived scenario workspaces are released after their image is exported, so the shared checkpoint stays small.
+    if (req.method !== "POST" || !operator) { sendJson(res, 403, { status: "denied" }); return true; }
+    const released = releaseTenderWorkspace(db, route[1]);
+    sendJson(res, released ? 200 : 404, { status: released ? "released" : "unknown-tender-workspace", workspace_id: route[1] });
+    return true;
+  }
+  if (route[1]) {
+    if (req.method !== "GET" || !collector) { sendJson(res, 403, { status: "denied" }); return true; }
+    const image = exportTenderWorkspace(db, route[1]);
+    if (!image) { sendJson(res, 404, { status: "unknown-tender-workspace" }); return true; }
+    res.writeHead(200, {
+      "content-type": "application/vnd.sqlite3", "cache-control": "no-store",
+      "x-content-sha256": createHash("sha256").update(image).digest("hex"),
+    });
+    res.end(image);
+    return true;
+  }
+  if (req.method === "GET") {
+    if (!operator && !collector) sendJson(res, 403, { status: "denied" });
+    else sendJson(res, 200, { synthetic_only: true, workspaces: listTenderWorkspaces(db) });
+    return true;
+  }
+  if (req.method !== "POST" || !operator) { sendJson(res, 403, { status: "denied" }); return true; }
+  const id = (await form(req)).get("workspace_id") ?? "";
+  const status = await createTenderWorkspace(db, id, user!, initializeWorkspace);
+  sendJson(res, status === "created" ? 201 : status === "invalid" ? 400 : 409, { status, workspace_id: id });
+  return true;
+}
+
+async function handle(
+  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient, inTender = false,
+): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const user = actor(req);
+  if (await handleTenderWorkspaces(db, req, res, url, user, inTender)) return;
   if (await handleQualification(db, req, res, user, url.pathname)) return;
   const businessCaseRoute = /^\/reporting\/business-case\/(VALUE-001|VALUE-002)(\/audit)?$/.exec(url.pathname);
   if (businessCaseRoute) {
@@ -239,8 +294,8 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
   if (await handleAccess(db, req, res, url, user)) return;
   if (await handleRecoveryProbe(db, req, res, url, user)) return;
   if (await handleOffers(db, req, res, url, user)) return;
-  if (await handleReviews(db, req, res, url, user)) return;
-  if (await handleAward(db, req, res, url, user)) return;
+  if (await handleReviews(db, req, res, url, user, inference)) return;
+  if (await handleAward(db, req, res, url, user, inference)) return;
   if (await handleBuyerClarification(db, req, res, url, user, inference)) return;
   if (await handleClarifications(db, req, res, url, user)) return;
   if (await handleEscalations(db, req, res, url, user)) return;
@@ -509,9 +564,12 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
 export function createOfficerServer(store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv()) {
   return createServer((req, res) => {
     if (guardRequest(runtimeMode, req, res)) return;
-    serveStoredRequest(store, req, res, async (database, response) => {
-      await handle(database, req, response, inference);
+    const tender = req.headers[TENDER_WORKSPACE_HEADER];
+    const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
+    serveStoredRequest(target, req, res, async (database, response) => {
+      await handle(database, req, response, inference, tender !== undefined);
     }).catch((error: unknown) => {
+      if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
       console.error(error);
       if (!res.headersSent) send(res, 500, page("Error", "The operation failed."));
       else res.destroy();
