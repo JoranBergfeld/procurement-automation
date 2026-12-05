@@ -121,7 +121,13 @@ export class FoundryInferenceClient implements InferenceClient {
       throw new InferenceUnavailable(`Foundry request failed: ${(error as Error).name}`);
     }
     if (!response.ok) {
-      await response.body?.cancel();
+      let code: unknown;
+      try {
+        code = ((await response.json()) as any)?.error?.code;
+      } catch {
+        code = undefined;
+      }
+      if (code === "content_filter") throw new InferenceUnavailable("Foundry content filter blocked the request");
       throw new InferenceUnavailable(`Foundry returned HTTP ${response.status}`);
     }
     let payload: any;
