@@ -127,6 +127,45 @@ shared. No independent scripted oracle or model-driven contract journey was
 run; AGENT-001/002 remain draft and contract acceptance is inconclusive. The
 tests use synthetic canaries, not the contracts' exact fixtures.
 
+### Reference supplier agent on Microsoft Agent Framework
+
+SDK interface v1 also provides `ask_question` (`POST
+/gateway/v1/cases/<tender>/questions`, which needs the same `view-case` grant
+and published case limits), `read_clarifications` and `read_offers`, alongside
+`submit_offer`. The optional `procurement_supplier_sdk.agent` module builds a
+reference agent with `create_supplier_agent(chat_client, client, tender,
+granted_actions)`; it is one possible implementation, not a mandated framework.
+
+- Its tools are bound to one tender, and only tools for the supplier-granted actions (`view-case`, `submit-offer`) are exposed.
+- Gateway content is returned wrapped in `<untrusted-buyer-content>` delimiters that it cannot close.
+- A gateway denial is returned to the model as `{"outcome": "denied"}`, with no fallback route.
+- `submit_offer` uses Agent Framework `approval_mode="always_require"`, so nothing is sent until a supplier human approves the exact arguments.
+- Approval does not bypass the gateway: the signed-version, content, evidence, case-limit, deadline and current-grant checks still apply.
+
+Deterministic tests in
+`tests/supplier_agent/test_reference_agent.py` drive the agent with a scripted
+chat client against the local server, without Azure. They cover:
+
+- clarification questions attributed to the agent;
+- tender binding;
+- grant scoping;
+- missing or rejected approval (nothing submitted);
+- approved submission (accepted, simulated signature);
+- an approved but altered offer (blocked);
+- revocation before approval (403, nothing submitted).
+
+`tests/supplier_agent/test_live_agent.py` is an opt-in live run. Set
+`SUPPLIER_AGENT_LIVE=1`, `SUPPLIER_AGENT_ENDPOINT` and
+`SUPPLIER_AGENT_DEPLOYMENT`, then authenticate with Entra through the Azure
+CLI (`AzureCliCredential`). Its human approval is always rejected, and it
+writes a sanitized record to `SUPPLIER_AGENT_LIVE_EVIDENCE` when set.
+
+Known gaps:
+
+- The gateway's offer view does not expose a version's evidence identifiers. A model-proposed submission can therefore omit them; the gateway would then block it, and the human approver must correct it.
+- Agent behaviour with a live model is not deterministic, and the served model identity is not verified.
+- This is not contract acceptance evidence for AGENT-001/002 or #92.
+
 ## Synthetic escalation workflow for ticket #87
 
 The officer case page can raise a manual or mandatory-eligibility escalation.

@@ -10,3 +10,4 @@ Each topic record identifies its status, decision, context, consequences, open q
 - [Azure deployment envelope](azure-deployment-envelope.md) - completed planning decision; qualification and controlled-implementation gates remain open.
 - [CI/CD pipeline identity, access control, and supply-chain security](cicd-pipeline-and-supply-chain.md) - design decisions only; not implemented or verified.
 - [Foundry agent runtime](foundry-agent-runtime.md) - sandbox implementation decision; private networking and production qualification remain open.
+- [Reference supplier agent: authority and human approval](supplier-agent-authority-and-approval.md) - synthetic implementation decision; contract acceptance and #92 qualification remain open.

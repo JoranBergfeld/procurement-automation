@@ -29,6 +29,22 @@ function commonFor(db: DatabaseSync, caseId: string, organisation: string) {
     .all(caseId, organisation);
 }
 
+/** Records a supplier question from any permitted surface; callers must already have checked current authority. */
+function recordQuestion(
+  db: DatabaseSync, caseId: string, organisation: string, actor: string, text: string,
+): { status: number; body: Record<string, unknown> } {
+  const version = db.prepare(`SELECT * FROM case_limit_versions WHERE case_reference = ?
+    ORDER BY version_number DESC LIMIT 1`).get(caseId) as Row | undefined;
+  if (!text || version?.status !== "published") return { status: 409, body: { status: "blocked" } };
+  const id = randomUUID();
+  db.prepare(`INSERT INTO supplier_questions
+    (id, case_reference, organisation, actor, text, created_at, case_limits_version,
+     policy_version, policy_source, policy_effective_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, caseId, organisation, actor, text, new Date().toISOString(), version.version,
+      version.policy_version, version.policy_source, version.policy_effective_from);
+  return { status: 201, body: { question_id: id, status: "received" } };
+}
+
 export function initClarifications(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS supplier_questions (
@@ -66,19 +82,22 @@ export function initClarifications(db: DatabaseSync): void {
 export async function handleClarifications(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
 ): Promise<boolean> {
-  const gatewayPath = /^\/gateway\/(?:v1\/)?cases\/(SYN-LIMIT-00[12])\/clarifications$/.exec(url.pathname);
+  const gatewayPath = /^\/gateway\/(?:v1\/)?cases\/(SYN-LIMIT-00[12])\/(clarifications|questions)$/.exec(url.pathname);
   if (gatewayPath) {
-    const caseId = gatewayPath[1];
+    const [, caseId, resource] = gatewayPath;
     const header = req.headers["x-mock-xroad-token"];
     const member = typeof header === "string" ? gatewayMember(header) : undefined;
     if (!member || !xroadAuthorization(db, user, caseId, member) ||
         !db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
           .get(caseId, member)) {
       json(res, 403, { status: "denied" });
-    } else if (req.method !== "GET") {
-      json(res, 405, { status: "method-not-allowed" });
-    } else {
+    } else if (resource === "questions" && req.method === "POST") {
+      const result = recordQuestion(db, caseId, member, user, (await form(req)).get("text")?.trim() ?? "");
+      json(res, result.status, result.body);
+    } else if (resource === "clarifications" && req.method === "GET") {
       json(res, 200, { clarifications: commonFor(db, caseId, member) });
+    } else {
+      json(res, 405, { status: "method-not-allowed" });
     }
     return true;
   }
@@ -110,21 +129,8 @@ export async function handleClarifications(
       return true;
     }
     if (req.method === "POST" && resource === "questions") {
-      const values = await form(req);
-      const text = values.get("text")?.trim() ?? "";
-      const version = db.prepare(`SELECT * FROM case_limit_versions WHERE case_reference = ?
-        ORDER BY version_number DESC LIMIT 1`).get(caseId) as Row | undefined;
-      if (!text || version?.status !== "published") {
-        json(res, 409, { status: "blocked" });
-        return true;
-      }
-      const id = randomUUID();
-      db.prepare(`INSERT INTO supplier_questions
-        (id, case_reference, organisation, actor, text, created_at, case_limits_version,
-         policy_version, policy_source, policy_effective_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, caseId, person.organisation, user, text, new Date().toISOString(), version.version,
-          version.policy_version, version.policy_source, version.policy_effective_from);
-      json(res, 201, { question_id: id, status: "received" });
+      const result = recordQuestion(db, caseId, person.organisation, user, (await form(req)).get("text")?.trim() ?? "");
+      json(res, result.status, result.body);
       return true;
     }
     if (req.method === "GET" && resource === "questions") {
