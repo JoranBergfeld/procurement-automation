@@ -14,3 +14,4 @@ Each topic record identifies its status, decision, context, consequences, open q
 - [Reference supplier agent: authority and human approval](supplier-agent-authority-and-approval.md) - synthetic implementation decision; contract acceptance and #92 qualification remain open.
 - [Buyer clarification agent](buyer-clarification-agent.md) - synthetic clarification-only implementation; negotiation remains blocked pending #56 and qualification remains open.
 - [Evidence delivery for procurement reviews](review-evidence-delivery.md) - synthetic implementation for #53; staff-delivered packages with manifest, release approval and audit trail; legal review, court stage and independent integrity remain open.
+- [Security maintenance workflows](security-maintenance-workflows.md) - implemented on a branch for #106; deterministic triage and human-started remediation; not yet run on GitHub or reviewed by the owner.
