@@ -25,3 +25,4 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [X-Road service scope and registration](xroad-service.md)
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)
 - [Held-out independence and custody](held-out-independence.md)
+- [AI judge for qualitative checks](ai-judge-qualitative-checks.md)

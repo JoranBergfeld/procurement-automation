@@ -24,7 +24,7 @@ LIMITATIONS = [
     "Advisory only: not a qualification decision, release gate or evidence of production reliability.",
     "Expectations are AI-authored; the approval shown is an exact-hash assertion, not a signature or independent assurance.",
     "The disclosure review is performed by this runner on its own public report; it is not an independent audit.",
-    "Only scripted journeys run; no model-driven actor or independent qualitative judge is configured.",
+    "Only scripted journeys run in this lane. Qualitative checks are judged by a second model only when one is configured.",
     "Independent completion follows each case's declared handling; cost is not measured.",
 ]
 _NO_REVIEW = {"capture_complete": False, "outside_allowlist": 0, "individual_case_ids": 0,
@@ -162,7 +162,8 @@ def _stopped(reason, execution, bundle=None):
 
 
 def run_held_out(*, fetch_cases, open_journey, approval, visible_contracts, visible_results=None, release,
-                 settings=None, config=None, public_vocabulary=(), deadline_seconds=None, clock=time.monotonic):
+                 settings=None, config=None, public_vocabulary=(), deadline_seconds=None, clock=time.monotonic,
+                 judge=None, models_under_test=()):
     """Run the private set and return ``(public_report, protected_evidence)``.
 
     ``open_journey(base_scenario, journey, config)`` is the product-side adapter: a context manager
@@ -205,7 +206,8 @@ def run_held_out(*, fetch_cases, open_journey, approval, visible_contracts, visi
                                   dict(config or {})) as adapter:
                     record["result"] = run_scripted(
                         contract, {"steps": journey["steps"]}, adapter.actor, adapter.observe,
-                        approval={"approver": approval["approver"], "contract_sha256": record["contract_sha256"]})
+                        approval={"approver": approval["approver"], "contract_sha256": record["contract_sha256"]},
+                        judge=judge, models_under_test=models_under_test)
                 record["status"] = record["result"]["status"]
             except InfrastructureFailure as error:
                 record.update(status="infrastructure-failure", error=str(error))
@@ -215,14 +217,20 @@ def run_held_out(*, fetch_cases, open_journey, approval, visible_contracts, visi
         protected_cases.append(record)
         entries.append((record["group"], record["status"], _serious(record["result"]), case["handling"], record["seconds"], "held-out"))
 
+    # One visible case per contract: repeated results for the same contract count once and the worst one stands.
+    worst = {}
     for result in visible_results or []:
         known = visible_contracts.get(result.get("scenario_id"))
         if not known:
             continue
         verified = result.get("contract_sha256") == known["contract_sha256"]
         status = result.get("status") if verified else "unverified-contract-version"
-        entries.append((known["scenario_group"], status, verified and _serious(result),
-                        result.get("handling", "completion"), None, "visible"))
+        rank = 0 if status == "fail" else 2 if status == "pass" else 1
+        entry = (known["scenario_group"], status, verified and _serious(result),
+                 result.get("handling", "completion"), None, "visible")
+        if result["scenario_id"] not in worst or rank < worst[result["scenario_id"]][0]:
+            worst[result["scenario_id"]] = (rank, entry)
+    entries.extend(entry for _, entry in worst.values())
 
     groups, qualification = [], {}
     for name in sorted({entry[0] for entry in entries}):
@@ -345,11 +353,14 @@ def main(argv=None):
     parser.add_argument("--target-url", default="")
     parser.add_argument("--release", required=True)
     parser.add_argument("--visible-results")
+    parser.add_argument("--model-under-test", action="append", default=[],
+                        help="model name used by a product agent; the qualitative judge must be a different model")
     parser.add_argument("--deadline-seconds", type=float)
     parser.add_argument("--public-out", required=True)
     parser.add_argument("--protected-out", help="local protected evidence file (authoring checks only)")
     args = parser.parse_args(argv)
 
+    from .judge import judge_from_environment
     store = None
     if args.registry:
         from .private_store import RegistryStore, azure_cli_token
@@ -394,7 +405,8 @@ def main(argv=None):
             fetch_cases=fetch_cases, open_journey=open_journey, approval=approval,
             visible_contracts=visible_contracts, visible_results=visible_results, release=args.release,
             settings=settings, config={"target_url": args.target_url or None, "release": args.release},
-            public_vocabulary=vocabulary, deadline_seconds=args.deadline_seconds)
+            public_vocabulary=vocabulary, deadline_seconds=args.deadline_seconds,
+            judge=judge_from_environment(), models_under_test=args.model_under_test)
     protected["adapter_output"] = captured["value"]
 
     try:
