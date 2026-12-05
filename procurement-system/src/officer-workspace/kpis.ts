@@ -168,3 +168,32 @@ export function syntheticKpiEvidence(scenario: "KPI-001" | "KPI-002"): Unit[] {
     fixture("KPI002-BELOW-THRESHOLD", "below-threshold", "2026-01-20T09:00:00+02:00", null, "2026-01-21T09:00:00+02:00", [2.5], undefined),
   ];
 }
+
+// Contract journeys record part of the effort through the workspace. The planted fixture supplies the timing events
+// and the other side's effort; the journey side's reports come only from what the actor declared.
+export const kpiJourneys = {
+  "KPI-001": { side: "buyer" as const, cases: ["KPI001-OPEN-A", "KPI001-OPEN-B", "KPI001-RESTRICTED-A", "KPI001-RESTRICTED-B"] },
+  "KPI-002": { side: "supplier" as const, cases: ["KPI002-OPEN-A"] },
+};
+export const kpiFixtureCases = new Set((["KPI-001", "KPI-002"] as const).flatMap((s) => syntheticKpiEvidence(s).map((u) => u.id)));
+export type DeclaredEffort = { id: string; caseReference: string; subject: string; hours: number; kind: "measured" | "stubbed-estimate";
+  source: string; recordedAt: string; supersedes: string | null };
+
+export function journeyKpiEvidence(scenario: "KPI-001" | "KPI-002", declared: DeclaredEffort[],
+  complete: { caseReference: string; subject: string; declaredAt: string }[]): Unit[] {
+  const journey = kpiJourneys[scenario];
+  return syntheticKpiEvidence(scenario).map((unit) => {
+    if (!journey.cases.includes(unit.id)) return unit;
+    const buyer = journey.side === "buyer";
+    const own = declared.filter((r) => r.caseReference === unit.id && (r.subject === "buyer") === buyer);
+    const done = complete.find((c) => c.caseReference === unit.id && (c.subject === "buyer") === buyer)?.declaredAt ?? null;
+    // The fixture has one started response per case; a supplier's declared effort belongs to it.
+    const subject = buyer ? "buyer" : unit.responses[0]?.id;
+    return { ...unit,
+      buyerEffortCompleteAt: buyer ? done : unit.buyerEffortCompleteAt,
+      responses: buyer ? unit.responses : unit.responses.map((r) => ({ ...r, effortCompleteAt: done })),
+      effort: [...unit.effort.filter((e) => (e.subject === "buyer") !== buyer),
+        ...(subject ? own.map((r) => ({ id: r.id, subject, hours: r.hours, kind: r.kind, source: r.source, recordedAt: r.recordedAt,
+          ...(r.supersedes ? { supersedes: r.supersedes } : {}) })) : [])] };
+  });
+}

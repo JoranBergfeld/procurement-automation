@@ -11,7 +11,8 @@ test("fictional A: separately reported effort, comparison, finance and unweighte
   assert.deepEqual(report.buyerEffort, { reportedActiveHours: 10, reported: 1, applicable: 2, missing: 1, coveragePercent: 50 });
   assert.deepEqual(report.supplierEffort, { reportedActiveHours: 3, reported: 1, applicableStartedResponses: 2, missing: 1, coveragePercent: 50, submitted: 1, unsubmitted: 1 });
   assert.deepEqual(report.comparison, { agentCaseHours: 10, noAgentCaseHours: 14, differenceHours: 4, comparator: "comparable post-reform without agents", classification: "descriptive capacity, not cash", attribution: "not established" });
-  assert.deepEqual(report.finance, { currency: "EUR", evidencedGovernmentSpendingAvoided: 100, incrementalProgrammeCost: 250, supplierEffortInGovernmentReturn: false, freedHoursAutomaticallyCash: false, agentAttribution: "unknown", roi: "unknown", payback: "unknown", npv: "unknown" });
+  // A comparator exists, so attribution is "not established" (contract VALUE-001); returns stay unknown.
+  assert.deepEqual(report.finance, { currency: "EUR", evidencedGovernmentSpendingAvoided: 100, incrementalProgrammeCost: 250, supplierEffortInGovernmentReturn: false, freedHoursAutomaticallyCash: false, agentAttribution: "not established", roi: "unknown", payback: "unknown", npv: "unknown" });
   assert.deepEqual(report.planning, { effortPercentages: [20, 35, 50], adoptionYears: [3, 5, 7], classification: "unweighted illustrative assumptions", forecastOrExpectedReturn: false, freedHours: null });
   assert.deepEqual(report.provenance.records.map((r) => r.id), ["VALUE-001-BUYER-10H", "VALUE-001-SUPPLIER-3H", "VALUE-001-COMPARATOR-14H", "VALUE-001-BUDGET-100EUR", "VALUE-001-COST-250EUR"]);
   assert.ok(report.provenance.records.every((r) => r.source && r.version && r.recordedAt && r.evidenceRef));
