@@ -20,6 +20,10 @@ class JourneyIncomplete(Exception):
     """The actor did not finish the journey."""
 
 
+class CustodyUnavailable(Exception):
+    """The private custody location could not be read or written."""
+
+
 def contract_hash(contract):
     encoded = json.dumps(contract, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()

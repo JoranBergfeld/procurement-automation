@@ -93,5 +93,5 @@ had no such view for most checks:
 
 - Contracts `oracle/contracts/{AGENT,SUBMIT,REV,MATCH}-00{1,2}.json` and `oracle/README.md`
 - `procurement-system/src/campaign/CONTRIBUTING.md`
-- [#57 specification](https://github.com/JoranBergfeld/procurement-automation/issues/57), [offer geo-confirmation decision](offer-geo-confirmation.md) (on its own branch at the time of writing)
+- [#57 specification](https://github.com/JoranBergfeld/procurement-automation/issues/57), [offer geo-confirmation decision](offer-geo-confirmation.md)
 - [Reference supplier agent: authority and human approval](supplier-agent-authority-and-approval.md)

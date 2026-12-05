@@ -21,8 +21,9 @@
 5. **Amber Pine on `SYN-LIMIT-002` can play the REV contracts' Pine & Paat OÜ on lot 7 and lot 8.** The fixture has
    the same shape (an accepted first version and registered later versions), not the same names.
 6. **The event history stays correct when an offer action takes two commits.** The triggers record the status change
-   and the change of current offer whenever they are committed. This has not been run against the geo-confirmation
-   branch.
+   and the change of current offer whenever they are committed. *Evidence:* the geo-confirmation timeout test
+   (`tests/end-to-end/offer-geo-confirmation.test.mjs`) reads the history after a timed-out action, its replay and an
+   accepted retry against the modelled geo datastore. It has not been observed in a deployed environment.
 7. **Keeping the gateway's returned tender content in its decision log is acceptable** for a case-independent gateway
    auditor in a synthetic system.
 8. **A baseline entry is enough for offers that predate the history.** Their original acceptance is not in the history.
@@ -42,8 +43,7 @@
 ## Validation
 
 Owner: Unknown. Triggers: review of the offer register by the product owner before any non-synthetic use (1, 7);
-contract review of AGENT-001/002 and REV-001/002 (2, 3, 4, 5); the first campaign run after the geo-confirmation branch
-is merged (6).
+contract review of AGENT-001/002 and REV-001/002 (2, 3, 4, 5); the first campaign run in a deployed geo environment (6).
 
 ## Sources
 
