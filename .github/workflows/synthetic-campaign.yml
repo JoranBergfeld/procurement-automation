@@ -67,12 +67,15 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Install the product and the oracle's dependency
+      - name: Install the product, the oracle's dependency and the supplier SDK with Microsoft Agent Framework
         run: |
           npm ci
           python -m pip install --quiet -r ../oracle/requirements.txt
+          python -m pip install --quiet './supplier-sdk[agent-framework-live]'
       - name: Run the contract scenarios against an ephemeral product (labelled local simulation)
         env:
+          # Supplier-agent stages that use the Python supplier SDK run with this interpreter.
+          CAMPAIGN_PYTHON: python
           # Inference uses the Azure CLI sign-in above. AZURE_CLIENT_ID is deliberately not set for these processes.
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           FOUNDRY_AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
