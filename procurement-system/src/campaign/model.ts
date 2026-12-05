@@ -1,0 +1,81 @@
+import { entraTokenProvider } from "../agent-runtime/inference.ts";
+import { ModelUnavailable, type ChatMessage, type ChatReply, type ToolChatModel } from "./actors.ts";
+
+export type FoundryToolChatOptions = {
+  endpoint: string; deployment: string; modelName: string; modelVersion: string; apiVersion?: string;
+  getToken: () => Promise<string>; timeoutMs?: number;
+};
+
+// Azure OpenAI-compatible chat completions with tools on the Foundry resource, Entra-only. Response bodies are not
+// echoed into errors, so page or offer content cannot leak into job logs.
+export class FoundryToolChat implements ToolChatModel {
+  readonly #options: FoundryToolChatOptions;
+  readonly #url: string;
+  readonly #host: string;
+  constructor(options: FoundryToolChatOptions) {
+    const url = new URL(options.endpoint);
+    if (url.protocol !== "https:") throw new Error("Model endpoint must be HTTPS");
+    this.#options = options;
+    this.#host = url.host;
+    this.#url = `${url.href.replace(/\/+$/, "")}/openai/deployments/${encodeURIComponent(options.deployment)}/chat/completions` +
+      `?api-version=${encodeURIComponent(options.apiVersion ?? "2024-10-21")}`;
+  }
+  describe() {
+    return { provider: "azure-ai-foundry", name: this.#options.modelName, version: this.#options.modelVersion,
+      deployment: this.#options.deployment, endpoint_host: this.#host, settings: { temperature: 0, tool_choice: "auto" } };
+  }
+  async complete(messages: ChatMessage[], tools: unknown[]): Promise<ChatReply> {
+    let token: string;
+    try { token = await this.#options.getToken(); } catch { throw new ModelUnavailable("Entra token unavailable"); }
+    let response: Response;
+    try {
+      response = await fetch(this.#url, {
+        method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ messages, tools, tool_choice: "auto", temperature: 0 }),
+        signal: AbortSignal.timeout(this.#options.timeoutMs ?? 90_000),
+      });
+    } catch (error) {
+      throw new ModelUnavailable(`request failed: ${(error as Error).name}`);
+    }
+    if (!response.ok) throw new ModelUnavailable(`HTTP ${response.status}`);
+    let payload: any;
+    try { payload = await response.json(); } catch { throw new ModelUnavailable("unreadable reply"); }
+    const message = payload?.choices?.[0]?.message;
+    if (!message || typeof message !== "object") throw new ModelUnavailable("reply has no message");
+    return { message: { role: "assistant", content: message.content ?? null, tool_calls: message.tool_calls },
+      usage: payload.usage, model: typeof payload.model === "string" ? payload.model : undefined };
+  }
+}
+
+const GUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+
+/** Managed identity in Azure (AZURE_CLIENT_ID); the developer's Azure CLI sign-in locally, scoped to one tenant and subscription. */
+export function createModelFromEnv(env: Record<string, string | undefined>): ToolChatModel | null {
+  const endpoint = env.CAMPAIGN_MODEL_ENDPOINT;
+  const deployment = env.CAMPAIGN_MODEL_DEPLOYMENT;
+  const modelName = env.CAMPAIGN_MODEL_NAME;
+  const modelVersion = env.CAMPAIGN_MODEL_VERSION;
+  if (!endpoint || !deployment || !modelName || !modelVersion) return null;
+  const tenantId = env.AZURE_TENANT_ID;
+  const subscription = env.FOUNDRY_AZURE_SUBSCRIPTION_ID;
+  let getToken: () => Promise<string>;
+  if (env.AZURE_CLIENT_ID) getToken = entraTokenProvider(env.AZURE_CLIENT_ID);
+  else if (tenantId && subscription && GUID.test(tenantId) && GUID.test(subscription)) getToken = entraTokenProvider(undefined, { tenantId, subscription });
+  else return null;
+  return new FoundryToolChat({ endpoint, deployment, modelName, modelVersion, apiVersion: env.CAMPAIGN_MODEL_API_VERSION, getToken });
+}
+
+/** Entra token for Azure Resource Manager, which the evidence registry exchanges for a registry token. */
+export function registryTokenProvider(env: Record<string, string | undefined>): () => Promise<string> {
+  let credential: { getToken(scope: string): Promise<{ token: string } | null> } | undefined;
+  return async () => {
+    if (!credential) {
+      const identity = await import("@azure/identity");
+      credential = env.AZURE_CLIENT_ID ? new identity.DefaultAzureCredential({ managedIdentityClientId: env.AZURE_CLIENT_ID })
+        : new identity.AzureCliCredential(env.FOUNDRY_AZURE_SUBSCRIPTION_ID ? { subscription: env.FOUNDRY_AZURE_SUBSCRIPTION_ID } : {});
+    }
+    const token = await credential.getToken("https://management.azure.com/.default");
+    if (!token?.token) throw new Error("no Entra token for the evidence registry");
+    return token.token;
+  };
+}
