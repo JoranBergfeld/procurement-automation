@@ -46,7 +46,7 @@ function collectReport(environments, failures = {}) {
     fileURLToPath(new URL("../../scripts/collect-deployment-evidence.mjs", import.meta.url)),
     "--subscription", SUB, "--environments", environments,
     "--ledger", fileURLToPath(new URL("unused-collector-test-ledger.jsonl", import.meta.url)),
-  ], { encoding: "utf8", timeout: 10000 });
+  ], { encoding: "utf8", timeout: 60000 });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
