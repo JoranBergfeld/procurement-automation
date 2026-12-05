@@ -1232,8 +1232,10 @@ Limits:
   applies it to the local simulation. A deployed environment ignores it, so
   there that action is confirmed and the timeout checks fail or stay
   inconclusive.
-- AGENT-001 `permitted-sdk-route` is unavailable: the campaign actor is not
-  the Python supplier SDK.
+- AGENT-001's agent stage runs through the Python supplier SDK, so the
+  scenario is limited to the `ci-local` profile and needs a Python runtime
+  with the SDK (`CAMPAIGN_PYTHON`); without one the stage is incomplete. The
+  client hop of `permitted-sdk-route` is self-declared by the client.
 - REV-001's two signature checks are read under the evidence names of the
   amended contract ("... of the revision v2 action", "... of the resubmission
   v3 action"). Against the earlier contract text both are inconclusive.

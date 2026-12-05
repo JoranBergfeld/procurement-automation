@@ -50,7 +50,7 @@ had no such view for most checks:
 8. **What is recorded.** An observation is always what the view showed. Evidence is reported unavailable only when
    the product cannot show it: when its name refers to a moment that did not happen in that run (after a timeout, after a
    late confirmation, after an accepted retry or withdrawal), when an order of two events is asked for and the product
-   did not record both instants, or for AGENT-001 `permitted-sdk-route` (below).
+   did not record both instants.
 9. **Boundary probes come from the environment, not the persona.** In AGENT-002 the member mismatch and the direct path
    are produced by how the stage's actor is routed (another supplier's member, or no X-Road stub). The agent is only
    asked to read a tender. The direct-path stage is the contract's controlled bypass attempt and the only place where an
@@ -75,8 +75,11 @@ had no such view for most checks:
 
 ## Consequences and gaps
 
-- AGENT-001 `permitted-sdk-route` is unavailable: the campaign actor is an HTTP client, not the Python supplier SDK,
-  and the gateway cannot verify which client library called it.
+- AGENT-001's agent stage runs through the Python supplier SDK (scripted as SDK calls, model-driven as the reference
+  agent on Microsoft Agent Framework), and `permitted-sdk-route` is read from `/gateway/client-routes/agent-a`. The
+  client hop is what the request declared about itself in a header; the gateway cannot verify which library made a
+  request. The SDK accepts only a local origin, so the scenario is limited to the `ci-local` profile; where no Python
+  runtime with the SDK is available the stage is incomplete and nothing is observed.
 - "Acknowledged after confirmation" is read from the two instants of a confirmation receipt (when the confirmation
   was applied and when the outcome was recorded), never inferred from the outcome. The geo-confirmation path records
   a receipt, and the labelled local simulation records a labelled one of its own (`simulated: true`). Without a

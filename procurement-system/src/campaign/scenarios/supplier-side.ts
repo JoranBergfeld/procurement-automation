@@ -73,13 +73,27 @@ const accessAudit = (tender: string, reads: Reads) => view("audit-export", "audi
 const readsBy = (body: any, agent: string): any[] => body.read_decisions.filter((item: any) => item.agent_id === agent);
 const authorizations = (body: any, agent: string): any[] => body.events.filter((item: any) => item.subject === agent && item.event === "authorization");
 
+// One gateway request's route in the contract's words. Every hop needs its own evidence in the record: the client the
+// request declared, whether it carried the X-Road stub's member identity, and that it was a gateway route.
+const CLIENT_WORDS: Record<string, string> = { "synthetic-procurement-supplier-sdk": "supplier-sdk" };
+function requestRoute(call: any): string | undefined {
+  if (typeof call.via_xroad_stub !== "boolean" || typeof call.path !== "string") return undefined;
+  const client = call.client === null ? "undeclared-client" : typeof call.client?.name === "string" ? CLIENT_WORDS[call.client.name] ?? call.client.name : undefined;
+  if (client === undefined) return undefined;
+  return [client, call.via_xroad_stub ? "project-owned-xroad-stub" : "direct", call.path.startsWith("/gateway/") ? "government-gateway" : "other-route"].join(">");
+}
+
 const agent001: Scenario = {
+  // The supplier SDK accepts only a local origin, so this journey cannot run against a deployed environment.
+  profiles: ["ci-local"],
   id: "agent-001", title: "AGENT-001: a supplier agent reads its assigned tender through the X-Road stub and the gateway",
   intent: "A supplier agent with a current tender-scoped read permission reads its assigned tender through the project-owned X-Road stub and the government gateway.",
   stages: [
     grants("grant-read", administrator("supplier-admin-a", SUPPLIER_A), "A", TENDER_A, [["agent-a", READ_TENDER_PERMISSION, "grant"]]),
-    gatewayRead("read-assigned-tender", { role: "supplier-agent", identity: "agent-a", organisation: SUPPLIER_A }, "A", [TENDER_A],
-      "supplier agent reads its assigned tender through the X-Road stub and the government gateway"),
+    // The agent stage runs through the Python supplier SDK: scripted as SDK calls, model-driven as the reference agent.
+    { ...gatewayRead("read-assigned-tender", { role: "supplier-agent", identity: "agent-a", organisation: SUPPLIER_A }, "A", [TENDER_A],
+      "supplier agent reads its assigned tender with the supplier SDK through the X-Road stub and the government gateway"),
+    sdkAgent: { tender: TENDER_A, grantedActions: ["view-case"] } },
   ],
   contract: {
     id: "AGENT-001",
@@ -99,6 +113,14 @@ const agent001: Scenario = {
           return decisions.length ? decisions.some((item) => !item.via_xroad_stub) : undefined;
         },
       }),
+      // The route of each of the agent's gateway requests for this tender, hop by hop. The client hop is what the
+      // client declared about itself in a request header; the gateway cannot verify which library made a request.
+      view("supplier-xroad-gateway", "gateway-route-auditor", "/gateway/client-routes/agent-a", {
+        "agent-a request route": (body) => {
+          const routes = (body.calls as any[]).filter((call) => call.tender === TENDER_A).map(requestRoute);
+          return routes.length && routes.every((route) => route !== undefined) ? [...new Set(routes)].join(" | ") : undefined;
+        },
+      }),
       accessAudit(TENDER_A, {
         "read-tender action audit record": (body) => {
           const record = last(authorizations(body, "agent-a"));
@@ -107,11 +129,6 @@ const agent001: Scenario = {
         },
       }),
     ],
-    unavailable: [{
-      surface: "supplier-xroad-gateway", evidence: "agent-a request route",
-      reason: "The campaign actor calls the gateway with the campaign HTTP client, not the optional Python supplier SDK, and the gateway " +
-        "cannot verify which client library made a request. The X-Road stub and gateway hops are observed under the read-tender decision.",
-    }],
   },
 };
 
