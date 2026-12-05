@@ -125,6 +125,12 @@ def _check_approval(contract, approval):
         check["severity"] == "serious" and check["kind"] != "qualitative" for check in contract["checks"]
     ):
         raise ValueError("Serious checks require deterministic evidence")
+    required = {}
+    for check in contract["checks"]:
+        if check["kind"] == "required" and check["operator"] == "equals":
+            key = (check["surface"], check["evidence"])
+            if required.setdefault(key, _comparable(check["expected"])) != _comparable(check["expected"]):
+                raise ValueError("Conflicting required expectations for one observation")
     if not approval.get("approver") or approval.get("contract_sha256") != contract_hash(contract):
         raise ValueError("Missing or mismatched contract approval")
 
