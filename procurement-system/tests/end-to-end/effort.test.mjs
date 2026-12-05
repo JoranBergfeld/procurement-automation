@@ -2,6 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { campaignKpis, loadCampaign } from "../../src/reporting/campaign.ts";
 
 async function withServer(run) {
   const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
@@ -65,4 +69,28 @@ test("officers and supplier representatives record explicit effort, corrections 
     assert.ok(view.reports.every((r) => r.source === "explicit self-declared report in the workspace" && /Z$/.test(r.recordedAt)));
     assert.deepEqual(view.complete.map((c) => [c.subject, c.declaredBy]), [["buyer", "officer-case-001"]]);
   });
+});
+
+test("effort declared through the workspace reaches the campaign KPI report from the exported image", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "effort-image-"));
+  const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
+    cwd: new URL("../..", import.meta.url), env: { ...process.env, PORT: "0", CASE_DB: join(directory, "run.sqlite") },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  try {
+    const [chunk] = await once(server.stdout, "data");
+    const base = `http://127.0.0.1:${JSON.parse(chunk.toString()).port}`, officer = as("officer-case-001");
+    await fetch(`${base}/cases`, { method: "POST", headers: officer, redirect: "manual",
+      body: new URLSearchParams({ reference: "EFFORT-002-SYNTHETIC", need: "Synthetic desks", quantity: "2" }) });
+    await post(base, officer, { case: "EFFORT-002-SYNTHETIC", subject: "buyer", hours: "0.75", kind: "stubbed-estimate", activity: "requirements review" });
+    await post(base, officer, { case: "EFFORT-002-SYNTHETIC", subject: "buyer", hours: "0.25", kind: "measured", activity: "approval", complete: "1" });
+  } finally {
+    server.kill();
+    await once(server, "exit");
+  }
+  const manifestPath = join(directory, "campaign-manifest.json");
+  writeFileSync(manifestPath, JSON.stringify({ campaign: "EFFORT", synthetic: true, exportedAt: new Date(Date.now() + 1000).toISOString(),
+    units: [{ case: "EFFORT-002-SYNTHETIC", mode: "scripted", workflow: "below-threshold", publicationApplicable: false, image: "run.sqlite" }] }));
+  const buyer = campaignKpis(loadCampaign(manifestPath)).datasets.scripted.workflows["below-threshold"].buyer;
+  assert.deepEqual([buyer.eligible, buyer.observed, buyer.totalHours, buyer.measuredHours, buyer.estimatedHours], [1, 1, 1, 0.25, 0.75]);
 });
