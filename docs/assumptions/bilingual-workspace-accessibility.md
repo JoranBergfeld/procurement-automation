@@ -22,7 +22,15 @@ stated. None of these is a compliance determination.
 6. **Evidence from the same application is good enough to report, not to assure.** Audit exports are read
    through separate auditor identities, but those identities can be impersonated locally and the records
    are not independently protected.
-
+7. **A language model at a keyboard is a stand-in participant, not a user.** It has no disability, no
+   assistive technology and no experience of procurement. Where it is blocked, that points at something
+   worth looking at; where it succeeds, that does not show a person would. One repetition per journey was
+   run; nothing statistical is claimed. The served model's identity is whatever the provider reports and
+   is not verified.
+8. **Synthetic page text may leave the EU data zone in a model-driven run.** The persona deployment used on
+   2026-12-05 is `GlobalStandard`. This is assumed acceptable only because every page holds fictional
+   data. It would not be acceptable for real procurement content, and the
+   [region and data boundary decision](../decisions/azure-region-and-data-boundary.md) is unchanged.
 ## Impact if false
 
 If emulated zoom or headless input differs from real use, a person may meet a barrier the checks passed

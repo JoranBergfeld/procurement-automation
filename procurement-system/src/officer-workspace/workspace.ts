@@ -34,7 +34,7 @@ const words = {
     denied: "Ligipääs puudub", missing: "Andmeid ei leitud", conflict: "Versioon on muutunud või ei ole enam mustand. Ava pakkumus uuesti.",
     requirementConflict: "Nõudeid on muudetud, need on juba kinnitatud või avaldatud. Vaata kehtiv versioon üle.",
     invalidQuantity: "Kogus peab olema positiivne täisarv.",
-    return: "Tagasi töölauda", empty: "Määratud kirjeid ei ole.", languageLabel: "Vali tööruumi keel",
+    return: "Tagasi töölauda", openCurrent: "Ava kehtiv versioon", empty: "Määratud kirjeid ei ole.", languageLabel: "Vali tööruumi keel",
     welcome: "Vali fiktiivne kasutaja", officerLogin: "Sisene hankijana", supplierLogin: "Sisene pakkujana (Amber Pine)",
   },
   en: {
@@ -55,7 +55,7 @@ const words = {
     denied: "Access denied", missing: "Not found", conflict: "The version has changed or is no longer a draft. Open the offer again.",
     requirementConflict: "Requirements have changed, are already approved or published. Review the current version.",
     invalidQuantity: "Quantity must be a positive whole number.",
-    return: "Back to workspace", empty: "No assigned records.", languageLabel: "Choose workspace language",
+    return: "Back to workspace", openCurrent: "Open the current version", empty: "No assigned records.", languageLabel: "Choose workspace language",
     welcome: "Choose a fictional user", officerLogin: "Enter as officer", supplierLogin: "Enter as supplier (Amber Pine)",
   },
 } as const;
@@ -85,9 +85,9 @@ function page(req: IncomingMessage, res: ServerResponse, status: number, title: 
   const lang = locale(req), t = words[lang];
   const path = back ?? (req.method === "GET" ? new URL(req.url ?? "/", "http://localhost").pathname : "/workspace");
   // Someone who has not entered in a role is offered only the way back to the start, never a page that would refuse them.
-  const nav = role === "officer" ? `<a href="/workspace/officer">${t.cases}</a>`
-    : role === "supplier" ? `<a href="/workspace/supplier">${t.supplier}</a>`
-    : `<a href="/workspace">${t.welcome}</a>`;
+  const start = `<a href="/workspace">${t.welcome}</a>`;
+  const nav = role === "officer" ? `<a href="/workspace/officer">${t.cases}</a>${start}`
+    : role === "supplier" ? `<a href="/workspace/supplier">${t.supplier}</a>${start}` : start;
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
   res.end(`<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <title>${escape(title)} — ${t.name}</title><style>
@@ -108,7 +108,7 @@ function page(req: IncomingMessage, res: ServerResponse, status: number, title: 
 export function officerError(req: IncomingMessage, res: ServerResponse, status: number, reference: string): void {
   const t = words[locale(req)];
   page(req, res, status, status === 403 ? t.denied : status === 400 ? t.invalidQuantity : t.requirementConflict,
-    `<p><a href="/workspace/officer/${escape(reference)}">${t.return}</a></p>`, "officer", `/workspace/officer/${reference}`);
+    `<p><a href="/workspace/officer/${escape(reference)}">${status === 403 ? t.return : t.openCurrent}</a></p>`, "officer", `/workspace/officer/${reference}`);
 }
 
 function hash(offer: Row): string {
@@ -162,7 +162,9 @@ export async function handleWorkspace(
     if (!permissions?.view) { page(req, res, 403, t.denied, `<p><a href="/workspace">${t.welcome}</a></p>`, "visitor"); return true; }
     const reference = officer[1];
     if (!reference) {
-      const cases = db.prepare("SELECT reference FROM cases ORDER BY created_at DESC").all().filter((c) => mayView(user, String(c.reference)));
+      // Only cases this workspace can open are listed: those with requirements to show and a reference its routes accept.
+      const cases = db.prepare("SELECT reference FROM cases WHERE EXISTS (SELECT 1 FROM versions WHERE versions.case_reference = cases.reference) ORDER BY created_at DESC")
+        .all().filter((c) => /^[A-Z0-9-]+$/.test(String(c.reference)) && mayView(user, String(c.reference)));
       const links = cases.map((c) => `<li><a href="/workspace/officer/${encodeURIComponent(String(c.reference))}">${escape(c.reference)}</a></li>`).join("");
       const pending = cases.filter((c) => {
         const latest = db.prepare("SELECT id FROM versions WHERE case_reference = ? ORDER BY number DESC LIMIT 1").get(String(c.reference));

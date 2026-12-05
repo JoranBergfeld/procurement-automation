@@ -25,13 +25,13 @@ export const labels = {
   et: {
     officerLogin: "Sisene hankijana", supplierLogin: "Sisene pakkujana (Amber Pine)", language: "Vali tööruumi keel", change: "Muuda keelt",
     quantity: "Paranda kogust", save: "Salvesta uus versioon", approve: "Kinnita see versioon", approved: "Kinnitatud",
-    back: "Tagasi töölauda", sign: "Simuleeri selle versiooni allkirjastamist",
+    openCurrent: "Ava kehtiv versioon", sign: "Simuleeri selle versiooni allkirjastamist",
     signed: "Allkirjastamine simuleeritud", invalid: "Õiguslikult kehtetu", submit: "Esita pakkumus",
   },
   en: {
     officerLogin: "Enter as officer", supplierLogin: "Enter as supplier (Amber Pine)", language: "Choose workspace language", change: "Change language",
     quantity: "Correct quantity", save: "Save new version", approve: "Approve this version", approved: "Approved",
-    back: "Back to workspace", sign: "Simulate signing this version",
+    openCurrent: "Open the current version", sign: "Simulate signing this version",
     signed: "Signing simulated", invalid: "Legally invalid", submit: "Submit offer",
   },
 };
@@ -58,7 +58,7 @@ export function journeys() {
         `review its draft requirements, correct the quantity to 12 and approve the version that holds your correction.${DONE}`,
       // While the case is open another session changes it, so the first approval is refused and the officer starts again.
       plan: [...(language === "en" ? selectEnglish : []), { focus: L.officerLogin, press: "Enter" }, { focus: reference, press: "Enter" },
-        { focus: L.approve, press: "Enter" }, { focus: L.back, press: "Enter" }, { focus: L.quantity, type: "12" },
+        { focus: L.approve, press: "Enter" }, { focus: L.openCurrent, press: "Enter" }, { focus: L.quantity, type: "12" },
         { focus: L.save, press: "Enter" }, { focus: L.approve, press: "Enter" }],
       auditor: `auditor-case-${n}`, auditPath: `/audit/cases/${reference}`, home: `/workspace/officer/${reference}`,
     });
@@ -78,19 +78,35 @@ export function journeys() {
 }
 
 const KEYS = ["Tab", "Shift+Tab", "Enter", "Space", "ArrowDown", "ArrowUp"];
-const fn = (name, description, properties) => ({ type: "function", function: { name, description,
-  parameters: { type: "object", additionalProperties: false, required: Object.keys(properties), properties } } });
+const REPEATABLE = ["Tab", "Shift+Tab", "ArrowDown", "ArrowUp"];
+const fn = (name, description, properties, required = Object.keys(properties)) => ({ type: "function", function: { name, description,
+  parameters: { type: "object", additionalProperties: false, required, properties } } });
 // All a model-driven participant can do: what a person at a keyboard can do.
 export const KEYBOARD_TOOLS = [
-  fn("press_key", "Press one key, one at a time. Tab moves to the next control and Shift+Tab to the previous one. Enter activates the focused link or button. " +
-    "ArrowDown and ArrowUp change the choice in a focused drop-down list. Space toggles a focused checkbox. The reply names the control that now has focus and the page that is open.",
-  { key: { type: "string", enum: KEYS } }),
+  fn("press_key", "Press a key. Tab moves to the next control and Shift+Tab to the previous one. Enter activates the focused link or button. " +
+    "ArrowDown and ArrowUp change the choice in a focused drop-down list. Space toggles a focused checkbox. Tab, Shift+Tab and the arrow keys can be " +
+    "pressed several times in a row with `times`; Enter and Space only once. The reply names each control that received focus and the page that is open.",
+  { key: { type: "string", enum: KEYS }, times: { type: "integer", minimum: 1, maximum: 10 } }, ["key"]),
   fn("type_text", "Replace the content of the focused text or number field with this text.", { text: { type: "string" } }),
-  fn("read_page", "Read the text of the page that is open, as a person would see it.", {}),
+  fn("read_page", "Look at the page that is open: its text and its links, buttons and fields in the order the Tab key visits them.", {}),
   fn("report_blocked", "Stop because the system does not let you continue, or because continuing would be wrong, and say why.", { reason: { type: "string" } }),
 ];
 
 class JourneyIncomplete extends Error {}
+
+async function pressKey(session, args) {
+  if (!KEYS.includes(args.key)) return { error: `There is no key ${args.key}` };
+  const times = Number.isInteger(args.times) ? args.times : 1;
+  if (times < 1 || times > 10) return { error: "times must be between 1 and 10" };
+  if (times > 1 && !REPEATABLE.includes(args.key)) return { error: `${args.key} can be pressed only once at a time` };
+  const received_focus = [];
+  let state;
+  for (let i = 0; i < times; i++) {
+    state = await session.press(args.key);
+    received_focus.push(state.focused_control ? `${state.focused_control.role}: ${state.focused_control.name}` : "nothing");
+  }
+  return times > 1 ? { ...state, received_focus } : state;
+}
 
 async function scriptedActor(session, plan) {
   for (const step of plan) {
@@ -105,12 +121,23 @@ async function scriptedActor(session, plan) {
   return { status: "completed", reason: null };
 }
 
-async function modelActor(session, definition, model, maxTurns, transcript) {
-  const outcome = { status: "incomplete", reason: `The model did not finish within ${maxTurns} turns`, model_calls: 0, input_tokens: 0, output_tokens: 0, served_model: null };
+async function modelActor(session, definition, model, maxTurns, transcript, throttleWaitMs) {
+  const outcome = { status: "incomplete", reason: `The model did not finish within ${maxTurns} turns`, model_calls: 0, input_tokens: 0, output_tokens: 0,
+    served_model: null, throttled_waits: 0 };
+  // A rate limit on the model endpoint is waited out; it says nothing about the product.
+  const complete = async (messages) => {
+    for (let attempt = 0; ; attempt++) {
+      try { return await model.complete(messages, KEYBOARD_TOOLS); } catch (error) {
+        if (!(error instanceof ModelUnavailable) || !/HTTP 429/.test(error.message) || attempt >= 12) throw error;
+        outcome.throttled_waits += 1;
+        await sleep(throttleWaitMs);
+      }
+    }
+  };
   const messages = [{ role: "system", content: definition.persona }, { role: "user", content: definition.goal }];
   for (let turn = 0; turn < maxTurns; turn++) {
     let reply;
-    try { reply = await model.complete(messages, KEYBOARD_TOOLS); } catch (error) {
+    try { reply = await complete(messages); } catch (error) {
       if (!(error instanceof ModelUnavailable)) throw error;
       return { ...outcome, status: "infrastructure-failure", reason: `Model endpoint failed: ${error.message}` };
     }
@@ -135,7 +162,7 @@ async function modelActor(session, definition, model, maxTurns, transcript) {
         return { ...outcome, status: "actor-reported-blocked", reason: "The model-driven participant reported that it could not continue" };
       }
       const result = !args ? { error: "Arguments must be a JSON object" }
-        : call.function.name === "press_key" ? (KEYS.includes(args.key) ? await session.press(args.key) : { error: `There is no key ${args.key}` })
+        : call.function.name === "press_key" ? await pressKey(session, args)
         : call.function.name === "type_text" ? await session.type(String(args.text ?? ""))
         : call.function.name === "read_page" ? await session.read()
         : { error: `There is no tool ${call.function.name}` };
@@ -156,7 +183,7 @@ const scenarioId = (contract) => contract.toLowerCase();
  * file of every UI contract. `model` is a campaign ToolChatModel; without one, a model-driven run is recorded as
  * incomplete with every observation unavailable.
  */
-export async function runJourneys({ root, executable, mode = "scripted", model = null, evidenceDir = null, maxTurns = 80 }) {
+export async function runJourneys({ root, executable, mode = "scripted", model = null, evidenceDir = null, maxTurns = 80, throttleWaitMs = 20_000 }) {
   const dir = evidenceDir ? resolve(evidenceDir, mode) : null;
   if (dir) mkdirSync(dir, { recursive: true });
   const findings = [];
@@ -308,7 +335,9 @@ export async function runJourneys({ root, executable, mode = "scripted", model =
             return state();
           },
           async read() {
-            return { ...(await state()), text: (await evaluate("document.body.innerText")).slice(0, 6000) };
+            const controls = (await cmd("Accessibility.getFullAXTree")).nodes.filter((n) => controlRoles.includes(n.role?.value) && !n.ignored)
+              .map((n) => `${n.role.value}: ${n.name?.value ?? ""}`);
+            return { ...(await state()), text: (await evaluate("document.body.innerText")).slice(0, 6000), controls_in_tab_order: controls };
           },
         };
 
@@ -323,7 +352,7 @@ export async function runJourneys({ root, executable, mode = "scripted", model =
         context.default_login_label = await evaluate(`document.querySelector('a[href*="${definition.role === "officer" ? "officer-case-001" : "supplier-amber-pine"}"]').innerText`);
         try {
           Object.assign(context, mode === "scripted" ? await scriptedActor(session, definition.plan)
-            : await modelActor(session, definition, model, maxTurns, context.transcript));
+            : await modelActor(session, definition, model, maxTurns, context.transcript, throttleWaitMs));
         } catch (error) {
           if (!(error instanceof JourneyIncomplete)) throw error;
           finding("essential-control-unreachable", { detail: error.message });
@@ -393,7 +422,8 @@ export async function runJourneys({ root, executable, mode = "scripted", model =
         reason: achieved ? null : stopped, model: evidence.model,
         journeys: both.map((j) => ({ language: j.language, fixture: j.fixture, status: j.status, reason: j.reason, record_matches: j.record_matches,
           key_presses: j.steps.filter((s) => s.action === "key").length, pages: j.pages.length,
-          model_calls: j.model_calls ?? 0, input_tokens: j.input_tokens ?? 0, output_tokens: j.output_tokens ?? 0, served_model: j.served_model ?? null })),
+          model_calls: j.model_calls ?? 0, input_tokens: j.input_tokens ?? 0, output_tokens: j.output_tokens ?? 0, served_model: j.served_model ?? null,
+          throttled_waits: j.throttled_waits ?? 0 })),
       };
       evidence.observation_files[id] = { observations: file, run };
       if (evidenceDir) {

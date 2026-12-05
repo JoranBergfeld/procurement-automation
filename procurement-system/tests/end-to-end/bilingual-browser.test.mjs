@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ModelUnavailable } from "../../src/campaign/actors.ts";
 import { findBrowser } from "../browser/harness.mjs";
 import { journeys, runJourneys } from "../browser/journeys.mjs";
 import { contractHash, judge } from "../seeded-defects/verify.mjs";
@@ -63,23 +64,28 @@ function assertCompleteJourneys(evidence, mode) {
 }
 
 // Stands in for the model that plays a person at the keyboard. It works only from the tool replies it was given:
-// it presses Tab until the control named in the next scripted step has focus, then acts on it.
+// it looks at the page, then presses Tab until the control named in the next scripted step has focus and acts on it.
+// Its third request is refused once as rate-limited, the way a real endpoint can.
 function fakeKeyboardPerson() {
   const definitions = journeys(), requests = [];
+  let throttled = false;
   const usage = { prompt_tokens: 20, completion_tokens: 5 }, model = "fake-keyboard-person-1";
   return {
     requests,
     describe: () => ({ provider: "fake", name: "fake-keyboard-person", version: "1", deployment: "fake", endpoint_host: "fake.invalid", settings: { temperature: 0 } }),
     async complete(messages, tools) {
       requests.push({ messages: structuredClone(messages), tools });
+      if (requests.length === 3 && !throttled) { throttled = true; throw new ModelUnavailable("HTTP 429"); }
       const definition = definitions.find((item) => item.persona === messages[0].content && item.goal === messages[1].content);
       const calls = messages.flatMap((message) => message.tool_calls ?? []);
       let done = 0, last = null;
       for (const message of messages.filter((item) => item.role === "tool")) {
         const call = calls.find((item) => item.id === message.tool_call_id);
         last = JSON.parse(message.content);
-        if (!(call.function.name === "press_key" && JSON.parse(call.function.arguments).key === "Tab")) done += 1;
+        const moved = call.function.name === "read_page" || (call.function.name === "press_key" && JSON.parse(call.function.arguments).key === "Tab");
+        if (!moved) done += 1;
       }
+      if (!calls.length) return { message: { role: "assistant", content: null, tool_calls: [{ id: "call-0", type: "function", function: { name: "read_page", arguments: "{}" } }] }, usage, model };
       const step = definition.plan[done];
       if (!step) return { message: { role: "assistant", content: "Finished." }, usage, model };
       const [name, args] = last?.focused_control?.name !== step.focus ? ["press_key", { key: "Tab" }]
@@ -100,7 +106,7 @@ test("a model-driven participant is given only a persona, a goal and a keyboard,
   assert.ok(executable, "REQUIRE_BROWSER=1 but no Chromium-based browser was found");
   const model = fakeKeyboardPerson();
   // A stand-in model proves the plumbing only, so this run keeps no evidence that could be mistaken for a real one.
-  const evidence = await runJourneys({ root, executable, mode: "model-driven", model, maxTurns: 200 });
+  const evidence = await runJourneys({ root, executable, mode: "model-driven", model, maxTurns: 200, throttleWaitMs: 1 });
   assertCompleteJourneys(evidence, "model-driven");
   assert.deepEqual(model.requests[0].tools.map((tool) => tool.function.name), ["press_key", "type_text", "read_page", "report_blocked"]);
   for (const request of model.requests) {
@@ -112,6 +118,12 @@ test("a model-driven participant is given only a persona, a goal and a keyboard,
     }
   }
   assert.ok(evidence.journeys.every((j) => j.model_calls > 0 && j.served_model === "fake-keyboard-person-1"));
+  // A rate limit is waited out and recorded; it does not end the journey.
+  assert.deepEqual(evidence.journeys.map((j) => j.throttled_waits), [1, 0, 0, 0]);
+  // Looking at the page shows what a sighted person sees: its text and its controls in keyboard order.
+  const looked = JSON.parse(model.requests.at(-1).messages.find((message) => message.role === "tool").content);
+  assert.match(looked.text, /Amber Pine/);
+  assert.ok(looked.controls_in_tab_order.includes("link: Enter as supplier (Amber Pine)") || looked.controls_in_tab_order.includes("link: Sisene pakkujana (Amber Pine)"));
 });
 
 test("without a model runtime a model-driven run is incomplete and observes nothing", async () => {
