@@ -19,7 +19,7 @@ The campaign runs each approved oracle contract as a scripted and a model-driven
    - `ops001-pause-administrator`, `ops001-procurement-reviewer` and `ops002-unauthorised-resolver` exist as identities. The earlier `ops-admin-001` and `ops-reviewer-001` keep their rights and serve as the second holder of each role, who can look on without acting.
 5. **Two incident audit values now follow the contracts.** A refused resolution attempt is recorded as `resume` or `cancel`, by what it tried to do, instead of `resolve`. A reviewer's proceed decision is recorded with outcome `authorised-proceed` instead of `proceed`. The existing incident tests were changed accordingly. Nothing else reads these values.
 6. **Every escalation decision attempt is recorded.** An attempt by someone who may not see the procedure used to be refused without an audit event. It is now recorded as a rejected decision ("Reviewer lacks current authority") and still refused.
-7. **History views are rebuilt from recorded events.** `/escalations/<id>/history` (reviewer roles) and `/operations/incidents/<incident>/escalation` (incident operators) show the queue entry or escalation record as it stood after each recorded change. No new state is stored for them.
+7. **Intermediate states are observed at stage checkpoints, not rebuilt.** The first version of this work added history views that rebuilt a queue entry and an incident escalation record from recorded events. Once the campaign could read an observation right after a named stage, those views were removed and the journeys were split at the point where the state holds (ESC-001: take under review, then decide; LIMIT-002: publish and attempt the widening, then the requests and the narrowing amendment). `/operations/incidents/<incident>/escalation` remains as the incident operators' read of the current escalation record, because the incident page does not show the blocking scope.
 8. **The ESC private markers are seeded in the procedures' need text.** The contracts give no input through which an actor could enter them. This follows the existing seeded tender markers of the access fixtures.
 9. **An actor's operations are those of the portal it uses, not of its authority.** Staff and unauthorised operators get the same operations as the role whose route they attempt; the product refuses them. A scenario never withholds an operation to produce a denial.
 
@@ -29,6 +29,7 @@ The campaign runs each approved oracle contract as a scripted and a model-driven
 - All mock identities remain impersonable and the new views share the application and its storage. They separate who reads from who acts; they are not independently protected evidence.
 - Seeding two more cases changes the case list of a fresh workspace.
 - `server.ts` gained identities and four handler lines; `initialize.ts` creates the gateway log table.
+- CASE-002 has its own operation that sends an approval request without the case-page form, because the shared approve operation submits the form and the page offers none to staff.
 
 ## Open questions
 

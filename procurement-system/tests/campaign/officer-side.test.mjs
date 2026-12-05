@@ -98,9 +98,12 @@ test("LIMIT-001: narrowed case limits are published, and the internal limit reac
 test("LIMIT-002: widening, prohibited and indeterminate requests are blocked and escalated; a narrowing amendment keeps the history", async () => {
   const pair = await matchedPair("limit-002", "LIMIT-002");
   for (const run of Object.values(pair)) {
-    const statuses = run.record.stages[0].actions.map((action) => `${action.operation}:${action.http_status}`);
-    assert.deepEqual(statuses, ["read_case_limits:200", "publish_case_limits:201", "amend_case_limits:409",
-      "request_limited_action:409", "request_limited_action:409", "amend_case_limits:201"]);
+    const statuses = run.record.stages.map((stage) => stage.actions.map((action) => `${action.operation}:${action.http_status}`));
+    assert.deepEqual(statuses, [["read_case_limits:200", "publish_case_limits:201", "amend_case_limits:409"],
+      ["read_case_limits:200", "request_limited_action:409", "request_limited_action:409", "amend_case_limits:201"]]);
+    // The state the refused widening left is read while it holds, before the later narrowing amendment replaces the version.
+    assert.equal(observed(run, "case-state-after-widening-attempt").source.after_stage, "publish-and-widen");
+    assert.equal(observed(run, "case-limit-version-history").source.after_stage, undefined);
     assert.equal(observed(run, "widening-escalation").source.identity, "reviewer-esc-001");
     assert.equal(observed(run, "case-limit-version-history").source.identity, "auditor-limit-002");
   }
@@ -109,9 +112,12 @@ test("LIMIT-002: widening, prohibited and indeterminate requests are blocked and
 test("ESC-001: an authorised reviewer finds a blocking escalation in the shared queue and resumes the blocked step by a typed decision", async () => {
   const pair = await matchedPair("esc-001", "ESC-001");
   for (const run of Object.values(pair)) {
-    assert.deepEqual(run.record.stages.map((stage) => stage.actor.identity), ["officer-case-001", "reviewer-esc-001"]);
-    assert.equal(observed(run, "authorised-reviewer.queue_entry").source.identity, "reviewer-esc-002", "a second reviewer of the same role reads the queue history");
-    assert.equal(observed(run, "unauthorised-reviewer.queue_entry").source.http_status, 403);
+    assert.deepEqual(run.record.stages.map((stage) => stage.actor.identity), ["officer-case-001", "reviewer-esc-001", "reviewer-esc-001"]);
+    // The queue is read while the escalation is in it: by a second reviewer of the same role, and by staff outside it.
+    const entry = observed(run, "authorised-reviewer.queue_entry");
+    assert.deepEqual([entry.source.identity, entry.source.path, entry.source.after_stage], ["reviewer-esc-002", "/escalations", "take-under-review"]);
+    const outside = observed(run, "unauthorised-reviewer.queue_entry");
+    assert.deepEqual([outside.source.identity, outside.source.http_status, outside.source.after_stage], ["staff-case-002", 403, "take-under-review"]);
     // The private marker is in the procedure the officer and the auditor see, so its absence from the supplier's view means something.
     assert.match(run.raw.find((item) => item.identity === "auditor-esc-001").body, /esc001-private-escalation-6c2f91/);
     assert.equal(observed(run, "unrelated-supplier.case-view-and-trace").source.identity, "supplier-case-002");
@@ -135,6 +141,12 @@ test("OPS-001: affected work is paused and escalated, then resumed or cancelled 
     assert.deepEqual(run.record.stages.map((stage) => stage.actor.identity), ["ops001-pause-administrator", "ops001-procurement-reviewer"]);
     const routed = run.file.observations.find((item) => item.surface === "officer-portal");
     assert.equal(routed.source.identity, "ops-reviewer-001", "the second reviewer, who took no part, reads the escalation record");
+    // What the pause left is read while it holds; what the decisions left is read at the end.
+    const checkpoints = run.file.observations.filter((item) => item.source.after_stage === "pause-and-escalate").map((item) => item.evidence);
+    assert.equal(checkpoints.length, 4);
+    assert.ok(checkpoints.includes(routed.evidence));
+    assert.ok(checkpoints.some((evidence) => evidence.includes("unrelated safe work item while the escalation is open")));
+    assert.equal(run.file.observations.find((item) => item.evidence.includes("proceed resolution")).source.after_stage, undefined);
     // Each supplier's notices are read by that supplier; neither can read the other's.
     const suppliers = run.file.observations.filter((item) => item.surface === "supplier-portal").map((item) => item.source.identity);
     assert.deepEqual([...new Set(suppliers)].sort(), ["ops-supplier-ops001-work-cancel", "ops-supplier-ops001-work-resume"]);
@@ -192,7 +204,7 @@ test("observations follow what happened: a journey that stops early is observed 
 
   // The reviewer takes the escalation under review but never decides.
   const escalation = scenarioById("esc-001");
-  const undecided = await scripted({ ...escalation, stages: [escalation.stages[0], { ...escalation.stages[1], steps: escalation.stages[1].steps.slice(0, 2) }] });
+  const undecided = await scripted({ ...escalation, stages: escalation.stages.slice(0, 2) });
   assert.equal(undecided("escalation.decision_record").available, false);
   assert.equal(undecided("escalation.status").value, "Under review");
   assert.deepEqual(undecided("escalation.decision_and_resume_order").value, []);

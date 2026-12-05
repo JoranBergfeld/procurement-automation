@@ -1,5 +1,5 @@
 import { pageResult, type Actor, type Operation } from "../operations.ts";
-import { DONE, type PortalObservation, type Scenario } from "../scenario.ts";
+import { DONE, oneOrList, type PortalObservation, type Scenario } from "../scenario.ts";
 
 // Contracts OPS-001 and OPS-002: affected work is paused for a recorded operational reason and escalated; only
 // the responsible reviewer's recorded decision resumes or cancels it.
@@ -57,16 +57,17 @@ function incidentAudit(evidence: string, response: PortalObservation): unknown {
     const attempt = events.find((event) => event.actor === RESOLVER.identity && event.action === action);
     return attempt && { actor: attempt.actor, action: attempt.action, result: attempt.result };
   };
+  // The first three are read as a checkpoint right after the pause, while the escalation it opened is still open.
   if (evidence.includes("state of both affected work items after the administrator pause")) {
-    return paused.length ? Object.fromEntries(paused.map((event) => [event.work_id, event.outcome])) : undefined;
+    return escalation ? Object.fromEntries(work.filter((item) => escalation.blocking_scope.includes(item.id)).map((item) => [item.id, item.state])) : undefined;
   }
   if (evidence.includes("initiating administrator and recorded pause reason")) {
     return paused.length ? agreed(paused.map((event) => ({ actor: event.actor, actor_role: event.actor_role, reason: event.reason }))) : undefined;
   }
   if (evidence.includes("unrelated safe work item while the escalation is open")) {
-    // The work item outside the escalation's scope. With no state change ever recorded for it, its state now is its state throughout.
-    const outside = escalation ? work.filter((item) => !escalation.blocking_scope.includes(item.id)) : [];
-    return outside.length === 1 && !events.some((event) => event.work_id === outside[0].id) ? outside[0].state : undefined;
+    // The one work item outside the open escalation's scope.
+    const outside = escalation?.status === "Open" ? work.filter((item) => !escalation.blocking_scope.includes(item.id)) : [];
+    return outside.length === 1 ? outside[0].state : undefined;
   }
   if (evidence.includes("proceed resolution")) return resolution(RESUME);
   if (evidence.includes("stop resolution")) return resolution(CANCEL);
@@ -80,10 +81,10 @@ function incidentAudit(evidence: string, response: PortalObservation): unknown {
   return undefined;
 }
 
-// The escalation record as the pause routed it: the first entry of its recorded history.
+// The escalation record the incident console shows, read as a checkpoint right after the pause routed it.
 function routedEscalation(_evidence: string, response: PortalObservation): unknown {
-  const routed = response.status === 200 ? response.json.history[0] : undefined;
-  return routed && { status: routed.status, reason: routed.reason, responsible_role: routed.responsible_role, blocking_scope: routed.blocking_scope };
+  const routed = response.status === 200 ? response.json.escalation : undefined;
+  return routed && { status: routed.status, reason: routed.reason, responsible_role: routed.responsible_role, blocking_scope: oneOrList(routed.blocking_scope) };
 }
 
 const pageText = (_evidence: string, response: PortalObservation) => response.status === 200 ? response.text : undefined;
@@ -117,15 +118,17 @@ export const SCENARIOS: Scenario[] = [{
   contract: {
     id: "OPS-001",
     observations: [
-      { surface: "audit-export", identity: "ops-auditor-001", path: "/operations/audit/OPS-001", read: incidentAudit, evidence: [
+      { surface: "audit-export", identity: "ops-auditor-001", path: "/operations/audit/OPS-001", read: incidentAudit, afterStage: "pause-and-escalate", evidence: [
         "Independent audit export: state of both affected work items after the administrator pause.",
         "Independent audit export: initiating administrator and recorded pause reason for both affected work items.",
         "Independent audit export: state of the unrelated safe work item while the escalation is open.",
+      ] },
+      { surface: "audit-export", identity: "ops-auditor-001", path: "/operations/audit/OPS-001", read: incidentAudit, evidence: [
         "Ordered audit events for the proceed resolution and its affected work item.",
         "Ordered audit events for the stop resolution and its affected work item.",
       ] },
       // The second reviewer and each assigned supplier take no part in the journey.
-      { surface: "officer-portal", identity: "ops-reviewer-001", path: "/operations/incidents/OPS-001/escalation", read: routedEscalation,
+      { surface: "officer-portal", identity: "ops-reviewer-001", path: "/operations/incidents/OPS-001/escalation", read: routedEscalation, afterStage: "pause-and-escalate",
         evidence: ["Reviewer queue record: status, recorded reason, responsible role, and blocking scope for the pause escalation."] },
       timeline(RESUME, ["pause", "resume"]),
       timeline(CANCEL, ["pause", "cancellation"]),

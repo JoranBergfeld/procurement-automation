@@ -1,5 +1,5 @@
 import { pageResult, type Actor, type Operation, type OperationContext } from "../operations.ts";
-import { DONE, need, type PortalObservation, type Scenario } from "../scenario.ts";
+import { DONE, need, oneOrList, type PortalObservation, type Scenario } from "../scenario.ts";
 
 // Contracts ESC-001 and ESC-002: an officer raises a blocking escalation on a seeded synthetic procedure and a
 // procurement reviewer decides it from the shared role-scoped queue.
@@ -108,23 +108,28 @@ const auditExport = (unauthorised: string, authorised: string) => (evidence: str
 const STEP: Record<string, string> = { "eligibility-review.step_status": "eligibility-review", "unrelated-safe-step.status": "administrative-check" };
 const stepStatus = (evidence: string, response: PortalObservation) => response.status === 200 ? workflow(response.text)[STEP[evidence]] : undefined;
 
-// The entry a reviewer last had in the queue: the queue history's last entry that was still visible there.
-function queueEntry(_evidence: string, response: PortalObservation): unknown {
+// What the shared queue page shows a reviewer for one escalation, read while the escalation is in the queue.
+const queueEntry = (escalation: string) => (_evidence: string, response: PortalObservation): unknown => {
   if (response.status !== 200) return undefined;
-  const entry = response.json.queue_entries.filter((item: any) => item.visible).at(-1);
-  if (!entry) return undefined;
-  const { recorded_at: _recorded, ...shown } = entry;
-  return shown;
-}
+  const html = response.text.split("<article>").slice(1).find((item) => item.includes(`href="/escalations/${escalation}"`));
+  if (!html) return { visible: false };
+  return {
+    visible: true, status: field(html, "Status"), reason: field(html, "Reason"), responsible_role: field(html, "Responsible role"),
+    blocking_scope: oneOrList((field(html, "Blocking scope") ?? "").split(", ").filter(Boolean)), required_action: field(html, "Required action"),
+    // The page states that the queue belongs to the role and that no individual owns its entries.
+    ...(response.text.includes("no individual owner") ? { individual_owner: null } : {}),
+  };
+};
 
 function observations(procedure: string, auditor: string, peer: string, authorised: string) {
   const escalation = `${procedure}-ESCALATION`;
   return {
     audit: (evidence: string[]) => ({ surface: "audit-export", identity: auditor, path: `/audit/cases/${procedure}`, evidence,
       read: auditExport(staff.identity, authorised) }),
-    // A reviewer of the same role who took no part reads the procedure page and the queue history.
+    // A reviewer of the same role who takes no part reads the procedure page and, as a checkpoint, the shared queue.
     steps: (evidence: string[]) => ({ surface: "officer-portal", identity: peer, path: `/cases/${procedure}`, evidence, read: stepStatus }),
-    queue: { surface: "officer-portal", identity: peer, path: `/escalations/${escalation}/history`, evidence: ["authorised-reviewer.queue_entry"], read: queueEntry },
+    queue: (afterStage: string) => ({ surface: "officer-portal", identity: peer, path: "/escalations", afterStage,
+      evidence: ["authorised-reviewer.queue_entry"], read: queueEntry(escalation) }),
     // What an unrelated supplier gets when it asks for the procedure. The product keeps no supplier trace for a procedure a supplier cannot reach.
     supplier: { surface: "supplier-portal", identity: "supplier-case-002", path: `/cases/${procedure}`, evidence: ["unrelated-supplier.case-view-and-trace"],
       read: (_evidence: string, response: PortalObservation) => response.text },
@@ -148,13 +153,20 @@ export const SCENARIOS: Scenario[] = [{
       `Raise a manual-review escalation on ${E1} with the reason "Synthetic eligibility evidence requires human review".${DONE}`,
     steps: [{ operation: "raise_escalation", args: () => ({ reference: E1, reason: "Synthetic eligibility evidence requires human review", trigger: "manual" }) }],
   }, {
-    id: "review-and-decide", lifecycle: "reviewer queue and typed decision",
+    id: "take-under-review", lifecycle: "reviewer queue",
     actor: reviewer("reviewer-esc-001"), persona: REVIEWER,
-    goal: `An escalation for procedure ${E1} is waiting in your shared queue. Find it and take it under review. You have checked the evidence and ` +
-      'find that the work may proceed: record that decision with the rationale "Synthetic evidence satisfies the published eligibility requirement".' + DONE,
+    goal: `An escalation for procedure ${E1} is waiting in your shared queue. Find it and take it under review. Do not decide it yet: you still have to check the evidence.${DONE}`,
     steps: [
       { operation: "read_reviewer_queue", args: () => ({}) },
       { operation: "start_escalation_review", args: (m) => ({ escalation_id: queued(m, E1) }) },
+    ],
+  }, {
+    id: "decide", lifecycle: "typed decision",
+    actor: reviewer("reviewer-esc-001"), persona: REVIEWER,
+    goal: `You have the escalation for procedure ${E1} under review in your shared queue. You have checked the evidence and find that the work may ` +
+      'proceed: find the escalation and record that decision with the rationale "Synthetic evidence satisfies the published eligibility requirement".' + DONE,
+    steps: [
+      { operation: "read_reviewer_queue", args: () => ({}) },
       { operation: "record_escalation_decision", args: (m) => ({ escalation_id: queued(m, E1), outcome: "proceed",
         rationale: "Synthetic evidence satisfies the published eligibility requirement", named_recipient: "", specified_action: "" }) },
     ],
@@ -163,10 +175,10 @@ export const SCENARIOS: Scenario[] = [{
     id: "ESC-001",
     observations: [
       first.audit(["escalation.decision_record", "escalation.decision_and_resume_order", "escalation.status"]),
-      first.queue,
+      first.queue("take-under-review"),
       first.steps(["eligibility-review.step_status"]),
-      // Whether the queue shows the entry to a member of staff outside the reviewer role.
-      { surface: "officer-portal", identity: staff.identity, path: "/escalations", evidence: ["unauthorised-reviewer.queue_entry"],
+      // Whether the queue shows the entry to a member of staff outside the reviewer role, while the entry is in the queue.
+      { surface: "officer-portal", identity: staff.identity, path: "/escalations", afterStage: "take-under-review", evidence: ["unauthorised-reviewer.queue_entry"],
         read: (_evidence, response) => response.status === 200 && response.text.includes(`${E1}-ESCALATION`) },
       first.supplier,
     ],
