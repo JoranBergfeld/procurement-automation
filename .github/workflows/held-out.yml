@@ -1,0 +1,137 @@
+name: Held-out advisory evaluation
+
+# Runs the private held-out case set against a product adapter and publishes only a
+# group-level, content-free report. Advisory: it never gates a release.
+# The job uses the `held-out` environment, which only deploys from `main`, so the
+# assurance identity and the private cases are unavailable to other branches.
+
+on:
+  workflow_dispatch:
+    inputs:
+      agent-version:
+        description: Agent release identifier recorded in the report (defaults to the commit SHA)
+        type: string
+        default: ""
+      adapter:
+        description: Product adapter as path/to/file.py:callable
+        type: string
+        default: procurement-system/tests/end-to-end/held_out_adapter.py:open_journey
+      target-url:
+        description: Base URL of a deployed synthetic environment (empty starts a local workspace in the runner)
+        type: string
+        default: ""
+      visible-results-artifact:
+        description: Artifact from this run containing visible-results.json (optional)
+        type: string
+        default: ""
+  workflow_call:
+    inputs:
+      agent-version:
+        type: string
+        default: ""
+      adapter:
+        type: string
+        default: procurement-system/tests/end-to-end/held_out_adapter.py:open_journey
+      target-url:
+        type: string
+        default: ""
+      visible-results-artifact:
+        type: string
+        default: ""
+  schedule:
+    - cron: "17 2 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: held-out-advisory
+  cancel-in-progress: false
+
+jobs:
+  held-out:
+    runs-on: ubuntu-latest
+    environment: held-out
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      AGENT_VERSION: ${{ inputs.agent-version }}
+      ADAPTER: ${{ inputs.adapter }}
+      TARGET_URL: ${{ inputs.target-url }}
+      VISIBLE_RESULTS_ARTIFACT: ${{ inputs.visible-results-artifact }}
+      HELD_OUT_REGISTRY: ${{ vars.HELD_OUT_REGISTRY }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Install the product and oracle dependencies
+        run: |
+          npm ci --prefix procurement-system --no-audit --no-fund
+          python3 -m pip install --quiet --user -r oracle/requirements.txt
+      - name: Fetch visible results
+        if: ${{ inputs.visible-results-artifact != '' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ inputs.visible-results-artifact }}
+          path: ${{ runner.temp }}/visible
+      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Run the held-out set
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/held-out-output"
+          arguments=(--registry "$HELD_OUT_REGISTRY"
+                     --adapter "${ADAPTER:-procurement-system/tests/end-to-end/held_out_adapter.py:open_journey}"
+                     --target-url "$TARGET_URL" --release "${AGENT_VERSION:-$GITHUB_SHA}"
+                     --deadline-seconds 1500 --public-out "$GITHUB_WORKSPACE/held-out-output/held-out-report.json")
+          if [ -n "$VISIBLE_RESULTS_ARTIFACT" ] && [ -f "$RUNNER_TEMP/visible/visible-results.json" ]; then
+            arguments+=(--visible-results "$RUNNER_TEMP/visible/visible-results.json")
+          fi
+          python3 -m oracle.heldout "${arguments[@]}"
+      - name: Summarise the content-free report
+        if: ${{ always() }}
+        run: |
+          python3 - "$GITHUB_WORKSPACE/held-out-output/held-out-report.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          try:
+              report = json.load(open(sys.argv[1], encoding="utf-8"))
+          except (OSError, ValueError):
+              print("## Held-out advisory evaluation\n\nNo report was produced; treat the run as inconclusive.")
+              raise SystemExit(0)
+          approval = (report.get("set") or {}).get("approval") or {}
+          print("## Held-out advisory evaluation\n")
+          print(f"Outcome: **{report['outcome']}** (reason: {report.get('reason')}, execution: {report['execution']}). Advisory only.\n")
+          print(f"Release: `{report.get('release')}`. Case set: `{report.get('contract_sha256')}` version `{report.get('contract_version')}`.\n")
+          print(f"Expectations approved by: {approval.get('approver', 'no approval record')}. Basis: {approval.get('basis', 'none')}\n")
+          settings = report.get("settings_approval") or {}
+          print(f"Qualification settings approved: {settings.get('approved', False)}, by: {settings.get('approver')}. Basis: {settings.get('basis')}\n")
+          if report["groups"]:
+              print("| Group | Visible | Held-out | Correct | Total | Incomplete | Serious failures | Outcome | Reason |")
+              print("|---|---|---|---|---|---|---|---|---|")
+              for group in report["groups"]:
+                  print("| " + " | ".join(str(group[key]) for key in ("group", "visible_cases", "protected_held_out_cases", "correct",
+                        "total", "incomplete", "serious_failures", "outcome", "reason")) + " |")
+          print("\nNot independent assurance, not a qualification decision and not evidence of production reliability.")
+          PY
+      - name: Attest the report
+        if: ${{ hashFiles('held-out-output/held-out-report.json') != '' }}
+        continue-on-error: true
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: held-out-output/held-out-report.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() }}
+        with:
+          name: held-out-report
+          path: held-out-output/held-out-report.json
+          if-no-files-found: warn
+          retention-days: 30

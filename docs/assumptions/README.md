@@ -26,3 +26,4 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)
 - [Review evidence delivery](review-evidence-delivery.md)
 - [Security maintenance](security-maintenance.md)
+- [Held-out independence and custody](held-out-independence.md)
