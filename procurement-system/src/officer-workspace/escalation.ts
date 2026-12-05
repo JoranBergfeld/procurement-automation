@@ -381,6 +381,8 @@ export async function handleEscalations(
       page(res, 403, "Denied", "No permission to continue this case.");
       return true;
     }
+    // Workflow steps are created lazily, so unrelated work is available even when nothing has been escalated yet.
+    if (row(db, "SELECT reference FROM cases WHERE reference = ?", reference)) ensureWorkflow(db, reference);
     const current = row(db, "SELECT status FROM workflow_steps WHERE case_reference = ? AND step_id = ?", reference, stepId);
     if (!current) {
       page(res, 404, "Not found", "Workflow step not found.");

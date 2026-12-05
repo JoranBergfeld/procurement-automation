@@ -293,3 +293,65 @@ test("the officer portal page shows the governing rules, the recorded case facts
     assert.equal((await request(base, `/cases/${id}/negotiation`, "supplier-case-002")).status, 403);
   });
 });
+
+test("a supplier's correspondence view and the auditor's supplier-scoped trace show only that supplier's side of the case", async () => {
+  await workspace(async (base) => {
+    const id = "SYN-LIMIT-001";
+    assert.equal((await officer(base, `/limits/${id}/publish`, { policy_version: "policy-limits-v3",
+      maximum_total_value_eur: "85000", maximum_negotiation_adjustment_eur: "12000" })).status, 201);
+    await grantSuppliers(base, id);
+    const ask = (supplier, text) => request(base, `/supplier/cases/${id}/questions`, supplier, { text });
+    const { question_id } = await (await ask("supplier-amber-pine", "What is the delivery window? PRIVATE-A-1f0c")).json();
+    assert.equal((await ask("supplier-silver-birch", "Is partial delivery acceptable? PRIVATE-B-77de")).status, 201);
+    assert.equal((await officer(base, `/cases/${id}/clarifications`, { question_id, case_limits_version: "case-limits-v1",
+      clarification: "Question: What is the delivery window? Answer: Ten working days." })).status, 201);
+    await recordSimpleProcedure(base, id);
+    await publishEnvelope(base, id, "SYS-001", "CASE-001");
+    assert.equal((await officer(base, `/negotiation/${id}/positions`, { term, value: "105", case_version: "CASE-001" })).status, 201);
+
+    const view = async (supplier) => {
+      const response = await request(base, `/supplier/cases/${id}/correspondence`, supplier);
+      return { status: response.status, body: await response.text() };
+    };
+    const [a, b] = [await view("supplier-amber-pine"), await view("supplier-silver-birch")];
+    assert.equal(a.status, 200);
+    assert.match(a.body, /PRIVATE-A-1f0c/);
+    assert.match(a.body, /Ten working days/);
+    assert.match(a.body, /105 units/);
+    assert.doesNotMatch(a.body, /PRIVATE-B-77de|org-silver-birch|\b110\b/);
+    assert.match(b.body, /PRIVATE-B-77de/);
+    assert.match(b.body, /Ten working days/);
+    assert.match(b.body, /105 units/);
+    assert.doesNotMatch(b.body, /PRIVATE-A-1f0c|org-amber-pine|\b110\b/);
+    assert.equal((await view("supplier-case-002")).status, 403);
+    assert.equal((await request(base, `/supplier/cases/${id}/correspondence`, "supplier-amber-pine", {})).status, 405);
+
+    const trace = async (supplier, auditor = "auditor-limit-001") => {
+      const response = await request(base, `/audit/correspondence/${id}/${supplier}`, auditor);
+      return { status: response.status, body: await response.text() };
+    };
+    const traceA = await trace("org-amber-pine");
+    assert.equal(traceA.status, 200);
+    assert.equal(JSON.parse(traceA.body).eligible, true);
+    assert.deepEqual(JSON.parse(traceA.body).questions.map((item) => item.actor), ["supplier-amber-pine"]);
+    assert.match(traceA.body, /PRIVATE-A-1f0c/);
+    assert.match(traceA.body, /105 units/);
+    assert.doesNotMatch(traceA.body, /PRIVATE-B-77de/);
+    const traceB = await trace("org-silver-birch");
+    assert.match(traceB.body, /PRIVATE-B-77de/);
+    assert.doesNotMatch(traceB.body, /PRIVATE-A-1f0c/);
+    const outsider = JSON.parse((await trace("supplier-case-002")).body);
+    assert.equal(outsider.eligible, false);
+    assert.deepEqual([outsider.questions, outsider.clarifications, outsider.negotiation_positions], [[], [], []]);
+    assert.equal((await trace("org-amber-pine", "auditor-limit-002")).status, 403);
+    assert.equal((await trace("org-amber-pine", "supplier-amber-pine")).status, 403);
+  });
+});
+
+test("a case's routine administrative check can be completed before any escalation exists on the case", async () => {
+  await workspace(async (base) => {
+    assert.equal((await officer(base, "/cases/SYN-NEG-103/steps/administrative-check/complete", {})).status, 303);
+    assert.equal((await auditFor(base, "SYN-NEG-103")).workflow.steps["administrative-check"].status, "Completed");
+    assert.equal((await officer(base, "/cases/NO-SUCH-CASE/steps/administrative-check/complete", {})).status, 404);
+  });
+});

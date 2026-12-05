@@ -517,9 +517,53 @@ function publishEnvelope(db: DatabaseSync, caseReference: string, user: string, 
   return { status: 201, body: { status: "published", case_id: caseReference, policy_version: policy.policy_version, case_version: version } };
 }
 
+// One supplier's side of the case correspondence: its own questions, the common clarifications it received and the
+// negotiation positions it received. `supplier` is an organisation, or an identity for a party with no organisation.
+function supplierCorrespondence(db: DatabaseSync, caseReference: string, supplier: string) {
+  return {
+    questions: db.prepare(`SELECT id, text, actor, created_at FROM supplier_questions
+      WHERE case_reference = ? AND (organisation = ? OR actor = ?) ORDER BY created_at, id`).all(caseReference, supplier, supplier),
+    clarifications: db.prepare(`SELECT c.text, c.created_at AS distributed_at FROM common_clarifications c
+      JOIN clarification_recipients r ON r.clarification_id = c.id
+      WHERE c.case_reference = ? AND r.organisation = ? ORDER BY c.created_at, c.id`).all(caseReference, supplier),
+    negotiation_positions: messagesFor(db, caseReference, supplier),
+  };
+}
+
 export async function handleNegotiation(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
 ): Promise<boolean> {
+  const correspondencePath = new RegExp(`^/supplier/cases/${casePattern}/correspondence$`).exec(url.pathname);
+  if (correspondencePath) {
+    const person = supplierIdentity(db, user);
+    const member = person && db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
+      .get(correspondencePath[1], person.organisation);
+    if (person?.kind !== "representative" || !member || authorization(db, user, correspondencePath[1], "view-case") !== "allowed") {
+      json(res, 403, { status: "denied" });
+    } else if (req.method !== "GET") {
+      json(res, 405, { status: "method-not-allowed" });
+    } else {
+      json(res, 200, { case_id: correspondencePath[1], ...supplierCorrespondence(db, correspondencePath[1], person.organisation) });
+    }
+    return true;
+  }
+  const tracePath = new RegExp(`^/audit/correspondence/${casePattern}/([a-z0-9-]{1,80})$`).exec(url.pathname);
+  if (tracePath) {
+    const [, caseReference, supplier] = tracePath;
+    if (req.method !== "GET" || user !== cases[caseReference].auditor) {
+      json(res, 403, { status: "denied" });
+    } else {
+      json(res, 200, {
+        case_id: caseReference, supplier,
+        eligible: !!db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?").get(caseReference, supplier),
+        ...supplierCorrespondence(db, caseReference, supplier),
+        // Questions carry the asking identity, so a supplier agent's questions are attributable. The product does
+        // not log what an agent read through the gateway.
+        gateway_reads_recorded: false,
+      });
+    }
+    return true;
+  }
   const gatewayPath = new RegExp(`^/gateway/(?:v1/)?cases/${casePattern}/negotiation$`).exec(url.pathname);
   if (gatewayPath) {
     const header = req.headers["x-mock-xroad-token"];
