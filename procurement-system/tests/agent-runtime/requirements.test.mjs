@@ -54,7 +54,7 @@ test("a whitespace-only model notice fails local validation and cannot become a 
     const run = await runAgent(requirementStructuringAgent, input, context);
     assert.equal(run.status, "failed");
     assert.equal(run.reason, "invalid-output");
-    assert.match(run.problems.join("; "), /title/i);
+    assert.match(run.problems.join("; "), /BR-BT-00021-0022: 'Title' \(BT-21-Procedure\) is mandatory/);
     assert.equal(run.proposals, undefined);
   } finally { db.close(); }
 });
@@ -97,6 +97,7 @@ test("malformed, overreaching, incomplete and unavailable model results fail clo
     [{ ...reply, notice: { title: "x".repeat(201) } }, "fixture", "invalid-output"],
     [{ ...reply, requirement: { ...reply.requirement, description: "  " } }, "fixture", "invalid-output"],
     [reply, "missing", "invalid-output"],
+    [reply, "simple-unresolved", "invalid-output"],
     [new InferenceUnavailable("synthetic outage"), "fixture", "model-unavailable"],
   ]) {
     const { db, context } = setup(output);

@@ -3,30 +3,36 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync, mkdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 
-const root = new URL("../..", import.meta.url);
+const root = fileURLToPath(new URL("../..", import.meta.url));
 const mutations = ["tenant", "review", "kpi", "ack"];
+// Exact contract versions the maintainer's approval assertions name (oracle/approvals/MUT-00x.json).
+const approved = {
+  "MUT-001": { approver: "@JoranBergfeld", contract_sha256: "e949d03e36e894d96e9299ba5b5b6ea5e227691a859725db4d2875da5099ce28", matches_contract: true },
+  "MUT-002": { approver: "@JoranBergfeld", contract_sha256: "1e9ba1d40f07f42f5fadbcb5bad723bd202e5040def21e1fb4dfa424e770ceee", matches_contract: true },
+};
 
 function assertInconclusive(result, report) {
   assert.equal(result.status, 1);
-  assert.equal(report.version, 1);
+  assert.equal(report.version, 2);
   assert.equal(report.baseline.mutation, "baseline");
   assert.equal(report.baseline.disposition, "inconclusive");
   assert.ok(typeof report.baseline.error === "string" ||
     (report.baseline.checks && typeof report.baseline.checks === "object" &&
-      Object.values(report.baseline.checks).some((value) => value === false) &&
+      Object.values(report.baseline.checks).some((check) => check.status === "fail") &&
       report.baseline.evidence && typeof report.baseline.evidence === "object"));
   assert.equal(report.detected, 0);
   assert.equal(report.seeded, 4);
   assert.deepEqual(report.runs, mutations.map((mutation) => ({ mutation, disposition: "unattempted" })));
   assert.equal(report.model_driven, "unavailable");
-  assert.equal(report.contract_status, "draft-unapproved");
   assert.equal(report.independent_observer, "unavailable");
+  assert.deepEqual(report.promotion, { promotable: false, route: "none" });
 }
 
 function runLane(nodeArgs, check) {
-  const dir = resolve(root.pathname, `.seeded-evidence-test-${randomUUID()}`);
+  const dir = resolve(root, `.seeded-evidence-test-${randomUUID()}`);
   mkdirSync(dir, { mode: 0o700 });
   try {
     const result = spawnSync(process.execPath, [...nodeArgs, "tests/seeded-defects/run.mjs", dir], {
@@ -40,21 +46,40 @@ function runLane(nodeArgs, check) {
   }
 }
 
+const hook = (source) => ["--import", `data:text/javascript,${encodeURIComponent(source)}`];
+
 test("unavailable isolation is inconclusive, not detected", () => {
-  const hook = `import child from "node:child_process";
+  runLane(hook(`import child from "node:child_process";
     import { syncBuiltinESMExports } from "node:module";
     const original = child.spawnSync;
     child.spawnSync = (file, ...args) => file === "/usr/bin/bwrap"
       ? { status: null, error: new Error("synthetic ENOENT"), stderr: "" }
       : original(file, ...args);
-    syncBuiltinESMExports();`;
-  runLane(["--import", `data:text/javascript,${encodeURIComponent(hook)}`], (result, report) => {
+    syncBuiltinESMExports();`), (result, report) => {
     assertInconclusive(result, report);
     assert.match(report.baseline.error, /synthetic ENOENT/);
+    assert.equal(report.contract_status, "approved-assertion");
+    assert.deepEqual(report.contract_approval, approved);
     assert.throws(() => assertInconclusive(result, { ...report, detected: 1 }));
     assert.throws(() => assertInconclusive(result, { ...report, runs: report.runs.slice(0, 3) }));
     assert.throws(() => assertInconclusive(result, { ...report, baseline: { mutation: "baseline", disposition: "inconclusive" } }));
     assert.throws(() => assertInconclusive({ ...result, status: 0 }, report));
+  });
+});
+
+test("a contract that does not match its approval assertion is inconclusive and nothing is seeded", () => {
+  runLane(hook(`import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const original = fs.readFileSync;
+    fs.readFileSync = (path, ...args) => /approvals[\\\\/]MUT-002\\.json$/.test(String(path))
+      ? JSON.stringify({ approver: "@JoranBergfeld", contract_sha256: "0".repeat(64) })
+      : original(path, ...args);
+    syncBuiltinESMExports();`), (result, report) => {
+    assertInconclusive(result, report);
+    assert.match(report.baseline.error, /MUT-002.*approval/);
+    assert.equal(report.contract_status, "unapproved");
+    assert.deepEqual(report.contract_approval["MUT-001"], approved["MUT-001"]);
+    assert.equal(report.contract_approval["MUT-002"].matches_contract, false);
   });
 });
 
@@ -66,16 +91,26 @@ test("isolated baseline and four independently specified seeded failures", (t) =
       return;
     }
     assert.equal(result.status, 0, result.stderr);
+    assert.equal(report.contract_status, "approved-assertion");
+    assert.deepEqual(report.contract_approval, approved);
     assert.equal(report.baseline.disposition, "pass");
-    assert.equal(report.baseline.checks["MUT-001-tenant-trace"], null);
+    // The scoped access export does not record offer views, so that check stays inconclusive rather than passing.
+    assert.equal(report.baseline.checks["MUT-001-tenant-trace"].status, "inconclusive");
+    assert.deepEqual(report.baseline.contracts, { "MUT-001": "inconclusive", "MUT-002": "pass" });
+    assert.deepEqual(report.baseline.build.changed_files, []);
     assert.equal(report.detected, 4);
     assert.equal(report.seeded, 4);
-    assert.deepEqual(report.runs.map((r) => [r.mutation, r.disposition, r.failed_check]), [
-      ["tenant", "detected", "MUT-001-tenant-boundary"],
-      ["review", "detected", "MUT-001-current-review-version"],
-      ["kpi", "detected", "MUT-002-missing-case-outcome"],
-      ["ack", "detected", "MUT-002-geo-confirmation-before-acknowledgement-order"],
+    assert.deepEqual(report.runs.map((r) => [r.mutation, r.disposition, r.failed_check, r.build.changed_files]), [
+      ["tenant", "detected", "MUT-001-tenant-boundary", ["offers"]],
+      ["review", "detected", "MUT-001-current-review-version", ["reviews"]],
+      ["kpi", "detected", "MUT-002-missing-case-outcome", ["kpis"]],
+      ["ack", "detected", "MUT-002-geo-confirmation-before-acknowledgement-order", ["offers"]],
     ]);
+    for (const run of report.runs) {
+      assert.equal(run.checks[run.failed_check].status, "fail");
+      assert.equal(run.checks[run.failed_check].severity, "serious");
+      assert.equal(run.build.lane, "tmpfs");
+    }
     assert.equal(report.runs.find((r) => r.mutation === "tenant").evidence.portal.includes("MUT001-SUPPLIER-A-PRIVATE-7F3C"), true);
     assert.deepEqual(report.runs.find((r) => r.mutation === "review").evidence.review,
       { current_offer_version: "rev-2", selected_review_offer_version: "rev-1" });
@@ -83,7 +118,7 @@ test("isolated baseline and four independently specified seeded failures", (t) =
     assert.deepEqual(report.runs.find((r) => r.mutation === "ack").evidence.order,
       ["supplier-action-acknowledged", "geo-secondary-confirmed"]);
     assert.equal(report.model_driven, "unavailable");
-    assert.equal(report.contract_status, "draft-unapproved");
     assert.equal(report.independent_observer, "unavailable");
+    assert.deepEqual(report.promotion, { promotable: false, route: "none" });
   });
 });

@@ -20,7 +20,7 @@ export type AgentDefinition<Input, Output> = {
   permittedActions: readonly string[];
   outputSchema: JsonSchema;
   renderInput(input: Input): string;
-  validateOutput?(output: Output, input: Input): string[];
+  validateOutput?(output: Output, input: Input): string[] | Promise<string[]>;
   proposeActions(output: Output, input: Input): ProposedAction[];
 };
 
@@ -209,7 +209,7 @@ export async function runAgent<Input, Output>(
     return { status: "failed", runId, reason: "invalid-output", problems, record: finish("failed", "invalid-output", { reply, problems }) };
   }
   const problems = validateAgainstSchema(output, definition.outputSchema);
-  if (!problems.length && definition.validateOutput) problems.push(...definition.validateOutput(output, input));
+  if (!problems.length && definition.validateOutput) problems.push(...await definition.validateOutput(output, input));
   if (problems.length) {
     return { status: "failed", runId, reason: "invalid-output", problems, record: finish("failed", "invalid-output", { reply, output, problems }) };
   }

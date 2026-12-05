@@ -2,6 +2,8 @@ export const PROMOTION_ORDER = ["test", "qualification", "prod-sim"] as const;
 export type EnvironmentName = (typeof PROMOTION_ORDER)[number];
 
 export const SOURCE_REPOSITORY = "JoranBergfeld/procurement-automation";
+// Only the promotion workflow's own build job may sign a promotable image; no other workflow's attestation is accepted.
+export const PROMOTION_SIGNER_WORKFLOW = `${SOURCE_REPOSITORY}/.github/workflows/attested-promotion.yml`;
 export const SPDX_PREDICATE = "https://spdx.dev/Document/v2.3";
 
 export type CommandResult = { exitCode: number; stdout: string; stderr: string };

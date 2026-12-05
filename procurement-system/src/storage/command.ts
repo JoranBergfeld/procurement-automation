@@ -1,9 +1,38 @@
 import sql from "mssql";
-import { connectSql, connectCheckpointRepository } from "./azure-sql.ts";
+import { connectSql, connectCheckpointRepository, geoPartners } from "./azure-sql.ts";
+import type { CheckpointRepository } from "./checkpoint.ts";
+import { createHash } from "node:crypto";
 import { bootstrapDatabase } from "./bootstrap.ts";
 import { migrateDatabase } from "./migrations.ts";
 import { openCheckpointWorkspace } from "./checkpoint.ts";
 import { rollbackSqlTransaction } from "./transaction.ts";
+
+// Commits the unchanged checkpoint as the calling identity and asks the geo-secondary to confirm that exact commit.
+// It reports rather than throws: a missing secondary or a failed fence is evidence, not a crashed probe.
+async function probeSecondaryFence(env: NodeJS.ProcessEnv): Promise<Record<string, unknown>> {
+  let repository: CheckpointRepository | undefined;
+  try {
+    if (geoPartners(env).length === 0) return { mode: "single-region-primary-commit", confirmed: null, reason: "no-geo-secondary-configured" };
+    repository = await connectCheckpointRepository(env);
+    for (let attempt = 1; ; attempt++) {
+      const checkpoint = await repository.load();
+      try {
+        const committed = await repository.compareExchange(checkpoint.version, checkpoint.bytes);
+        const confirmation = await repository.confirmOnSecondary!({
+          version: checkpoint.version + 1, sha256: createHash("sha256").update(checkpoint.bytes).digest("hex"),
+          committedAt: committed?.committedAt ?? new Date().toISOString(),
+        }, Number(env.OFFER_CONFIRMATION_TIMEOUT_MS ?? 30_000));
+        return { mode: "geo-secondary", ...confirmation };
+      } catch (error) {
+        if (attempt >= 3 || !(error instanceof sql.RequestError && error.number === 51001)) throw error;
+      }
+    }
+  } catch (error) {
+    return { mode: "geo-secondary", confirmed: false, failure: `fence-probe-error: ${(error as Error).message.slice(0, 200)}` };
+  } finally {
+    await repository?.close();
+  }
+}
 
 const pool = await connectSql(process.env);
 try {
@@ -51,6 +80,8 @@ try {
         if (!(error instanceof sql.RequestError && (error.number === 229 || error.number === 262))) throw error;
         result.runtime_create_table_rejected = true;
       } finally { await rollbackSqlTransaction(transaction); }
+      // Only the runtime identity acknowledges offers, so only it probes the offer fence.
+      result.offer_secondary_confirmation = await probeSecondaryFence(process.env);
     }
     if (permissions.recordset[0]?.database_user === "procurement_migration") {
       result.migrations = (await pool.request().query("SELECT version, checksum, applied_by, applied_at, image, replication_confirmed_at FROM procurement.schema_migrations ORDER BY version")).recordset;
@@ -70,6 +101,10 @@ try {
       if (committed !== 1 || conflicts !== 1) throw new Error("SQL CAS did not commit exactly one concurrent writer and reject its stale peer");
       console.log(JSON.stringify({ source: "azure-sql", concurrent_writers: 2, committed, stale_rejected: conflicts }));
     } finally { await repository.close(); }
+  } else if (mode === "verify-offer-fence") {
+    const fence = await probeSecondaryFence(process.env);
+    console.log(JSON.stringify({ source: "azure-sql", check: "offer-secondary-fence", observed_at: new Date().toISOString(), ...fence }));
+    if (fence.confirmed !== true) process.exitCode = 1;
   } else if (mode === "verify-persistence") {
     const store = await openCheckpointWorkspace(await connectCheckpointRepository(process.env));
     try {
@@ -82,7 +117,7 @@ try {
       console.log(JSON.stringify({ store: "whole-sqlite-checkpoint-in-one-azure-sql-row", reference, recovered_existing: before, persisted: true }));
     } finally { await store.close(); }
   } else {
-    throw new Error("Use bootstrap, migrate, probe, verify-cas or verify-persistence");
+    throw new Error("Use bootstrap, migrate, probe, verify-cas, verify-offer-fence or verify-persistence");
   }
 } finally {
   await pool.close();

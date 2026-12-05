@@ -41,6 +41,33 @@ test("identity and migration selectors require SQL observations tied to each dep
   assert.equal(deriveDeploymentEvidence(observed)["deployment.identity.isolation"], null);
 });
 
+test("offer confirmation is reported per environment from the runtime identity's own fence probe, never from link health", () => {
+  const observed = snapshot();
+  const fence = { mode: "geo-secondary", confirmed: true, method: "sp_wait_for_database_copy_sync+secondary-checkpoint-read",
+    secondary_server: "sql-standby", checkpoint_version: 12, secondary_version: 12, elapsed_ms: 420, timeout_ms: 30000, failure: null };
+  for (const [name, env] of Object.entries(observed.environments)) {
+    const permissions = { client_id: `runtime-client-${name}`, database_user: "procurement_runtime", create_table: 0,
+      control_database: 0, alter_any_schema: 0, alter_schema: 0, read_checkpoint: 1, update_checkpoint: 1 };
+    const metadata = { source: "azure-sql", observed_at: "2026-12-04T13:00:00Z", database: "procurement", store: "whole-sqlite-checkpoint-in-one-azure-sql-row" };
+    const single = name === "test";
+    for (const region of env.regions) region.runtime_env.OFFER_CONFIRMATION_MODE = single ? "single-region-primary-commit" : "geo-secondary";
+    env.datastore = {
+      runtime: { ...metadata, permissions,
+        offer_secondary_confirmation: single ? { mode: "single-region-primary-commit", confirmed: null, reason: "no-geo-secondary-configured" } : fence },
+      migration: { ...metadata, permissions: { ...permissions, client_id: `migration-client-${name}`, database_user: "procurement_migration",
+        create_table: 1, alter_schema: 1, read_checkpoint: 0, update_checkpoint: 0 }, migrations: [] },
+    };
+  }
+  delete observed.environments["prod-sim"].datastore.runtime.offer_secondary_confirmation;
+  assert.deepEqual(deriveDeploymentEvidence(observed)["deployment.datastore"].offer_secondary_confirmation, [
+    { environment: "test", declared_mode: "single-region-primary-commit", runtime_identity_fence: null },
+    { environment: "qualification", declared_mode: "geo-secondary", runtime_identity_fence: {
+      confirmed: true, method: "sp_wait_for_database_copy_sync+secondary-checkpoint-read", secondary_server: "sql-standby",
+      checkpoint_version: 12, secondary_version: 12, elapsed_ms: 420, timeout_ms: 30000, failure: null } },
+    { environment: "prod-sim", declared_mode: "geo-secondary", runtime_identity_fence: null },
+  ]);
+});
+
 const digest = "sha256:" + "a".repeat(64);
 const image = `crsynthetic.azurecr.io/procurement/officer-workspace@${digest}`;
 const subject = (env) => `repo:JoranBergfeld/procurement-automation:environment:${env}`;

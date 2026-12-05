@@ -15,6 +15,8 @@ param runtimePrincipalId string
 param runtimeClientId string
 param sqlServer string
 param sqlDatabase string
+@description('Both logical SQL servers of the failover group, comma-separated; empty for a single-region environment.')
+param sqlGeoPartners string
 param journeyIdentityId string
 param journeyPrincipalId string
 param imageReference string
@@ -83,6 +85,10 @@ var runtimeEnv = [
   { name: 'WORKSPACE_STORAGE', value: 'azure-sql-checkpoint' }
   { name: 'AZURE_SQL_SERVER', value: sqlServer }
   { name: 'AZURE_SQL_DATABASE', value: sqlDatabase }
+  // Supplier offer actions are acknowledged only after the geo-secondary confirms them. A single-region environment
+  // has no secondary, so it declares that it acknowledges on the primary commit and labels every outcome accordingly.
+  { name: 'OFFER_CONFIRMATION_MODE', value: empty(sqlGeoPartners) ? 'single-region-primary-commit' : 'geo-secondary' }
+  { name: 'AZURE_SQL_GEO_PARTNERS', value: sqlGeoPartners }
   { name: 'AZURE_CLIENT_ID', value: runtimeClientId }
   { name: 'SYNTHETIC_PRIVATE_DEPLOYMENT', value: 'internal-container-apps' }
   { name: 'SYNTHETIC_ONLY', value: 'true' }

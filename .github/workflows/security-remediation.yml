@@ -1,0 +1,115 @@
+name: Security remediation
+
+# Started by a maintainer for one triaged finding. Prepares a lockfile-only update, checks it with a
+# read-only token, then opens a draft pull request. It never merges or dismisses. See docs/security-maintenance.md.
+on:
+  workflow_dispatch:
+    inputs:
+      fingerprint:
+        description: Fingerprint from the tracking issue (16 hexadecimal characters)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: security-remediation-${{ inputs.fingerprint }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    # Only from the default branch, so the workflow and scripts that run are the reviewed ones.
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      vulnerability-alerts: read
+      security-events: read
+      pull-requests: read
+      issues: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FINGERPRINT: ${{ inputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Check the triage rules before using them
+        run: node --test .github/security-maintenance/triage.test.mjs
+      - name: Prepare the lockfile-only update
+        # --package-lock-only and --ignore-scripts: no dependency code is installed or run in this job.
+        run: node .github/security-maintenance/run.mjs prepare --fingerprint "$FINGERPRINT" --out "$RUNNER_TEMP/security-maintenance-out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-remediation
+          path: ${{ runner.temp }}/security-maintenance-out
+          retention-days: 7
+          if-no-files-found: error
+
+  verify:
+    # Installs and runs the updated dependency, which is untrusted code: read-only token, no secrets, no environment.
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      install: ${{ steps.install.outcome }}
+      typecheck: ${{ steps.typecheck.outcome }}
+      tests: ${{ steps.tests.outcome }}
+    defaults:
+      run:
+        working-directory: procurement-system
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: security-remediation
+          path: ${{ runner.temp }}/security-maintenance-out
+      - name: Apply the prepared patch
+        working-directory: .
+        run: git apply "$RUNNER_TEMP/security-maintenance-out/remediation.patch"
+      - id: install
+        continue-on-error: true
+        run: npm ci --no-audit --no-fund
+      - id: typecheck
+        continue-on-error: true
+        run: npm run typecheck
+      - id: tests
+        continue-on-error: true
+        run: npm test
+
+  open-pull-request:
+    # Applies the prepared patch and opens a draft. It installs and runs nothing from the update.
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      CHECK_INSTALL: ${{ needs.verify.outputs.install }}
+      CHECK_TYPECHECK: ${{ needs.verify.outputs.typecheck }}
+      CHECK_TESTS: ${{ needs.verify.outputs.tests }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: security-remediation
+          path: ${{ runner.temp }}/security-maintenance-out
+      - name: Push the branch and open a draft pull request
+        run: node .github/security-maintenance/run.mjs publish --in "$RUNNER_TEMP/security-maintenance-out"

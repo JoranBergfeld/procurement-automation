@@ -43,7 +43,10 @@ test("bilingual officer and supplier journeys preserve exact versions and author
       assert.match(draft, new RegExp(`<html lang="${locale}"`));
       assert.match(draft, locale === "et" ? /Paranda kogust/ : /Correct quantity/);
       assert.equal((await request(`/cases/${reference}/edit`, officer, { version: `CASE-${number}-REQ-V1`, quantity: "12", workspace: "1" }, locale)).headers.get("location"), path);
-      assert.equal((await request(`/cases/${reference}/approve`, officer, { version: `CASE-${number}-REQ-V1`, workspace: "1" }, locale)).status, 409);
+      const stale = await request(`/cases/${reference}/approve`, officer, { version: `CASE-${number}-REQ-V1`, workspace: "1" }, locale);
+      assert.equal(stale.status, 409);
+      // Changing language on a refusal page must lead back to a page that exists.
+      assert.match(await stale.text(), new RegExp(`name="return" value="${path}"`));
       assert.equal((await request(`/cases/${reference}/approve`, officer, { version: `CASE-${number}-REQ-V2`, workspace: "1" }, locale)).status, 303);
       assert.match(await (await request(path, officer, undefined, locale)).text(), locale === "et" ? /Kinnitatud/ : /Approved/);
       const audit = await (await request(`/audit/cases/${reference}`, await login(`auditor-case-${number}`))).json();
@@ -60,7 +63,9 @@ test("bilingual officer and supplier journeys preserve exact versions and author
       const html = await (await request(path, supplier, undefined, locale)).text();
       assert.match(html, locale === "et" ? /Õiguslikult kehtetu/ : /Legally invalid/);
       assert.match(html, new RegExp(version));
-      assert.equal((await request(`${path}/sign`, supplier, { version: "wrong-version" }, locale)).status, 409);
+      const refused = await request(`${path}/sign`, supplier, { version: "wrong-version" }, locale);
+      assert.equal(refused.status, 409);
+      assert.match(await refused.text(), new RegExp(`name="return" value="${path}"`));
       const content_hash = /name="content_hash" value="([a-f0-9]+)"/.exec(html)[1];
       assert.equal((await request(`${path}/sign`, supplier, { version, content_hash: "stale" }, locale)).status, 409);
       assert.doesNotMatch(await (await request(path, supplier, undefined, locale)).text(), /Allkirjastamine simuleeritud|Signing simulated/);
