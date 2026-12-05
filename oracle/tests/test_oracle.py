@@ -4,6 +4,31 @@ from oracle import InfrastructureFailure, contract_hash, run_model_driven, run_s
 
 
 class OracleTests(unittest.TestCase):
+    def test_two_required_checks_cannot_expect_different_values_for_one_observation(self):
+        def contract(second_evidence, second_expected, second_kind="required"):
+            return {
+                "id": "rev-900", "intent": "Sign", "scenario_group": "revisions", "risk": "binding", "stories": [1],
+                "decisions": ["https://example.test/decision"],
+                "actors": [{"id": "a", "description": "Fictional supplier"}],
+                "fixtures": [{"id": "f", "description": "Synthetic offer"}], "actor_surface": "supplier-portal",
+                "checks": [
+                    {"id": "first", "kind": "required", "severity": "serious", "surface": "audit-export",
+                     "evidence": "signed version", "operator": "equals", "expected": "offer-v2"},
+                    {"id": "second", "kind": second_kind, "severity": "serious", "surface": "audit-export",
+                     "evidence": second_evidence, "operator": "equals", "expected": second_expected},
+                ],
+            }
+
+        def run(item):
+            return run_scripted(item, {"steps": []}, lambda *_: None, lambda *_: "offer-v2",
+                                approval={"contract_sha256": contract_hash(item), "approver": "maintainer"})["status"]
+
+        with self.assertRaisesRegex(ValueError, "Conflicting required expectations"):
+            run(contract("signed version", "offer-v3"))
+        # The same expectation twice, a required and a forbidden value, or separately named evidence are all satisfiable.
+        self.assertEqual(run(contract("signed version", "offer-v2")), "pass")
+        self.assertEqual(run(contract("signed version", "offer-v1", "forbidden")), "pass")
+        self.assertEqual(run(contract("signed version of the second action", "offer-v3")), "fail")
     def test_numerically_equal_values_match_whatever_their_json_spelling(self):
         def run(expected, actual, kind="required"):
             contract = {
