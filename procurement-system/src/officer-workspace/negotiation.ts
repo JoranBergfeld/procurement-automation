@@ -490,6 +490,9 @@ function publishEnvelope(db: DatabaseSync, caseReference: string, user: string, 
   }
   const systemTerm = policy.rules.negotiable_terms[term];
   const previous = latest && (JSON.parse(latest.terms_json) as Record<string, EnvelopeTerm>)[term];
+  if (previous && previous.baseline !== baseline) {
+    return { status: 409, body: { status: "conflict-or-invalid-amendment", case_version: latest.version } };
+  }
   const blocked = !systemTerm ? "term is not negotiable"
     : minimum < systemTerm.minimum || maximum > systemTerm.maximum ? "case-limit-exceeds-system-limit"
       : latest && (!previous || minimum < previous.minimum || maximum > previous.maximum) ? "case-limit-widening-prohibited" : "";

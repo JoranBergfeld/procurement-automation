@@ -204,6 +204,8 @@ test("the case envelope can only narrow the system rules, and what the rules exc
       { current_case_version: "CASE-001", reason: "Synthetic narrowing amendment", ...data });
     assert.equal(await reasonOf(await amend({ maximum: "112" })), "case-limit-widening-prohibited");
     assert.equal((await amend({ maximum: "108", reason: "" })).status, 409);
+    // The current value is a published fact; an amendment cannot restate it.
+    assert.equal((await amend({ maximum: "108", baseline: "95" })).status, 409);
     assert.equal((await amend({ maximum: "108", current_case_version: "CASE-000" })).status, 409);
     assert.equal(await reasonOf(await position({ value: "109" })), undefined);
     assert.equal((await amend({ maximum: "108" })).status, 201);
