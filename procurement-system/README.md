@@ -25,6 +25,13 @@ npm test
 npm start
 ```
 
+`npm test` first runs `scripts/prepare-eforms-sdk.mjs`, which downloads the
+pinned eForms SDK and SchXslt from Maven Central, verifies their SHA-256 and
+compiles the SDK rules into `.eforms-sdk/` (ignored by Git). The first run
+needs network access and takes about four minutes; later runs reuse the
+result. Run `npm run eforms:prepare` before `npm start` if you have not run
+the tests; without the prepared rules every notice validation is inconclusive.
+
 Open `http://127.0.0.1:3000`, select the fictional officer, and create a
 synthetic case. A reference must end in `-SYNTHETIC`. The agent is a
 model-driven Requirement Structuring agent (L3) using the shared Foundry
@@ -62,14 +69,42 @@ requirements approval, notice editing/validation and separate human platform
 publication gates remain in place; negotiation is not an L3 action and stays
 disabled pending #56.
 
-The existing local notice validator is **only a synthetic title/context
-fixture**, shared by the agent and officer route. It records SDK target
-`1.16.0` and `sdk_executed: false`; it does not execute the eForms SDK or
-validate the complete Estonian field/rule matrix. Choose the synthetic fixture
-context explicitly for a local demonstration; missing context fails closed.
-NOTICE-001/002 approval records were absent from this branch at the time of
-these checks; acceptance remains inconclusive because SDK-dependent evidence
-is unavailable.
+### Local notice validation (#83)
+
+The agent and the officer route share one validator,
+`src/officer-workspace/notice-validation.ts`. For each validation it generates
+an eForms notice (subtype 16, contract notice under Directive 2014/24/EU) from
+the synthetic draft and executes the pinned **eForms SDK 1.16.1** against it:
+the SDK's XSD schemas and its static Schematron rules. It then applies three
+hand-encoded Estonian procedure checks, each citing its provision (RHS §§
+45(6), 93 and 125). The pin is `src/eforms/eforms-sdk.lock.json`; the engine
+choice and its limits are in
+[the decision record](../docs/decisions/eforms-notice-validation.md).
+
+- **failed**: an SDK schema or rule error, or a failed Estonian check. The
+  officer page lists each failed rule with the SDK's identifier and text. The
+  draft stays editable.
+- **inconclusive**: missing context, an unresolved notice subtype, SDK
+  artefacts that are absent, altered or could not run, or an Estonian check
+  that the encoded rule cannot decide. Never treated as a pass.
+- **pass**: every required check ran and passed.
+
+Platform publication needs a pass for the current notice version produced
+with the SDK executed, approved current requirements and an authorised human
+approver. A pass recorded by the earlier fixture validator no longer counts.
+
+A pass is a local prediction. It is not TED approval, not acceptance by the
+public register, not official publication and not proof of legal compliance.
+Not checked: the Estonian eForms field matrix (no machine-readable profile
+exists), register-side rules, the SDK's dynamic rules, threshold amounts and
+publication sequencing. Only the title is editable; the description comes
+from the bound requirements version and the remaining notice fields from the
+versioned synthetic context. Only subtype 16 is supported; the
+`simple-unresolved` context shows the missing-rules path.
+
+`tests/eforms/sdk-conformance.test.mjs` compares the engine with the
+validation reports the SDK publishes for its own subtype-16 example notices.
+The image builds the rules in a build stage; see the Dockerfile.
 
 The legacy `/cases` request with a `quantity` and without `draft_mode=model`
 remains a deterministic fixture for existing scripted journeys, not model

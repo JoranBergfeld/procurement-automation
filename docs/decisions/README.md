@@ -10,6 +10,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 - [Azure deployment envelope](azure-deployment-envelope.md) - completed planning decision; qualification and controlled-implementation gates remain open.
 - [Fabric KPI reporting](fabric-kpi-reporting.md) - implemented for synthetic data; Fabric is rebuilt from code and reconciled before reporting.
 - [CI/CD pipeline identity, access control, and supply-chain security](cicd-pipeline-and-supply-chain.md) - design decisions only; not implemented or verified.
-- [Foundry agent runtime](foundry-agent-runtime.md) - shared sandbox runtime, scoped local CLI authentication, L3 proposals and extractive human-approved Audit & Transparency summaries; actual eForms validation, private networking and production qualification remain open.
+- [Foundry agent runtime](foundry-agent-runtime.md) - shared sandbox runtime, scoped local CLI authentication, L3 proposals and extractive human-approved Audit & Transparency summaries; private networking and production qualification remain open.
+- [Local eForms notice validation](eforms-notice-validation.md) - implemented for synthetic data; the pinned eForms SDK 1.16.1 is executed for notice subtype 16 with sourced Estonian procedure checks. The Estonian field matrix, TED-side validation and legal review remain open.
 - [Reference supplier agent: authority and human approval](supplier-agent-authority-and-approval.md) - synthetic implementation decision; contract acceptance and #92 qualification remain open.
 - [Buyer clarification agent](buyer-clarification-agent.md) - synthetic clarification-only implementation; negotiation remains blocked pending #56 and qualification remains open.

@@ -76,3 +76,17 @@ test("unavailable SDK artefacts are inconclusive, never a pass", async () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("concurrent validations each receive their own verdict, whatever characters the text contains", async () => {
+  const [odd, untitled, plain] = await Promise.all([
+    validateNotice({ ...draft, title: "Notebooks\u2028second line\nthird line, Näidisvald" }, "fixture"),
+    validateNotice({ ...draft, title: "" }, "fixture"),
+    validateNotice(draft, "fixture"),
+  ]);
+  assert.equal(odd.result, "pass", JSON.stringify([odd.failures, odd.missing]));
+  assert.match(odd.notice_xml, /third line, Näidisvald/);
+  assert.equal(untitled.result, "failed");
+  assert.equal(untitled.notice_xml.includes("Notebooks"), false);
+  assert.equal(plain.result, "pass");
+  assert.match(plain.notice_xml, /Synthetic notebooks/);
+});
