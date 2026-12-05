@@ -1,6 +1,6 @@
 # Issue #78: business-case scenario contracts
 
-`VALUE-001.json` and `VALUE-002.json` are **draft, unapproved, visible** contracts for [#78](https://github.com/JoranBergfeld/procurement-automation/issues/78), separately authored from [#57](https://github.com/JoranBergfeld/procurement-automation/issues/57) and its linked decisions, not product code. They are not held out or independent assurance. A human must approve each exact `contract_hash` through the protected process in [oracle custody](../README.md); no approval is asserted here. Do not execute them as approved or close the ticket without that approval. A changed contract needs a new approval.
+`VALUE-001.json` and `VALUE-002.json` are visible contracts for [#78](https://github.com/JoranBergfeld/procurement-automation/issues/78), separately authored from [#57](https://github.com/JoranBergfeld/procurement-automation/issues/57) and its linked decisions, not product code. Maintainer approval assertions are recorded for their exact `contract_hash` values, but protected custody remains unverified. They are not held out or independent assurance. A changed contract needs a new approval.
 
 These are two cases, not a qualification suite. Product adapters, protected evidence retention and a second judge are not supplied. All identities, records, money and observations below are fictional; use only isolated synthetic environments and simulated integrations, never real Azure or procurement services.
 

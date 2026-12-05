@@ -1,12 +1,11 @@
 # Deployment and recovery contracts for #79
 
-`DEPLOY-001.json` and `DEPLOY-002.json` are **draft, unapproved, visible**
-scenario contracts. They were authored in a separate context from product
-implementation using #57 and its linked decisions. They are not independent
-assurance. A human must review each exact canonical `oracle.contract_hash`
-SHA-256 and record approval under the #58 custody process before either is
-executed as an approved contract or the ticket is closed. No approval is
-asserted here. Public custody provides no held-out secrecy.
+`DEPLOY-001.json` and `DEPLOY-002.json` are visible synthetic scenario
+contracts. They were authored in a separate context from product implementation
+using #57 and its linked decisions. Maintainer approval assertions are recorded
+for their exact canonical `oracle.contract_hash` values; the assertions are not
+authenticated signatures or independent assurance. Protected custody remains
+necessary under #58. Public custody provides no held-out secrecy.
 
 These are specifications for future adapters, not evidence that a portal,
 pipeline, recovery capability, Azure environment or integration exists.

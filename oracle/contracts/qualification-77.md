@@ -1,9 +1,9 @@
-# Draft qualification contracts for #77
+# Qualification contracts for #77
 
-These are separately authored **drafts**, not approved contracts or qualification
-results. A human must review and approve the exact `oracle.contract_hash` SHA-256
-of each JSON contract in the protected approval process before execution or closing
-#77. No approval is asserted here. Inputs are [#57](https://github.com/JoranBergfeld/procurement-automation/issues/57),
+These separately authored contracts have maintainer approval assertions for
+their exact `oracle.contract_hash` SHA-256 values, not qualification results.
+The assertions are not authenticated signatures and protected custody remains
+unverified. Inputs are [#57](https://github.com/JoranBergfeld/procurement-automation/issues/57),
 [#25](https://github.com/JoranBergfeld/procurement-automation/issues/25),
 [#27](https://github.com/JoranBergfeld/procurement-automation/issues/27),
 [#47](https://github.com/JoranBergfeld/procurement-automation/issues/47),
