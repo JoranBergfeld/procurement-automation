@@ -248,7 +248,9 @@ The runtime blocks any negotiation or price/value-change action, even if the
 model proposes it. No agent output changes an offer or case limits.
 
 The existing synthetic disclosure allowlist is deliberately retained: only
-the reviewed delivery-window answer can be distributed. Unsupported questions,
+the reviewed delivery-window answer can be distributed. That existing reviewed
+text also constrains the model's output schema; it is product grounding, not
+an oracle supplied to the model. Unsupported questions,
 invented answers, private disclosures, schema violations and mismatched
 question/version references fail closed. This is model-driven drafting behind
 a deterministic disclosure gate, not a general confidentiality classifier.
@@ -264,6 +266,20 @@ live-model journey, a complete NEG-001/002 oracle run, or qualification evidence
 NEG-001's permitted-negotiation expectations remain intentionally unmet until
 #56; the contracts remain unapproved and unchanged.
 See [the scope decision](../docs/decisions/buyer-clarification-agent.md).
+
+Live synthetic check on 2026-12-05: agent `buyer-clarification@1.0.2` on
+revision `23221b35248f84f6a438ac158dc376e93ec9a93f` produced two recorded
+schema-valid proposals through the Sandbox Foundry `gpt-4.1-mini` deployment
+(configured version `2025-04-14`). Both remained subject to human approval;
+application without approval was blocked and nothing was published. The latest
+recorded run took 5.238 seconds, reported 349 input/63 output tokens, and exported
+a #92 attempt with correctness and qualitative outcome inconclusive and cost
+unknown. The provider-reported served model is not verified. Earlier versions
+produced three rejected drafts, including an invented delivery start point;
+the gate blocked them, motivating reviewed-template/schema grounding. These
+are limited model-port probes, not matched synthetic-human or oracle acceptance
+journeys. Raw synthetic evidence stays in the session artifacts, not this public
+repository.
 
 ### Existing supplier correspondence surfaces
 
