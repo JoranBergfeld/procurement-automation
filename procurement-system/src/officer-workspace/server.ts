@@ -17,6 +17,7 @@ import { handleLimitsReview } from "./limits-review.ts";
 import { handleGatewayLog, recordGatewayExchange } from "./gateway-log.ts";
 import { handleOperations } from "./operations.ts";
 import { handleOffers } from "./offers.ts";
+import { handleRecoveryProbe, RECOVERY_OBSERVER, RECOVERY_OPERATOR } from "./recovery-probe.ts";
 import { handleClarifications } from "./clarifications.ts";
 import { handleBuyerClarification } from "./buyer-clarification.ts";
 import { handleReviews } from "./reviews.ts";
@@ -86,6 +87,8 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   // Synthetic campaign identities: the operator provisions isolated tender workspaces; the collector exports them.
   "campaign-operator": { create: false, edit: false, approve: false, view: false, audit: null },
   "campaign-evidence-collector": { create: false, edit: false, approve: false, view: false, audit: null },
+  [RECOVERY_OPERATOR]: { create: false, edit: false, approve: false, view: false, audit: null },
+  [RECOVERY_OBSERVER]: { create: false, edit: false, approve: false, view: false, audit: null },
 };
 const mockTokens = new Map<string, string>();
 
@@ -276,6 +279,7 @@ async function handle(
   if (await handleTransparency(db, req, res, url, user)) return;
   if (handleAccessAudit(db, req, res, url, user)) return;
   if (await handleAccess(db, req, res, url, user)) return;
+  if (await handleRecoveryProbe(db, req, res, url, user)) return;
   if (await handleOffers(db, req, res, url, user)) return;
   if (await handleReviews(db, req, res, url, user, inference)) return;
   if (await handleAward(db, req, res, url, user, inference)) return;

@@ -59,6 +59,7 @@ output primaryServer string = datastore.outputs.primaryServer
 output secondaryServer string = datastore.outputs.secondaryServer
 output server string = datastore.outputs.server
 output database string = datastore.outputs.database
+output geoPartners string = datastore.outputs.geoPartners
 output identityIds array = [for (region, i) in ['runtime', 'migration', 'deployment']: {
   role: region
   id: identities[i].id

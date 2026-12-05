@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync, mkdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 
-const root = new URL("../..", import.meta.url);
+const root = fileURLToPath(new URL("../..", import.meta.url));
 const mutations = ["tenant", "review", "kpi", "ack"];
 
 function assertInconclusive(result, report) {
@@ -26,7 +27,7 @@ function assertInconclusive(result, report) {
 }
 
 function runLane(nodeArgs, check) {
-  const dir = resolve(root.pathname, `.seeded-evidence-test-${randomUUID()}`);
+  const dir = resolve(root, `.seeded-evidence-test-${randomUUID()}`);
   mkdirSync(dir, { mode: 0o700 });
   try {
     const result = spawnSync(process.execPath, [...nodeArgs, "tests/seeded-defects/run.mjs", dir], {
