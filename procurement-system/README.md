@@ -1405,6 +1405,9 @@ Executable paths (dry run unless `--execute`; every Azure call names `--subscrip
   stops at the first failure.
 - `npm run deploy:collect -- --subscription <id>` reads ARM state read-only and
   the ledger and prints DEPLOY-001 selectors. Unobserved values stay `null`.
+  `--ledger <file>` may be repeated; files are read in the given order (earlier
+  runs first) and a named file that is missing is an error. Earlier runs'
+  ledgers are needed when stale inactive revisions from those runs still exist.
   `observation_gaps` reports missing or incomplete required stages (`test`,
   `qualification`, `prod-sim`), including stages omitted by `--environments`.
 - `npm run deploy:recovery -- ...` records business-owner approval, deactivates
@@ -1420,7 +1423,12 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 - Provisioning currently creates the application revision before running its
   migration job. The journey is gated on successful migration, but
   `replication_wait_completed_before_deploy` must not be reported true for that
-  revision. A staged expand/migrate/deploy rollout is not implemented.
+  revision. A staged expand/migrate/deploy rollout is not implemented. The
+  collector reports true only when, per environment, the active release's own
+  successful `schema-migration` step (which also states "nothing new" for a
+  release adding no migration) precedes that release's first revision, and
+  every applied migration, whichever release applied it, confirmed replication
+  before that revision.
 - Offer actions are now confirmed on the geo-secondary (see "Offer
   geo-confirmation" below). RPO and ledger-digest evidence remain unavailable.
 - A GitHub OIDC promotion completed all stages after trust and grants were
@@ -1438,9 +1446,9 @@ Bootstrap order (only after an approved target subscription):
    reviewed ref. It builds once and promotes the same digest through all stages.
    Each stage waits for SQL bootstrap, migration and both permission probes
    before running the private journey.
-4. Download the three promotion ledger artifacts, concatenate their JSONL
-   records in promotion order, then use `deploy:collect` against all environments
-   with that ledger to observe the real resources. A successful workflow alone
+4. Download the three promotion ledger artifacts and pass them to
+   `deploy:collect` as repeated `--ledger` options in promotion order (earlier
+   runs' ledgers first) to observe the real resources in all environments. A successful workflow alone
    does not approve the contracts or establish qualification.
 
 Registry pull grants are created before the Container Apps environment and its
