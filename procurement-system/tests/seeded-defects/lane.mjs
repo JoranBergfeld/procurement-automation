@@ -1,4 +1,5 @@
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import assert from "node:assert/strict";
@@ -21,6 +22,10 @@ function replace(file, before, after) {
 // Instrument the synthetic confirmation and the actual response separately.
 replace("offers", "  const timedOut = !blocked && confirmationRequired",
   '  if (!blocked && confirmationMode === "positive") globalThis.seededEvents.push("geo-secondary-confirmed");\n  const timedOut = !blocked && confirmationRequired');
+// Hashes before and after seeding show which lane file the single fault changed.
+const hashes = () => Object.fromEntries(["access", "offers", "reviews", "kpis"].map((name) =>
+  [name, createHash("sha256").update(readFileSync(`/lane/src/officer-workspace/${name}.ts`)).digest("hex")]));
+const instrumented_sha256 = hashes();
 if (mutation === "tenant") {
   replace("offers", "FROM offer_versions WHERE tender_id = ? AND supplier_org = ? ORDER BY offer_version",
     "FROM offer_versions WHERE tender_id = ? AND (supplier_org = ? OR 1 = 1) ORDER BY offer_version");
@@ -37,6 +42,7 @@ if (mutation === "ack") {
   replace("offers", '  const confirmation = req.headers["x-synthetic-secondary-confirmation"];',
     '  json(res, 200, { acknowledged: true });\n  const confirmation = req.headers["x-synthetic-secondary-confirmation"];');
 }
+const build = { lane: "tmpfs", instrumented_sha256, seeded_sha256: hashes() };
 
 const access = await import("/lane/src/officer-workspace/access.ts");
 const offers = await import("/lane/src/officer-workspace/offers.ts");
@@ -136,4 +142,4 @@ const ack = await call(offers.handleOffers, ackDb, "/supplier/cases/SYN-LIMIT-00
 assert.equal(ack.at(-1).status, 201, ack.at(-1).text);
 const order = globalThis.seededEvents.slice(0, 2);
 ackDb.close();
-console.log(JSON.stringify({ portal: portal.text, trace: trace.text, review, missing, coverage, order }));
+console.log(JSON.stringify({ portal: portal.text, trace: trace.text, review, missing, coverage, order, build }));
