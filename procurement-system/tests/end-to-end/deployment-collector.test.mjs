@@ -7,6 +7,7 @@ import { collectEnvironment } from "../../src/deployment/collector.ts";
 
 const SUB = "00000000-0000-0000-0000-000000000001";
 const IMAGE = "cr.azurecr.io/procurement/officer-workspace@sha256:" + "b".repeat(64);
+const IMMUTABLE_SUBJECT = "repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:qualification";
 
 function collectReport(environments, failures = {}) {
   const hook = `import child from "node:child_process";
@@ -94,12 +95,22 @@ function fakeAzure() {
       { name: "id-procurement-q-runtime", principalId: "p-runtime", clientId: "c-runtime" },
       { name: "id-procurement-q-migration", principalId: "p-migration", clientId: "c-migration" },
       { name: "id-procurement-q-deployment", principalId: "p-deploy" },
+      { name: "id-procurement-qualification-release", principalId: "p-release" },
     ],
-    "identity federated-credential": [{ subject: "repo:JoranBergfeld/procurement-automation:environment:qualification" }],
+  };
+  const credentials = {
+    "id-procurement-q-deployment": [{ subject: "repo:JoranBergfeld/procurement-automation:environment:qualification" }],
+    "id-procurement-qualification-release": [
+      { subject: "repo:JoranBergfeld/procurement-automation:environment:qualification" },
+      { subject: IMMUTABLE_SUBJECT },
+    ],
   };
   const runner = async (command, args) => {
     calls.push([command, ...args]);
     const key = args.slice(0, 2).join(" ");
+    if (key === "identity federated-credential") {
+      return { exitCode: 0, stdout: JSON.stringify(credentials[args[args.indexOf("--identity-name") + 1]] ?? []), stderr: "" };
+    }
     return { exitCode: 0, stdout: JSON.stringify(responses[key] ?? []), stderr: "" };
   };
   return { calls, runner };
@@ -120,9 +131,36 @@ test("the collector reads ARM state read-only with an explicit subscription and 
   assert.deepEqual(observed.regions[0].revisions, [{ name: "rev-1", image: IMAGE, created: "2026-01-01T00:00:00Z", active: true }]);
   assert.deepEqual(observed.regions[0].runtime_env, { SYNTHETIC_ONLY: "true", SYNTHETIC_ACCESS_KEY: undefined });
   assert.deepEqual(observed.regions[1].vaults, [{ id: "/vaults/kv-sby" }]);
-  assert.deepEqual(observed.federated_subjects, ["repo:JoranBergfeld/procurement-automation:environment:qualification"]);
+  assert.deepEqual(observed.federated_subjects, [IMMUTABLE_SUBJECT]);
   assert.deepEqual(observed.runtime_principal_ids, ["p-runtime"]);
   assert.deepEqual(observed.migration_principal_ids, ["p-migration"]);
+});
+
+test("OIDC subjects come only from the release identity's immutable, environment-scoped credential", async () => {
+  const subjectsFor = async (credentials) => {
+    const runner = async (command, args) => {
+      const key = args.slice(0, 2).join(" ");
+      if (key === "identity list") return { exitCode: 0, stdout: JSON.stringify([
+        { name: "id-procurement-q-deployment", principalId: "p-deploy" },
+        { name: "id-procurement-qualification-release", principalId: "p-release" },
+      ]), stderr: "" };
+      if (key === "identity federated-credential") {
+        assert.equal(args[args.indexOf("--identity-name") + 1], "id-procurement-qualification-release",
+          "the template deployment identity is not what the workflow logs in with");
+        return { exitCode: 0, stdout: JSON.stringify(credentials), stderr: "" };
+      }
+      return fakeAzure().runner(command, args);
+    };
+    return (await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification" })).federated_subjects;
+  };
+  assert.deepEqual(await subjectsFor([
+    { subject: "repo:JoranBergfeld/procurement-automation:environment:qualification" },
+    { subject: IMMUTABLE_SUBJECT },
+  ]), [IMMUTABLE_SUBJECT]);
+  assert.deepEqual(await subjectsFor([
+    { subject: "repo:JoranBergfeld/procurement-automation:environment:qualification" },
+    { subject: "repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:prod-sim" },
+  ]), [], "a mutable subject or another environment's subject is not evidence of the presented subject");
 });
 
 test("a failed read marks the environment incomplete instead of inventing absence", async () => {
