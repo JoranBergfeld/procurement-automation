@@ -231,3 +231,15 @@ test("the wording search for official-assurance claims finds a stated claim and 
     }, ["scripted"]);
   }
 });
+
+test("the notice journeys use only the notice family's own operations, so changes to shared operations cannot alter them", async () => {
+  const { OPERATIONS } = await import("../../src/campaign/scenarios/notice.ts");
+  const own = new Set(OPERATIONS.map((operation) => operation.name));
+  for (const id of ["notice-001", "notice-002"]) {
+    for (const stage of scenarioById(id).stages) {
+      assert.ok(["notice-officer", "case-staff"].includes(stage.actor.role), `${id}/${stage.id}`);
+      for (const step of stage.steps) assert.ok(own.has(step.operation), `${id}/${stage.id} uses ${step.operation}`);
+    }
+  }
+  assert.equal(OPERATIONS.every((operation) => ["notice-officer", "case-staff"].includes(operation.role)), true);
+});
