@@ -261,8 +261,8 @@ async function handle(
   if (await handleTransparency(db, req, res, url, user)) return;
   if (await handleAccess(db, req, res, url, user)) return;
   if (await handleOffers(db, req, res, url, user)) return;
-  if (await handleReviews(db, req, res, url, user)) return;
-  if (await handleAward(db, req, res, url, user)) return;
+  if (await handleReviews(db, req, res, url, user, inference)) return;
+  if (await handleAward(db, req, res, url, user, inference)) return;
   if (await handleBuyerClarification(db, req, res, url, user, inference)) return;
   if (await handleClarifications(db, req, res, url, user)) return;
   if (await handleEscalations(db, req, res, url, user)) return;
