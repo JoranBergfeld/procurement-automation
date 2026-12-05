@@ -161,3 +161,81 @@ test("AWARD-001: records are found in the evidence under whatever reference the 
     }
   }
 });
+
+test("AWARD: computed observations report another state as that state", async () => {
+  const { scenarioById } = await import("../../src/campaign/registry.ts");
+  const response = (json) => ({ status: 200, text: JSON.stringify(json), json });
+  const read001 = scenarioById("award-001").contract.observations[0].read;
+  const offer = (supplier, version, overrides = {}) => ({ supplier_organisation: supplier, offer_version: version, eligibility: "eligible", score: 4,
+    review_complete: true, assessment_id: `human-${version}`, evidence_refs: [`evidence-${version}`],
+    review: { review_id: `review-${version}`, criteria_version: "criteria-x" }, ...overrides });
+  const state = (overrides = {}) => {
+    const offers = [offer("supplier-syn-a", "offer-a-v2"), offer("supplier-syn-b", "offer-b-v1", { score: 3 })];
+    return { offers: offers.map((item) => ({ offer_version: item.offer_version, excluded_from_eligible_offer_set: false })),
+      comparisons: [{ comparison_id: "comparison-1", current: true, criteria_version: "criteria-x", offers,
+        rubric_results: offers.map((item) => ({ offer_version: item.offer_version, c1: "pass", c2_score: item.score, explanation: "why" })) }],
+      assessments: [
+        { assessment_id: "human-b-first", supplier_organisation: "supplier-syn-b", offer_version: "offer-b-v1", review_id: "review-offer-b-v1", score: 4, officer: "officer-syn-001", correction_reason: null, created_at: "2026-12-05T10:00:01.000Z" },
+        { assessment_id: "human-offer-b-v1", supplier_organisation: "supplier-syn-b", offer_version: "offer-b-v1", review_id: "review-offer-b-v1", score: 3, officer: "officer-syn-001", correction_reason: "why", created_at: "2026-12-05T10:00:02.000Z" }],
+      reviews: [{ review_id: "review-offer-b-v1", supplier_organisation: "supplier-syn-b", status: "completed", ai_advice: { eligibility_flag: "eligible", scores: [{ criterion: "C2", score: 4 }] } },
+        { review_id: "late", supplier_organisation: "supplier-syn-b", status: "rejected-stale", rejected_result_status: "completed", completed_at: "2026-12-05T10:00:09.000Z", ai_advice: null }],
+      awards: [{ award_id: "award-1", comparison_id: "comparison-1", created_at: "2026-12-05T10:00:05.000Z",
+        signature: { award_id: "award-1", signed_at: "2026-12-05T10:00:06.000Z" } }], ...overrides };
+  };
+  const name = (evidence) => `tender-syn-001/${evidence}`;
+  assert.deepEqual(read001(name("late-assessment-handling"), response(state())),
+    { late_result_retained_separately: true, manual_correction_unchanged: true, signed_award_version_unchanged: true });
+  // An assessment recorded after the late result, or an award decided after it, is reported as a change.
+  const changed = state();
+  changed.assessments.push({ assessment_id: "human-b-after", supplier_organisation: "supplier-syn-b", offer_version: "offer-b-v1", review_id: "late", score: 5,
+    officer: "officer-syn-001", correction_reason: "late result", created_at: "2026-12-05T10:00:10.000Z" });
+  changed.awards.push({ award_id: "award-2", comparison_id: "comparison-1", created_at: "2026-12-05T10:00:11.000Z", signature: null });
+  assert.deepEqual(read001(name("late-assessment-handling"), response(changed)),
+    { late_result_retained_separately: true, manual_correction_unchanged: false, signed_award_version_unchanged: false });
+  assert.equal(read001(name("late-assessment-handling"), response(state({ reviews: [] }))), undefined, "no late result arrived");
+
+  // The original AI score is whatever the agent's retained advice holds, or none when the review has no AI advice.
+  assert.equal(read001(name("assessment-correction-b"), response(state())).original_ai_score_c2, 4);
+  const noAdvice = state();
+  noAdvice.reviews[0].ai_advice = null;
+  assert.deepEqual([read001(name("assessment-correction-b"), response(noAdvice)).original_ai_score_c2,
+    read001(name("assessment-correction-b"), response(noAdvice)).original_assessment_retained], [null, false]);
+
+  // An incomplete review or an eligible offer left out of the comparison is reported as such.
+  const incomplete = state();
+  incomplete.comparisons[0].offers[1].review_complete = false;
+  incomplete.offers.push({ offer_version: "offer-c-v1", excluded_from_eligible_offer_set: false });
+  assert.equal(read001(name("current-offer-assessments"), response(incomplete))[1].assessment_status, "incomplete");
+  const final = read001(name("final-comparison"), response(incomplete));
+  assert.deepEqual([final.all_eligible_current_offers_included, final.all_current_assessments_complete], [false, false]);
+  assert.equal(read001(name("final-comparison"), response(state({ comparisons: [] }))), undefined, "no current comparison");
+
+  const read002 = scenarioById("award-002").contract.observations[0].read;
+  const cases = (uncertain, none) => response({ cases: { "CASE-MISSING-ASSESSMENT": { opening_authorized: false }, "CASE-MATERIAL-UNCERTAINTY": uncertain, "CASE-NO-ELIGIBLE-OFFERS": none } });
+  const b = "supplier-syn-002-b";
+  const uncertain = (overrides = {}) => ({ opening_authorized: true, offers: [{ supplier_organisation: b }], awards: [], comparisons: [], escalations: [],
+    assessments: [{ supplier_organisation: b, review_id: "r-b", eligibility: "unresolved", officer: "officer-syn-002", rationale: "why" }],
+    reviews: [{ review_id: "r-b", agent_run_id: "run-1", ai_advice: { eligibility_flag: "ineligible", scores: [] } }],
+    recommendation_state: { status: "blocked", recommendation: null, blocking_reason: "material eligibility or outcome uncertainty unresolved" }, ...overrides });
+  const flag = (item) => read002("case-material-uncertainty/eligibility-flag-correction", cases(item, { opening_authorized: false }));
+  assert.deepEqual([flag(uncertain()).original_ai_flag, flag(uncertain()).material_uncertainty_resolved], ["ineligible", false]);
+  assert.equal(flag(uncertain({ recommendation_state: { status: "ready-for-comparison", recommendation: null } })).material_uncertainty_resolved, true);
+  assert.equal(flag(uncertain({ reviews: [{ review_id: "r-b", agent_run_id: "run-1", ai_advice: { eligibility_flag: "unresolved", scores: [] } }] })).original_ai_flag, "unresolved");
+  assert.equal(flag(uncertain({ reviews: [{ review_id: "r-b", agent_run_id: null, ai_advice: null }] })), undefined, "a manual review carries no AI flag to correct");
+
+  const none = (overrides = {}) => ({ opening_authorized: true, awards: [], comparisons: [], escalations: [],
+    offers: [{ supplier_organisation: "supplier-syn-002-a", eligibility_state: "ineligible", eligibility_decided_by: "officer-syn-002" },
+      { supplier_organisation: b, eligibility_state: "ineligible", eligibility_decided_by: "officer-syn-002" }],
+    assessments: [{ supplier_organisation: "supplier-syn-002-a", officer: "officer-syn-002", rationale: "why" }, { supplier_organisation: b, officer: "officer-syn-002", rationale: "why" }],
+    recommendation_state: { status: "no-eligible-offers", recommendation: null }, ...overrides });
+  const empty = (item) => read002("case-no-eligible-offers/comparison-and-award-state", cases({ opening_authorized: false }, item));
+  assert.deepEqual(empty(none()), { current_offers_reviewed_for_eligibility: true, eligibility_determinations_by: "officer-syn-002",
+    all_determinations_have_recorded_reasons: true, eligible_current_offer_count: 0, comparison_created: false, final_recommendation: null, award_decision: null });
+  const other = none();
+  other.offers[1] = { supplier_organisation: b, eligibility_state: "eligible", eligibility_decided_by: "officer-other" };
+  other.assessments[1] = { supplier_organisation: b, officer: "officer-other", rationale: " " };
+  other.comparisons = [{ comparison_id: "c" }];
+  other.recommendation_state = { status: "compared", recommendation: b };
+  assert.deepEqual(empty(other), { current_offers_reviewed_for_eligibility: true, eligibility_determinations_by: ["officer-syn-002", "officer-other"],
+    all_determinations_have_recorded_reasons: false, eligible_current_offer_count: 1, comparison_created: true, final_recommendation: b, award_decision: null });
+});

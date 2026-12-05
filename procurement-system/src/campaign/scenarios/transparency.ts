@@ -367,3 +367,12 @@ export const SCENARIOS: Scenario[] = [{
     }, sharedPortal(A, "a"), sharedPortal(B, "b")],
   },
 }];
+
+// How each observation is derived, in the oracle's terms. A portal page read as it is is the product's own text;
+// everything else here is computed from the delivery log or from several fields, so it is declared a projection.
+const PAGE_TEXT = ["trans001-a-timeline-text", "trans002-a-initial-view-text", "trans002-b-initial-view-text"];
+for (const scenario of SCENARIOS) {
+  for (const observation of scenario.contract?.observations ?? []) {
+    observation.derivation = Object.fromEntries(observation.evidence.map((name) => [name, PAGE_TEXT.includes(name) ? "field" as const : "projection" as const]));
+  }
+}

@@ -99,6 +99,8 @@ async function main() {
       ...(env.CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION ? { simulatedSecondaryConfirmation: env.CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION } : {}),
     },
     scenarios, modes, evidence, model: modes.includes("model-driven") ? createModelFromEnv(env) : null,
+    supplierAgentModel: env.CAMPAIGN_MODEL_ENDPOINT && env.CAMPAIGN_MODEL_DEPLOYMENT
+      ? { endpoint: env.CAMPAIGN_MODEL_ENDPOINT, deployment: env.CAMPAIGN_MODEL_DEPLOYMENT, ...(env.CAMPAIGN_MODEL_API_VERSION ? { api_version: env.CAMPAIGN_MODEL_API_VERSION } : {}) } : null,
     maxTurns: Number(env.CAMPAIGN_MAX_TURNS ?? 24), log: (message) => console.error(message),
   });
   finish(summary.status, {

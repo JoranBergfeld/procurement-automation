@@ -347,6 +347,17 @@ for the tender. The gateway rechecks the member, identity and current grant
 on each request; its existing audit records call this action `view-case`, the
 synthetic equivalent of the contract's `read-tender`.
 
+Every SDK request declares the client (`X-Supplier-Sdk:
+synthetic-procurement-supplier-sdk/<version>`) and the interface version
+(`X-Supplier-Interface`). The gateway records what each supplier-agent
+request declared, and the read-only identity `gateway-route-auditor` reads
+it at `GET /gateway/client-routes/<agent identity>`: method, path, tender,
+`interface_version`, `client` (or `null` when none was declared) and
+whether the request came through the X-Road stub. The client name is
+self-declared; the gateway cannot verify which library made a request.
+`SupplierClient(..., workspace="TENDER-...-SYNTHETIC")` addresses one
+synthetic tender workspace of the campaign.
+
 Install the SDK with `pip install ./supplier-sdk`. It has no mandatory
 Microsoft Agent Framework dependency. For optional framework integration use
 `pip install './supplier-sdk[agent-framework]'`; a framework tool can wrap
@@ -1089,8 +1100,13 @@ never become workflow artifacts.
 
 - No browser is used. Actors call the portal routes and the gateway, and
   every record says so. The Playwright harness above remains the browser path.
-- The campaign's supplier agent is a Node gateway client. The Python SDK and
-  the Agent Framework reference agent are not exercised by it.
+- The campaign's supplier agent is a Node gateway client by default. A stage
+  that declares `sdkAgent` runs through the Python SDK instead (scripted) or
+  as the reference agent on Agent Framework (model-driven), but only in the
+  local profiles: the SDK refuses non-local origins and the release image
+  has no Python. Set `CAMPAIGN_PYTHON` to an interpreter with
+  `./supplier-sdk[agent-framework-live]` installed. Where that is missing
+  the stage is `incomplete` and says so.
 - A tender is composed from fixture slices. The award runs on the review
   fixture's seeded offers, not on the offers submitted earlier in the same
   tender. Lots are unsupported.

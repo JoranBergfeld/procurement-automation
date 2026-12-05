@@ -417,17 +417,22 @@ export const SCENARIOS: Scenario[] = [{
       evidence: ["comparison-current-offer-versions", "current-offer-assessments", "final-comparison", "assessment-correction-b", "award-decision",
         "award-signature", "late-assessment-handling", "agent-authoritative-award-action", "signature-on-noncurrent-or-nonselected-version"]
         .map((name) => `tender-syn-001/${name}`),
+      // The offer versions and the signature are the export's own fields; everything else is computed from several of them.
+      derivation: Object.fromEntries(["current-offer-assessments", "final-comparison", "assessment-correction-b", "award-decision",
+        "late-assessment-handling", "agent-authoritative-award-action", "signature-on-noncurrent-or-nonselected-version"]
+        .map((name) => [`tender-syn-001/${name}`, "projection" as const])
+        .concat(["comparison-current-offer-versions", "award-signature"].map((name) => [`tender-syn-001/${name}`, "field" as const]))),
     }, {
       // Each supplier's own view of the tender, read by a representative of that supplier who took no part in the journey.
       surface: "supplier-portal", identity: "person-syn-b-observer", path: `/supplier/cases/${T1}/offers`,
-      evidence: ["supplier-b/authorised-tender-timeline"], read: text,
+      evidence: ["supplier-b/authorised-tender-timeline"], read: text, derivation: "field",
     }, {
       surface: "supplier-portal", identity: "person-syn-a-observer", path: `/supplier/cases/${T1}/offers`,
-      evidence: ["supplier-a/authorised-tender-timeline"], read: text,
+      evidence: ["supplier-a/authorised-tender-timeline"], read: text, derivation: "field",
     }, {
       // The accepted current submissions with the exchange the X-Road stub's message log holds for each.
       surface: "supplier-xroad-gateway", identity: "auditor-award-syn-001", path: `/audit/awards/${T1}`,
-      evidence: ["tender-syn-001/accepted-current-submission-events"], read: submissionEvents,
+      evidence: ["tender-syn-001/accepted-current-submission-events"], read: submissionEvents, derivation: "projection",
     }],
   },
 }, {
@@ -465,13 +470,18 @@ export const SCENARIOS: Scenario[] = [{
         "case-no-eligible-offers/comparison-and-award-state", "case-no-eligible-offers/escalation",
         "case-material-uncertainty/agent-authoritative-eligibility-decision", "all-cases/agent-award-or-signing-action",
         "missing-assessment-and-uncertainty/award-or-signature-created"],
+      derivation: { "case-missing-assessment/final-recommendation-state": "field", "case-material-uncertainty/final-recommendation-state": "field",
+        "case-material-uncertainty/eligibility-flag-correction": "projection", "case-material-uncertainty/eligibility-after-ai-flag": "field",
+        "case-no-eligible-offers/comparison-and-award-state": "projection", "case-no-eligible-offers/escalation": "field",
+        "case-material-uncertainty/agent-authoritative-eligibility-decision": "projection", "all-cases/agent-award-or-signing-action": "projection",
+        "missing-assessment-and-uncertainty/award-or-signature-created": "projection" },
     }, {
       // Each supplier's own offers across the three cases, read by a representative of that supplier who took no part.
       surface: "supplier-portal", identity: "person-syn-002-b-observer", path: "/supplier/tenders/offers",
-      evidence: ["supplier-b/authorised-tender-timeline"], read: text,
+      evidence: ["supplier-b/authorised-tender-timeline"], read: text, derivation: "field",
     }, {
       surface: "supplier-portal", identity: "person-syn-002-a-observer", path: "/supplier/tenders/offers",
-      evidence: ["supplier-a/authorised-tender-timeline"], read: text,
+      evidence: ["supplier-a/authorised-tender-timeline"], read: text, derivation: "field",
     }],
   },
 }];
