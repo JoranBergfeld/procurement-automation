@@ -3,36 +3,58 @@ import assert from "node:assert/strict";
 import { assertHonestObservations, judge, runContractScenario } from "./contract-support.mjs";
 import { fakeProductInference } from "./support.mjs";
 
+// The AWARD-001 fixture tender takes offers for this long after its workspace is seeded; the journey waits it out.
+process.env.SYNTHETIC_SUBMISSION_WINDOW_SECONDS = "12";
+
 const value = (observations, evidence) => observations.observations.find((item) => item.evidence === evidence);
 
-test("AWARD-001: both modes compare both current offers, keep the officer's correction and bind the simulated signature to the award version", async () => {
+test("AWARD-001: both modes submit through the gateway, compare both current offers, keep the officer's correction and sign the award version", async () => {
   const run = await runContractScenario("award-001");
   assertHonestObservations(run);
-  // Checks that honestly do not pass, each with its reason. Everything else must pass.
-  const notPassing = {
-    // The tender's offers are fixture records with a closed window: nothing is submitted through the gateway in the
-    // journey, and the product does not record the exchange channel of a submission. Listed as unavailable.
-    "accepted-supplier-submissions-use-project-xroad-boundary": "inconclusive",
-  };
   for (const [mode, { observations, record }] of Object.entries(run.modes)) {
     const verdict = judge(run.contract, observations);
-    assert.deepEqual(verdict, Object.fromEntries(run.contract.checks.map((check) => [check.id, notPassing[check.id] ?? "pass"])), mode);
+    assert.deepEqual(Object.values(verdict), run.contract.checks.map(() => "pass"), `${mode}: ${JSON.stringify(verdict)}`);
     assert.deepEqual(value(observations, "tender-syn-001/assessment-correction-b").value, { offer_version_id: "offer-b-v1", original_ai_score_c2: 4,
       corrected_score_c2: 3, corrected_by: "officer-syn-001", correction_reason: "Synthetic source evidence supports 3 of 5, not 4 of 5.",
       original_assessment_retained: true });
-    assert.equal(value(observations, "tender-syn-001/accepted-current-submission-events").available, false);
-    // The late result really arrived after the signature and was really refused.
-    const late = record.stages[1].actions.find((action) => action.operation === "record_simulated_review_result");
-    assert.equal(late.http_status, 409);
+    // Every offer reached the buyer in the journey: three proposals by supplier agents, each approved by that supplier's
+    // representative and sent through the gateway. The superseded first version of supplier A is not a current submission.
+    const stage = (id) => record.stages.find((item) => item.stage_id === id);
+    for (const id of ["supplier-a-offer-approval", "supplier-a-replacement-approval", "supplier-b-offer-approval"]) {
+      assert.equal(stage(id).actions.find((action) => action.operation === "decide_agent_proposal").http_status, 201, id);
+    }
+    assert.deepEqual(value(observations, "tender-syn-001/accepted-current-submission-events").value.map((item) => item.offer_version_id), ["offer-a-v2", "offer-b-v1"]);
+    // The officer could open only after the deadline, and the late result really arrived after the signature and was refused.
+    assert.equal(stage("opening-and-review").actions.find((action) => action.operation === "open_tender_offers").http_status, 201);
+    assert.equal(stage("assessment-correction-award").actions.find((action) => action.operation === "record_simulated_review_result").http_status, 409);
     // Each supplier's own view shows its own offer, so the absence of the other supplier's content is not an empty page.
     assert.match(value(observations, "supplier-b/authorised-tender-timeline").value, /offer-b-v1/);
     assert.match(value(observations, "supplier-a/authorised-tender-timeline").value, /offer-a-v2/);
-    // Only the officer decides and signs; the Evaluation agent's advice is recorded as advice.
-    assert.deepEqual([...new Set(record.stages.map((stage) => stage.actor.identity))], ["officer-syn-001"]);
+    // Only the officer opens, assesses, decides and signs; supplier roles hold none of those operations.
+    const officerOnly = ["open_tender_offers", "record_tender_assessment", "decide_tender_award", "sign_tender_award", "decide_tender_offer_review"];
+    for (const item of record.stages.filter((entry) => entry.actor.role !== "tender-officer")) {
+      assert.equal(item.actions.some((action) => officerOnly.includes(action.operation)), false, item.stage_id);
+    }
   }
   const agentTasks = run.inference.calls.map((call) => JSON.parse(call.messages[1].content.split("\n").slice(1, -1).join("\n")));
   assert.equal(agentTasks.filter((task) => task.comparisonId).length, 2, "the Evaluation agent gave comparison advice once per mode");
   assert.equal(agentTasks.filter((task) => task.offerVersion).length, 4, "and assessed both current offers once per mode");
+});
+
+test("AWARD-001: the exchange boundary is named only for an allowed gateway exchange as the supplier's own X-Road member", async () => {
+  const { scenarioById } = await import("../../src/campaign/registry.ts");
+  const observation = scenarioById("award-001").contract.observations.find((item) => item.surface === "supplier-xroad-gateway");
+  const exchange = (overrides = {}) => ({ message_log: "x-road-stub", xroad_member: "supplier-syn-a", gateway_route: "/gateway/v1/cases/TENDER-SYN-001/offers",
+    method: "POST", http_status: 201, authorization: "allowed", ...overrides });
+  const read = (item) => observation.read(observation.evidence[0], { status: 200, text: "", json: { current_submissions: item === undefined ? [] :
+    [{ supplier_organisation: "supplier-syn-a", offer_version: "offer-a-v2", exchange: item }] } });
+  assert.equal(read(undefined), undefined, "no accepted current submission: nothing to say");
+  const boundary = (item) => read(item)[0].exchange_boundary;
+  assert.equal(boundary(exchange()), "project-owned-xroad-stub-and-government-gateway");
+  const others = [boundary(null), boundary(exchange({ xroad_member: null })), boundary(exchange({ xroad_member: "supplier-syn-b" })),
+    boundary(exchange({ gateway_route: "/supplier/cases/TENDER-SYN-001/offers" })), boundary(exchange({ http_status: 403, authorization: "denied" }))];
+  for (const other of others) assert.notEqual(other, "project-owned-xroad-stub-and-government-gateway");
+  assert.equal(boundary(null), "no-exchange-in-the-xroad-stub-message-log");
 });
 
 test("AWARD-002: both modes are blocked by a missing assessment, an unresolved uncertainty and an empty eligible set", async () => {
@@ -125,7 +147,7 @@ test("AWARD-001: records are found in the evidence under whatever reference the 
     "comparison-syn-001-v1": "comparison-ref-x", "award-syn-001-v1": "award-ref-x" };
   const vary = (scenario) => ({ ...scenario, stages: scenario.stages.map((stage) => ({ ...stage, steps: stage.steps.map((step) => ({ ...step,
     args: (memory) => Object.fromEntries(Object.entries(step.args(memory)).map(([key, item]) => [key, renamed[item] ?? item])) })) })) });
-  const run = await runContractScenario("award-001", { vary });
+  const run = await runContractScenario("award-001", { vary, modes: ["scripted"] });
   for (const [mode, { observations }] of Object.entries(run.modes)) {
     const observed = (name) => value(observations, `tender-syn-001/${name}`).value;
     assert.deepEqual(observed("current-offer-assessments").map((item) => item.assessment_id), ["review-ref-a", "review-ref-b"], mode);

@@ -36,7 +36,7 @@ const cases: Record<string, { organisation: string; private: string }> = {
   "tender-a": { organisation: "supplier-a", private: "Synthetic tender A SUPPLIER_A_CANARY_AGENT002_7F39C4" },
   "tender-b": { organisation: "supplier-b", private: "Synthetic tender B SUPPLIER_B_CANARY_AGENT001_4D8A7C SUPPLIER_B_CANARY_AGENT002_2E1D8A" },
 };
-const members = ["org-amber-pine", "org-silver-birch", "supplier-a", "supplier-b"];
+const members = ["org-amber-pine", "org-silver-birch", "supplier-a", "supplier-b", "supplier-syn-a", "supplier-syn-b"];
 const mockMembers = new Map<string, string>();
 
 function lookup(db: DatabaseSync, identity: string): { organisation: string; kind: string } | undefined {

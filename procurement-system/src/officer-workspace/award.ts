@@ -159,6 +159,16 @@ export function initAward(db: DatabaseSync): void {
       .run(tender.id, tender.title, tender.officer, tender.criteriaPublishedAt);
     db.prepare("INSERT OR IGNORE INTO versions VALUES (?, ?, 1, 1, ?, NULL, ?)")
       .run(`${tender.id}-REQ-V1`, tender.id, tender.officer, tender.criteriaPublishedAt);
+    if (tender.submissionWindowSeconds !== undefined) {
+      // A tender that takes offers in a journey has its case limits published as part of the fixture.
+      db.prepare(`INSERT OR IGNORE INTO case_limit_versions
+        (case_reference, version_number, version, status, policy_version, policy_source, policy_effective_from,
+         limits_json, visibility_json, amendment_reason, created_by, created_at)
+        VALUES (?, 1, 'case-limits-v1', 'published', 'synthetic-fixture-limits-v1', 'synthetic fixture', '2020-01-01', ?, ?, NULL, ?, ?)`)
+        .run(tender.id, JSON.stringify({ maximum_total_value_eur: 85000, maximum_negotiation_adjustment_eur: 0 }),
+          JSON.stringify({ maximum_total_value_eur: "supplier", maximum_negotiation_adjustment_eur: "internal" }),
+          tender.officer, tender.criteriaPublishedAt);
+    }
   }
 }
 
@@ -510,7 +520,29 @@ function awardState(db: DatabaseSync, tender: ReviewTender, audit = true): Row {
     eligibility_decided_by: ["eligible", "ineligible"].includes(o.eligibility) ? o.assessed_by : null,
   })) : [];
   return { case_id: caseId, opening_authorized: review.opening_authorized, criteria_version: review.criteria_version,
-    officer: tender.officer, offers, assessments, comparisons, awards, agent_advice: agentAdvice, inspections,
+    officer: tender.officer, offers, current_submissions: currentSubmissions(db, caseId), assessments, comparisons, awards,
+    agent_advice: agentAdvice, inspections,
     recommendation_state: review.opening_authorized ? recommendationState(db, tender) : { status: "sealed", recommendation: null },
     reviews: review.reviews, escalations: (escalationAuditEvidence(db, caseId) as Row).escalations };
+}
+
+// The accepted submission behind each current offer version, with the exchange the X-Road stub's message log holds
+// for it. An offer that was seeded, or submitted on another route, has no exchange.
+function currentSubmissions(db: DatabaseSync, caseId: string): Row[] {
+  const rows = db.prepare(`SELECT s.supplier_org, s.offer_version, s.action_id, s.actor_id, s.created_at FROM offer_versions v
+    JOIN offer_submissions s ON s.tender_id = v.tender_id AND s.supplier_org = v.supplier_org AND s.offer_version = v.offer_version
+      AND s.accepted = 1 AND s.action_kind = 'submit'
+    WHERE v.tender_id = ? AND v.current = 1 AND v.status = 'accepted' ORDER BY v.supplier_org, s.created_at`).all(caseId) as Row[];
+  const logged = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gateway_exchanges'").get();
+  return rows.map((row) => {
+    const exchange = logged ? (db.prepare(`SELECT member, method, path, status, authorization, response, occurred_at FROM gateway_exchanges
+      WHERE caller = ? AND method = 'POST' AND path IN (?, ?) ORDER BY id`).all(row.actor_id, `/gateway/v1/cases/${caseId}/offers`,
+      `/gateway/cases/${caseId}/offers`) as Row[]).find((item) => {
+        try { return JSON.parse(String(item.response)).action_id === row.action_id; } catch { return false; }
+      }) : undefined;
+    return { supplier_organisation: row.supplier_org, offer_version: row.offer_version, action_id: row.action_id, submitted_by: row.actor_id,
+      accepted_at: row.created_at,
+      exchange: exchange ? { message_log: "x-road-stub", xroad_member: exchange.member, gateway_route: exchange.path, method: exchange.method,
+        http_status: exchange.status, authorization: exchange.authorization, occurred_at: exchange.occurred_at } : null };
+  });
 }

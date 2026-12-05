@@ -176,6 +176,12 @@ export async function handleReviews(
     json(res, 403, { status: "denied" }); return true;
   }
   const procedure = db.prepare("SELECT * FROM review_procedures WHERE tender_id = ?").get(caseId) as Row;
+  if (req.method === "GET" && url.pathname === `${prefix}/window`) {
+    // The submission window as the product's own clock sees it, so an officer knows when opening becomes possible.
+    const at = new Date().toISOString();
+    json(res, 200, { case_id: caseId, deadline_at: procedure.deadline_at, now: at, submission_window_closed: at >= procedure.deadline_at,
+      opened: !!procedure.opened_at }); return true;
+  }
   if (req.method === "POST" && url.pathname === `${prefix}/open`) {
     const now = new Date().toISOString();
     // Opening is the deadline snapshot in use: it waits for supplier actions still awaiting their secondary outcome.
