@@ -60,8 +60,12 @@ export async function openBrowser(executable, root) {
     await once(socket, "open");
     let id = 0;
     const pending = new Map();
+    // Counts of main-frame load starts and finishes, so a caller can tell whether a key press began a navigation.
+    const loads = { started: 0, finished: 0 };
     socket.addEventListener("message", ({ data }) => {
       const message = JSON.parse(data);
+      if (message.method === "Page.frameStartedLoading") loads.started += 1;
+      if (message.method === "Page.loadEventFired") loads.finished += 1;
       if (message.id && pending.has(message.id)) {
         const { resolve, reject } = pending.get(message.id); pending.delete(message.id);
         message.error ? reject(new Error(message.error.message)) : resolve(message.result);
@@ -85,15 +89,17 @@ export async function openBrowser(executable, root) {
       }
       assert.fail(`Browser did not reach ${expression}; ${await evaluate("location.href + ' ' + document.body.innerText")}`);
     };
+    // Modifiers: 2 is Control, 8 is Shift.
     const key = async (key, modifiers = 0) => {
-      const code = key === "a" ? "KeyA" : key;
-      const windowsVirtualKeyCode = { Tab: 9, Enter: 13, ArrowDown: 40, a: 65 }[key];
+      const code = { a: "KeyA", " ": "Space" }[key] ?? key;
+      const windowsVirtualKeyCode = { Tab: 9, Enter: 13, " ": 32, ArrowUp: 38, ArrowDown: 40, a: 65 }[key];
+      const text = { Enter: "\r", " ": " " }[key];
       await cmd("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode, modifiers });
-      if (key === "Enter") await cmd("Input.dispatchKeyEvent", { type: "char", key, code, windowsVirtualKeyCode, text: "\r", unmodifiedText: "\r" });
+      if (text) await cmd("Input.dispatchKeyEvent", { type: "char", key, code, windowsVirtualKeyCode, text, unmodifiedText: text });
       await cmd("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode, modifiers });
     };
     await cmd("Page.enable");
-    return { version, cmd, evaluate, wait, key, close };
+    return { version, cmd, evaluate, wait, key, loads, close };
   } catch (error) {
     await close();
     throw error;

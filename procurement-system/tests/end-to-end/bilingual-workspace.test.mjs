@@ -28,6 +28,15 @@ test("bilingual officer and supplier journeys preserve exact versions and author
     const officer = await login("officer-case-001");
     const landing = await (await fetch(`${base}/workspace`)).text();
     assert.match(landing, /<html lang="et"/);
+    // A visitor who has not entered yet is offered no role navigation, and a refused page always leads back to the start.
+    assert.doesNotMatch(landing, /href="\/workspace\/(officer|supplier)"/);
+    for (const role of ["officer", "supplier"]) {
+      const refusedVisitor = await fetch(`${base}/workspace/${role}`);
+      assert.equal(refusedVisitor.status, 403);
+      const refusedPage = await refusedVisitor.text();
+      assert.match(refusedPage, /<main[^>]*>.*<a href="\/workspace">Vali fiktiivne kasutaja<\/a>/s);
+      assert.doesNotMatch(refusedPage, /href="\/workspace\/(officer|supplier)"/);
+    }
     assert.equal((await postLanguage("xx", "/workspace")).status, 400);
     assert.equal((await postLanguage("en", "//outside.example")).status, 400);
     async function postLanguage(language, back) {

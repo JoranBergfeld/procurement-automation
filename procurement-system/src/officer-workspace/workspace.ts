@@ -81,12 +81,13 @@ function redirect(res: ServerResponse, path: string): void {
 }
 
 // `back` is where the language selector returns to. A refused POST has no page of its own, so its caller names one.
-function page(req: IncomingMessage, res: ServerResponse, status: number, title: string, content: string, role: "officer" | "supplier", back?: string): void {
+function page(req: IncomingMessage, res: ServerResponse, status: number, title: string, content: string, role: "officer" | "supplier" | "visitor", back?: string): void {
   const lang = locale(req), t = words[lang];
   const path = back ?? (req.method === "GET" ? new URL(req.url ?? "/", "http://localhost").pathname : "/workspace");
-  const nav = role === "officer"
-    ? `<a href="/workspace/officer">${t.cases}</a>`
-    : `<a href="/workspace/supplier">${t.supplier}</a>`;
+  // Someone who has not entered in a role is offered only the way back to the start, never a page that would refuse them.
+  const nav = role === "officer" ? `<a href="/workspace/officer">${t.cases}</a>`
+    : role === "supplier" ? `<a href="/workspace/supplier">${t.supplier}</a>`
+    : `<a href="/workspace">${t.welcome}</a>`;
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
   res.end(`<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <title>${escape(title)} — ${t.name}</title><style>
@@ -146,7 +147,7 @@ export async function handleWorkspace(
   }
   if (req.method === "GET" && url.pathname === "/workspace") {
     page(req, res, 200, t.welcome, `<section class="card"><p><a href="/login?identity=officer-case-001&amp;workspace=1">${t.officerLogin}</a></p>
-      <p><a href="/login?identity=supplier-amber-pine&amp;workspace=1">${t.supplierLogin}</a></p></section>`, "officer"); return true;
+      <p><a href="/login?identity=supplier-amber-pine&amp;workspace=1">${t.supplierLogin}</a></p></section>`, "visitor"); return true;
   }
   const audit = /^\/audit\/workspace-signatures\/(SYN-LIMIT-00[12])$/.exec(url.pathname);
   if (req.method === "GET" && audit) {
@@ -158,7 +159,7 @@ export async function handleWorkspace(
   if (!url.pathname.startsWith("/workspace/")) return false;
   const officer = /^\/workspace\/officer(?:\/([A-Z0-9-]+))?$/.exec(url.pathname);
   if (req.method === "GET" && officer) {
-    if (!permissions?.view) { page(req, res, 403, t.denied, "", "officer"); return true; }
+    if (!permissions?.view) { page(req, res, 403, t.denied, `<p><a href="/workspace">${t.welcome}</a></p>`, "visitor"); return true; }
     const reference = officer[1];
     if (!reference) {
       const cases = db.prepare("SELECT reference FROM cases ORDER BY created_at DESC").all().filter((c) => mayView(user, String(c.reference)));
@@ -185,7 +186,7 @@ export async function handleWorkspace(
   const supplier = /^\/workspace\/supplier(?:\/(SYN-LIMIT-00[12])\/([A-Za-z0-9-]+)(\/sign|\/submit)?)?$/.exec(url.pathname);
   if (supplier) {
     const person = supplierIdentity(db, user);
-    if (person?.kind !== "representative") { page(req, res, 403, t.denied, "", "supplier"); return true; }
+    if (person?.kind !== "representative") { page(req, res, 403, t.denied, `<p><a href="/workspace">${t.welcome}</a></p>`, "visitor"); return true; }
     const [, caseId, version, step] = supplier;
     const sign = step === "/sign";
     if (!caseId && req.method === "GET") {

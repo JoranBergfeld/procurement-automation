@@ -42,6 +42,15 @@ The launcher fails closed. If bubblewrap or namespace isolation is unavailable, 
 
 The expectations are the approved contracts. `verify.mjs` maps the lane's observations to the contracts' evidence identifiers and applies the oracle's check semantics; it does not know which mutation was seeded. The healthy baseline must pass every check a mutation targets before any mutation runs. A mutation counts only when its named serious check fails with complete observations. Unavailable evidence is `inconclusive`, never a pass. Each run records the hash of every exercised file before and after seeding, which shows that exactly one file changed.
 
+## Observations for the scenario oracle
+
+Next to `report.json` the launcher writes the same observations in the campaign's `campaign-oracle-observations/v1` shape, so one oracle step can judge them with the campaign's:
+
+* `campaign/mut-001/scripted/` and `campaign/mut-002/scripted/`: `oracle-observations.json` and `run-record.json` from the healthy baseline, keyed by each contract check's own surface and evidence name. The scoped access trace is recorded as unavailable with its reason.
+* `campaign/mut-00x/model-driven/`: every observation unavailable and the run `incomplete`. The lane has no network by design, so no model-driven actor can run in it.
+* `seeded/<mutation>/mut-00x/scripted/seeded-oracle-observations.json`: what was observed on each seeded build, with `seeded_mutation` set. These files have another name on purpose: they describe a deliberately faulty build, not the product.
+
+When isolation is unavailable, every observation is unavailable and the scripted run is recorded as `infrastructure-failure`. The lane's actor and observer share one process; the files say so in `source.identity`.
 ## What is exercised and what remains open
 
 * The supplier portal handler reads synthetic offers with an actual cross-tenant query mutation. The scoped access export does not record offer views, so `MUT-001-tenant-trace` is inconclusive and MUT-001 as a whole is `inconclusive` on the healthy baseline. The portal has no tested download surface here.

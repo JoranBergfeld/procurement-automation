@@ -48,13 +48,22 @@ jobs:
         env:
           BILINGUAL_EVIDENCE_DIR: ${{ runner.temp }}/bilingual-evidence
         run: |
-          jq -r '"### Bilingual keyboard journeys", "", .statement, "",
+          jq -r '"### Bilingual keyboard journeys (\(.mode))", "", .statement, "",
             "Browser: \(.browser). axe-core \(.axe.version), rules tagged \(.axe.tags | join(", ")). Findings: \(.findings | length).", "",
-            "| Role | Language | Fixture | Completed | Audit record matches | Pages checked |", "|---|---|---|---|---|---|",
-            (.journeys[] | "| \(.role) | \(.language) | \(.fixture) | \(.completed) | \(.record_matches // false) | \(.pages | length) |"), "",
-            "| Contract | Scripted result | Checks |", "|---|---|---|",
-            (.contracts | to_entries[] | "| \(.key) | \(.value.status) | \(.value.checks | to_entries | map("\(.key): \(.value)") | join("; ")) |")' \
-            "$BILINGUAL_EVIDENCE_DIR/journey.json" >> "$GITHUB_STEP_SUMMARY"
+            "| Role | Language | Fixture | Journey | Audit record matches | Pages checked |", "|---|---|---|---|---|---|",
+            (.journeys[] | "| \(.role) | \(.language) | \(.fixture) | \(.status) | \(.record_matches) | \(.pages | length) |")' \
+            "$BILINGUAL_EVIDENCE_DIR/scripted/journey.json" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo ""
+            echo "Observation files for the scenario oracle (this workflow does not judge them):"
+            echo ""
+            echo "| Contract | Mode | Run | Unavailable observations |"
+            echo "|---|---|---|---|"
+            for run in "$BILINGUAL_EVIDENCE_DIR"/campaign/*/*/run-record.json; do
+              jq -r --slurpfile o "$(dirname "$run")/oracle-observations.json" \
+                '"| \(.contract_id) | \(.mode) | \(.status) | \([$o[0].observations[] | select(.available | not) | .evidence] | join(", ")) |"' "$run"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve the journey trace, screenshots and check results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

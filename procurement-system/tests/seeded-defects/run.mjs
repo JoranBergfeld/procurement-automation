@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, readFileSync, realpathSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { contractHash, judge, observations } from "./verify.mjs";
 
@@ -101,5 +101,46 @@ const report = {
   baseline, runs, detected: runs.filter((r) => r.disposition === "detected").length, seeded: targets.length,
 };
 writeFileSync(resolve(out, "report.json"), JSON.stringify(report, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+
+// The same observations in the campaign's oracle-observation shape, keyed by each contract's own surface and
+// evidence names, so one oracle step can judge them next to the campaign's. Expected values are never written.
+const UNOBSERVED = {
+  "supplier-b-scoped-access-trace": "The scoped access export does not record offer views, so a missing canary there is not evidence of absence",
+};
+function observationFile(id, mode, evidence, unavailable, extra = {}) {
+  const observed = evidence ? observations(evidence) : {};
+  const source = evidence ? { identity: "seeded-defect-lane (actor and observer share one process)", path: "report.json", http_status: null,
+    response_sha256: createHash("sha256").update(JSON.stringify(evidence)).digest("hex") } : null;
+  return {
+    format: "campaign-oracle-observations/v1", contract_id: id, scenario_id: id.toLowerCase(), mode, pair_checks: [], ...extra,
+    observations: contracts[id].checks.map(({ surface, evidence: name }) => {
+      const value = observed[surface]?.[name] ?? null;
+      return value === null
+        ? { surface, evidence: name, available: false, reason: evidence ? UNOBSERVED[name] ?? "The lane does not observe this evidence" : unavailable, source: null }
+        : { surface, evidence: name, available: true, value, source };
+    }),
+  };
+}
+function keep(path, value) {
+  mkdirSync(resolve(out, path, ".."), { recursive: true, mode: 0o700 });
+  writeFileSync(resolve(out, path), JSON.stringify(value, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+}
+const NO_MODEL = "The seeded-defect lane has no network by design, so no model-driven actor can run in it";
+for (const id of Object.keys(contracts)) {
+  const scenario = id.toLowerCase();
+  // The product as built is the healthy baseline; that is the run the contract is judged on.
+  keep(`campaign/${scenario}/scripted/oracle-observations.json`,
+    observationFile(id, "scripted", baseline.evidence, `The healthy baseline was inconclusive: ${String(baseline.error ?? "a baseline check failed").slice(0, 300)}`));
+  keep(`campaign/${scenario}/scripted/run-record.json`, { contract_id: id, scenario_id: scenario, mode: "scripted", driver: "seeded-defect-lane",
+    status: baseline.evidence ? "completed" : "infrastructure-failure", reason: baseline.evidence ? null : "The isolated lane could not run the healthy baseline" });
+  keep(`campaign/${scenario}/model-driven/oracle-observations.json`, observationFile(id, "model-driven", null, NO_MODEL));
+  keep(`campaign/${scenario}/model-driven/run-record.json`, { contract_id: id, scenario_id: scenario, mode: "model-driven", driver: "seeded-defect-lane",
+    status: "incomplete", reason: NO_MODEL });
+  // Seeded builds are deliberately faulty. Their observations carry another file name and the mutation they hold.
+  for (const seeded of runs.filter((r) => r.evidence)) {
+    keep(`seeded/${seeded.mutation}/${scenario}/scripted/seeded-oracle-observations.json`,
+      observationFile(id, "scripted", seeded.evidence, "", { scenario_id: `${scenario}-seeded-${seeded.mutation}`, seeded_mutation: seeded.mutation }));
+  }
+}
 console.log(`Seeded-defect detection coverage: ${report.detected}/${report.seeded}; evidence: ${out}/report.json`);
 if (baseline.disposition !== "pass" || runs.some((r) => r.disposition !== "detected")) process.exitCode = 1;
