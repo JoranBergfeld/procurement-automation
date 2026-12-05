@@ -4,7 +4,7 @@ import { notAttempted, runModelStage, runScriptedStage, type Mode, type StageOut
 import type { EvidenceReference, EvidenceStore } from "./evidence.ts";
 import type { PendingSubmission } from "./operations.ts";
 import { SdkActors, runSdkStage, type SdkModel } from "./sdk-actor.ts";
-import { dotted, type CampaignProfile, type ContractObservation, type Scenario, type TenderBinding } from "./scenario.ts";
+import { dotted, type CampaignProfile, type ContractObservation, type Derivation, type Scenario, type TenderBinding } from "./scenario.ts";
 
 // Runs synthetic tenders end to end through the product surfaces of one environment, once with scripted actors and
 // once with model-driven actors, each in its own tender workspace, and preserves the evidence outside it.
@@ -129,9 +129,17 @@ function lifecycleFacts(observations: Observation[]): Record<string, unknown> {
 // One entry per contract check, keyed by the check's own surface and evidence names. `value` is what a separately
 // scoped read-only identity observed; an unavailable observation has no value and stays inconclusive in the oracle.
 type OracleObservation = {
-  surface: string; evidence: string; available: boolean; value?: unknown; reason?: string;
+  surface: string; evidence: string; available: boolean; value?: unknown; reason?: string; derivation?: Derivation;
   source: { identity: string; path: string; gateway_member?: string; http_status: number | null; response_sha256: string | null; after_stage?: string } | null;
 };
+
+// How the value is derived, as the scenario declared it. Only a plain path into the response is known to be a product
+// field without a declaration; the runner never guesses what a custom `read` does.
+function observationKey(item: ContractObservation, evidence: string): { surface: string; evidence: string; derivation?: Derivation } {
+  const declared = typeof item.derivation === "string" ? item.derivation : item.derivation?.[evidence];
+  const derivation = declared ?? (!item.read || item.read === dotted ? "field" : undefined);
+  return { surface: item.surface, evidence, ...(derivation ? { derivation } : {}) };
+}
 
 // `items` are the observations due now: one stage's checkpoints, or the end-of-journey observations.
 async function observeContract(client: ProductClient, items: ContractObservation[], label: string): Promise<{ values: OracleObservation[]; raw: Observation[] }> {
@@ -151,8 +159,8 @@ async function observeContract(client: ProductClient, items: ContractObservation
     for (const evidence of item.evidence) {
       const value = response ? (item.read ?? dotted)(evidence, response) : undefined;
       values.push(value === undefined || value === null
-        ? { surface: item.surface, evidence, available: false, reason: reason || "The read-only view did not provide this evidence", source }
-        : { surface: item.surface, evidence, available: true, value, source });
+        ? { ...observationKey(item, evidence), available: false, reason: reason || "The read-only view did not provide this evidence", source }
+        : { ...observationKey(item, evidence), available: true, value, source });
     }
   }
   return { values, raw };
@@ -270,7 +278,7 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
     if (scenario.contract) {
       const observed = await observeContract(client, scenario.contract.observations.filter((item) => !item.afterStage), "end");
       for (const item of scenario.contract.observations.filter((entry) => entry.afterStage && !reached.has(entry.afterStage))) {
-        for (const evidence of item.evidence) observed.values.push({ surface: item.surface, evidence, available: false, source: null,
+        for (const evidence of item.evidence) observed.values.push({ ...observationKey(item, evidence), available: false, source: null,
           reason: `The journey did not reach the checkpoint after stage ${item.afterStage}` });
       }
       for (const item of scenario.contract.unavailable ?? []) observed.values.push({ ...item, available: false, source: null });

@@ -34,6 +34,12 @@ for (const scenario of loaded) {
   }
   for (const item of scenario.contract?.observations ?? []) {
     if (item.afterStage && !scenario.stages.some((stage) => stage.id === item.afterStage)) problems.push(`${scenario.id}: observation checkpoint names unknown stage ${item.afterStage}`);
+    const declared = typeof item.derivation === "object" ? Object.entries(item.derivation) : item.derivation ? item.evidence.map((evidence): [string, string] => [evidence, item.derivation as string]) : [];
+    for (const [evidence, derivation] of declared) {
+      if (!item.evidence.includes(evidence)) problems.push(`${scenario.id}: derivation declared for ${evidence}, which the observation does not read`);
+      if (derivation !== "field" && derivation !== "projection") problems.push(`${scenario.id}: derivation of ${evidence} must be field or projection`);
+      if (derivation === "projection" && !item.read) problems.push(`${scenario.id}: ${evidence} is declared a projection but the observation has no read that computes it`);
+    }
   }
   const observers = new Set(scenario.contract?.observations.map((item) => item.identity));
   for (const stage of scenario.stages) {

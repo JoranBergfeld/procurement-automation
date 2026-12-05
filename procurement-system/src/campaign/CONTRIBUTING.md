@@ -123,6 +123,7 @@ contract: {
     path: "/audit/cases/CASE-001-SYNTHETIC",
     // member: "org-silver-birch",                // optional: read through the supplier gateway as that member
     read: dotted,                                  // (evidence, response) => observed value | undefined
+    // derivation: "projection",                  // optional: "field" | "projection", or one per evidence name
   }],
   // add afterStage: "<stage id>" to an observation to read it as a checkpoint right after that stage
   pairChecks: [],        // check ids that describe the scripted/model-driven pair
@@ -147,6 +148,18 @@ a `read` that computes the observation the prose describes from the response
 view for a check, list it under `unavailable` with the reason. Never return a
 guessed value: an unavailable observation stays inconclusive in the oracle,
 which is the honest result.
+
+Declare how a custom `read` derives its value with `derivation`, using the
+oracle's terms (`oracle/README.md`, "State projections"). `field` means the
+value is one the product shows, a lossless renaming included. `projection`
+means `read` classifies what the view shows into a phrase the product has no
+field for; the oracle's rules for projections then apply to it, including a
+test showing that another state yields a different phrase. Give one value
+for all evidence names of the observation, or an object with one value per
+evidence name. An observation without `read`, or with `dotted`, is recorded
+as `field`. Any other `read` without a declaration is recorded without a
+derivation and the oracle's report lists its checks as undeclared. The
+declaration changes no verdict; it tells the reader what a result rests on.
 
 Record what was actually observed in every profile. A campaign runs in the
 `ci-local` profile (an ephemeral product on the CI runner with the labelled

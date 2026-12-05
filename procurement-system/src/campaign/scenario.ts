@@ -41,6 +41,8 @@ export type PortalObservation = { status: number; text: string; json: any };
  * contract's checks; expected values are never copied. `identity` must be a read-only identity other than the
  * acting personas. `read` turns the response into the observed value and returns undefined when it is unavailable.
  */
+export type Derivation = "field" | "projection";
+
 export type ContractObservation = {
   surface: string;
   evidence: string[];
@@ -52,6 +54,13 @@ export type ContractObservation = {
    */
   member?: string;
   read?: (evidence: string, response: PortalObservation) => unknown;
+  /**
+   * How `read` arrives at the value, in the oracle's terms: `field` when it returns a value the product shows
+   * (a lossless renaming included), `projection` when it classifies what the view shows into a phrase the product
+   * has no field for. One value for all evidence names, or one per evidence name. An observation without `read`,
+   * or with `dotted`, is recorded as `field`; any other undeclared `read` is recorded without a derivation.
+   */
+  derivation?: Derivation | Record<string, Derivation>;
   /**
    * Take this observation as a checkpoint right after the named stage, before the next stage starts, instead of
    * at the end of the journey. Use it for evidence about an intermediate state, such as a view before a disclosure.
