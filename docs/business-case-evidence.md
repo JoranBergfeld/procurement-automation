@@ -5,6 +5,53 @@ Evidence pack for the business case of [Case 16](case-study16.md). Each `##` sec
 - **Status:** research phase complete. The value model, KPIs and targets are still open decisions on the [wayfinder map](https://github.com/JoranBergfeld/procurement-automation/issues/1).
 - **Scope:** the full production system, not just the pilot. The pilot only has to show feasibility.
 - **Conventions:** ranges are low / base / high. **[A]** marks an assumption, not a measured figure. EUR, 2025 prices, unless noted.
+- **Precedence:** sections 1 to 14 are the research pack and predate the value-model and planning decisions. Where they conflict with the [business case model](business-case-model.md), the model governs. The register below is the only part that records controlled-implementation evidence.
+
+---
+
+## Controlled-implementation evidence register (synthetic)
+
+**Headline:** the synthetic controlled implementation produced one observation that bears on the business case, its Azure consumption. Everything else it measured describes the synthetic system, not Estonian procurement. Recorded for [#14](https://github.com/JoranBergfeld/procurement-automation/issues/14); the conclusion is in the [validation record](decisions/business-case-validation.md).
+
+**Observations**
+
+| Item | Value | Source and coverage | Limits |
+|---|---|---|---|
+| Azure consumption, synthetic procurement resource groups | USD 4.96, 2026-10-01 to 2026-12-05 | Cost Management actual cost, 11 resource groups with cost rows ([file](evidence/controlled-implementation/azure-cost-actuals.json)); reproduce with `npm run costs:azure` | Read before the tender campaign's consumption appeared; data lags usage; the Foundry resource group had no cost rows; excludes labour, licences and the Fabric trial capacity |
+| Synthetic run records | Timestamps, bids, agent runs, human decisions, guardrail and audit records per tender run | Campaign workspace images, read by `npm run report:campaign`; coverage and exclusions are in each report | Describe scripted and model-driven runs of synthetic tenders; not procurement durations or outcomes |
+| Declared effort marked `measured` | Hours per run where a synthetic officer or supplier declared them | Workspace effort store | Self-declared by synthetic actors; not a time study |
+| Fabric KPI report | Live rebuild on the trial capacity passed every contract check, the source-digest and recompute checks, a per-visual query check and a rendered-visual check | `npm run fabric:apply`, then `node scripts/fabric-report-visuals.mjs` | Fixture data and a locally generated fixture export; trial capacity in West Europe |
+
+**Labelled estimates**
+
+| Item | Value | Limits |
+|---|---|---|
+| Declared effort marked `stubbed-estimate` | Hours per run, reported apart from measured hours | The campaign posts most effort this way; it is a placeholder for stubbed steps, not a measurement |
+| Allocation of shared Azure cost to a tender or class | Not made | Any allocation would be an estimate; none is used |
+
+**Assumptions carried forward unchanged**
+
+| Item | Value | Why it is not replaced |
+|---|---|---|
+| Buyer-effort change | 20% / 35% / 50%, unweighted | No real buyer effort or comparator was measured |
+| Adoption path | 3 / 5 / 7 years, linear placeholder | No adoption was observed |
+| Reference buyer effort | 70 h simple, 160 h full, transferred | No Estonian effort measurement exists |
+| Appraisal parameters | 4% real discount rate, five years from go-live | Funder confirmation outstanding |
+
+**Unresolved gaps**
+
+| Gap | Effect on the case |
+|---|---|
+| Real buyer effort by workflow and buyer context | Class-level productivity is unquantified for every class |
+| Real supplier effort and response cost | Supplier impact is unquantified; it stays outside the government return |
+| Post-reform publication-to-signature times, with and without agents | Speed effect is unquantified; the 47-day and 72-day figures stay historical references |
+| A comparable post-reform no-agent comparator | Attribution is unknown; reform effects and agent effects cannot be separated |
+| An evidenced budget mechanism | Government cash savings are unknown; freed hours stay capacity |
+| Controlled-phase labour and other non-Azure costs; national build and run costs | Programme cost, payback, five-year NPV and ROI are unknown |
+| Dispute register and sourced SME status | Dispute and SME outcomes are unknown, not zero |
+| Representativeness | No class is extrapolated nationally |
+
+**Speaker notes:** the campaign's measured values are written by the report command and are not copied here, so this register cannot drift from them. Purchase-price savings and joint procurement remain excluded from the case.
 
 ---
 

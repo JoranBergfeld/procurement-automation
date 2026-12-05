@@ -39,6 +39,11 @@ The oracle now rejects any contract in which two required `equals` checks expect
 
 `oracle/profiles.json` states, per campaign profile and environment, which contracts are not judged and why. Adapters and the campaign never mark a check unavailable because it would not match; they report what the read-only view shows. A not-judged contract is listed with its reason and never counted as a pass, a failure or coverage.
 
+### 2a. State projections are allowed under conditions
+
+Contracts often describe a state in their own words, and the product has no field with that wording. Requiring raw product fields only would leave those checks permanently inconclusive, or push implementers to make the product emit the contract's vocabulary. A scenario module may therefore classify what the read-only view shows into the contract's phrase, under the six conditions in the oracle's evidence conventions: computed from the response alone; the matching phrase only on positive evidence for every element and never as a default; other states mapped to other phrases; absence only from a complete record; the raw response preserved; and a test showing another state yields another phrase. The notice module (`notice.ts`, NOTICE-001/002) was reviewed against these conditions and meets them. Its search for official-acceptance wording is a heuristic.
+
+The weakness is recorded, not solved: projections are written by scenario authors who may also implement the feature, and they sit outside oracle custody.
 ### 3. `equals` compares numbers by value
 
 `78` and `78.0` now match, and a forbidden `0.0` trips on `0`. Text, numbers and booleans still never match each other. This corrects the oracle, which compared JSON spellings; no contract changed. The KPI contracts were affected.
@@ -70,6 +75,7 @@ MATCH-001's two pair-level checks are observed on the oracle side, clause by cla
 - Whether West Europe SQL capacity is requested or decision #24 changes.
 - Whether the three string-valued `blocking_scope` contracts are harmonised to lists at their next revision.
 - Whether UI-002's rubric should state a condition that can be met or missed.
+- Whether `procurement-system/src/campaign/scenarios/` becomes an expectation path under the custody check, so the functions that classify the product's state cannot change in the same pull request as the product. Not done now because the scenario branches in flight change both.
 - Checkpoint observations in the campaign interface, so evidence that a contract says is preserved before a later step (TRANS-002, GEO-001) can be observed then.
 - The MATCH-001 clause "no claim of statistical significance or production reliability" is checked structurally and cannot detect a claim in free text.
 - OPS-002 and TRANS-001/002 expect fixed instants; the scenario author reports they are seeded fixture constants. Not independently reviewed.

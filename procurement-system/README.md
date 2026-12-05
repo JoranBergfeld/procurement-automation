@@ -101,6 +101,16 @@ from the bound requirements version and the remaining notice fields from the
 versioned synthetic context. Only subtype 16 is supported; the
 `simple-unresolved` context shows the missing-rules path.
 
+The officer case page lists the notice history: every draft, validation,
+approval attempt and publication in order, with the notice state after each,
+so an earlier failed or inconclusive result stays visible after correction.
+
+Campaign scenarios `notice-001` and `notice-002`
+(`src/campaign/scenarios/notice.ts`) perform the NOTICE-001 and NOTICE-002
+journeys in scripted and model-driven mode through these routes. Their
+observations are read by identities that do not act and judged by the oracle
+afterwards; journey completion is not a pass.
+
 `tests/eforms/sdk-conformance.test.mjs` compares the engine with the
 validation reports the SDK publishes for its own subtype-16 example notices.
 The image builds the rules in a build stage; see the Dockerfile.
@@ -308,6 +318,17 @@ journey or independently protected evidence is configured, so contract
 acceptance remains inconclusive. No real identity provider, Azure testing or
 deployment is involved.
 
+For the campaign's ACCESS scenarios, `access-auditor-001` (the two supplier
+organisations) and `access-auditor-002` (the two buying entities) read an
+independent, read-only access record at `/audit/access/<organisation>`: the
+access events with each actor's role, the assignments and the queued edits.
+`/access/authorization-status?subject=&case=&action=` gives them the answer
+the portal would give that person's next action (`allowed`, `denied` or
+`denied-revoked`). `gateway-log-auditor` reads the X-Road stub's message log
+at `/gateway/message-log/<caller>`: every `/gateway/` exchange of that caller
+with the member, the outcome and the answer given. These identities can
+change nothing and are as impersonable as every other mock identity.
+
 ## Synthetic supplier SDK (#91)
 
 The optional `supplier-sdk/` Python package (SDK version `0.1.0`) supports
@@ -392,6 +413,16 @@ after an authorised proceed decision. Returning work leaves its blocked scope
 paused while unrelated administrative work can finish. Overdue queue entries
 remain visible and are never auto-resolved.
 
+Two synthetic procedures, `SYN-ESC-001` and `SYN-ESC-002`, are seeded for the
+campaign's ESC scenarios. The first escalation of such a procedure is
+`<procedure>-ESCALATION`; later ones and those of other cases keep the form
+`<case>-ESC-<n>`. `auditor-esc-001` and `auditor-esc-002` read their audit
+exports. A decision attempt by someone who may not see the procedure is
+refused and recorded as a rejected decision. Reviewer roles can read
+`/escalations/<id>/history`: the queue entry as it stood after each recorded
+change, rebuilt from the case events, also after a decision removed it from
+the queue.
+
 Reviewer identities (`reviewer-esc-001`, `reviewer-esc-002` and
 `senior-reviewer-esc-001`) and all case data are fictional. `ESC-001.json` and
 `ESC-002.json` were unapproved expectations for these exercises; their
@@ -426,6 +457,11 @@ Suppliers see only the published supplier-visible limit through the portal.
 Supplier-agent traces pass through the local X-Road mock and return the same
 sanitized view. Scoped read-only audit endpoints expose policy/case versions,
 amendment history, action evidence and blocked attempts.
+
+Procurement reviewers, who decide the escalations a blocked attempt raises,
+have a read-only view at `/officer/cases/<case>/limits-review`: the case
+limits next to the system limits, and each blocked attempt with its
+escalation. They still cannot publish or amend limits.
 
 This is synthetic local product code only. `LIMIT-001.json` and
 `LIMIT-002.json` were unapproved when these checks ran; the implementation did
@@ -760,6 +796,16 @@ all affected items have an authorised outcome. Attempts by
 `ops-unauthorised-001` to resolve the separately seeded paused OPS-002 item are
 denied and recorded. Pausing never changes either the original or current
 deadline. The unrelated OPS-001 work item remains in progress.
+
+Each role has a second fictional holder for the campaign's OPS scenarios:
+`ops001-pause-administrator` and `ops001-procurement-reviewer` have the same
+rights as `ops-admin-001` and `ops-reviewer-001`, so one can act while the
+other looks on; `ops002-unauthorised-resolver` has none. A refused resolution
+attempt is recorded as `resume` or `cancel`, by what it tried to do. A
+reviewer's proceed decision is recorded with outcome `authorised-proceed`.
+Operators can read `/operations/incidents/<incident>/escalation`: the
+escalation record now and as it stood when the pause opened it and when the
+last decision resolved it.
 
 The assigned fictional suppliers can see only their own status and delivered
 notices at `/supplier/operations/<work-id>`. The project-owned local gateway
@@ -1130,6 +1176,59 @@ cryptographic or legal signature**. `REV-001` and `REV-002` were not modified
 or approved by that implementation. Local scripted tests are not independent
 evidence, model-driven journeys, or real-environment validation; no live
 X-Road, Azure, real recovery system, or production supplier data is involved.
+
+## Supplier-side observation views and campaign scenarios (#91, #93, #95, #84)
+
+`src/officer-workspace/supplier-observations.ts` adds read-only views for
+identities that never act in a journey. Each accepts `GET` only.
+
+| View | Reader | Shows |
+|---|---|---|
+| `/gateway/audit/cases/<tender>` | `gateway-auditor-001` | Every tender read the gateway decided (agent, organisation, X-Road member, whether it came through the stub, outcome, reason, returned content) and the offer actions agents sent through the gateway. No offer content. |
+| `/audit/access/cases/<tender>` | `auditor-supplier-access-001` | The access audit events of one tender, for all organisations. |
+| `/audit/offer-history/<tender>` (optional `?supplier=<organisation>`) | the tender's case auditor; `auditor-variants-001` for `SYN-VARIANTS-001` | Per supplier: every offer action, replay and conflict in order, each with the current offer it left behind, the simulated signature and the submitted content. Drafts are not shown. |
+| `/officer/cases/<tender>/offer-register` | `officer-offer-register-001`, `officer-case-001` | Per supplier: current offer version and status and how each attempt ended, plus the tender's offer readiness. Never content, price, evidence or signer. |
+| `/supplier/cases/<tender>/offer-history` | a representative of the supplier with `view-case` | The supplier's own history, including replays. |
+
+The history comes from an `offer_events` table written by SQLite triggers in
+the same transaction as each offer change; a replay is recorded by the offer
+endpoint. Offers that were already current when the history began appear as a
+`baseline` entry. The gateway records each tender read before it answers.
+
+Fixtures added for the AGENT contracts: organisations `supplier-a` and
+`supplier-b` with `supplier-admin-a`, `agent-a`, `agent-revoked`,
+`supplier-admin-b`, `agent-b` and `supplier-b-portal-observer`, and tenders
+`tender-a` and `tender-b`. `observer-amber-pine` is a read-only Amber Pine
+representative. `offer-A-match2-v1` is the MATCH-002 draft offer.
+
+`src/campaign/scenarios/supplier-side.ts` holds the campaign scenarios
+`agent-001`, `agent-002`, `submit-001`, `submit-002`, `rev-001`, `rev-002`,
+`match-001` and `match-002`. Run them locally with:
+
+```sh
+cd procurement-system
+node --test tests/campaign/supplier-contracts.test.mjs tests/end-to-end/supplier-observations.test.mjs
+```
+
+Limits:
+
+- The views read the product's own database under impersonable mock
+  identities. They are separately scoped, not independently protected.
+- `submit-002` and `rev-002` declare `simulatedConfirmationFaults` for the one
+  action that must miss its secondary confirmation. The campaign client
+  applies it to the local simulation. A deployed environment ignores it, so
+  there that action is confirmed and the timeout checks fail or stay
+  inconclusive.
+- AGENT-001 `permitted-sdk-route` is unavailable: the campaign actor is not
+  the Python supplier SDK.
+- REV-001's two signature checks are read under the evidence names of the
+  amended contract ("... of the revision v2 action", "... of the resubmission
+  v3 action"). Against the earlier contract text both are inconclusive.
+- The MATCH comparison checks are judged on the pair by the oracle step, not
+  by these scenarios. This is not contract acceptance or qualification.
+
+See the [decision](../docs/decisions/supplier-side-campaign-observations.md)
+and its [assumptions](../docs/assumptions/supplier-side-campaign-observations.md).
 
 ## Synthetic offer review for ticket #96
 
@@ -1783,7 +1882,7 @@ with mock identities; they are not independent evidence or legal assurance.
 `src/reporting/fabric-kpis.ts` exports KPI-001 and KPI-002 as four tables. `source_observations` is an append-only event log with a SHA-256 digest per row. `unit_metrics` and `workflow_rollups` hold the calculated KPIs, and `kpi_manifest` records the source digest, row count, `as_of` and calculation version. After the tables are read back from Fabric, `reconcileFabricKpis` checks them against every check in `oracle/contracts/kpi-001.json` and `kpi-002.json`. It also checks the source digest and recomputes the KPIs from Fabric's own source rows. `src/reporting/fabric-dashboard.ts` builds the following:
 
 - a Direct Lake semantic model, typed from the column types Fabric reports, which refuses to build if a numeric or boolean column was loaded as text;
-- a one-page report that shows the KPI roll-ups, provenance and reconciliation results;
+- a one-page report that states its limits on the canvas and shows the KPI roll-ups, provenance and reconciliation results by dataset;
 - the `kpi_reconciliation` table.
 
 Tests use a fake `FabricPort` (`tests/end-to-end/fabric-kpi.test.mjs`, `fabric-dashboard.test.mjs`) and need no Azure access.
@@ -1805,6 +1904,58 @@ Configuration is read from environment variables:
 | `FABRIC_AZURE_CAPACITY_RESOURCE_ID` | Set this to use the paid F2 capacity from `infrastructure/fabric-capacity.bicep`. The script resumes it and always suspends it again. Creating or resizing that capacity needs a cost approval. |
 
 Fabric holds rebuildable synthetic analytics only. It is not the authoritative store. See [the decision](../docs/decisions/fabric-kpi-reporting.md) and [the assumptions](../docs/assumptions/fabric-kpi-reporting.md).
+
+`fabric:apply` also publishes a tender campaign export when given `--campaign-manifest=<file>` or `FABRIC_CAMPAIGN_MANIFEST`. Each run mode becomes its own dataset. Campaign data has no oracle contract, so it is reconciled against its source digest, the round-trip recompute and a separately written SQL recompute over the workspace images. That SQL recompute is a second implementation by the same session over the same images; it is not independent evidence.
+
+Each report visual is checked. `fabric:apply` runs every visual's own query against the refreshed model, compares the rows with the local source, and reads the stored report definition back. To inspect the rendered page:
+
+```sh
+npm i --no-save playwright-core powerbi-client   # optional tooling, not project dependencies
+node scripts/fabric-report-visuals.mjs --evidence=fabric-kpi-evidence.json
+```
+
+This renders the report in headless Edge, exports what each visual shows (card values, table row counts) and saves a screenshot next to the evidence file. The tenant disables the Power BI export-to-image API, so this is the only render path.
+
+### Explicit effort and campaign reports (#100, #103, #104)
+
+Effort is declared, never inferred. `POST /measurement/effort` takes form fields `case`, `subject` (`buyer` or the supplier organisation), `hours`, `kind` (`measured` or `stubbed-estimate`), `activity`, optional `supersedes` and optional `complete=1`. An officer declares buyer effort; a supplier representative declares effort for their own organisation; agent identities get 403. Reports count as a complete observation only after `complete=1`. `GET /measurement/effort?case=<reference>` shows the history to officers, the programme owner and the assurance owner.
+
+```sh
+curl -X POST -H 'Cookie: mock_session=officer-case-001' \
+  -d 'case=CASE-001-SYNTHETIC&subject=buyer&hours=1.5&kind=measured&activity=review&complete=1' \
+  http://127.0.0.1:3000/measurement/effort
+```
+
+A tender campaign export is a `campaign-manifest.json` plus one workspace SQLite image per tender run. Turn it into reports with:
+
+```sh
+npm run costs:azure -- --from=2026-10-01 --out=azure-cost-actuals.json   # optional; needs az login
+npm run report:campaign -- --manifest=<campaign-manifest.json> --costs=azure-cost-actuals.json --out=campaign-report
+```
+
+`report:campaign` writes `kpis.json`, `outcomes.json`, `outcomes-audit.json`, `business-case.json` and `summary.md`, and exits non-zero if the SQL recompute disagrees with the KPI calculator. The reports:
+
+- keep scripted and model-driven runs apart, because they are two runs of one synthetic tender;
+- treat workflow, buyer context, competitiveness and SME status as campaign-declared labels;
+- exclude a run whose image digest does not match the manifest or whose case is not in its image;
+- report disputes and incident classification as unknown, because the workspace records neither;
+- run four record-consistency guardrail checks per image and list restricted access and disclosure as not performed; every compliance assessment is `unknown`;
+- label each business-case figure as an observation, a labelled estimate, an assumption or a gap, and leave attribution, ROI, payback and NPV unknown.
+
+These reports describe the synthetic system. They are not measurements of Estonian procurement. See [the decision](../docs/decisions/campaign-measurement-and-reporting.md), [the assumptions](../docs/assumptions/campaign-measurement.md) and the [business-case validation record](../docs/decisions/business-case-validation.md).
+
+### Reporting contract journeys (#100, #103, #104)
+
+`src/campaign/scenarios/reporting.ts` holds campaign scenarios for KPI-001, KPI-002, OUTCOME-001, OUTCOME-002, VALUE-001 and VALUE-002. The KPI journeys declare effort through `/measurement/effort`; the timing events and the other side's effort are planted, because the contracts' durations span days. The outcome and business-case journeys read reports over planted registers. The assurance owner, who never acts, reads each contract's views at `/reporting/contract-views/<contract>/kpi-view` and `/audit-export`.
+
+```sh
+node --test tests/campaign/reporting.test.mjs
+# Judge the recorded observations with the repository's oracle (needs Python and jsonschema):
+KEEP_CAMPAIGN_EVIDENCE=/tmp/reporting-evidence node --test tests/campaign/reporting.test.mjs
+python tests/campaign/judge_observations.py /tmp/reporting-evidence
+```
+
+Local oracle result on 2026-12-05, both modes: OUTCOME-001 6/6, OUTCOME-002 6/6, VALUE-001 7/7, VALUE-002 7/7, KPI-001 2/3, KPI-002 5/6. The two failing KPI roll-up checks are numerically equal to the contract; they fail because the oracle compares JSON text and the contracts write whole numbers as `78.0` while Node writes `78`. The local runs use a stand-in for the model-driven actor and unprotected evidence, so they are a cross-check, not acceptance.
 
 ### Synthetic business case (#104)
 
@@ -1829,8 +1980,9 @@ supplier denominator. Missing reports are not zero. The individual-case
 comparison requires the same workflow, buyer, band, period, post-reform status,
 and a no-agent case; its difference is descriptive capacity, not cash or
 causal attribution. Recorded spending avoidance and programme expenditure
-are separate; even when both exist, attribution, ROI, payback and NPV remain
-unknown. Supplier effort is not a government return. Freed hours do not
+are separate; even when both exist, ROI, payback and NPV remain unknown, and
+attribution is "not established" with a comparable comparator and "unknown"
+without one. Supplier effort is not a government return. Freed hours do not
 automatically become cash, and recorded prices are not forecast benefits.
 The 20%/35%/50% effort and 3/5/7-year adoption assumptions are unweighted
 illustrations, not forecasts or expected returns.
