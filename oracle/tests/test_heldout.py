@@ -90,7 +90,8 @@ class HeldOutRunnerTests(unittest.TestCase):
         public, protected = run(cases, visible_contracts=contracts, visible_results=results, open_journey=journeys(calls=calls))
         wanted = hold_expected("HOLD-001-01")
         self.assert_contains(public["groups"][0], {"group": GROUP, "correct": wanted["correct"], "total": wanted["total"],
-                                                    "outcome": wanted["outcome"], "visible_cases": 5, "protected_held_out_cases": 5})
+                                                    "outcome": wanted["outcome"], "visible_cases": 5, "protected_held_out_cases": 5,
+                                                    "expectations_approved_by": "Synthetic approver", "settings_approved_by": None})
         self.assert_contains(public, {"outcome": "pass", "execution": "completed", "contract_version": "v1",
                                       "contract_sha256": case_set_hash(cases), "release": "release-1"})
         self.assertEqual(public["set"]["approval"], {"approver": "Synthetic approver", "basis": "Synthetic test basis"})

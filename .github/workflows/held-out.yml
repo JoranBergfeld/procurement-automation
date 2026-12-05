@@ -112,6 +112,8 @@ jobs:
           print(f"Outcome: **{report['outcome']}** (reason: {report.get('reason')}, execution: {report['execution']}). Advisory only.\n")
           print(f"Release: `{report.get('release')}`. Case set: `{report.get('contract_sha256')}` version `{report.get('contract_version')}`.\n")
           print(f"Expectations approved by: {approval.get('approver', 'no approval record')}. Basis: {approval.get('basis', 'none')}\n")
+          settings = report.get("settings_approval") or {}
+          print(f"Qualification settings approved: {settings.get('approved', False)}, by: {settings.get('approver')}. Basis: {settings.get('basis')}\n")
           if report["groups"]:
               print("| Group | Visible | Held-out | Correct | Total | Incomplete | Serious failures | Outcome | Reason |")
               print("|---|---|---|---|---|---|---|---|---|")

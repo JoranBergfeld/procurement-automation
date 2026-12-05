@@ -35,7 +35,7 @@ _ALLOWED_KEYS = {
     "visible_cases", "protected_held_out_cases", "correct", "total", "incomplete", "serious_failures",
     "required_minimum", "qualification", "held_out_protection", "expectations", "disclosure_review",
     "limitations", "overall", "advisory", "qualified", "production_reliability_claim", *_NO_REVIEW,
-    "settings_approval", "approved",
+    "settings_approval", "approved", "expectations_approved_by", "settings_approved_by",
     # per-group qualification fields
     "applicable", "correct_percent", "independent", "independent_percent", "appropriate_escalations",
     "incorrect", "missing_evidence", "time_seconds", "cost_usd", "group_target_met", "independent_floor_met",
@@ -235,7 +235,9 @@ def run_held_out(*, fetch_cases, open_journey, approval, visible_contracts, visi
         groups.append({"group": name, "visible_cases": sum(1 for entry in members if entry[5] == "visible"),
                        "protected_held_out_cases": sum(1 for entry in members if entry[5] == "held-out"),
                        "correct": correct, "total": len(members), "incomplete": incomplete, "serious_failures": serious,
-                       "required_minimum": settings["minimum_cases"], "outcome": outcome, "reason": reason})
+                       "required_minimum": settings["minimum_cases"], "outcome": outcome, "reason": reason,
+                       "expectations_approved_by": approval["approver"],
+                       "settings_approved_by": settings_approval["approver"] if settings_approval["approved"] else "unapproved"})
         qualification[name] = evaluate_group([
             {"outcome": {"pass": "correct" if entry[3] == "completion" else "escalated", "fail": "incorrect"}.get(entry[1], "missing"),
              "serious_failure": entry[2], "seconds": entry[4], "cost_usd": None} for entry in members

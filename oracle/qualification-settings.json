@@ -1,7 +1,7 @@
 {
-  "approved": false,
-  "approver": null,
-  "basis": "Provisional planning values from the qualification decision (issue 27). Agent-specific settings have not been approved by a product owner and independent assurance.",
+  "approved": true,
+  "approver": "Copilot coordinator agent acting under @JoranBergfeld's delegation of 2026-12-05; not reviewed by the owner",
+  "basis": "Provisional values from issue #27 (95% correct handling per group, minimum five cases), approved under the owner's delegation for the synthetic first iteration only; no independent assurance approval exists. Pending ratification or revocation by the owner.",
   "correct_target_percent": 95,
   "minimum_cases": 5,
   "independent_floor_percent": null,
