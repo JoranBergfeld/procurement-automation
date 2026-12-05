@@ -11,7 +11,7 @@ export type AuditTransparencyOutput = {
   integrity: "unknown";
   completeness: "unknown";
   summary: AuditCitation[];
-  anomalies: { kind: "blocked-action" | "failed-agent-run" | "unverified-model"; citation: AuditCitation }[];
+  anomalies: { kind: "blocked-action" | "failed-agent-run"; citation: AuditCitation }[];
 };
 
 function scalarFields(row: Record<string, unknown>): Record<string, string> {
@@ -37,7 +37,7 @@ export function readAuditEvidence(db: DatabaseSync, caseReference: string, asOf 
         ) },
       })),
       ...runs.map(({ run_id, ...run }) => ({
-        entryId: `agent-run:${run_id}`, fields: { ...scalarFields(run), served_model_verified: "false" },
+        entryId: `agent-run:${run_id}`, fields: scalarFields(run),
       })),
     ],
   };
@@ -64,9 +64,7 @@ function validateCitations(output: AuditTransparencyOutput, input: AuditInput): 
   for (const { kind, citation } of output.anomalies) {
     const supported = kind === "blocked-action"
       ? citation.entryId.startsWith("case-event:") && citation.field === "event_type" && citation.value === "policy-action-blocked"
-      : kind === "failed-agent-run"
-        ? citation.entryId.startsWith("agent-run:") && citation.field === "status" && citation.value === "failed"
-        : citation.entryId.startsWith("agent-run:") && citation.field === "served_model_verified" && citation.value === "false";
+      : citation.entryId.startsWith("agent-run:") && citation.field === "status" && citation.value === "failed";
     if (!supported) problems.push(`anomaly is not supported by its citation: ${kind}`);
   }
   return problems;
@@ -78,8 +76,8 @@ export const auditTransparencyAgent: AgentDefinition<AuditInput, AuditTransparen
   instructions: "Select important recorded facts for a transparency summary and flag supported potential anomalies. " +
     "Return JSON only. Every claim is an extractive citation: copy entryId, field and value exactly from the input. " +
     "Do not invent prose, entries, facts, legal conclusions, approval or qualification. A blocked-action cites " +
-    "case-event event_type=policy-action-blocked; a failed-agent-run cites agent-run status=failed; " +
-    "an unverified-model cites agent-run served_model_verified=false. These are review signals, not findings of wrongdoing. " +
+    "case-event event_type=policy-action-blocked;     a failed-agent-run cites agent-run status=failed. " +
+        "These are review signals, not findings of wrongdoing. " +
     "Copy caseReference and asOf. Integrity and completeness are unknown; absence of an anomaly proves nothing. " +
     "Never alter source records. Only propose publication to authorised internal staff; a human must approve it.",
   permittedActions: ["publish-audit-transparency"],
@@ -93,7 +91,7 @@ export const auditTransparencyAgent: AgentDefinition<AuditInput, AuditTransparen
       anomalies: { type: "array", maxItems: 100, items: {
         type: "object", additionalProperties: false, required: ["kind", "citation"],
         properties: {
-          kind: { enum: ["blocked-action", "failed-agent-run", "unverified-model"] }, citation: citationSchema,
+          kind: { enum: ["blocked-action", "failed-agent-run"] }, citation: citationSchema,
         },
       } },
     },

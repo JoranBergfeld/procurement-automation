@@ -129,6 +129,26 @@ test("fabricated, cross-case, mismatched or unsupported anomaly citations fail c
   }
 });
 
+test("citations of fields that agent_runs does not store fail closed", async () => {
+  const db = setup();
+  const failed = await runAuditTransparency(context(db, inference(() => new InferenceUnavailable("synthetic outage"))));
+  const entryId = `agent-run:${failed.runId}`;
+  for (const change of [
+    (o) => ({ ...o, summary: [{ entryId, field: "served_model_verified", value: "false" }] }),
+    (o) => ({ ...o, anomalies: [{ kind: "unverified-model", citation: { entryId, field: "served_model_verified", value: "false" } }] }),
+  ]) {
+    let seen;
+    const result = await runAuditTransparency(context(db, inference((o, input) => {
+      seen = input.entries.find((entry) => entry.entryId === entryId);
+      return change(o);
+    })));
+    assert.equal(Object.hasOwn(seen.fields, "served_model_verified"), false);
+    assert.equal(result.status, "failed");
+    assert.equal(result.reason, "invalid-output");
+  }
+  db.close();
+});
+
 test("publication requires exact human approval and never changes source records", async () => {
   const db = setup();
   const result = await runAuditTransparency(context(db, inference()));
