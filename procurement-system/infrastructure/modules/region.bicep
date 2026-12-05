@@ -66,7 +66,14 @@ module containerEnvironment 'br/public:avm/res/app/managed-environment:0.17.1' =
     infrastructureSubnetResourceId: containerAppsSubnetId
     zoneRedundant: false
     workloadProfiles: [{ name: 'Consumption', workloadProfileType: 'Consumption' }]
-    appLogsConfiguration: { destination: 'log-analytics', logAnalyticsWorkspaceResourceId: workspaceId }
+    // The workspace disables shared-key ingestion, so logs flow through an Entra-authenticated diagnostic setting.
+    appLogsConfiguration: { destination: 'azure-monitor' }
+    diagnosticSettings: [{
+      name: 'console-logs'
+      workspaceResourceId: workspaceId
+      logAnalyticsDestinationType: 'Dedicated'
+      logCategoriesAndGroups: [{ categoryGroup: 'allLogs' }]
+    }]
   }
 }
 

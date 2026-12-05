@@ -562,7 +562,11 @@ What is deployed (`infrastructure/main.bicep`, Azure Verified Modules plus expli
 
 - One resource group per environment, `rg-procurement-<test|qualification|prod-sim>-synthetic`,
   tagged synthetic-only. `test` deploys Sweden Central only; `qualification`
-  and `prod-sim` add a West Europe warm standby.
+  and `prod-sim` add a France Central warm standby (`standbyLocation`). Decision
+  #39 and draft `DEPLOY-001`/`DEPLOY-002` name West Europe, but West Europe SQL
+  is `ProvisioningDisabled` for the sandbox subscription, so France Central is
+  used until the region is revisited. The collector reports the observed
+  `France Central`; it does not claim the contract's West Europe topology.
 - Per region: an internal Container Apps environment in its own VNet with public
   network access disabled, an internal-ingress single-replica app, a manual
   private journey job, and a Key Vault (RBAC, purge protection, private endpoint,
@@ -686,6 +690,11 @@ this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
   the runtime also attempts a transactional `CREATE TABLE` which must be
   rejected. The migration probe exports its ledger. The collector reads only
   successful probe-job logs whose ARM identity and image match the deployment.
+  Completed executions have no live replica, so it queries the environment's
+  Log Analytics workspace (`ContainerAppConsoleLogs`) through `az rest`. The
+  workspace disables shared-key ingestion, so the Container Apps environments
+  send logs through an Entra-authenticated diagnostic setting
+  (`azure-monitor` destination); ingestion can lag a few minutes.
   Failed, missing or stale SQL observations are explicit gaps, not successful
   isolation. The ledger detects changed migration definitions, not arbitrary
   out-of-band schema tampering.
@@ -726,8 +735,8 @@ adapter was recovered by a separate container process.
 The target West Europe SQL server returned Azure `ProvisioningDisabled` for
 this subscription (as did North Europe, Norway East and Germany West Central),
 so the **validation** standby was placed in **France Central** instead; the
-product templates still target West Europe and need a quota exception or a
-region decision before qualification/prod-sim. In the validation group a
+product templates now default to France Central for qualification/prod-sim
+too (revisitable if a West Europe quota exception is granted). In the validation group a
 Basic 5-DTU active geo-secondary (`secondaryType: Geo`, ASYNC, seeding 100%,
 link state `CATCH_UP`) and a **manual** failover group
 (`sql-procurement-durable-fog`, one database, partner role `Secondary`) were
@@ -849,6 +858,11 @@ foreach ($stage in @('build', 'test', 'qualification', 'prod-sim')) {
   $identityName = "id-procurement-$stage-release"
   $identity = az identity create --name $identityName --resource-group $group --location swedencentral --subscription $subscription | ConvertFrom-Json
   az identity federated-credential create --name "github-$stage" --identity-name $identityName --resource-group $group --issuer 'https://token.actions.githubusercontent.com' --subject "repo:${repository}:environment:$stage" --audiences 'api://AzureADTokenExchange' --subscription $subscription
+  # This repository issues immutable OIDC subjects (repo:Owner@id/name@id:...); trust the subject GitHub actually presents.
+  $prefix = gh api "repos/$repository/actions/oidc/customization/sub" --jq .sub_claim_prefix
+  if ($prefix -ne "repo:$repository") {
+    az identity federated-credential create --name "github-$stage-immutable" --identity-name $identityName --resource-group $group --issuer 'https://token.actions.githubusercontent.com' --subject "${prefix}:environment:$stage" --audiences 'api://AzureADTokenExchange' --subscription $subscription
+  }
   $principal = $identity.principalId
   if ($stage -eq 'build') {
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role AcrPush --scope $registry --subscription $subscription
@@ -865,7 +879,15 @@ foreach ($stage in @('build', 'test', 'qualification', 'prod-sim')) {
 }
 ```
 
-Check each command's exit status and allow time for RBAC propagation. The
+Check each command's exit status and allow time for RBAC propagation. GitHub
+issues this repository's OIDC tokens with **immutable subjects**
+(`gh api repos/<repo>/actions/oidc/customization/sub` reports
+`use_immutable_subject: true`, e.g.
+`repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:<stage>`),
+so the release identities must trust that form; the `repo:owner/name` form alone
+fails with `AADSTS700213`. The template's own `id-procurement-*-deployment`
+identities still carry the `repo:owner/name` subject that draft `DEPLOY-001`
+expects; the workflow does not log in with them. The
 environment-scoped RBAC-administrator grant permits only the four role IDs
 the current templates replay; the ACR-scoped grant permits only AcrPull.
 These are powerful deployment identities even with role-ID restrictions

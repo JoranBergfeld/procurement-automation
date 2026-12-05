@@ -7,8 +7,8 @@ param environmentName string
 @description('Primary region. Decision #29/#39: Sweden Central.')
 param primaryLocation string = 'swedencentral'
 
-@description('Warm-standby region for qualification and prod-sim. Decision #39: West Europe.')
-param standbyLocation string = 'westeurope'
+@description('Warm-standby region for qualification and prod-sim. Decision #39 named West Europe, but its SQL is ProvisioningDisabled for the sandbox subscription, so France Central is used until the region is revisited.')
+param standbyLocation string = 'francecentral'
 
 @description('Deploy the warm-standby region. Defaults to on for qualification and prod-sim, off for the single-region test environment.')
 param deployStandby bool = environmentName != 'test'

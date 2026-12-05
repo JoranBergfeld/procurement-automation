@@ -78,6 +78,7 @@ test("a real-clock exercise deactivates the primary revision, then restores thro
     runner, clock: () => new Date(Date.UTC(2026, 0, 15, 12, minute++)).toISOString(), record: (e) => log.push(e), sleep: async () => {},
   });
   assert.deepEqual(log.map((e) => e.type), ["exercise-opened", "business-owner-approval", "outage-injected", "failover-initiated", "workflow-restored"]);
+  assert.equal(log[4].region, "francecentral", "the default standby region matches the deployed France Central standby");
   assert.equal(log[0].clock, "real");
   assert.ok(calls.indexOf("az containerapp revision deactivate --name app-sc --revision app-sc--r1 --resource-group rg --subscription sub") <
     calls.findIndex((c) => c.startsWith("az containerapp job start --name job-we")));

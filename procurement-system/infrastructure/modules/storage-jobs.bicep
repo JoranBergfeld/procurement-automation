@@ -17,10 +17,11 @@ param deploymentClientId string
 param tags object
 
 var configurations = [
-  { suffix: 'bootstrap', command: 'bootstrap', identity: deploymentIdentityId, client: deploymentClientId }
-  { suffix: 'migrate', command: 'migrate', identity: migrationIdentityId, client: migrationClientId }
-  { suffix: 'probe-runtime', command: 'probe', identity: runtimeIdentityId, client: runtimeClientId }
-  { suffix: 'probe-migration', command: 'probe', identity: migrationIdentityId, client: migrationClientId }
+  { suffix: 'bootstrap', store: 'bootstrap', command: 'bootstrap', identity: deploymentIdentityId, client: deploymentClientId }
+  { suffix: 'migrate', store: 'migrate', command: 'migrate', identity: migrationIdentityId, client: migrationClientId }
+  // Job names are capped at 32 characters, so the name suffix is short; the store tag keeps the full role.
+  { suffix: 'probe-rt', store: 'probe-runtime', command: 'probe', identity: runtimeIdentityId, client: runtimeClientId }
+  { suffix: 'probe-mig', store: 'probe-migration', command: 'probe', identity: migrationIdentityId, client: migrationClientId }
 ]
 
 module jobs 'br/public:avm/res/app/job:0.7.2' = [for configuration in configurations: {
@@ -28,7 +29,7 @@ module jobs 'br/public:avm/res/app/job:0.7.2' = [for configuration in configurat
   params: {
     name: 'job-${namePrefix}-${configuration.suffix}'
     location: location
-    tags: union(tags, { 'procurement-store-job': configuration.suffix })
+    tags: union(tags, { 'procurement-store-job': configuration.store })
     environmentResourceId: environmentResourceId
     workloadProfileName: 'Consumption'
     triggerType: 'Manual'

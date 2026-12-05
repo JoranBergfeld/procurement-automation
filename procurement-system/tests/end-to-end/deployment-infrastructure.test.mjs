@@ -31,7 +31,7 @@ test("the environment template requires a digest image and synthetic environment
   assert.equal(template.parameters.imageReference.defaultValue, undefined);
   assert.equal(template.parameters.syntheticAccessKey.type, "securestring");
   assert.equal(template.parameters.primaryLocation.defaultValue, "swedencentral");
-  assert.equal(template.parameters.standbyLocation.defaultValue, "westeurope");
+  assert.equal(template.parameters.standbyLocation.defaultValue, "francecentral", "West Europe SQL is ProvisioningDisabled for the sandbox subscription");
 });
 
 test("the single-region test environment scales to zero while standby environments stay warm", () => {
@@ -148,6 +148,48 @@ test("the private journey and storage jobs pass container cpu as the string the 
   assert.equal(jobs.length, 2, "expected journey and looped storage job deployments");
   // A json() expression compiles to "[json('0.25')]" and reaches ARM as a Float, which the job module rejects.
   for (const containers of jobs) for (const container of containers) assert.match(container.resources.cpu, /^\d+(\.\d+)?$/);
+});
+
+test("every storage job name satisfies the Container Apps job naming rule in every environment", () => {
+  const deployments = [];
+  (function walk(node) {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== "object") return;
+    if (node.type === "Microsoft.Resources/deployments") deployments.push(node);
+    Object.values(node).forEach(walk);
+  })(template);
+  const environment = deployments.find((d) => d.properties.template?.variables?.abbreviation);
+  const storageJobs = deployments.find((d) => d.properties.template?.variables?.configurations);
+  const abbreviations = Object.fromEntries([...environment.properties.template.variables.abbreviation.matchAll(/'([\w-]+)', '([\w-]+)'/g)].map((m) => [m[1], m[2]]));
+  assert.deepEqual(Object.keys(abbreviations), ["test", "qualification", "prod-sim"]);
+  assert.equal(storageJobs.properties.parameters.namePrefix.value, "[format('procurement-{0}', variables('abbreviation'))]");
+  const jobModule = storageJobs.properties.template.resources.jobs ?? Object.values(storageJobs.properties.template.resources).find((r) => r.copy);
+  assert.equal(jobModule.properties.parameters.name.value, "[format('job-{0}-{1}', parameters('namePrefix'), variables('configurations')[copyIndex()].suffix)]");
+  for (const [environmentName, abbreviation] of Object.entries(abbreviations)) {
+    for (const { suffix } of storageJobs.properties.template.variables.configurations) {
+      const name = `job-procurement-${abbreviation}-${suffix}`;
+      assert.ok(name.length <= 32, `${environmentName}: ${name} is ${name.length} characters`);
+      assert.match(name, /^[a-z](?!.*--)[a-z0-9-]*[a-z0-9]$/);
+    }
+  }
+});
+
+test("container environments ship console logs to the workspace with Entra auth, not the disabled shared key", () => {
+  const environments = [];
+  (function walk(node) {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== "object") return;
+    if (node.type === "Microsoft.Resources/deployments" && node.properties?.parameters?.appLogsConfiguration) environments.push(node.properties.parameters);
+    Object.values(node).forEach(walk);
+  })(template);
+  assert.equal(environments.length, 1, "a loop declares the regional container environments");
+  const [parameters] = environments;
+  // The workspace has local (shared-key) auth disabled, which silently drops the log-analytics destination.
+  assert.deepEqual(parameters.appLogsConfiguration.value, { destination: "azure-monitor" });
+  const [setting] = parameters.diagnosticSettings.value;
+  assert.equal(setting.workspaceResourceId, "[parameters('workspaceId')]");
+  assert.equal(setting.logAnalyticsDestinationType, "Dedicated");
+  assert.deepEqual(setting.logCategoriesAndGroups, [{ categoryGroup: "allLogs" }]);
 });
 
 test("the durable store uses private Entra-only Basic SQL with a manual geo failover group", () => {

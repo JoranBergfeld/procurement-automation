@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { CommandRunner } from "./promotion.ts";
 import type { ObservedDatastore, ObservedEnvironment, ObservedRegion, SqlProbe } from "./observer.ts";
 
@@ -77,25 +80,32 @@ export async function collectEnvironment(input: { runner: CommandRunner; subscri
             .sort((a, b) => (b.properties?.startTime ?? "").localeCompare(a.properties?.startTime ?? ""))[0];
           if (!execution) throw new Error(`No successful SQL ${role} probe execution`);
           if (!Number.isFinite(Date.parse(execution.properties?.startTime ?? ""))) throw new Error(`Missing SQL ${role} probe execution time`);
-          const logs = await input.runner("az", ["containerapp", "job", "logs", "show", "--name", job.name,
-            "--execution", execution.name, "--container", container.name, "--tail", "100", "--format", "json", ...scope]);
-          if (logs.exitCode !== 0) throw new Error(`SQL ${role} probe log read failed: ${logs.stderr.trim()}`);
-          const entries: { Log?: string; log?: string; source?: string }[] = [];
-          let chunks: string[];
+          // Completed executions have no live replica, so their console output is read from the environment's workspace.
+          const workspaces = await read<{ customerId: string }[]>(["monitor", "log-analytics", "workspace", "list"]);
+          if (workspaces.length !== 1) throw new Error(`Expected one Log Analytics workspace for SQL ${role} probe logs`);
+          for (const value of [job.name, execution.name, container.name]) {
+            if (!/^[a-z0-9-]+$/.test(value)) throw new Error(`Unexpected SQL ${role} probe resource name: ${value}`);
+          }
+          const query = `ContainerAppConsoleLogs | where JobName == '${job.name}' and ContainerGroupName startswith '${execution.name}-' ` +
+            `and ContainerName == '${container.name}' | order by TimeGenerated asc | project Log`;
+          // A body file keeps KQL pipes away from cmd.exe, which runs az on Windows.
+          const bodyDirectory = mkdtempSync(join(tmpdir(), "procurement-probe-"));
+          const bodyFile = join(bodyDirectory, "query.json");
+          writeFileSync(bodyFile, JSON.stringify({ query, timespan: "P7D" }));
+          let logs;
           try {
-            JSON.parse(logs.stdout);
-            chunks = [logs.stdout];
-          } catch {
-            chunks = logs.stdout.trim().split(/\r?\n/).filter(Boolean);
+            logs = await input.runner("az", ["rest", "--method", "post",
+              "--url", `https://api.loganalytics.io/v1/workspaces/${workspaces[0].customerId}/query`,
+              "--resource", "https://api.loganalytics.io", "--body", `@${bodyFile}`,
+              "--subscription", input.subscriptionId, "--output", "json"]);
+          } finally {
+            rmSync(bodyDirectory, { recursive: true, force: true });
           }
-          for (const chunk of chunks) {
-            const parsed = JSON.parse(chunk);
-            entries.push(...(Array.isArray(parsed) ? parsed : [parsed]));
-          }
-          const probes = entries.flatMap((entry) => {
-            const text = entry.Log ?? entry.log;
-            if (text?.startsWith('{"source":"azure-sql"')) return [JSON.parse(text) as SqlProbe];
-            return entry.source === "azure-sql" ? [entry as SqlProbe] : [];
+          if (logs.exitCode !== 0) throw new Error(`SQL ${role} probe log read failed: ${logs.stderr.trim()}`);
+          const rows: unknown[][] = (JSON.parse(logs.stdout || "{}") as { tables?: { rows?: unknown[][] }[] }).tables?.[0]?.rows ?? [];
+          const probes = rows.flatMap(([text]) => {
+            if (typeof text !== "string" || !text.startsWith('{"source":"azure-sql"')) return [];
+            return [JSON.parse(text) as SqlProbe];
           });
           const probe = probes.at(-1);
           if (!probe || typeof probe.permissions?.client_id !== "string" ||
