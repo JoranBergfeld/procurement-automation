@@ -22,6 +22,16 @@ Supporting assumptions: [eForms notice validation assumptions](../assumptions/ef
 11. **Every result and the officer page state** that local validation is not TED approval, not acceptance by the public register, not official publication and not proof of legal compliance.
 12. **Evidence recorded with each validation event:** SDK version and archive hash, compiled-rules hash, engine versions, schema verdict, counts of evaluated rule contexts, failed rules with the SDK's rule identifier and English text, each Estonian check with its source and outcome, missing items, known gaps, and the generated notice XML with its SHA-256.
 
+## Campaign scenarios for NOTICE-001 and NOTICE-002
+
+Added on 2026-12-05 so that scripted and model-driven journeys run against the same approved contracts (`procurement-system/src/campaign/scenarios/notice.ts`).
+
+13. **The officer case page keeps a notice history.** Every notice event is listed in order with the notice state after it, for anyone who may view the case. A failed or inconclusive validation of an earlier draft therefore stays visible after correction and publication. The contracts ask what the *first* validation reported and what happened to a draft *without* a validation context; a read-only viewer could not see either once the draft had been corrected. The supplier notice list now names each listed notice's status (`platform-published`).
+14. **Observers are identities that do not act**: a reviewer identity with view-only access for the officer portal, the case auditor for the audit export, and the eligible supplier for the supplier portal.
+15. **The notice journeys use their own actor role with six operations**, each one request to a real product route. The shared officer operation for saving a notice draft always applies the complete validation context without saying so. In the first real-model trial the model-driven officer used it for a notice that was meant to have no context, and then published a validly passed notice. With its own operations the validation context is always stated, as in the product's notice form.
+16. **Observation wording.** Where a check's evidence names a field, the observation is that field. Where it names a described state, the read function classifies what the observer's page or export shows and gives each distinguishable state its own wording; the wording for the state a check describes is necessarily the check's own. The functions never read a contract and return `undefined` when the view does not show the evidence.
+17. **NOTICE-002 uses one case with two successive drafts** (first without a validation context, then with the complete one), because the product holds one notice per case and the only identity without approval authority that may open a case is assigned to that case.
+
 ## Context and alternatives
 
 - The product is a Node.js application in a `node:24-bookworm-slim` image and its test suite also runs on Windows. The SDK Schematron uses the XSLT 2 query binding, so it needs an XPath 2.0 or later processor.

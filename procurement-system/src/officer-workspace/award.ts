@@ -139,7 +139,8 @@ export function initAward(db: DatabaseSync): void {
     );
   `);
   // Award records belong to one tender. Workspaces created before tenders were distinguished hold only SYN-REVIEW-001.
-  for (const table of ["award_assessments", "award_comparisons", "award_inspections", "award_decisions", "award_signatures", "award_comparison_advice"]) {
+  // A signature belongs to the tender of the award decision it signs, so it carries no tender of its own.
+  for (const table of ["award_assessments", "award_comparisons", "award_inspections", "award_decisions", "award_comparison_advice"]) {
     const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Row[];
     if (!columns.some((column) => column.name === "tender_id")) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN tender_id TEXT NOT NULL DEFAULT 'SYN-REVIEW-001'`);
@@ -428,7 +429,7 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
       db.prepare("SELECT 1 FROM award_signatures WHERE award_id = ?").get(latest.award_id)) {
       json(res, 409, { status: "signature-not-permitted" }); return true;
     }
-    db.prepare("INSERT INTO award_signatures (award_id, officer, signed_at, tender_id) VALUES (?, ?, ?, ?)").run(latest.award_id, user, now, caseId);
+    db.prepare("INSERT INTO award_signatures (award_id, officer, signed_at) VALUES (?, ?, ?)").run(latest.award_id, user, now);
     json(res, 201, signature(latest.award_id, user, now)); return true;
   }
   json(res, 404, { status: "not-found" }); return true;

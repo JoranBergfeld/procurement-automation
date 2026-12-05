@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { recordOfferReplay } from "./supplier-observations.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
@@ -523,6 +524,7 @@ export function recordOfferAction(
     ...(action === "withdraw" ? { action } : {}) }));
   const previous = db.prepare("SELECT * FROM offer_submissions WHERE action_id = ?").get(actionId) as Row | undefined;
   if (previous) {
+    if (previous.tender_id === caseId && previous.supplier_org === member && previous.request_hash === requestHash) recordOfferReplay(db, previous, user);
     if (previous.tender_id !== caseId || previous.supplier_org !== member || previous.request_hash !== requestHash) {
       db.prepare(`INSERT INTO offer_action_conflicts (action_id, tender_id, supplier_org, actor_id, reason, created_at)
         VALUES (?, ?, ?, ?, 'action-id-conflict', ?)`).run(actionId, caseId, member, user, new Date().toISOString());
