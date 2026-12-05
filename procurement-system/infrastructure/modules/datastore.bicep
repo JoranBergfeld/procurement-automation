@@ -103,5 +103,7 @@ resource zoneGroups 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@202
 output server string = length(locations) > 1 ? '${failoverGroupName}${environment().suffixes.sqlServerHostname}' : '${serverNames[0]}${environment().suffixes.sqlServerHostname}'
 output primaryServer string = '${serverNames[0]}${environment().suffixes.sqlServerHostname}'
 output secondaryServer string = length(locations) > 1 ? serverNames[length(locations) - 1] : ''
+// Both logical servers of the failover group; either can hold the primary role after a failover.
+output geoPartners string = length(locations) > 1 ? join(serverNames, ',') : ''
 output database string = databaseName
 output failoverGroup string = length(locations) > 1 ? failoverGroupName : ''

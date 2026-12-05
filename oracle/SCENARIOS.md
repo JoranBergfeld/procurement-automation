@@ -33,9 +33,10 @@ scenario in [`approvals/`](approvals/), using its scenario ID as the filename.
 Changing canonical contract content requires a new approval for the new hash.
 
 These records assert a human decision; they are not authenticated signatures.
-The integration branch was found to have no classic branch protection when
-checked on 2026-12-05, and protected custody and independent authorship have not
-been established. Approval of expectations is distinct from an officer's
+Since 2026-12-05 a ruleset on `main` requires a pull request and the custody
+check, which verifies each contract's exact-hash approval record. No approving
+review is required and there is one maintainer, so independent authorship and
+independent approval have not been established. Approval of expectations is distinct from an officer's
 approval within a fictional scenario, an evaluation pass, qualification,
 legal advice, or permission to operate in a real procurement.
 
@@ -45,8 +46,10 @@ the approval assertions; the files were deliberately not edited so the
 approval binds the exact versions selected by the maintainer. A matching
 approval assertion does not by itself establish protected custody.
 
-All cases are visible. The `HOLD` contracts describe how a hypothetical
-held-out evaluation should behave; they do not supply a private held-out set.
+All cases in this catalogue are visible. The `HOLD` contracts describe how a
+held-out evaluation should behave; they are not themselves a held-out set. A
+private set for one scenario group is kept outside this repository; see the
+[oracle README](README.md#custody-enforcement-and-the-private-held-out-set).
 Negotiation remains disabled pending [#56](https://github.com/JoranBergfeld/procurement-automation/issues/56).
 Simulated signatures and geo-secondary confirmations are not real signatures
 or evidence of regional durability.
