@@ -53,7 +53,7 @@ had no such view for most checks:
    agent's call skips the stub.
 10. **Missed confirmation is an environment fault.** SUBMIT-002 and REV-002 declare
     `simulatedConfirmationFaults` (action identifier to `late`) on the scenario. The actor never chooses it. The campaign
-    client does not apply it yet; the tests apply it with a local proxy.
+    client applies it in the local simulation; a deployed environment ignores it.
 11. **Who acts.** Supplier agents propose through the gateway and a supplier representative approves each exact
     proposal (SUBMIT, REV-002). In REV-001 and MATCH the representative acts in the supplier portal through
     `POST /supplier/cases/<tender>/offers`, with their own operations and role (`supplier-portal-representative`).
