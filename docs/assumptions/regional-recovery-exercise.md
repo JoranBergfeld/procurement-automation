@@ -31,6 +31,15 @@ is validated for real use.
    that store only. A separate evidence store would need the check extended
    ([research](../research/regional-failover-evidence-consistency.md)).
 
+9. **A controlled-clock exercise may stand for DEPLOY-002's fixture.** The
+   contract's times are fixed in January 2026, so no real exercise can produce
+   them. The product's exercise logic on a simulated clock and simulated
+   infrastructure is taken as the fair way to observe that contract. It says
+   nothing about real recovery.
+10. **The operator's type comes from the exercise definition.** In the
+    controlled exercise the acting mock identity is recorded with the type its
+    entry in the authorised list declares. Mock identities are impersonable.
+
 ## Impact if false
 
 - 1, 2: recovery time and offer survival could be worse in a real outage than the exercise shows.
@@ -39,6 +48,7 @@ is validated for real use.
 - 6: the exercise does not demonstrate the authorised-human control required before real use.
 - 7: the first qualification run may fail on discovery or log reading rather than on recovery.
 - 8: decisions could reference evidence that was not recovered without the check noticing.
+- 9, 10: a DEPLOY-002 verdict would be read as recovery or attribution evidence, which it is not.
 
 ## Validation
 

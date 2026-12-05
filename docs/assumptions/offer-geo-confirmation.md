@@ -33,6 +33,12 @@ the qualification and prod-sim runtime probes; none is validated for real use.
    environments use the same peering and private DNS design; their runtime
    probes confirmed the fence after the first promotion of this change.
 
+8. **The simulation's two instants are an honest order.** The labelled local
+   simulation is synchronous, so "confirmation applied" and "outcome recorded"
+   are two readings of the same clock within one request and can be equal to
+   the millisecond. They show the order the code applies them in, not a
+   confirmation by any second system.
+
 ## Impact if false
 
 - 1: an acknowledged offer could be lost in a failover; no offer acknowledgement
@@ -42,6 +48,7 @@ the qualification and prod-sim runtime probes; none is validated for real use.
 - 5, 7: every offer action in a two-region environment fails closed as
   `retryable-failure`.
 - 6: `test` evidence would be mistaken for regional durability.
+- 8: an ordering check judged on the simulation would be read as more than the simulation's own bookkeeping.
 
 ## Validation
 

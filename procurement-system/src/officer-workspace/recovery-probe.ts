@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { completeOfferAction, offerAudit, offerConfirmationPolicy, recordOfferAction } from "./offers.ts";
+import { completeOfferAction, offerAudit, offerConfirmationPolicy, recordOfferAction, type OfferActionResult } from "./offers.ts";
 import { evidenceConsistency } from "./evidence-consistency.ts";
 
 // A dedicated fictional tender for recovery exercises. Its marker offers run the ordinary supplier offer lifecycle and
@@ -50,6 +50,15 @@ export async function handleRecoveryProbe(
   }
   const actionId = new URLSearchParams(body).get("action_id")?.trim() ?? "";
   if (!/^RECOVERY-[A-Za-z0-9-]{1,80}$/.test(actionId)) { json(res, 400, { status: "invalid-submission" }); return true; }
+  completeOfferAction(db, res, recordRecoveryMarker(db, actionId, user, ""), (response, result) => json(response, result.status, result.body));
+  return true;
+}
+
+/**
+ * Registers a marker offer version with its supporting evidence on the recovery tender and submits it through the
+ * ordinary offer lifecycle. The caller sends the result through `completeOfferAction` where a real fence applies.
+ */
+export function recordRecoveryMarker(db: DatabaseSync, actionId: string, user: string, simulatedConfirmation: string): OfferActionResult {
   ensureFixture(db);
   const version = `marker-${actionId}`;
   const content = `SYNTHETIC-RECOVERY-MARKER-${actionId}`;
@@ -57,9 +66,8 @@ export async function handleRecoveryProbe(
     VALUES (?, ?, ?, ?, 1, 'draft', 0)`).run(RECOVERY_TENDER, organisation, version, content);
   db.prepare("INSERT OR IGNORE INTO offer_evidence VALUES (?, ?, ?, ?, ?, 1)")
     .run(`evidence-${actionId}`, RECOVERY_TENDER, organisation, version, `Synthetic supporting evidence for ${actionId}`);
-  completeOfferAction(db, res, recordOfferAction(db, RECOVERY_TENDER, organisation, user, new URLSearchParams({
+  return recordOfferAction(db, RECOVERY_TENDER, organisation, user, new URLSearchParams({
     action_id: actionId, offer_version: version, signed_version: version, amount_eur: "1",
     evidence_ids: `evidence-${actionId}`, confidential_content: content,
-  }), ""), (response, result) => json(response, result.status, result.body));
-  return true;
+  }), simulatedConfirmation);
 }

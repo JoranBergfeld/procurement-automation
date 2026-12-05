@@ -71,20 +71,31 @@ confirmed a specific commit on the secondary.
 12. **Exercise schedule for GEO-001/002.** A real secondary confirms in about a
     second, so the contracts' timing cannot occur by itself. The fixed fictional
     identity `offer-exercise-controller` may schedule, for the next offer action
-    on `SYN-LIMIT-001` or `SYN-LIMIT-002`: a hold before the real fence starts
-    (at most 120 s), a tender deadline placed after that action's commit, and a
-    deadline-snapshot evaluation during the hold. A hold can only delay or fail
-    an action. Held past the timeout, the action fails at the timeout and the
-    real fence then runs and is recorded as a late confirmation that changes
-    nothing. In the local simulation such a hold is the labelled `late` result.
-    Schedules, replays and snapshot evaluations are recorded in the case audit.
-13. **A second fictional Amber Pine reader.** `supplier-amber-pine-reader` only
-    reads, so the supplier's own view can be observed by an identity that did
-    not act. The case's auditor may read the deadline snapshot.
-14. **Fixture names in the GEO scenarios.** The contracts call the offer
-    versions `A0` and `A1`; the product fixtures are `offer-C-v1`, `offer-C-v2`
-    and `offer-A-v1`. The scenario module maps them from the contracts' fixture
-    descriptions and reports any other version unchanged.
+    on the exercise's own tenders `GEO-T1` or `GEO-T2` only: a hold before the
+    real fence starts (at most 120 s), a tender deadline placed after that
+    action's commit, and a deadline-snapshot evaluation during the hold. A hold
+    can only delay or fail an action. Held past the timeout, the action fails at
+    the timeout and the real fence then runs and is recorded as a late
+    confirmation that changes nothing. In the local simulation such a hold is
+    the labelled `late` result. Schedules, replays and snapshot evaluations are
+    recorded in the case audit.
+13. **The GEO journeys have fixture tenders of their own.** `GEO-T1` (supplier A
+    submits version `A1`) and `GEO-T2` (supplier A holds accepted `A0` and
+    revises to `A1`) are seeded with published case limits, because the
+    contracts state that permissions and checks are satisfied. The product's
+    records carry those names, so observations report identifiers as recorded.
+    An earlier version of the scenarios mapped another scenario's fixture names
+    to `A0`/`A1`; the custody review rejected that as a translation written from
+    the contract, and it was removed. Supplier A is Amber Pine. The read-only
+    identities are `auditor-geo-001` and the existing `observer-amber-pine`.
+14. **The labelled simulation keeps a receipt of its own.** For an action that
+    needed confirmation under the local simulation the product records when the
+    simulated confirmation was applied and when the outcome was recorded. The
+    receipt is marked `simulated`, names no server or checkpoint, and is shown
+    in the offer audit as `simulated_confirmation`, never as `confirmation`. A
+    late simulated confirmation is still the timeout failure. This lets a
+    contract that judges the simulation observe "acknowledged after
+    confirmation" from two recorded instants; it is not GEO evidence.
 
 ## Alternatives rejected
 
@@ -113,9 +124,11 @@ confirmed a specific commit on the secondary.
 - This is not SQL Ledger. An acknowledgement proves nothing about ledger-digest
   RPO, cross-store consistency or legal timeliness.
 
-- The exercise schedule moves a tender deadline. It is confined to two fixture
-  tenders and one fictional identity, and every use is in the audit, but it is a
-  test control inside the product and must not exist in a real deployment.
+- The exercise schedule moves a tender deadline. It is confined to the
+  exercise's own two fixture tenders and one fictional identity, and every use
+  is in the audit, but it is a test control inside the product and must not
+  exist in a real deployment.
+- The seeded GEO tenders appear as two more cases in the officer's case list.
 
 ## Open questions
 

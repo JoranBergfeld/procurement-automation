@@ -42,7 +42,7 @@ function sandbox({ loseAcknowledgedMarker = false, standbyNeverRecovers = false,
           readable_before_marker: { total: readable.length, accepted: readable.length, latest: readable.map((m) => ({
             action_id: m.action_id, status: "accepted", acknowledged: true, secondary_confirmation: "positive-geo-secondary",
             evidence_integrity: "verified", primary_committed_at: m.submitted_at, confirmed_at: m.submitted_at,
-            secondary_server: m.secondary })) } },
+            outcome_recorded_at: m.responded_at, secondary_server: m.secondary })) } },
       };
       markers.push({ ...marker, secondary: primary === "sql-pri" ? "sql-sby" : "sql-pri" });
       cases.push(reference);
@@ -179,25 +179,24 @@ test("in a Container Apps environment the journey output is read from the worksp
   assert.ok(calls.filter((call) => !call.startsWith("az rest")).every((call) => call.includes("--resource-group rg --subscription sub")));
 });
 
-test("the drill's evidence can be laid out as a one-run campaign whose recorded hashes match the files", async () => {
+test("a real drill is laid out as measured evidence that is bound to no contract", async () => {
   const { recoveryCampaignEvidence } = await import("../../src/deployment/recovery-observations.ts");
   const { createHash } = await import("node:crypto");
   const { log, input } = sandbox();
   await runRegionalRecoveryExercise(input);
   const logText = log.map((event) => JSON.stringify(event)).join("\n");
-  const options = { campaignId: "DEPLOY-002-LIVE", operator: "recovery-operator-002", operatorType: "human", environment: "qualification", applicationVersion: "test", logText };
+  const options = { campaignId: "DRILL-LIVE-1", operator: "operator-x", operatorType: "agent", environment: "qualification", applicationVersion: "test", logText };
   const files = recoveryCampaignEvidence(log, { ...options, restored: true, reason: "" });
-  const run = "campaigns/DEPLOY-002-LIVE/tenders/deploy-002-regional-recovery-exercise/scripted";
-  const summary = JSON.parse(files["campaigns/DEPLOY-002-LIVE/summary.json"]);
+  const run = "campaigns/DRILL-LIVE-1/tenders/regional-recovery-drill/scripted";
+  assert.deepEqual(Object.keys(files).sort(), ["campaigns/DRILL-LIVE-1/summary.json", `${run}/observations.json`, `${run}/run-record.json`]);
+  const summary = JSON.parse(files["campaigns/DRILL-LIVE-1/summary.json"]);
   const record = JSON.parse(files[`${run}/run-record.json`]);
-  const observations = JSON.parse(files[`${run}/oracle-observations.json`]);
   assert.equal(record.status, "completed");
-  assert.equal(record.contract_id, "DEPLOY-002");
-  assert.equal(observations.format, "campaign-oracle-observations/v1");
-  const sha = (text) => createHash("sha256").update(text).digest("hex");
-  assert.equal(summary.runs[0].evidence.oracle_observations.sha256, sha(files[`${run}/oracle-observations.json`]));
-  assert.equal(summary.runs[0].evidence.observations.sha256, sha(files[`${run}/observations.json`]));
-  assert.equal(observations.observations.find((item) => item.evidence === "recovery.report.ledger_digest.sla_backed_15_minute_guarantee").value, false);
+  assert.equal(record.contract_id, null, "the oracle step lists the drill as unjudged");
+  assert.equal(record.evidence_kind, "measured-real-clock-drill");
+  assert.equal(record.lifecycle_facts["recovery.exercise.outcome"], "restored");
+  assert.equal(record.stages[0].actor.type, "agent");
+  assert.equal(summary.runs[0].evidence.observations.sha256, createHash("sha256").update(files[`${run}/observations.json`]).digest("hex"));
   const stopped = JSON.parse(recoveryCampaignEvidence(log, { ...options, restored: false, reason: "the standby region did not serve the journey" })[`${run}/run-record.json`]);
   assert.equal(stopped.status, "incomplete");
 });
