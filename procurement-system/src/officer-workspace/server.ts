@@ -8,10 +8,13 @@ import { initializeWorkspace } from "../storage/initialize.ts";
 import { serveStoredRequest } from "../storage/http.ts";
 import { randomBytes } from "node:crypto";
 import { handleAccess, knownAccessIdentity } from "./access.ts";
+import { handleAccessAudit } from "./access-audit.ts";
 import {
   escalationAuditEvidence, handleEscalations, renderEscalationPanel,
 } from "./escalation.ts";
 import { handleLimits } from "./limits.ts";
+import { handleLimitsReview } from "./limits-review.ts";
+import { handleGatewayLog, recordGatewayExchange } from "./gateway-log.ts";
 import { handleOperations } from "./operations.ts";
 import { handleOffers } from "./offers.ts";
 import { handleRecoveryProbe, RECOVERY_OBSERVER, RECOVERY_OPERATOR } from "./recovery-probe.ts";
@@ -49,6 +52,11 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "supplier-case-002": { create: false, edit: false, approve: false, view: false, audit: null },
   "auditor-limit-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-001" },
   "auditor-limit-002": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-002" },
+  // Reads the X-Road stub's message log and nothing else.
+  "gateway-log-auditor": { create: false, edit: false, approve: false, view: false, audit: null },
+  // Read the independent access audit of the organisations in their scope.
+  "access-auditor-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "access-auditor-002": { create: false, edit: false, approve: false, view: false, audit: null },
   "auditor-award-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-REVIEW-001" },
   "reviewer-trans-a": { create: false, edit: false, approve: false, view: false, audit: null },
   "reviewer-trans-t": { create: false, edit: false, approve: false, view: false, audit: null },
@@ -56,10 +64,15 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
   "reviewer-esc-002": { create: false, edit: false, approve: false, view: true, audit: null },
   "senior-reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
+  "auditor-esc-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-ESC-001" },
+  "auditor-esc-002": { create: false, edit: false, approve: false, view: false, audit: "SYN-ESC-002" },
   "ops-admin-001": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-admin-002": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-reviewer-001": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-unauthorised-001": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops001-pause-administrator": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops001-procurement-reviewer": { create: false, edit: false, approve: false, view: false, audit: null },
+  "ops002-unauthorised-resolver": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-auditor-001": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-auditor-002": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-trace-reader-001": { create: false, edit: false, approve: false, view: false, audit: null },
@@ -288,9 +301,12 @@ async function handle(
     read: !!identities[identity] && (identities[identity].audit === reference || mayView(identity, reference)),
     approve: !!identities[identity]?.approve && mayView(identity, reference),
   }), inference)) return;
+  if (handleGatewayLog(db, req, res, url, user)) return;
+  if (handleLimitsReview(db, req, res, url, user)) return;
   if (await handleLimits(db, req, res, url, user)) return;
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleTransparency(db, req, res, url, user)) return;
+  if (handleAccessAudit(db, req, res, url, user)) return;
   if (await handleAccess(db, req, res, url, user)) return;
   if (await handleRecoveryProbe(db, req, res, url, user)) return;
   if (await handleOffers(db, req, res, url, user)) return;
@@ -568,6 +584,7 @@ export function createOfficerServer(store: WorkspaceStore, inference: InferenceC
     const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
     serveStoredRequest(target, req, res, async (database, response) => {
       await handle(database, req, response, inference, tender !== undefined);
+      recordGatewayExchange(database, req, response, actor(req));
     }).catch((error: unknown) => {
       if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
       console.error(error);
