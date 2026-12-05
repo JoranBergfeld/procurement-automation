@@ -14,7 +14,6 @@ import { handleOperations } from "./operations.ts";
 import { handleOffers } from "./offers.ts";
 import { handleClarifications } from "./clarifications.ts";
 import { handleBuyerClarification } from "./buyer-clarification.ts";
-import { createInferenceClientFromEnv } from "../agent-runtime/inference.ts";
 import { handleReviews } from "./reviews.ts";
 import { handleAward } from "./award.ts";
 import { handleTransparency } from "./transparency.ts";
