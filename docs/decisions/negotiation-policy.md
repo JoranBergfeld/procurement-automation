@@ -126,14 +126,25 @@ These were made within the delegated scope to deliver the decision above.
     uses the Buyer agent where the request halts before any model call, and
     the officer's own position for the out-of-envelope case, so that the
     blocked value does not depend on what a model proposes.
-12. **One NEG-002 check is reported unavailable, not guessed.** The campaign
-    observer cannot read through the gateway. The alternative, letting a
-    supplier agent's own read stand as the observation, would let an acting
-    identity observe itself.
+12. **The gateway check is read by an agent that takes no part.** Supplier
+    B's agent acts in no stage of the NEG-002 journey and is granted access
+    only to observe. Letting an acting agent's own read stand as the
+    observation would let an identity observe itself.
 13. **Supplier-scoped views were added for observation.** A supplier's
     correspondence view and the auditor's supplier-scoped trace give the
     confidentiality checks one read-only view each. They show correspondence
     only; offers and published limits stay on their own routes.
+14. **A blocking scope is one item, in words.** A blocked negotiation records
+    `proposed negotiation and dependent work`, and a blocked clarification
+    `proposed disclosure and dependent work`. The approved contracts state the
+    scope as that single phrase, and the oracle's evidence conventions report
+    a one-item scope as the item. Recording identifiers and letting an
+    observer reword them would have made the observer supply the phrase.
+15. **Observations follow the oracle's evidence conventions.** Each read is
+    computed from the read-only response alone. The read for "took effect"
+    no longer uses the journey's confidential detail; it needs a record that
+    shows the blocked step. A state other than the checked one is reported as
+    that state, so it fails rather than staying inconclusive.
 
 ## Consequences
 
@@ -175,12 +186,13 @@ These were made within the delegated scope to deliver the decision above.
   identities and evidence read from the product's own surfaces. It is not
   independently protected evidence and not qualification.
 - The campaign scenarios `neg-001` and `neg-002` ran three times locally in
-  both modes with the sandbox model as person and as product agent. The
-  oracle reported `pass` for NEG-001 in both modes and `inconclusive` for
-  NEG-002 in both modes; the only check not passing was the gateway check
-  that the campaign cannot observe. The wording of the goals was adjusted
-  after earlier failing runs, so this is not a reliability measurement. See
-  the product README for the table and the caveats.
+  both modes on the final code, with the sandbox model as person and as
+  product agent, judged by `python -m oracle.campaign`. NEG-002 passed in
+  both modes in all three runs. NEG-001 passed in scripted mode in all three
+  and in model-driven mode in two; in the third the person model failed to
+  distribute the clarification and the oracle failed two checks. The goals
+  were reworded after earlier failing runs, so this is not a reliability
+  measurement. See the product README for the table and the caveats.
 - One live probe of `buyer-negotiation@1.0.0` on the sandbox Foundry
   deployment `gpt-4.1-mini` (configured version `2025-04-14`) proposed 105
   for an in-envelope objective, and was held and escalated with "published
