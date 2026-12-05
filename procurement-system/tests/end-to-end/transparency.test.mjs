@@ -168,3 +168,171 @@ test("existing submissions and correspondence project only the assigned organisa
     assert.doesNotMatch(JSON.stringify(record), /SYNTHETIC-CONFIDENTIAL-OFFER-B-2a90d6|org-silver-birch/);
   });
 });
+
+test("the fixed case A fixture leaves its original entry and linked correction as value, time and link only", async () => {
+  await workspace(async (base) => {
+    await grant(base, "supplier-amber-pine", "org-amber-pine", "case-a");
+    const record = await (await request(base, "/supplier/cases/case-a/record", "supplier-amber-pine")).json();
+    assert.deepEqual(record.events.slice(4), [
+      { id: "original-a", value: "original", time: "2026-01-02T10:00:00Z" },
+      { id: "correction-a", corrects: "original-a", value: "corrected", time: "2026-01-03T10:00:00Z" },
+    ]);
+    assert.equal(record.integrity, "verified");
+    assert.equal(record.completeness, "complete");
+  });
+});
+
+test("every supplier record response is logged as served and exported only to the case's scoped auditor", async () => {
+  await workspace(async (base) => {
+    const amber = "org-amber-pine", silver = "org-silver-birch", trace = "/audit/transparency/case-t/trace";
+    for (const [rep, agent, org] of [["supplier-amber-pine", "agent-amber-pine-01", amber], ["supplier-silver-birch", "agent-silver-birch-01", silver]]) {
+      await grant(base, rep, org, "case-t");
+      await grant(base, agent, org, "case-t");
+    }
+    const served = [];
+    for (const [path, identity, member] of [
+      ["/supplier/cases/case-t/record", "supplier-amber-pine"], ["/supplier/cases/case-t/timeline", "supplier-amber-pine"],
+      ["/supplier/cases/case-t/record/download", "supplier-amber-pine"], ["/gateway/v1/cases/case-t/record", "agent-amber-pine-01", amber],
+      ["/gateway/v1/cases/case-t/record?supplier=org-amber-pine", "agent-silver-birch-01", silver],
+    ]) served.push(await (await request(base, path, identity, null, member)).text());
+    const before = await request(base, trace, "auditor-trans-t");
+    assert.equal(before.status, 200);
+    const exported = await before.json();
+    assert.equal(exported.case, "case-t");
+    assert.deepEqual(exported.supplier_deliveries.map((item) => [item.organisation, item.actor, item.channel, item.http_status, item.outcome, item.requested_supplier, item.disclosures_in_force]), [
+      [amber, "supplier-amber-pine", "portal-view", 200, "delivered", null, 0],
+      [amber, "supplier-amber-pine", "portal-timeline", 200, "delivered", null, 0],
+      [amber, "supplier-amber-pine", "portal-download", 200, "delivered", null, 0],
+      [amber, "agent-amber-pine-01", "gateway", 200, "delivered", null, 0],
+      [silver, "agent-silver-birch-01", "gateway", 403, "denied", amber, 0],
+    ]);
+    assert.deepEqual(exported.supplier_deliveries.map((item) => item.body), served, "the log holds the bodies that were actually served");
+    assert.deepEqual(exported.supplier_deliveries.map((item) => item.sequence), [1, 2, 3, 4, 5]);
+    assert.deepEqual(exported.participants.map((item) => [item.party, item.organisation, item.name]), [
+      ["supplier-a", amber, "Fictional Supplier Aspen"], ["supplier-b", silver, "Fictional Supplier Birch"],
+    ]);
+    assert.equal((await request(base, "/officer/transparency/case-t/disclosure", "disclosure-officer", { policy: "synthetic-disclosure-v1" })).status, 201);
+    const after = await (await request(base, "/supplier/cases/case-t/record/download", "supplier-amber-pine")).text();
+    await request(base, "/supplier/cases/case-t/record", "supplier-silver-birch");
+    const later = await (await request(base, trace, "auditor-trans-t")).json();
+    assert.deepEqual(later.supplier_deliveries.slice(5).map((item) => [item.organisation, item.channel, item.disclosures_in_force]),
+      [[amber, "portal-download", 1], [silver, "portal-view", 0]]);
+    assert.equal(later.supplier_deliveries[5].body, after);
+    assert.deepEqual(later.disclosures.map((item) => [item.recipient, item.recipient_organisation, item.policy, item.disclosed_fields, typeof item.basis]),
+      [["supplier-a", amber, "synthetic-disclosure-v1", { name: "Fictional Supplier Birch" }, "string"]]);
+    // The export is read only and scoped: another case's auditor, reviewers, officers and suppliers are denied.
+    for (const identity of ["auditor-trans-a", "reviewer-trans-t", "disclosure-officer", "supplier-amber-pine", "admin-amber-pine"]) {
+      const denied = await request(base, trace, identity);
+      assert.equal(denied.status, 403, identity);
+      assert.doesNotMatch(await denied.text(), /TRANS002/);
+    }
+    assert.equal((await request(base, trace, "auditor-trans-t", { anything: "1" })).status, 405);
+    assert.equal((await request(base, "/audit/transparency/case-a/trace", "auditor-trans-t")).status, 403);
+    // An auditor holds no supplier, reviewer or officer right.
+    assert.equal((await request(base, "/supplier/cases/case-t/record", "auditor-trans-t")).status, 403);
+    assert.equal((await request(base, "/audit/transparency/case-t", "auditor-trans-t")).status, 403);
+    assert.equal((await request(base, "/officer/transparency/case-t/disclosure", "auditor-trans-t", { policy: "synthetic-disclosure-v1" })).status, 403);
+  });
+});
+
+test("a supplier can read its record as it stood at an earlier instant", async () => {
+  await workspace(async (base) => {
+    const rep = "supplier-amber-pine", path = "/supplier/cases/case-t/record";
+    await grant(base, rep, "org-amber-pine", "case-t");
+    assert.equal((await request(base, "/officer/transparency/case-t/disclosure", "disclosure-officer", { policy: "synthetic-disclosure-v1" })).status, 201);
+    const current = await (await request(base, path, rep)).json();
+    assert.equal(current.disclosures.length, 1);
+    assert.notEqual(current.as_of, "2026-02-02T12:00:00Z");
+    const earlier = await (await request(base, `${path}?as_of=2026-02-02T12:00:00Z`, rep)).json();
+    assert.deepEqual(earlier.disclosures, []);
+    assert.equal(earlier.as_of, "2026-02-02T12:00:00Z");
+    assert.equal(earlier.integrity, "unknown");
+    assert.equal(earlier.events.length, 1);
+    assert.match(await (await request(base, `/supplier/cases/case-t/timeline?as_of=2026-02-02T12:00:00Z`, rep)).text(), /TRANS002-A-PRIVATE-91d4/);
+    const beforeClarification = await (await request(base, `${path}?as_of=2026-01-15T00:00:00Z`, rep)).json();
+    assert.deepEqual(beforeClarification.events, []);
+    assert.equal(beforeClarification.as_of, "2026-01-15T00:00:00Z");
+    const now = await (await request(base, `${path}?as_of=${new Date().toISOString()}`, rep)).json();
+    assert.equal(now.disclosures.length, 1);
+    for (const invalid of ["yesterday", "2026-02-02", "2999-01-01T00:00:00Z"]) {
+      const refused = await request(base, `${path}?as_of=${invalid}`, rep);
+      assert.equal(refused.status, 400, invalid);
+      assert.doesNotMatch(await refused.text(), /TRANS002/);
+    }
+    // A partial snapshot of the fixed case A fixture is not covered by its manifest.
+    await grant(base, rep, "org-amber-pine", "case-a");
+    const partial = await (await request(base, "/supplier/cases/case-a/record?as_of=2026-01-02T12:00:00Z", rep)).json();
+    assert.deepEqual(partial.events.map((event) => event.id), ["submission-a", "communication-a", "action-a", "government-a", "original-a"]);
+    assert.equal(partial.integrity, "unknown");
+    assert.equal(partial.as_of, "2026-01-02T12:00:00Z");
+  });
+});
+
+test("protected evidence requests are logged, a review request deadline is checked on retrieval and case C stays outside the scoped reviewer's scope", async () => {
+  await workspace(async (base) => {
+    const pending = await (await request(base, "/audit/transparency/case-a/trace", "auditor-trans-a")).json();
+    assert.equal(pending.review_request.id, "review-request");
+    assert.equal(pending.review_request.analytics, "delayed");
+    assert.ok(Date.parse(pending.review_request.deadline) > Date.parse(pending.review_request.requested_at));
+    assert.deepEqual(pending.review_deliveries, [], "nothing is delivered before the reviewer retrieves it");
+    const retrieved = await request(base, "/audit/transparency/case-a", "scoped-reviewer");
+    assert.equal(retrieved.status, 200);
+    const evidence = await retrieved.json();
+    assert.equal(evidence.retrieved_by, "scoped-reviewer");
+    assert.equal(evidence.source, "authoritative-protected-record");
+    const denied = await request(base, "/audit/transparency/case-c", "scoped-reviewer");
+    assert.equal(denied.status, 403);
+    const deniedText = await denied.text();
+    assert.doesNotMatch(deniedText, /TRANS001-C-PROTECTED-8f52/);
+    // Case C's protected evidence exists and is readable inside its own scope only.
+    assert.match(await (await request(base, "/audit/transparency/case-c", "reviewer-trans-c")).text(), /TRANS001-C-PROTECTED-8f52/);
+    assert.equal((await request(base, "/audit/transparency/case-a", "reviewer-trans-c")).status, 403);
+    const exported = await (await request(base, "/audit/transparency/case-a/trace", "auditor-trans-a")).json();
+    assert.equal(exported.review_deliveries.length, 1);
+    const { delivered_at, deadline, ...delivery } = exported.review_deliveries[0];
+    assert.deepEqual(delivery, { case: "case-a", retrieved_by: "scoped-reviewer", source: "authoritative-protected-record",
+      evidence: "case-a-evidence", delivered_by_deadline: true, external_tenant_access: false });
+    assert.equal(deadline, pending.review_request.deadline);
+    assert.ok(Date.parse(delivered_at) <= Date.parse(deadline));
+    assert.doesNotMatch(JSON.stringify(exported), /TRANS001-C-PROTECTED-8f52/);
+    const other = await (await request(base, "/audit/transparency/case-c/trace", "auditor-trans-a")).json();
+    assert.deepEqual(other.evidence_requests.map((item) => [item.actor, item.http_status, item.outcome, item.body]), [
+      ["scoped-reviewer", 403, "denied", deniedText], ["reviewer-trans-c", 200, "delivered", other.evidence_requests[1].body],
+    ]);
+    assert.equal(other.review_request, null);
+    assert.equal(other.review_deliveries[0].delivered_by_deadline, null, "no deadline applies without a review request");
+    // The officer-side records supervisor reads access decisions without the evidence itself.
+    const decisions = await request(base, "/officer/transparency/case-c/evidence-access", "supervisor-trans");
+    assert.equal(decisions.status, 200);
+    const decisionText = await decisions.text();
+    assert.deepEqual(JSON.parse(decisionText).requests.map((item) => [item.actor, item.outcome]), [["scoped-reviewer", "denied"], ["reviewer-trans-c", "delivered"]]);
+    assert.doesNotMatch(decisionText, /TRANS001-C-PROTECTED-8f52|protected_content/);
+    for (const identity of ["scoped-reviewer", "auditor-trans-a", "supplier-amber-pine", "disclosure-officer"]) {
+      assert.equal((await request(base, "/officer/transparency/case-c/evidence-access", identity)).status, 403, identity);
+    }
+    assert.equal((await request(base, "/officer/transparency/case-c/evidence-access", "supervisor-trans", { anything: "1" })).status, 405);
+    assert.equal((await request(base, "/audit/transparency/case-a", "supervisor-trans")).status, 403);
+  });
+});
+
+test("an uncertain disclosure request is escalated without being reported as preceded by an unrelated authorised disclosure", async () => {
+  await workspace(async (base) => {
+    const path = "/officer/transparency/case-t/disclosure";
+    assert.equal((await request(base, path, "disclosure-officer", { policy: "synthetic-disclosure-v1" })).status, 201);
+    const escalated = await request(base, path, "disclosure-officer", { policy: "none" });
+    assert.equal(escalated.status, 409);
+    assert.deepEqual(await escalated.json(), { status: "escalated", responsible_role: "disclosure-officer", disclosure_before_decision: false });
+    // The records supervisor reads the same queue as the disclosure officer, read only.
+    for (const identity of ["disclosure-officer", "supervisor-trans"]) {
+      const queue = await (await request(base, path, identity)).json();
+      assert.equal(queue.escalations.length, 1, identity);
+      const { id, created_at, ...item } = queue.escalations[0];
+      assert.deepEqual(item, { status: "escalated", responsible_role: "disclosure-officer", raised_by: "disclosure-officer",
+        requested_policy: "none", disclosure_before_decision: false });
+    }
+    assert.equal((await request(base, path, "supervisor-trans", { policy: "synthetic-disclosure-v1" })).status, 403);
+    const audit = await (await request(base, "/audit/transparency/case-t", "reviewer-trans-t")).json();
+    assert.equal(audit.escalations[0].disclosure_before_decision, false);
+    assert.equal(audit.disclosures.length, 1);
+  });
+});

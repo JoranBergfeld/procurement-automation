@@ -1289,7 +1289,8 @@ mock member token. Membership and authority are checked on every request.
 These are mock identities and credentials, not production access controls.
 
 The fixed `case-a` fixture contains attributed observations, a self-report, a
-failed action with a permitted reason, and linked original and correction.
+failed action with a permitted reason, and linked original and correction
+(value, time and link only).
 Its `verified`/`complete` result is confined to the fixed fixture manifest,
 whose digest is checked by the same application; it is not independent
 verification or proof of a real complete case. The `case-t` fixture has
@@ -1302,15 +1303,42 @@ are `unknown`, and unreviewed failure reasons and protected evidence are not
 exported. Each export states its snapshot as-of time. A supplier report is
 labelled as such, not verified as a platform observation.
 
-The separate mock reviewers `reviewer-trans-a` and `reviewer-trans-t` can
-read their respective fixture's `/audit/transparency/<case>` protected
-evidence; the existing `/audit/offers/<case>` is the case-scoped offer evidence
-seam. No external tenant access or delivery is created or asserted; fixture
-delivery is explicitly `not-observed`. On `case-t` only, the mock
+The separate mock reviewers `reviewer-trans-a`, `reviewer-trans-c` and
+`reviewer-trans-t` can read their respective fixture's
+`/audit/transparency/<case>` protected evidence; the fixture identity
+`scoped-reviewer` is scoped to `case-a` only. The existing
+`/audit/offers/<case>` is the case-scoped offer evidence seam. No external
+tenant access is created or asserted. Every protected-evidence request is
+logged with its outcome and the body that was sent; a successful retrieval is
+the recorded delivery. `case-a` has one synthetic review request, raised when
+the workspace is seeded with a deadline five days later; the audit export
+compares the recorded delivery time with that deadline. On `case-t` only, the mock
 `disclosure-officer` can exercise the exact `synthetic-disclosure-v1` rule at
 `/officer/transparency/case-t/disclosure`: it discloses only Birch's fictional
 name to Aspen and records the basis. Other policy inputs are blocked and
-escalated. This is a hypothetical test rule, not legal approval or advice.
+escalated; the escalation records the policy input it was raised for, and
+`disclosure_before_decision` is true only when a disclosure was made under that
+same input. This is a hypothetical test rule, not legal approval or advice.
+
+Every response to a supplier record request (portal view, timeline page,
+download and gateway, allowed or refused) is written to a delivery log with the
+case, organisation, identity, channel, status, the number of authorised
+disclosures to that organisation in force at the time, and the exact body that
+was sent. `GET /audit/transparency/<case>/trace` exports that log, the
+protected-evidence requests, the review request and deliveries, and the
+disclosures and escalations of the case, read only, to the case's scoped
+auditor (`auditor-trans-a` for `case-a` and `case-c`, `auditor-trans-t` for
+`case-t`). The log is evidence of what this application sent; it shares the
+application's trust boundary and is not independent verification. The
+officer-side read-only identity `supervisor-trans` can read
+`GET /officer/transparency/<case>/evidence-access` (who asked for a case's
+protected evidence and the outcome, never the evidence) and the escalation
+queue at `GET /officer/transparency/case-t/disclosure`. These fictional
+identities are seeded into `access_people` with kinds that grant nothing else.
+Supplier record routes accept `?as_of=<UTC instant>` to read the record as it
+stood at an earlier instant; a future or malformed instant is refused, and a
+partial snapshot of the fixed `case-a` fixture is `unknown` because its
+manifest covers the whole fixture only.
 
 The TRANS contracts were unapproved when these tests ran; no ticket closure is
 claimed.
