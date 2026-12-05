@@ -980,6 +980,34 @@ There is no live X-Road, Azure, real evidence delivery or legal assurance.
 
 ## Synthetic procurement KPI reconciliation
 
+### Fabric KPI reporting (#100)
+
+`src/reporting/fabric-kpis.ts` exports KPI-001 and KPI-002 as four tables. `source_observations` is an append-only event log with a SHA-256 digest per row. `unit_metrics` and `workflow_rollups` hold the calculated KPIs, and `kpi_manifest` records the source digest, row count, `as_of` and calculation version. After the tables are read back from Fabric, `reconcileFabricKpis` checks them against every check in `oracle/contracts/kpi-001.json` and `kpi-002.json`. It also checks the source digest and recomputes the KPIs from Fabric's own source rows. `src/reporting/fabric-dashboard.ts` builds the following:
+
+- a Direct Lake semantic model, typed from the column types Fabric reports, which refuses to build if a numeric or boolean column was loaded as text;
+- a one-page report that shows the KPI roll-ups, provenance and reconciliation results;
+- the `kpi_reconciliation` table.
+
+Tests use a fake `FabricPort` (`tests/end-to-end/fabric-kpi.test.mjs`, `fabric-dashboard.test.mjs`) and need no Azure access.
+
+The whole Fabric estate is created from code. `fabric:apply` is idempotent: it creates or updates the workspace, capacity assignment, optional Admin role assignments, lakehouse, tables, semantic model and report. It then writes `fabric-kpi-evidence.json`, and exits non-zero if any reconciliation check fails. `fabric:destroy` deletes the workspace and everything in it. The only manual step is the user's Fabric licence or trial activation. Sign in with `az login --tenant <tenant>` first.
+
+```sh
+npm run fabric:apply     # recreate or update, then reconcile
+npm run fabric:destroy   # tear down
+```
+
+Configuration is read from environment variables:
+
+| Variable | Default and purpose |
+|---|---|
+| `FABRIC_CAPACITY_ID` | The active trial (`FT*`) capacity, or the only visible capacity. |
+| `FABRIC_WORKSPACE_NAME` | `procurement-kpis-synthetic`. |
+| `FABRIC_WORKSPACE_ADMIN_OBJECT_IDS` | Comma-separated Entra object IDs to grant workspace Admin. |
+| `FABRIC_AZURE_CAPACITY_RESOURCE_ID` | Set this to use the paid F2 capacity from `infrastructure/fabric-capacity.bicep`. The script resumes it and always suspends it again. Creating or resizing that capacity needs a cost approval. |
+
+Fabric holds rebuildable synthetic analytics only. It is not the authoritative store. See [the decision](../docs/decisions/fabric-kpi-reporting.md) and [the assumptions](../docs/assumptions/fabric-kpi-reporting.md).
+
 ### Synthetic business case (#104)
 
 The read-only local JSON views `/reporting/business-case/VALUE-001` and
