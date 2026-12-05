@@ -17,6 +17,7 @@ import { handleLimitsReview } from "./limits-review.ts";
 import { handleGatewayLog, recordGatewayExchange } from "./gateway-log.ts";
 import { handleOperations } from "./operations.ts";
 import { handleOffers } from "./offers.ts";
+import { handleSupplierObservations } from "./supplier-observations.ts";
 import { handleRecoveryProbe, RECOVERY_OBSERVER, RECOVERY_OPERATOR } from "./recovery-probe.ts";
 import { handleClarifications } from "./clarifications.ts";
 import { handleBuyerClarification } from "./buyer-clarification.ts";
@@ -308,6 +309,7 @@ async function handle(
   if (await handleTransparency(db, req, res, url, user)) return;
   if (handleAccessAudit(db, req, res, url, user)) return;
   if (await handleAccess(db, req, res, url, user)) return;
+  if (await handleSupplierObservations(db, req, res, url, user)) return;
   if (await handleRecoveryProbe(db, req, res, url, user)) return;
   if (await handleOffers(db, req, res, url, user)) return;
   if (await handleReviews(db, req, res, url, user, inference)) return;
