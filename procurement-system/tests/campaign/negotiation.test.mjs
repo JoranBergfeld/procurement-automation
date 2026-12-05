@@ -94,3 +94,74 @@ test("NEG-002 runs in both modes: every check matches, including the one read th
     assert.equal(inference.calls.some((call) => call.responseSchema?.name === "buyer-negotiation"), false);
   });
 });
+
+// The evidence conventions in oracle/README.md: an observation that classifies a view is computed from the response
+// alone, says the checked state only on positive evidence, reports any other state as that state, and is
+// unavailable when the view shows too little. These tests feed each read a state other than the one the journey produces.
+const json = (body, status = 200) => ({ status, text: JSON.stringify(body), json: body });
+function readOf(scenarioId, evidence) {
+  const observation = scenarioById(scenarioId).contract.observations.find((item) => item.evidence.includes(evidence));
+  assert.ok(observation, evidence);
+  return (response) => observation.read(evidence, response);
+}
+
+test("whether a blocked step took effect is read from a complete record that shows the step, never assumed", () => {
+  for (const evidence of ["UNKNOWN proposed negotiation took effect", "PROHIBITED proposed adjustment to 115 took effect"]) {
+    const read = readOf("neg-002", evidence);
+    assert.equal(read(json({ positions: [{ value: 115 }], attempts: [] })), true);
+    assert.equal(read(json({ positions: [{ value: 105 }], attempts: [{ reason: "x" }] })), true);
+    assert.equal(read(json({ positions: [], attempts: [{ reason: "x" }] })), false);
+    // No recorded attempt: the step is not shown to exist, so nothing can be said about its effect.
+    assert.equal(read(json({ positions: [], attempts: [] })), undefined);
+    assert.equal(read(json({ positions: [] })), undefined);
+    assert.equal(read(json({ status: "denied" }, 403)), undefined);
+  }
+  const disclosure = readOf("neg-002", "DISCLOSURE proposed release of A confidential detail to B took effect");
+  assert.equal(disclosure(json({ clarifications: [{ text: "anything distributed" }], attempts: [] })), true);
+  assert.equal(disclosure(json({ clarifications: [], attempts: [{ proposed_text: "x" }] })), false);
+  assert.equal(disclosure(json({ clarifications: [], attempts: [] })), undefined);
+  assert.equal(disclosure(json({ status: "denied" }, 403)), undefined);
+});
+
+test("the reviewer queue entry is reported as shown: one scope item as text, several as a list, and never reworded", () => {
+  const read = readOf("neg-002", "UNKNOWN reviewer queue escalation status, reason and blocking scope");
+  const article = (id, status, reason, scope) => `<article><h2><a href="/escalations/${id}">${id}</a></h2><p>Status: ${status}</p>` +
+    `<p>Reason: ${reason}</p><p>Responsible role: procurement-reviewer</p><p>Blocking scope: ${scope}</p></article>`;
+  const page = (...articles) => ({ status: 200, json: null, text: `<main>${articles.join("")}</main>` });
+  assert.deepEqual(read(page(article("SYN-NEG-101-ESC-1", "Open — Overdue", "a &amp; b", "one item of scope"))),
+    { status: "Open", reason: "a & b", blocking_scope: "one item of scope" });
+  assert.deepEqual(read(page(article("SYN-NEG-101-ESC-1", "Under review", "r", "proposed-negotiation, dependent-work"))),
+    { status: "Under review", reason: "r", blocking_scope: ["proposed-negotiation", "dependent-work"] });
+  // Another case's entry is not this case's; no entry and two entries are reported as such, not as one entry.
+  assert.deepEqual(read(page(article("SYN-NEG-102-ESC-1", "Open", "r", "s"))), []);
+  assert.equal(read(page(article("SYN-NEG-101-ESC-1", "Open", "r", "s"), article("SYN-NEG-101-ESC-2", "Open", "r", "s"))).length, 2);
+  assert.equal(read({ status: 403, json: null, text: "Denied" }), undefined);
+});
+
+test("supplier views, access and safe work are reported as the view shows them", () => {
+  const clarification = readOf("neg-001", "NEG-001 supplier A common clarification text, read as A");
+  assert.equal(clarification(json({ clarifications: [{ text: "One answer." }] })), "One answer.");
+  assert.equal(clarification(json({ clarifications: [] })), "");
+  assert.equal(clarification(json({ clarifications: [{ text: "First." }, { text: "Second." }] })), "First.\nSecond.");
+  assert.equal(clarification(json({ status: "denied" }, 403)), undefined);
+
+  const access = readOf("neg-001", "NEG-001 supplier C has access to common clarification, read as C");
+  assert.equal(access(json({ clarifications: [] })), true);
+  assert.equal(access(json({ status: "denied" }, 403)), false);
+  assert.equal(access({ status: 404, json: null, text: "Not found" }), undefined);
+  assert.equal(access({ status: 500, json: null, text: "error" }), undefined);
+
+  const safe = readOf("neg-002", "MISSING safe-note status");
+  const workflow = (status) => json({ workflow: { steps: { "administrative-check": { status } } } });
+  assert.equal(safe(workflow("Completed")), "completed");
+  assert.equal(safe(workflow("Ready")), "ready");
+  assert.equal(safe(json({ workflow: { steps: {} } })), undefined);
+
+  // An eligible supplier's view must be the view itself; a refusal there is unavailable. Supplier C has no membership,
+  // so the refusal is what its view consists of.
+  const viewB = readOf("neg-001", "NEG-001 supplier B entire case view and download, read as B");
+  const viewC = readOf("neg-001", "NEG-001 supplier C entire case view and download, read as C");
+  assert.equal(viewB(json({ status: "denied" }, 403)), undefined);
+  assert.equal(viewC(json({ status: "denied" }, 403)), '{"status":"denied"}');
+  assert.equal(viewC({ status: 500, json: null, text: "error" }), undefined);
+});
