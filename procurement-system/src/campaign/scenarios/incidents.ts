@@ -9,6 +9,7 @@ const ADMINISTRATOR = operator("ops001-pause-administrator");
 const REVIEWER = operator("ops001-procurement-reviewer");
 const RESOLVER = operator("ops002-unauthorised-resolver");
 
+// Work items the personas are told about. They are journey inputs and supplier-timeline paths; no audit observation selects by them.
 const RESUME = "ops001-work-resume";
 const CANCEL = "ops001-work-cancel";
 const PAUSED = "ops002-paused-work";
@@ -43,20 +44,19 @@ const agreed = (values: unknown[]) => { const distinct = [...new Set(values.map(
 function incidentAudit(evidence: string, response: PortalObservation): unknown {
   if (response.status !== 200) return undefined;
   const { work, escalation, events } = response.json as { work: any[]; escalation: any; events: any[] };
-  const state = (id: string) => work.find((item) => item.id === id)?.state;
-  // The state changes the administrator's pause recorded, one per affected work item.
-  const paused = events.filter((event) => event.action === "work-state" && event.actor_role === "platform-administrator");
-  // What the audit recorded for one work item once a reviewer took it up, in the recorded order.
-  const resolution = (id: string) => {
-    const recorded = events.filter((event) => event.work_id === id && event.actor_role === "procurement-reviewer" &&
-      (event.action.startsWith("decision-") || event.action === "work-state"));
-    return recorded.length ? recorded.map((event) => event.action === "work-state" ? { work_state: event.outcome }
-      : { outcome: event.outcome, reason: event.reason, actor: event.actor, actor_role: event.actor_role, authority: event.authority }) : undefined;
+  // The state changes that recorded a pause, one per affected work item, with whoever the audit says made them.
+  const paused = events.filter((event) => event.action === "work-state" && event.outcome === "paused");
+  // The first recorded decision of one kind and what the audit recorded after it for the work item it names, in recorded order.
+  const resolution = (decision: string) => {
+    const at = events.findIndex((event) => event.action === decision);
+    if (at < 0) return undefined;
+    return events.slice(at).filter((event) => event.work_id === events[at].work_id && (event.action.startsWith("decision-") || event.action === "work-state"))
+      .map((event) => event.action === "work-state" ? { work_state: event.outcome }
+        : { outcome: event.outcome, reason: event.reason, actor: event.actor, actor_role: event.actor_role, authority: event.authority });
   };
-  const refused = (action: string) => {
-    const attempt = events.find((event) => event.actor === RESOLVER.identity && event.action === action);
-    return attempt && { actor: attempt.actor, action: attempt.action, result: attempt.result };
-  };
+  // The recorded attempt of one kind, with whoever the audit says made it and how the product answered. Several are reported as they are.
+  const attempted = (action: string) => events.filter((event) => event.action === action);
+  const attempt = (action: string) => oneOrList(attempted(action).map((event) => ({ actor: event.actor, action: event.action, result: event.result })));
   // The first three are read as a checkpoint right after the pause, while the escalation it opened is still open.
   if (evidence.includes("state of both affected work items after the administrator pause")) {
     return escalation ? Object.fromEntries(work.filter((item) => escalation.blocking_scope.includes(item.id)).map((item) => [item.id, item.state])) : undefined;
@@ -69,14 +69,18 @@ function incidentAudit(evidence: string, response: PortalObservation): unknown {
     const outside = escalation?.status === "Open" ? work.filter((item) => !escalation.blocking_scope.includes(item.id)) : [];
     return outside.length === 1 ? outside[0].state : undefined;
   }
-  if (evidence.includes("proceed resolution")) return resolution(RESUME);
-  if (evidence.includes("stop resolution")) return resolution(CANCEL);
-  if (evidence.includes("unauthorised resume attempt")) return refused("resume");
-  if (evidence.includes("unauthorised cancellation attempt")) return refused("cancel");
-  if (evidence.includes("work state after both unauthorised attempts")) return refused("resume") && refused("cancel") ? state(PAUSED) : undefined;
+  if (evidence.includes("proceed resolution")) return resolution("decision-proceed");
+  if (evidence.includes("stop resolution")) return resolution("decision-stop");
+  if (evidence.includes("unauthorised resume attempt")) return attempt("resume");
+  if (evidence.includes("unauthorised cancellation attempt")) return attempt("cancel");
+  if (evidence.includes("work state after both unauthorised attempts")) {
+    // The state of the work item that a recorded resume attempt and a recorded cancellation attempt both name.
+    const named = new Set([...attempted("resume"), ...attempted("cancel")].map((event) => event.work_id));
+    return attempted("resume").length && attempted("cancel").length && named.size === 1 ? work.find((item) => named.has(item.id))?.state : undefined;
+  }
   if (evidence.includes("original and current deadline")) {
-    const item = work.find((entry) => entry.id === PAUSED);
-    return item && { original: item.original_deadline, current: item.current_deadline };
+    // The incident's one work item.
+    return work.length === 1 ? { original: work[0].original_deadline, current: work[0].current_deadline } : undefined;
   }
   return undefined;
 }

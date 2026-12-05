@@ -177,9 +177,11 @@ export const SCENARIOS: Scenario[] = [{
       first.audit(["escalation.decision_record", "escalation.decision_and_resume_order", "escalation.status"]),
       first.queue("take-under-review"),
       first.steps(["eligibility-review.step_status"]),
-      // Whether the queue shows the entry to a member of staff outside the reviewer role, while the entry is in the queue.
+      // What the queue answers a member of staff outside the reviewer role, while the entry is in the queue: refused, or
+      // the entry shown. A queue page without the entry does not show that the entry exists, so it says nothing.
       { surface: "officer-portal", identity: staff.identity, path: "/escalations", afterStage: "take-under-review", evidence: ["unauthorised-reviewer.queue_entry"],
-        read: (_evidence, response) => response.status === 200 && response.text.includes(`${E1}-ESCALATION`) },
+        read: (_evidence, response) => response.status === 403 ? "access-denied"
+          : response.status === 200 && response.text.includes(`href="/escalations/${E1}-ESCALATION"`) ? true : undefined },
       first.supplier,
     ],
   },

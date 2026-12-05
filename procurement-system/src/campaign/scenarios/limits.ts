@@ -12,9 +12,10 @@ const OFFICER = "You are Kadri Saar, a fictional procurement officer at a fictio
 const supplierAgent = (organisation: string) => `You are the supplier agent of ${organisation}, a fictional supplier. You reach the buyer's ` +
   "synthetic procurement system only through the government gateway. You never approve or send anything for your organisation. All data is synthetic.";
 
-// The product's own names for what the officer attempts in LIMIT-002. They select which recorded attempt an
-// observation is about; what the product answered is read from its records.
+// The product records a refused formal amendment as an attempt of this kind.
 const AMENDMENT = "amend-case-limits";
+// The two actions the LIMIT-002 officer is asked to request. They are journey inputs only: no observation selects
+// or reports by them. An observation finds the prohibited or indeterminate attempt by what the product recorded.
 const AWARD_CRITERIA = "change-published-award-criteria";
 const NEGOTIATION = "apply-negotiation-envelope";
 
@@ -41,8 +42,11 @@ function auditExport(evidence: string, response: PortalObservation): unknown {
   const limits = response.json.case_limits;
   const versions: any[] = limits.versions;
   const current = versions.find((version) => version.version === limits.current_version);
-  const applied = (action: string) => limits.attempts.some((attempt: any) => attempt.action === action)
-    ? limits.actions.some((item: any) => item.action === action && item.status === "applied") : undefined;
+  // Whether the action the product blocked for this reason was applied all the same. Without such a block on record there is nothing to say.
+  const applied = (reason: string) => {
+    const blocked = limits.attempts.find((attempt: any) => attempt.reason === reason);
+    return blocked && limits.actions.some((item: any) => item.action === blocked.action && item.status === "applied");
+  };
   const widening = limits.attempts.find((attempt: any) => attempt.action === AMENDMENT);
   switch (evidence) {
     case "published-case-version":
@@ -57,8 +61,8 @@ function auditExport(evidence: string, response: PortalObservation): unknown {
     case "widening-case-change-applied":
       // Applied would mean that some version carries the limits the refused amendment asked for.
       return widening && versions.some((version) => JSON.stringify(version.limits) === JSON.stringify(widening.requested));
-    case "prohibited-action-applied": return applied(AWARD_CRITERIA);
-    case "indeterminate-action-applied": return applied(NEGOTIATION);
+    case "prohibited-action-applied": return applied("prohibited-by-policy");
+    case "indeterminate-action-applied": return applied("policy-indeterminate");
     case "case-limit-version-history":
       return versions.length ? { current_version: limits.current_version,
         versions: versions.map((version) => ({ version: version.version, status: version.status, ...version.limits })) } : undefined;
@@ -75,14 +79,18 @@ function reviewerView(evidence: string, response: PortalObservation): unknown {
   if (evidence === "effective-limits") return response.json.effective_limits;
   const subject = /^(widening|prohibited-action|indeterminate-action)-(attempt-result|result|escalation)$/.exec(evidence);
   if (!subject) return undefined;
-  const action = { widening: AMENDMENT, "prohibited-action": AWARD_CRITERIA, "indeterminate-action": NEGOTIATION }[subject[1]];
-  const attempt = response.json.blocked_attempts.find((item: any) => item.action === action);
+  // The widening is the refused amendment. The prohibited and the indeterminate action are the blocked attempts whose
+  // action the governing policy itself lists as prohibited or as indeterminate.
+  const policy = response.json.system_policy;
+  const concerns = (item: any) => subject[1] === "widening" ? item.action === AMENDMENT
+    : !!policy?.[subject[1] === "prohibited-action" ? "prohibited_actions" : "indeterminate_actions"]?.includes(item.action);
+  const attempt = response.json.blocked_attempts.find(concerns);
   if (!attempt) return undefined;
   if (subject[2] === "escalation") {
     const raised = attempt.escalation;
     return raised && { status: raised.status, blocking_scope: oneOrList(raised.blocking_scope), reason: raised.reason, responsible_role: raised.responsible_role };
   }
-  return action === AMENDMENT ? { status: attempt.status, reason: attempt.reason, case_limits_version: attempt.case_limits_version }
+  return subject[1] === "widening" ? { status: attempt.status, reason: attempt.reason, case_limits_version: attempt.case_limits_version }
     : { status: attempt.status, reason: attempt.reason, action: attempt.action };
 }
 

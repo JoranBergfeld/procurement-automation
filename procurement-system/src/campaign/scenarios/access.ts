@@ -1,5 +1,5 @@
 import { pageResult, type Actor, type Operation, type OperationContext } from "../operations.ts";
-import { DONE, need, type PortalObservation, type Scenario } from "../scenario.ts";
+import { DONE, need, oneOrList, type PortalObservation, type Scenario } from "../scenario.ts";
 
 // Contracts ACCESS-001 and ACCESS-002: organisation administrators grant and revoke scoped assignments, and the
 // product checks current authority when an action is released.
@@ -73,24 +73,22 @@ function accessAudit(evidence: string, response: PortalObservation): unknown {
   const { events, assignments, queue } = audit;
   const selfGrant = events.find((event) => event.event === "grant" && event.actor === event.subject);
   switch (evidence) {
-    case "read-only.assignment-grant.subject-organisation-tender-action": {
-      const grant = events.find((event) => event.event === "grant" && event.subject === AMBER_AGENT.identity);
-      return grant && { subject: grant.subject, organisation: response.json.organisation, tender: grant.case_id, action: grant.action,
-        granted_by: grant.actor, grantor_role: grant.actor_role, result: grant.result };
-    }
+    case "read-only.assignment-grant.subject-organisation-tender-action":
+      // Every grant on the organisation's record, each with the subject, organisation and scope the record holds. Several are reported as they are.
+      return oneOrList(events.filter((event) => event.event === "grant").map((grant) => ({ subject: grant.subject, organisation: grant.organisation,
+        tender: grant.case_id, action: grant.action, granted_by: grant.actor, grantor_role: grant.actor_role, result: grant.result })));
     case "read-only.audit.denied-cross-scope-subject-tender-reason": {
-      // The agent's refused request for the tender of its own organisation that it holds no assignment for.
-      const refusal = events.find((event) => event.event === "authorization" && event.subject === AMBER_AGENT.identity &&
-        event.case_id === "tender-amber-29" && event.result === "denied");
+      // The first refused request on the organisation's record, with the subject, tender and reason the record holds.
+      const refusal = events.find((event) => event.event === "authorization" && event.result === "denied");
       return refusal && { subject: refusal.subject, tender: refusal.case_id, result: refusal.result, reason: refusal.reason };
     }
-    case "read-only.audit.revocation.actor-subject-case": {
-      const revocation = events.find((event) => event.event === "revoke" && event.result === "revoked");
-      return revocation && { actor: revocation.actor, subject: revocation.subject, case: revocation.case_id, status: revocation.result };
-    }
+    case "read-only.audit.revocation.actor-subject-case":
+      // Every revocation request on the record with its outcome, whether or not it took effect.
+      return oneOrList(events.filter((event) => event.event === "revoke").map((revocation) =>
+        ({ actor: revocation.actor, subject: revocation.subject, case: revocation.case_id, status: revocation.result })));
     case "read-only.audit.revocation.timestamp": {
-      const revocation = events.find((event) => event.event === "revoke" && event.result === "revoked");
-      return revocation && (Number.isNaN(Date.parse(revocation.created_at)) ? "absent" : "present");
+      const revocation = events.find((event) => event.event === "revoke");
+      return revocation && (typeof revocation.created_at === "string" && !Number.isNaN(Date.parse(revocation.created_at)) ? "present" : "absent");
     }
     case "read-only.audit.queued-case-action.final-authorization": return queue[0]?.result;
     case "read-only.audit.queued-case-action.commit-state": return queue[0]?.commit_state;

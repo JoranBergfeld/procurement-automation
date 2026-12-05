@@ -23,6 +23,13 @@ The campaign runs each approved oracle contract as a scripted and a model-driven
 8. **The ESC private markers are seeded in the procedures' need text.** The contracts give no input through which an actor could enter them. This follows the existing seeded tender markers of the access fixtures.
 9. **An actor's operations are those of the portal it uses, not of its authority.** Staff and unauthorised operators get the same operations as the role whose route they attempt; the product refuses them. A scenario never withholds an operation to produce a denial.
 
+10. **Reads follow the oracle's evidence conventions.** After the custody ruling on state projections, every read was checked against it.
+    - Values that are classifications: the five "present" flags of an escalation decision record; whether the queue shows an entry and whether the page states that no individual owns it; what the queue answers staff outside the role (`access-denied`, or `true` when the entry is shown); whether blocked work resumed; whether a refused limit change or a blocked action was applied all the same; whether a revocation carries a time (`present` or `absent`); and, for access, whether an assignment changed, whether a self-granted authority was in effect and whether a conflicting assignment is active. Each has a test that gives it a response in another state.
+    - Everything else is a recorded field, a lossless reshaping of one, or page text.
+    - To make this possible the reviewer's limits view now carries the governing policy's own lists of prohibited and indeterminate actions, and the independent access audit carries the organisation each event was recorded for. Reads no longer select a record by an action name, actor or role that the check also expects.
+    - A queue page that does not list an entry no longer counts as "not visible" for staff outside the role, because that page does not show that the entry exists. Only a refusal or a shown entry is reported.
+    - The campaign cannot yet declare per observation whether it is a projection or a field, so the oracle report lists these checks as undeclared.
+
 ## Consequences
 
 - The oracle judged every check of the nine contracts as `pass` from locally recorded observations in both modes. Locally the model-driven actor is a stand-in, so this says nothing yet about real model-driven journeys.

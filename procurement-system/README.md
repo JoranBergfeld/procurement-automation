@@ -457,8 +457,9 @@ amendment history, action evidence and blocked attempts.
 
 Procurement reviewers, who decide the escalations a blocked attempt raises,
 have a read-only view at `/officer/cases/<case>/limits-review`: the case
-limits next to the system limits, and each blocked attempt with its
-escalation. They still cannot publish or amend limits.
+limits next to the system limits, the governing policy's lists of prohibited
+and indeterminate actions, and each blocked attempt with its escalation. They
+still cannot publish or amend limits.
 
 This is synthetic local product code only. `LIMIT-001.json` and
 `LIMIT-002.json` were unapproved when these checks ran; the implementation did

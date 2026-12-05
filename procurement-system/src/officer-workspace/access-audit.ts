@@ -38,7 +38,7 @@ export function handleAccessAudit(db: DatabaseSync, req: IncomingMessage, res: S
   }
   const organisation = audit![1];
   if (!scope.includes(organisation)) return send(res, 403, { status: "denied" });
-  const events = db.prepare(`SELECT e.id, e.actor, e.subject, e.case_id, e.action, e.event, e.result, e.reason, e.created_at,
+  const events = db.prepare(`SELECT e.id, e.actor, e.organisation, e.subject, e.case_id, e.action, e.event, e.result, e.reason, e.created_at,
       p.kind AS actor_kind, p.organisation AS actor_organisation
     FROM access_events e LEFT JOIN access_people p ON p.identity = e.actor WHERE e.organisation = ? ORDER BY e.id`).all(organisation) as Row[];
   return send(res, 200, {
