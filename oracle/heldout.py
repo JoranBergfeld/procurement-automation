@@ -35,6 +35,7 @@ _ALLOWED_KEYS = {
     "visible_cases", "protected_held_out_cases", "correct", "total", "incomplete", "serious_failures",
     "required_minimum", "qualification", "held_out_protection", "expectations", "disclosure_review",
     "limitations", "overall", "advisory", "qualified", "production_reliability_claim", *_NO_REVIEW,
+    "settings_approval", "approved",
     # per-group qualification fields
     "applicable", "correct_percent", "independent", "independent_percent", "appropriate_escalations",
     "incorrect", "missing_evidence", "time_seconds", "cost_usd", "group_target_met", "independent_floor_met",
@@ -168,7 +169,9 @@ def run_held_out(*, fetch_cases, open_journey, approval, visible_contracts, visi
     yielding ``actor(surface, steps)`` and read-only ``observe(surface, evidence)``. It receives only
     the journey's ``setup`` and ``context``; contracts, checks and expected values stay in the oracle.
     """
-    settings = {**PROVISIONAL_SETTINGS, **(settings or {})}
+    declared = dict(settings or {})
+    settings = {**PROVISIONAL_SETTINGS, **{key: value for key, value in declared.items() if key in PROVISIONAL_SETTINGS}}
+    settings_approval = {"approved": bool(settings["approved"]), "approver": declared.get("approver"), "basis": declared.get("basis")}
     try:
         bundle = fetch_cases()
     except CustodyUnavailable:
@@ -262,6 +265,7 @@ def run_held_out(*, fetch_cases, open_journey, approval, visible_contracts, visi
         "contract_version": bundle["version"], "contract_sha256": set_hash,
         "execution": execution, "outcome": outcome, "reason": reason, "groups": groups,
         "qualification": evaluate_release(qualification, held_out_protection=protection),
+        "settings_approval": settings_approval,
         "held_out_protection": protection, "expectations": "approved-under-recorded-basis",
         "limitations": LIMITATIONS,
     }
@@ -373,8 +377,6 @@ def main(argv=None):
         if record.exists():
             approval = json.loads(record.read_text(encoding="utf-8"))
     settings = json.loads(Path(args.settings).read_text(encoding="utf-8")) if Path(args.settings).exists() else None
-    if settings:
-        settings = {key: value for key, value in settings.items() if key in PROVISIONAL_SETTINGS}
     visible_contracts, vocabulary = load_visible_contracts(args.contracts_dir, args.contract_approvals_dir)
     visible_results = json.loads(Path(args.visible_results).read_text(encoding="utf-8")) if args.visible_results else []
 

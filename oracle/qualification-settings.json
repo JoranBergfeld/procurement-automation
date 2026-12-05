@@ -1,0 +1,12 @@
+{
+  "approved": false,
+  "approver": null,
+  "basis": "Provisional planning values from the qualification decision (issue 27). Agent-specific settings have not been approved by a product owner and independent assurance.",
+  "correct_target_percent": 95,
+  "minimum_cases": 5,
+  "independent_floor_percent": null,
+  "allowed_regression_points": null,
+  "allowed_resource_regression_percent": null,
+  "time_limit_seconds_per_case": null,
+  "cost_limit_usd_per_case": null
+}

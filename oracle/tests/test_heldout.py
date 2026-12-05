@@ -94,6 +94,7 @@ class HeldOutRunnerTests(unittest.TestCase):
         self.assert_contains(public, {"outcome": "pass", "execution": "completed", "contract_version": "v1",
                                       "contract_sha256": case_set_hash(cases), "release": "release-1"})
         self.assertEqual(public["set"]["approval"], {"approver": "Synthetic approver", "basis": "Synthetic test basis"})
+        self.assertEqual(public["settings_approval"], {"approved": True, "approver": None, "basis": None})
         self.assertEqual(public["disclosure_review"], {"capture_complete": True, "outside_allowlist": 0, "individual_case_ids": 0,
                                                        "individual_outcomes": 0, "individual_expectations": 0})
         text = json.dumps(public)
