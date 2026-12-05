@@ -100,8 +100,22 @@ view for a check, list it under `unavailable` with the reason. Never return a
 guessed value: an unavailable observation stays inconclusive in the oracle,
 which is the honest result.
 
+Record what was actually observed in every profile. A campaign runs in the
+`ci-local` profile (an ephemeral product on the CI runner with the labelled
+local simulation) and in the `deployed` profile (the private job in a
+promoted environment). Which contracts are judged in which profile is decided
+on the oracle side; a scenario never hides an observation to suit a profile.
+Set `profiles: ["ci-local"]` only when the journey itself cannot run against
+a deployed environment. `simulatedConfirmationFaults` (by offer action id)
+makes the local simulation report one action as `late` or `missing`; the
+actor never chooses it and a deployed environment ignores it.
+
+Use `oneOrList(items)` for evidence such as a blocking scope: exactly one
+item is reported as that item, several as a list.
+
 Each scenario runs in its own freshly seeded tender workspace per mode, so
-fixture ids such as `CASE-001-SYNTHETIC` can be reused freely.
+fixture ids such as `CASE-001-SYNTHETIC` can be reused freely. A contract
+scenario's workspace is released after its image is exported.
 
 ## What is written
 

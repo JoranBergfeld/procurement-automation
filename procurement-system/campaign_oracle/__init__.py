@@ -142,7 +142,8 @@ def evaluate(evidence_dir, output_dir, *, contracts_root=None):
         for scenario_id, modes in sorted(by_scenario.items()):
             any_record = next(iter(modes.values()))[0]
             contract_id = any_record.get("contract_id")
-            base = {"campaign_id": summary["campaign_id"], "campaign_scenario": scenario_id}
+            base = {"campaign_id": summary["campaign_id"], "campaign_profile": summary.get("campaign_profile"),
+                    "campaign_scenario": scenario_id}
             if not contract_id:
                 unjudged.append({**base, "reason": "No approved contract is bound to this scenario; its lifecycle facts are "
                                  "campaign observations, not oracle judgments",
@@ -199,6 +200,7 @@ def evaluate(evidence_dir, output_dir, *, contracts_root=None):
     report = {
         "synthetic_only": True, "content_free": True,
         "campaigns": [_load(path)["campaign_id"] for path in campaigns],
+        "campaign_profiles": sorted({str(_load(path).get("campaign_profile")) for path in campaigns}),
         "evidence_found": bool(campaigns),
         "evidence_adapter_status": EVIDENCE_ADAPTER_STATUS,
         "limitations": LIMITATIONS,

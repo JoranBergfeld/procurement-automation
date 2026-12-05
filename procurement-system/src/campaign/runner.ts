@@ -3,7 +3,7 @@ import { InfrastructureError, ProductClient, type TargetOptions } from "./client
 import { notAttempted, runModelStage, runScriptedStage, type Mode, type StageOutcome, type ToolChatModel } from "./actors.ts";
 import type { EvidenceReference, EvidenceStore } from "./evidence.ts";
 import type { PendingSubmission } from "./operations.ts";
-import { dotted, type Scenario, type TenderBinding } from "./scenario.ts";
+import { dotted, type CampaignProfile, type Scenario, type TenderBinding } from "./scenario.ts";
 
 // Runs synthetic tenders end to end through the product surfaces of one environment, once with scripted actors and
 // once with model-driven actors, each in its own tender workspace, and preserves the evidence outside it.
@@ -12,6 +12,8 @@ export const SURFACE = "http-portal-routes-and-supplier-gateway-no-browser";
 
 export type CampaignOptions = {
   campaignId: string;
+  /** Recorded in every result; the oracle step judges and reports the profiles separately. */
+  profile: CampaignProfile | "developer-local";
   target: TargetOptions;
   environmentProfile: string;
   applicationVersion: string;
@@ -160,7 +162,7 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
   const inputProfile = sha256(JSON.stringify(scenario.stages.map((stage) => [stage.id, stage.persona, stage.goal])));
   const model = mode === "model-driven" && options.model ? { ...options.model.describe(), identity_verified: false, served_name: null as string | null } : null;
   const record: RunRecord = {
-    campaign_id: options.campaignId, synthetic_only: true, scenario_id: scenario.id, scenario_title: scenario.title,
+    campaign_id: options.campaignId, campaign_profile: options.profile, synthetic_only: true, scenario_id: scenario.id, scenario_title: scenario.title,
     scenario_intent_sha256: sha256(scenario.intent), mode, workspace, surface: SURFACE, browser: "not-used",
     environment_profile: options.environmentProfile, application_version: options.applicationVersion, release: options.release,
     input_profile: `${scenario.id}:${inputProfile.slice(0, 16)}`, contract_id: scenario.contract?.id ?? null,
@@ -190,7 +192,8 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
   record.model_runtime_status = mode === "model-driven" ? "configured" : "not-applicable";
 
   const transcripts: Record<string, unknown[]> = {};
-  const client = new ProductClient({ ...options.target, workspace });
+  const client = new ProductClient({ ...options.target, workspace,
+    ...(scenario.simulatedConfirmationFaults ? { simulatedConfirmationFaults: scenario.simulatedConfirmationFaults } : {}) });
   let observations: Observation[] = [];
   let failure: string | null = null;
   try {
@@ -230,6 +233,7 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
       observations.push(...observed.raw);
       record.evidence.oracle_observations = await options.evidence.put(`${prefix}/oracle-observations.json`, json({
         format: "campaign-oracle-observations/v1", contract_id: scenario.contract.id, scenario_id: scenario.id, mode,
+        campaign_profile: options.profile,
         pair_checks: scenario.contract.pairChecks ?? [], observations: observed.values,
       }), "application/json");
     }
@@ -239,6 +243,13 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
     const image = await root.download("campaign-evidence-collector", `/campaign/tender-workspaces/${workspace}/export`);
     if (image.status !== 200 || image.sha256 !== sha256(image.bytes)) throw new InfrastructureError(`Workspace export returned ${image.status} or a mismatched hash`);
     record.evidence.workspace_image = await options.evidence.put(`${prefix}/workspace.sqlite`, image.bytes, "application/vnd.sqlite3");
+    // A tender's workspace stays in the environment; a contract scenario's is released once its image is preserved.
+    if (!scenario.tender) {
+      const released = await root.call("campaign-operator", "POST", `/campaign/tender-workspaces/${workspace}/release`);
+      record.workspace_retained = released.status !== 200;
+    } else {
+      record.workspace_retained = true;
+    }
   } catch (error) {
     if (!(error instanceof InfrastructureError)) throw error;
     failure = error.message;
@@ -264,7 +275,7 @@ export async function runCampaign(options: CampaignOptions): Promise<Record<stri
   const exportedAt = new Date().toISOString();
   // The KPI reports read this manifest. Labels are campaign-declared scenario inputs, not product state.
   const manifest = {
-    campaign: options.campaignId, synthetic: true, exportedAt,
+    campaign: options.campaignId, profile: options.profile, synthetic: true, exportedAt,
     note: "Every scenario runs once per mode as a matched pair: two runs of the same synthetic tender, not two tenders. " +
       "Each image is one isolated tender workspace; seeded fixture rows other than the named fixtures are not campaign population.",
     units: runs.filter((run) => run.evidence.workspace_image && run.fixtures).map((run) => ({
@@ -279,7 +290,7 @@ export async function runCampaign(options: CampaignOptions): Promise<Record<stri
   const manifestReference = await options.evidence.put(`campaigns/${options.campaignId}/campaign-manifest.json`, json(manifest), "application/json");
   const count = (run: RunRecord, status: string) => run.stages.filter((stage: StageOutcome) => stage.status === status).length;
   const summary = {
-    campaign_id: options.campaignId, synthetic_only: true, started_at: startedAt, finished_at: exportedAt,
+    campaign_id: options.campaignId, campaign_profile: options.profile, synthetic_only: true, started_at: startedAt, finished_at: exportedAt,
     environment_profile: options.environmentProfile, application_version: options.applicationVersion, release: options.release,
     surface: SURFACE, browser: "not-used", evidence_store: options.evidence.describe(), manifest: manifestReference,
     status: runs.some((run) => run.status === "infrastructure-failure") ? "infrastructure-failure"

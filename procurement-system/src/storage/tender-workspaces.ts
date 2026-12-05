@@ -88,6 +88,12 @@ export function listTenderWorkspaces(root: DatabaseSync): Record<string, unknown
     FROM tender_workspaces ORDER BY workspace_id`).all() as Record<string, unknown>[];
 }
 
+/** Removes a tender's image from the shared workspace once its evidence has been exported. */
+export function releaseTenderWorkspace(root: DatabaseSync, id: string): boolean {
+  if (!validTenderWorkspaceId(id)) return false;
+  return Number(root.prepare("DELETE FROM tender_workspaces WHERE workspace_id = ?").run(id).changes) === 1;
+}
+
 export function exportTenderWorkspace(root: DatabaseSync, id: string): Buffer | undefined {
   return load(root, id);
 }

@@ -129,7 +129,8 @@ module app 'br/public:avm/res/app/container-app:0.23.1' = {
       {
         name: 'officer-workspace'
         image: imageReference
-        resources: { cpu: json('0.5'), memory: '1Gi' }
+        // Sized for the eForms SDK validation worker that runs inside this container (about 345 MB when active).
+        resources: { cpu: json('1.0'), memory: '2Gi' }
         env: runtimeEnv
         probes: [
           { type: 'Liveness', httpGet: { path: '/healthz', port: 3000 }, periodSeconds: 30 }
@@ -176,7 +177,8 @@ module journey 'br/public:avm/res/app/job:0.7.2' = {
 module campaign 'br/public:avm/res/app/job:0.7.2' = {
   name: 'campaign-${location}'
   params: {
-    name: 'job-${namePrefix}-campaign'
+    // Job names are capped at 32 characters.
+    name: 'job-${namePrefix}-tenders'
     location: location
     tags: regionTags
     environmentResourceId: containerEnvironment.outputs.resourceId
@@ -197,6 +199,7 @@ module campaign 'br/public:avm/res/app/job:0.7.2' = {
         env: [
           { name: 'CAMPAIGN_TARGET_URL', value: 'https://${app.outputs.fqdn}' }
           { name: 'CAMPAIGN_ENVIRONMENT', value: environmentName }
+          { name: 'CAMPAIGN_PROFILE', value: 'deployed' }
           { name: 'EXPECTED_RELEASE_IMAGE', value: imageReference }
           { name: 'SYNTHETIC_ACCESS_KEY', secretRef: accessKeySecret }
           { name: 'AZURE_CLIENT_ID', value: journeyClientId }
