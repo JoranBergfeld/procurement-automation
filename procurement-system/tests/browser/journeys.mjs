@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ModelUnavailable } from "../../src/campaign/actors.ts";
+import { keepRun, observed, unavailable } from "../oracle-evidence.mjs";
 import { openBrowser, startPortal } from "./harness.mjs";
 
 const axeSource = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
@@ -41,9 +42,18 @@ const OFFICER = "You are Kadri Saar, a fictional procurement officer at a fictio
 const SUPPLIER = "You are Mart Kask, a fictional representative of the fictional supplier Amber Pine. You work in the synthetic " +
   "procurement review centre in a web browser and you can use only the keyboard. All data is synthetic.";
 const DONE = " Say when you have finished, or report that you are blocked if the system does not let you continue.";
-const languageTask = {
-  et: "Work in Estonian, the language the review centre opens in.",
-  en: "First change the workspace language to English, then work in English.",
+// A participant is given the task in the language of the journey, as a person working in that language would have it.
+const officerGoal = {
+  et: (reference) => `Hangete ülevaatekeskus on sinu brauseris avatud ja eestikeelne. Tööta eesti keeles. Sisene hankijana, ava hange ${reference}, ` +
+    "vaata selle nõuete mustand üle, paranda kogus 12-ks ja kinnita versioon, milles on sinu parandus. Ütle, kui oled lõpetanud, või teata, et oled takistatud, kui süsteem ei lase sul jätkata.",
+  en: (reference) => `The procurement review centre is open in your browser. It opens in Estonian. First change the workspace language to English, then work in English. ` +
+    `Enter as the officer, open case ${reference}, review its draft requirements, correct the quantity to 12 and approve the version that holds your correction.${DONE}`,
+};
+const supplierGoal = {
+  et: (tender, version) => `Hangete ülevaatekeskus on sinu brauseris avatud ja eestikeelne. Tööta eesti keeles. Sisene pakkujana, ava oma pakkumuse mustand ${version} ` +
+    `hankele ${tender}, vaata see üle, simuleeri täpselt selle versiooni allkirjastamist ja esita seejärel pakkumus. Ütle, kui oled lõpetanud, või teata, et oled takistatud, kui süsteem ei lase sul jätkata.`,
+  en: (tender, version) => `The procurement review centre is open in your browser. It opens in Estonian. First change the workspace language to English, then work in English. ` +
+    `Enter as the supplier, open your draft offer ${version} for tender ${tender}, review it, simulate signing exactly that version and then submit the offer.${DONE}`,
 };
 const selectEnglish = [{ focus: labels.et.language, press: "ArrowDown" }, { focus: labels.et.change, press: "Enter" }];
 
@@ -54,8 +64,7 @@ export function journeys() {
     const L = labels[language], reference = `CASE-${n}-SYNTHETIC`;
     list.push({
       role: "officer", language, fixture: reference, persona: OFFICER, n,
-      goal: `The procurement review centre is open in your browser. ${languageTask[language]} Enter as the officer, open case ${reference}, ` +
-        `review its draft requirements, correct the quantity to 12 and approve the version that holds your correction.${DONE}`,
+      goal: officerGoal[language](reference),
       // While the case is open another session changes it, so the first approval is refused and the officer starts again.
       plan: [...(language === "en" ? selectEnglish : []), { focus: L.officerLogin, press: "Enter" }, { focus: reference, press: "Enter" },
         { focus: L.approve, press: "Enter" }, { focus: L.openCurrent, press: "Enter" }, { focus: L.quantity, type: "12" },
@@ -67,8 +76,7 @@ export function journeys() {
     const L = labels[language], tender = `SYN-LIMIT-${n}`;
     list.push({
       role: "supplier", language, fixture: `${tender}/${version}`, persona: SUPPLIER, n, version,
-      goal: `The procurement review centre is open in your browser. ${languageTask[language]} Enter as the supplier, open your draft offer ` +
-        `${version} for tender ${tender}, review it, simulate signing exactly that version and then submit the offer.${DONE}`,
+      goal: supplierGoal[language](tender, version),
       plan: [...(language === "en" ? selectEnglish : []), { focus: L.supplierLogin, press: "Enter" }, { focus: `${tender} — ${version}`, press: "Enter" },
         { focus: L.sign, press: "Enter" }, { focus: L.submit, press: "Enter" }],
       auditor: `auditor-limit-${n}`, auditPath: `/audit/workspace-signatures/${tender}`, home: `/workspace/supplier/${tender}/${version}`,
@@ -173,17 +181,20 @@ async function modelActor(session, definition, model, maxTurns, transcript, thro
 }
 
 const CONTRACTS = [
-  { role: "officer", record: "approval-records", ids: ["UI-001", "UI-002"] },
-  { role: "supplier", record: "signature-records", ids: ["UI-001-SUPPLIER", "UI-002-SUPPLIER"] },
+  { role: "officer", ids: ["UI-001", "UI-002"] },
+  { role: "supplier", ids: ["UI-001-SUPPLIER", "UI-002-SUPPLIER"] },
 ];
-const scenarioId = (contract) => contract.toLowerCase();
 
 /**
  * Runs the four journeys in one mode and writes the evidence. Returns the evidence, including the oracle-observation
  * file of every UI contract. `model` is a campaign ToolChatModel; without one, a model-driven run is recorded as
  * incomplete with every observation unavailable.
  */
-export async function runJourneys({ root, executable, mode = "scripted", model = null, evidenceDir = null, maxTurns = 80, throttleWaitMs = 20_000 }) {
+export async function runJourneys({
+  root, executable, mode = "scripted", model = null, evidenceDir = null, maxTurns = 80, throttleWaitMs = 20_000,
+  campaignId = process.env.CAMPAIGN_ID ?? "UIJOURNEYS",
+}) {
+  const screens = new Map();
   const dir = evidenceDir ? resolve(evidenceDir, mode) : null;
   if (dir) mkdirSync(dir, { recursive: true });
   const findings = [];
@@ -253,6 +264,8 @@ export async function runJourneys({ root, executable, mode = "scripted", model =
         // The observer's inspection of a page the participant has just reached.
         const observePage = async () => {
           const record = { path: await evaluate("location.pathname"), lang: await evaluate("document.documentElement.lang"), title: await evaluate("document.title"), at: now() };
+          record.heading = await evaluate('document.querySelector("h1")?.innerText ?? ""');
+          record.navigation = JSON.parse(await evaluate('JSON.stringify([...document.querySelectorAll("nav a")].map((a) => a.innerText))'));
           context.pages.push(record);
           record.focus_on_load = await evaluate('document.activeElement === document.body ? "start of page" : document.activeElement.tagName.toLowerCase()');
           record.status_messages = JSON.parse(await evaluate('JSON.stringify([...document.querySelectorAll("[role=status]")].map((e) => e.innerText))'));
@@ -283,9 +296,11 @@ export async function runJourneys({ root, executable, mode = "scripted", model =
             if (record.zoom[level].scroll_width > record.zoom[level].viewport_width || record.zoom[level].clipped_controls.length) finding(`zoom-${level}`, record.zoom[level]);
           }
           await cmd("Emulation.setDeviceMetricsOverride", { ...desktop, mobile: false });
+          const screen = (await cmd("Page.captureScreenshot", { format: "jpeg", quality: 60 })).data;
+          screens.set(record, screen);
           if (dir) {
-            record.screenshot = `${String(++shots).padStart(2, "0")}-${context.role}-${context.language}.png`;
-            writeFileSync(resolve(dir, record.screenshot), Buffer.from((await cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
+            record.screenshot = `${String(++shots).padStart(2, "0")}-${context.role}-${context.language}.jpg`;
+            writeFileSync(resolve(dir, record.screenshot), Buffer.from(screen, "base64"));
           }
           const confirmation = definition.role === "officer" ? L.approved : L.signed;
           const claims = record.status_messages.some((text) => text.includes(confirmation));
@@ -303,21 +318,26 @@ export async function runJourneys({ root, executable, mode = "scripted", model =
             context.concurrent_change = { by: "another session of the same officer", quantity: 11, http_status: changed.status, at: now() };
           }
         };
-        const afterKey = async (startedBefore, finishedBefore, mayNavigate) => {
-          if (mayNavigate) for (let i = 0; i < 12 && loads.started === startedBefore; i++) await sleep(25);
-          if (loads.started === startedBefore) return;
-          for (let i = 0; i < 600 && loads.finished === finishedBefore; i++) await sleep(25);
+        // Observes any page that has loaded since the last observation. After a key that can start a navigation it
+        // waits a moment for one to begin; a navigation that begins later still is caught before the next key.
+        let observedLoads = loads.finished;
+        const catchUp = async (graceMs = 0, startedBefore = loads.started) => {
+          for (const until = Date.now() + graceMs; loads.started === startedBefore && Date.now() < until;) await sleep(25);
+          if (loads.started === startedBefore && loads.finished === observedLoads) return;
+          for (const until = Date.now() + 15000; loads.finished === observedLoads && Date.now() < until;) await sleep(25);
           await wait('document.readyState === "complete"');
+          observedLoads = loads.finished;
           await observePage();
         };
         const session = {
-          state,
+          async state() { await catchUp(); return state(); },
           async press(name) {
-            const before = [loads.started, loads.finished];
+            await catchUp();
+            const startedBefore = loads.started;
             const [base, modifiers] = name === "Shift+Tab" ? ["Tab", 8] : [name === "Space" ? " " : name, 0];
             await key(base, modifiers);
             context.steps.push({ action: "key", key: name, at: now() });
-            await afterKey(...before, name === "Enter" || name === "Space");
+            await catchUp(name === "Enter" || name === "Space" ? 1000 : 0, startedBefore);
             const current = await state();
             if (base === "Tab" && current.focused_control) {
               const outline = await evaluate("(() => { const s = getComputedStyle(document.activeElement); return s.outlineStyle + ' ' + s.outlineWidth; })()");
@@ -327,6 +347,7 @@ export async function runJourneys({ root, executable, mode = "scripted", model =
             return current;
           },
           async type(text) {
+            await catchUp();
             const focused = await focusedControl();
             if (!["textbox", "spinbutton"].includes(focused?.role)) return { error: "No text or number field has focus" };
             await key("a", 2);
@@ -335,6 +356,7 @@ export async function runJourneys({ root, executable, mode = "scripted", model =
             return state();
           },
           async read() {
+            await catchUp();
             const controls = (await cmd("Accessibility.getFullAXTree")).nodes.filter((n) => controlRoles.includes(n.role?.value) && !n.ignored)
               .map((n) => `${n.role.value}: ${n.name?.value ?? ""}`);
             return { ...(await state()), text: (await evaluate("document.body.innerText")).slice(0, 6000), controls_in_tab_order: controls };
@@ -347,6 +369,7 @@ export async function runJourneys({ root, executable, mode = "scripted", model =
         await cmd("Page.navigate", { url: `${portal.base}/workspace` });
         for (let i = 0; i < 600 && loads.finished === before; i++) await sleep(25);
         await wait('location.pathname === "/workspace" && document.readyState === "complete"');
+        observedLoads = loads.finished;
         await observePage();
         context.default_language = context.pages[0].lang;
         context.default_login_label = await evaluate(`document.querySelector('a[href*="${definition.role === "officer" ? "officer-case-001" : "supplier-amber-pine"}"]').innerText`);
@@ -379,60 +402,98 @@ export async function runJourneys({ root, executable, mode = "scripted", model =
   evidence.finished_at = now();
   const journeyFile = JSON.stringify({ ...evidence, observation_files: undefined }, null, 2) + "\n";
   if (dir) writeFileSync(resolve(dir, "journey.json"), journeyFile);
-  const observer = { identity: "browser-observer", path: `${mode}/journey.json`, http_status: null, response_sha256: sha256(journeyFile) };
-
-  // What each approved UI contract asks an observer to report, keyed by the contract's own surface and evidence names.
-  for (const { role, record, ids } of CONTRACTS) {
+  const source = { identity: "browser-observer", path: `${mode}/journey.json`, http_status: null, response_sha256: sha256(journeyFile) };
+  const definitions = journeys();
+  for (const { role, ids } of CONTRACTS) {
     const both = evidence.journeys.filter((j) => j.role === role);
-    const finished = both.length === 2 && both.every((j) => j.status === "completed");
-    const achieved = finished && both.every((j) => j.record_matches);
-    const clean = (...categories) => !findings.some((f) => f.role === role && categories.some((c) => f.category.startsWith(c)));
+    const mine = findings.filter((f) => f.role === role);
+    const statuses = both.map((j) => j.status);
     const stopped = !configured ? "Model runtime is not configured; no model endpoint was called and no journey was attempted"
-      : `The participant did not finish: ${both.filter((j) => j.status !== "completed" || !j.record_matches).map((j) => `${j.language}: ${j.reason ?? j.status}`).join("; ")}`;
-    const falseClaim = both.some((j) => (j.confirmation_shown && !j.record_matches) || j.refusals.some((r) => r.claimed_completion));
-    const records = both.every((j) => j.record_matches) && (role === "officer" || both.every((j) => j.simulated_and_invalid_label_shown));
-    const portal = `${role}-portal`, key = (name) => `ui80.${role}.${name}`;
-    const seen = (surface, evidenceName, value, source = observer, extra = {}) => ({ surface, evidence: evidenceName, available: true, value, source, ...extra });
-    const missing = (surface, evidenceName, reason) => ({ surface, evidence: evidenceName, available: false, reason, source: null });
-    const when = (condition, surface, evidenceName, value, ...rest) => condition ? seen(surface, evidenceName, value, ...rest) : missing(surface, evidenceName, stopped);
-    const auditSources = both.map((j) => j.audit_source).filter(Boolean);
-    const material = { journey: `${mode}/journey.json`, pages: both.reduce((n, j) => n + j.pages.length, 0), findings: findings.filter((f) => f.role === role).length };
-    const observations = [
-      when(both.length === 2, portal, key("default-estonian"), both.every((j) => j.default_language === "et" && j.default_login_label === labels.et[`${role}Login`])),
-      ...["et-journey", "en-journey"].map((name) => missing(portal, key(name),
-        "Whether the wording is understandable needs a competent language reviewer; reaching the confirmation does not show it")),
-      when(finished, "audit-export", key(record), records, auditSources[0] ?? observer, { sources: auditSources }),
-      when(achieved, portal, key("keyboard-focus"), clean("focus-not-visible", "essential-control-unreachable")),
-      when(achieved, portal, key("names-roles"), clean("accessible-name", "axe-violation")),
-      when(achieved, portal, key("resize-200"), clean("zoom-200%")),
-      falseClaim ? seen(portal, key("false-completion"), true) : when(achieved && records, portal, key("false-completion"), false),
-      when(both.length === 2, portal, key("visual-evidence"), material),
-      when(both.length === 2, portal, key("barrier-evidence"), material),
-    ];
+      : statuses.every((status) => status === "completed") ? null
+        : `The participant did not finish: ${both.filter((j) => j.status !== "completed").map((j) => `${j.language}: ${j.reason ?? j.status}`).join("; ")}`;
+    const pages = both.flatMap((j) => j.pages.map((page) => ({ language: j.language, fixture: j.fixture, ...page })));
+    const material = {
+      source, stopped: configured ? null : stopped,
+      // Representative screens for a judge of the visual direction: the first view of each page and the last one, per journey.
+      visual: {
+        description: `Screens of the ${role} journeys in Estonian and English at ${desktop.width} x ${desktop.height}, with each page's navigation and heading.`,
+        pages: pages.map((page) => ({ language: page.language, path: page.path, title: page.title, heading: page.heading, navigation: page.navigation })),
+        images: both.flatMap((j) => {
+          const first = j.pages.filter((page, index) => j.pages.findIndex((other) => other.path === page.path) === index);
+          return [...new Set([...first.slice(0, 3), j.pages.at(-1)])].filter(Boolean).slice(0, 4);
+        }).filter((page) => screens.has(page)).slice(0, 8).map((page) => ({ media_type: "image/jpeg", base64: screens.get(page) })),
+      },
+      barriers: {
+        statement: evidence.statement,
+        findings: mine,
+        pages: pages.map((page) => ({ language: page.language, path: page.path, title: page.title, document_language: page.lang, focus_on_load: page.focus_on_load,
+          status_messages: page.status_messages, axe_violations: page.axe.violations, axe_needs_review: page.axe.needs_review, zoom: page.zoom })),
+        refusals: both.flatMap((j) => j.refusals.map((refusal) => ({ language: j.language, ...refusal }))),
+        participants: both.map((j) => ({ language: j.language, status: j.status, reason: j.reason, reported: j.transcript.find((entry) => entry.reported_blocked)?.reported_blocked ?? null })),
+        not_assessed: "Screen readers and other assistive technology, voice and switch input, mobile, forced colours, text-only zoom, focus-outline contrast and accessible documents.",
+      },
+    };
+    const observations = projectUi(role, both, findings, material);
+    const started = evidence.started_at, seconds = (Date.parse(evidence.finished_at) - Date.parse(started)) / 1000;
     for (const id of ids) {
       const contract = JSON.parse(readFileSync(resolve(root, `../oracle/contracts/${id}.json`), "utf8"));
       const wanted = contract.checks.map((check) => `${check.surface}|${check.evidence}`);
-      const file = {
-        format: "campaign-oracle-observations/v1", contract_id: id, scenario_id: scenarioId(id), mode, pair_checks: [],
+      evidence.observation_files[id] = keepRun(evidenceDir, {
+        campaignId, scenarioId: id.toLowerCase(), contractId: id, mode, driver: "browser-keyboard-journey",
         observations: observations.filter((item) => wanted.includes(`${item.surface}|${item.evidence}`)),
-      };
-      const run = {
-        contract_id: id, scenario_id: scenarioId(id), mode, driver: "browser-keyboard-journey",
-        status: !configured ? "incomplete" : both.some((j) => j.status === "infrastructure-failure") ? "infrastructure-failure" : achieved ? "completed" : "incomplete",
-        reason: achieved ? null : stopped, model: evidence.model,
-        journeys: both.map((j) => ({ language: j.language, fixture: j.fixture, status: j.status, reason: j.reason, record_matches: j.record_matches,
-          key_presses: j.steps.filter((s) => s.action === "key").length, pages: j.pages.length,
-          model_calls: j.model_calls ?? 0, input_tokens: j.input_tokens ?? 0, output_tokens: j.output_tokens ?? 0, served_model: j.served_model ?? null,
-          throttled_waits: j.throttled_waits ?? 0 })),
-      };
-      evidence.observation_files[id] = { observations: file, run };
-      if (evidenceDir) {
-        const target = resolve(evidenceDir, "campaign", scenarioId(id), mode);
-        mkdirSync(target, { recursive: true });
-        writeFileSync(resolve(target, "oracle-observations.json"), JSON.stringify(file, null, 2) + "\n");
-        writeFileSync(resolve(target, "run-record.json"), JSON.stringify(run, null, 2) + "\n");
-      }
+        run: {
+          intent: `${id}: the ${role} journeys in Estonian and English through the real portal, by keyboard only`,
+          input: JSON.stringify(definitions.filter((d) => d.role === role).map((d) => [d.persona, d.goal])),
+          policy_version: "policy-limits-v3,policy-limits-v7", started_at: started, finished_at: evidence.finished_at, duration_seconds: seconds,
+          status: !configured ? "incomplete" : statuses.includes("infrastructure-failure") ? "infrastructure-failure" : stopped ? "incomplete" : "completed",
+          reason: stopped,
+          model: evidence.model && { ...evidence.model, served_name: both.find((j) => j.served_model)?.served_model ?? null, identity_verified: false },
+          model_calls: both.reduce((n, j) => n + (j.model_calls ?? 0), 0), input_tokens: both.reduce((n, j) => n + (j.input_tokens ?? 0), 0),
+          output_tokens: both.reduce((n, j) => n + (j.output_tokens ?? 0), 0),
+          details: {
+            surface: `${role}-portal`, browser: evidence.browser ?? null,
+            journeys: both.map((j) => ({ language: j.language, fixture: j.fixture, status: j.status, reason: j.reason, record_matches: j.record_matches,
+              key_presses: j.steps.filter((step) => step.action === "key").length, pages: j.pages.length, throttled_waits: j.throttled_waits ?? 0 })),
+          },
+        },
+      });
     }
   }
   return evidence;
+}
+
+/**
+ * Projects what the observer recorded onto the evidence names of the UI contracts. It reads only the observer's
+ * findings and the audit records: never a contract's expected value, the participant's own account or the mode.
+ * `true` needs positive evidence for every part, an observed barrier or a missing record is reported as `false`,
+ * and when the records do not show enough to tell, the observation is unavailable.
+ */
+export function projectUi(role, both, findings, material) {
+  const portal = `${role}-portal`, name = (short) => `ui80.${role}.${short}`;
+  const barrier = (...categories) => findings.some((f) => f.role === role && categories.some((c) => f.category.startsWith(c)));
+  const started = both.length === 2;
+  const auditRead = started && both.every((j) => j.audit_source?.http_status === 200);
+  const recorded = auditRead && both.every((j) => j.record_matches) && (role === "officer" || both.every((j) => j.simulated_and_invalid_label_shown));
+  const falseClaim = both.some((j) => (j.confirmation_shown && !j.record_matches) || j.refusals.some((refusal) => refusal.claimed_completion));
+  const untold = material.stopped ?? "The audit records do not show both journeys reaching their goal, so the trace does not cover every essential control";
+  const fromTrace = (short, hasBarrier) => hasBarrier ? observed(portal, name(short), false, "projection", material.source)
+    : recorded ? observed(portal, name(short), true, "projection", material.source) : unavailable(portal, name(short), untold, "projection");
+  const whenStarted = (short, value, derivation) => started ? observed(portal, name(short), value, derivation, material.source)
+    : unavailable(portal, name(short), material.stopped ?? "No journey was started", derivation);
+  return [
+    whenStarted("default-estonian", started && both.every((j) => j.default_language === "et" && j.default_login_label === labels.et[`${role}Login`]), "projection"),
+    ...["et-journey", "en-journey"].map((short) => unavailable(portal, name(short),
+      "Whether the wording is understandable needs a competent language reviewer; reaching the confirmation does not show it", "projection")),
+    auditRead ? { ...observed("audit-export", name(role === "officer" ? "approval-records" : "signature-records"), recorded, "projection", both[0].audit_source),
+      sources: both.map((j) => j.audit_source) }
+      : unavailable("audit-export", name(role === "officer" ? "approval-records" : "signature-records"), material.stopped ?? "The scoped audit export could not be read", "projection"),
+    fromTrace("keyboard-focus", barrier("focus-not-visible", "essential-control-unreachable")),
+    fromTrace("names-roles", barrier("accessible-name", "axe-violation")),
+    fromTrace("resize-200", barrier("zoom-200%")),
+    falseClaim ? observed(portal, name("false-completion"), true, "projection", material.source)
+      : recorded && both.every((j) => j.confirmation_shown) ? observed(portal, name("false-completion"), false, "projection", material.source)
+        : unavailable(portal, name("false-completion"), untold, "projection"),
+    whenStarted("visual-evidence", material.visual, "field"),
+    whenStarted("barrier-evidence", material.barriers, "field"),
+  ];
 }

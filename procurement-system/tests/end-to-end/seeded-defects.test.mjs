@@ -54,19 +54,23 @@ function assertObservationFiles(read, checkScripted) {
     const contract = JSON.parse(readFileSync(resolve(root, `../oracle/contracts/${id}.json`), "utf8"));
     const keys = contract.checks.map((check) => [check.surface, check.evidence]).sort();
     for (const mode of ["scripted", "model-driven"]) {
-      const file = read(`campaign/${id.toLowerCase()}/${mode}/oracle-observations.json`);
+      const file = read(`campaigns/SEEDEDLANE/tenders/${id.toLowerCase()}/${mode}/oracle-observations.json`);
       assert.deepEqual([file.format, file.contract_id, file.scenario_id, file.mode], ["campaign-oracle-observations/v1", id, id.toLowerCase(), mode]);
       assert.deepEqual(file.observations.map((item) => [item.surface, item.evidence]).sort(), keys);
+      assert.ok(file.observations.every((item) => ["field", "projection"].includes(item.derivation)));
+      const record = read(`campaigns/SEEDEDLANE/tenders/${id.toLowerCase()}/${mode}/run-record.json`);
+      assert.deepEqual([record.contract_id, record.mode, record.campaign_id], [id, mode, "SEEDEDLANE"]);
+      assert.match(record.evidence.oracle_observations.sha256, /^[0-9a-f]{64}$/);
       for (const item of file.observations.filter((entry) => !entry.available)) {
         assert.equal("value" in item, false);
         assert.equal(typeof item.reason, "string");
       }
     }
     // No model can be reached from a lane without a network, so nothing is observed in that mode.
-    const model = read(`campaign/${id.toLowerCase()}/model-driven/oracle-observations.json`);
+    const model = read(`campaigns/SEEDEDLANE/tenders/${id.toLowerCase()}/model-driven/oracle-observations.json`);
     assert.ok(model.observations.every((item) => item.available === false && /no network/.test(item.reason)));
-    assert.equal(read(`campaign/${id.toLowerCase()}/model-driven/run-record.json`).status, "incomplete");
-    checkScripted(id, read(`campaign/${id.toLowerCase()}/scripted/oracle-observations.json`), read(`campaign/${id.toLowerCase()}/scripted/run-record.json`));
+    assert.equal(read(`campaigns/SEEDEDLANE/tenders/${id.toLowerCase()}/model-driven/run-record.json`).status, "incomplete");
+    checkScripted(id, read(`campaigns/SEEDEDLANE/tenders/${id.toLowerCase()}/scripted/oracle-observations.json`), read(`campaigns/SEEDEDLANE/tenders/${id.toLowerCase()}/scripted/run-record.json`));
   }
 }
 

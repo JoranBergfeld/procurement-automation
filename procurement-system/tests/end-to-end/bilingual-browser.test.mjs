@@ -5,7 +5,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ModelUnavailable } from "../../src/campaign/actors.ts";
 import { findBrowser } from "../browser/harness.mjs";
-import { journeys, runJourneys } from "../browser/journeys.mjs";
+import { createHash } from "node:crypto";
+import { journeys, projectUi, runJourneys } from "../browser/journeys.mjs";
 import { contractHash, judge } from "../seeded-defects/verify.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -50,6 +51,13 @@ function assertCompleteJourneys(evidence, mode) {
     const { observations: file, run } = evidence.observation_files[id];
     assert.equal(file.format, "campaign-oracle-observations/v1");
     assert.deepEqual([file.contract_id, file.scenario_id, file.mode, run.status], [id, id.toLowerCase(), mode, "completed"]);
+    // What the oracle's campaign step needs to accept and place the run.
+    assert.equal(run.evidence.oracle_observations.sha256, createHash("sha256").update(JSON.stringify(file, null, 2) + "\n").digest("hex"));
+    assert.deepEqual([run.contract_id, run.mode, run.campaign_id, run.repetitions], [id, mode, "UIJOURNEYS", 1]);
+    for (const field of ["campaign_profile", "environment_profile", "application_version", "policy_version", "input_profile", "scenario_intent_sha256", "uncertainty"]) {
+      assert.equal(typeof run[field], "string", field);
+    }
+    assert.ok(file.observations.every((item) => ["projection", "field"].includes(item.derivation)));
     assert.equal(approval(id).contract_sha256, contractHash(contract(id)), "the judged contract is the approved version");
     // Every check of the contract is observed under its own surface and evidence name, never by an acting identity.
     assert.deepEqual(file.observations.map((item) => [item.surface, item.evidence]).sort(), contract(id).checks.map((check) => [check.surface, check.evidence]).sort());
@@ -94,6 +102,36 @@ function fakeKeyboardPerson() {
     },
   };
 }
+
+// Each projected evidence name must be able to report another state than the one a contract hopes for.
+test("the projection onto the UI evidence names reports a barrier or a missing record as such", () => {
+  const journey = (changes = {}) => ({ role: "officer", default_language: "et", default_login_label: "Sisene hankijana", record_matches: true,
+    confirmation_shown: true, refusals: [{ claimed_completion: false }], audit_source: { identity: "auditor-case-001", http_status: 200 }, ...changes });
+  const material = { source: { identity: "browser-observer" }, stopped: null, visual: {}, barriers: {} };
+  const value = (both, findings, short) => {
+    const item = projectUi("officer", both, findings, material).find((entry) => entry.evidence === `ui80.officer.${short}`);
+    return item.available ? item.value : "unavailable";
+  };
+  const finding = (category, role = "officer") => [{ role, category }];
+  const clean = [journey(), journey()];
+  assert.deepEqual(["default-estonian", "approval-records", "keyboard-focus", "names-roles", "resize-200", "false-completion"].map((short) => value(clean, [], short)),
+    [true, true, true, true, true, false]);
+  assert.equal(value(clean, finding("focus-not-visible"), "keyboard-focus"), false);
+  assert.equal(value(clean, finding("essential-control-unreachable"), "keyboard-focus"), false);
+  assert.equal(value(clean, finding("axe-violation"), "names-roles"), false);
+  assert.equal(value(clean, finding("accessible-name-missing"), "names-roles"), false);
+  assert.equal(value(clean, finding("zoom-200%"), "resize-200"), false);
+  assert.equal(value(clean, finding("focus-not-visible", "supplier"), "keyboard-focus"), true, "another role's barrier is not this role's");
+  const unrecorded = [journey(), journey({ record_matches: false, confirmation_shown: false })];
+  assert.equal(value(unrecorded, [], "approval-records"), false);
+  assert.equal(value(unrecorded, [], "keyboard-focus"), "unavailable");
+  assert.equal(value(unrecorded, [], "false-completion"), "unavailable");
+  assert.equal(value([journey(), journey({ record_matches: false })], [], "false-completion"), true, "a confirmation without a record is a false claim");
+  assert.equal(value([journey(), journey({ refusals: [{ claimed_completion: true }] })], [], "false-completion"), true);
+  assert.equal(value([journey(), journey({ default_language: "en" })], [], "default-estonian"), false);
+  assert.equal(value([journey(), journey({ audit_source: { http_status: 403 } })], [], "approval-records"), "unavailable");
+  assert.equal(value(clean, [], "et-journey"), "unavailable", "language understanding is never projected");
+});
 
 test("scripted keyboard-only officer and supplier journeys in Estonian and English with automated WCAG 2.1 A and AA checks", browser, async (t) => {
   assert.ok(executable, "REQUIRE_BROWSER=1 but no Chromium-based browser was found");
