@@ -19,7 +19,7 @@ const config = {
   lakehouse: env("FABRIC_LAKEHOUSE_NAME", "procurement_kpis"),
   model: env("FABRIC_SEMANTIC_MODEL_NAME", "Procurement KPIs (synthetic)"),
   report: env("FABRIC_REPORT_NAME", "Procurement KPIs (synthetic)"),
-  capacityId: env("FABRIC_CAPACITY_ID"),
+  capacityId: process.argv.find((a) => a.startsWith("--capacity-id="))?.slice("--capacity-id=".length) || env("FABRIC_CAPACITY_ID"),
   azureCapacity: env("FABRIC_AZURE_CAPACITY_RESOURCE_ID"),
   azureSubscription: env("FABRIC_AZURE_SUBSCRIPTION_ID", "fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77"),
   admins: env("FABRIC_WORKSPACE_ADMIN_OBJECT_IDS", "").split(",").map((s) => s.trim()).filter(Boolean),
@@ -43,10 +43,11 @@ function assertTenant() {
 }
 
 async function call(method, url, body, resource = "https://api.fabric.microsoft.com", headers = {}) {
+  const raw = typeof body === "string" || body instanceof Uint8Array;
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(url, { method, headers: { Authorization: `Bearer ${token(resource)}`,
-      ...(body !== undefined && typeof body !== "string" ? { "Content-Type": "application/json" } : {}), ...headers },
-      body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body) });
+      ...(body !== undefined && !raw ? { "Content-Type": "application/json" } : {}), ...headers },
+      body: body === undefined ? undefined : raw ? body : JSON.stringify(body) });
     if (res.status === 429 && attempt < 8) { await sleep(1000 * Number(res.headers.get("retry-after") ?? 5)); continue; }
     if (!res.ok) throw new Error(`${method} ${url.split("?")[0]} failed: ${res.status} ${(await res.text()).slice(0, 500)}`);
     return res;
@@ -82,7 +83,7 @@ async function findWorkspace() {
 async function resolveCapacity() {
   const capacities = (await list(`${FABRIC}/capacities`)).filter((c) => c.state === "Active");
   const chosen = config.capacityId ? capacities.find((c) => c.id === config.capacityId)
-    : capacities.find((c) => /^FT/i.test(c.sku)) ?? (capacities.length === 1 ? capacities[0] : undefined);
+    : capacities.find((c) => /^FTL?\d/i.test(c.sku)) ?? (capacities.length === 1 && /^F\d/i.test(capacities[0].sku) ? capacities[0] : undefined);
   if (!chosen) throw new Error(`No active Fabric capacity ${config.capacityId ?? "(trial or single)"} is visible to this identity; ` +
     `found ${capacities.map((c) => `${c.displayName}:${c.sku}`).join(", ") || "none"}. Set FABRIC_CAPACITY_ID or activate the trial.`);
   return chosen;
@@ -137,15 +138,14 @@ function onelakePort(ws, lakehouse, query, refresh) {
   const base = `https://onelake.dfs.fabric.microsoft.com/${ws.id}/${lakehouse.id}`;
   const storage = "https://storage.azure.com";
   return {
-    async uploadFile(path, text) {
-      const data = Buffer.from(text, "utf8");
+    async uploadFile(path, data) {
       await call("PUT", `${base}/${path}?resource=file&overwrite=true`, undefined, storage, { "Content-Length": "0" });
       await call("PATCH", `${base}/${path}?action=append&position=0`, data, storage, { "Content-Type": "application/octet-stream" });
       await call("PATCH", `${base}/${path}?action=flush&position=${data.length}`, undefined, storage, { "Content-Length": "0" });
     },
     async loadTable(table, path) {
       await lro("POST", `${FABRIC}/workspaces/${ws.id}/lakehouses/${lakehouse.id}/tables/${table}/load`, { relativePath: path,
-        pathType: "File", mode: "Overwrite", recursive: false, formatOptions: { format: "Csv", header: true, delimiter: "," } });
+        pathType: "File", mode: "Overwrite", recursive: false, formatOptions: { format: "Parquet" } });
       log(`loaded table ${table}`);
     },
     async readTable(table, dataset) {
@@ -197,15 +197,37 @@ async function apply() {
       for (const c of columns) (observed[c.TABLE_NAME] ??= {})[c.COLUMN_NAME] = c.DATA_TYPE;
       const model = await ensureItem(ws, "SemanticModel", config.model,
         definition(semanticModelDefinition({ sqlEndpoint: endpoint.connectionString, database: config.lakehouse }, observed).parts));
-      await call("POST", `https://api.powerbi.com/v1.0/myorg/groups/${ws.id}/datasets/${model.id}/refreshes`, { type: "full" },
-        "https://analysis.windows.net/powerbi/api");
-      const report = await ensureItem(ws, "Report", config.report, definition(reportDefinition(model.id).parts));
+      const pbi = "https://analysis.windows.net/powerbi/api";
+      const datasetUrl = `https://api.powerbi.com/v1.0/myorg/groups/${ws.id}/datasets/${model.id}`;
+      const started = await call("POST", `${datasetUrl}/refreshes`, { type: "full" }, pbi);
+      const requestId = started.headers.get("requestid") ?? started.headers.get("x-ms-request-id");
+      for (let i = 0; ; i++) {
+        const latest = (await json(await call("GET", `${datasetUrl}/refreshes?$top=5`, undefined, pbi))).value
+          .find((r) => !requestId || r.requestId === requestId);
+        if (latest?.status === "Completed") break;
+        if (latest?.status === "Failed" || i > 60) throw new Error(`Semantic model refresh ${latest?.status ?? "did not start"}`);
+        await sleep(5000);
+      }
+      const dax = 'EVALUATE ROW("eligible", [Eligible units], "observed", [Observed units], "missing", [Missing units], ' +
+        '"sources", [Source observations], "passed", [Checks passed], "failed", [Checks failed])';
+      const [served] = (await json(await call("POST", `${datasetUrl}/executeQueries`, { queries: [{ query: dax }] }, pbi))).results[0].tables[0].rows;
+      const rollups = datasets.flatMap((d) => d.tables.workflow_rollups);
+      const total = (k) => rollups.reduce((a, r) => a + (r[k] ?? 0), 0);
+      const expected = { eligible: total("eligible"), observed: total("observed"), missing: total("missing"),
+        sources: datasets.reduce((a, d) => a + d.manifest.source_observation_count, 0),
+        passed: results.reduce((a, r) => a + r.checks.filter((c) => c.passed).length, 0),
+        failed: results.reduce((a, r) => a + r.checks.filter((c) => !c.passed).length, 0) };
+      const actual = Object.fromEntries(Object.keys(expected).map((k) => [k, Number(served[`[${k}]`] ?? 0)]));
+      const dashboard = { expected_from_source: expected, served_by_semantic_model: actual,
+        passed: Object.keys(expected).every((k) => expected[k] === actual[k]) };
+      log(`dashboard measures ${dashboard.passed ? "match" : "DO NOT match"} the local source`);
+      const report = await ensureItem(ws, "Report", config.report, definition(reportDefinition({ id: model.id, name: config.model, workspace: config.workspace }).parts));
       const evidence = { generated_at: new Date().toISOString(), synthetic: true, tenant: config.tenant,
         capacity: { id: capacity.id, sku: capacity.sku, region: capacity.region },
         workspace: { id: ws.id, name: config.workspace }, lakehouse: { id: lakehouse.id, sql_endpoint_id: endpoint.id },
         semantic_model: { id: model.id }, report: { id: report.id, url: `https://app.fabric.microsoft.com/groups/${ws.id}/reports/${report.id}` },
         observed_column_types: Object.fromEntries(Object.keys(fabricSchemas).map((t) => [t, observed[t]])),
-        reconciliation: results, passed: results.every((r) => r.passed) };
+        reconciliation: results, dashboard, passed: results.every((r) => r.passed) && dashboard.passed };
       writeFileSync(config.evidence, JSON.stringify(evidence, null, 2) + "\n");
       for (const r of results) log(`${r.contract}: ${r.checks.filter((c) => c.passed).length}/${r.checks.length} checks passed`);
       log(`evidence written to ${config.evidence}`);

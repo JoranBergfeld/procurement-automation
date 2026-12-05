@@ -1,4 +1,4 @@
-import { fabricSchemas, toCsv, type FabricPort, type Row } from "./fabric-kpis.ts";
+import { fabricSchemas, toParquet, type FabricPort, type Row } from "./fabric-kpis.ts";
 
 export type Lakehouse = { sqlEndpoint: string; database: string };
 export type ObservedTypes = Record<string, Record<string, string>>;
@@ -11,8 +11,8 @@ export async function publishReconciliation(port: FabricPort, results: Reconcili
   const rows: Row[] = results.flatMap((r) => r.checks.map((c) => ({ seq: seq++, dataset: r.dataset, as_of: r.as_of,
     calculation_version: r.calculation_version, contract: r.contract, check_id: c.id, kind: c.kind, passed: c.passed,
     source_digest: r.source_digest })));
-  const path = "Files/kpi-export/kpi_reconciliation.csv";
-  await port.uploadFile(path, toCsv("kpi_reconciliation", rows));
+  const path = "Files/kpi-export/kpi_reconciliation.parquet";
+  await port.uploadFile(path, toParquet("kpi_reconciliation", rows));
   await port.loadTable("kpi_reconciliation", path);
 }
 
@@ -95,7 +95,7 @@ const visuals: { type: string; title: string; x: number; y: number; w: number; h
 ];
 
 // PBIR-Legacy report bound by connection to the semantic model.
-export function reportDefinition(semanticModelId: string): { parts: DefinitionPart[]; fields: Field[] } {
+export function reportDefinition(model: { id: string; name: string; workspace: string }): { parts: DefinitionPart[]; fields: Field[] } {
   const containers = visuals.map((v, i) => {
     const aliases = [...new Set(v.fields.map((f) => f.table))];
     const select = v.fields.map((f) => ({
@@ -115,8 +115,11 @@ export function reportDefinition(semanticModelId: string): { parts: DefinitionPa
   return {
     fields: visuals.flatMap((v) => v.fields),
     parts: [
-      { path: "definition.pbir", payload: JSON.stringify({ version: "4.0",
-        datasetReference: { byConnection: { connectionString: `semanticmodelid=${semanticModelId}` } } }) },
+      { path: "definition.pbir", payload: JSON.stringify({ version: "1.0", datasetReference: { byPath: null, byConnection: {
+        connectionString: `Data Source=powerbi://api.powerbi.com/v1.0/myorg/${model.workspace};Initial Catalog=${model.name};` +
+          `Integrated Security=ClaimsToken;semanticmodelid=${model.id}`,
+        pbiServiceModelId: null, pbiModelVirtualServerName: "sobe_wowvirtualserver", pbiModelDatabaseName: model.id,
+        name: "EntityDataSource", connectionType: "pbiServiceXmlaStyleLive" } } }) },
       { path: "report.json", payload: JSON.stringify(report) },
     ],
   };

@@ -1,8 +1,9 @@
 import { test } from "node:test";
+import { parquetMetadata, parquetReadObjects, parquetSchema } from "hyparquet";
 import assert from "node:assert/strict";
 import { syntheticKpiEvidence } from "../../src/officer-workspace/kpis.ts";
 import { readFileSync } from "node:fs";
-import { buildFabricKpiDataset, parseCsv, publishFabricKpis, readFabricTables, reconcileFabricKpis } from "../../src/reporting/fabric-kpis.ts";
+import { buildFabricKpiDataset, publishFabricKpis, readFabricTables, reconcileFabricKpis } from "../../src/reporting/fabric-kpis.ts";
 
 const asOf = "2026-03-01T00:00:00Z";
 
@@ -39,9 +40,9 @@ for (const [scenario, file] of [["KPI-001", "kpi-001"], ["KPI-002", "kpi-002"]])
 function fakeFabric() {
   const files = new Map(), tables = new Map();
   return {
-    tables,
-    async uploadFile(path, text) { files.set(path, text); },
-    async loadTable(table, path) { tables.set(table, parseCsv(table, files.get(path))); },
+    tables, files,
+    async uploadFile(path, bytes) { files.set(path, bytes); },
+    async loadTable(table, path) { const b = files.get(path); tables.set(table, await parquetReadObjects({ file: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) })); },
     async readTable(table, dataset) { return tables.get(table).filter((r) => r.dataset === dataset); },
   };
 }
@@ -57,6 +58,19 @@ test("KPIs published to Fabric and read back reconcile against the contract and 
   const unit = fabric.tables.get("unit_metrics").find((r) => r.case_id === "KPI002-OPEN-B" && r.metric === "buyer-effort");
   assert.equal(unit.hours, null);
   assert.equal(unit.status, "missing");
+});
+
+test("exported files declare the schema so Fabric cannot reinterpret instants, hours or flags", async () => {
+  const fabric = fakeFabric();
+  await publishFabricKpis(fabric, [buildFabricKpiDataset("KPI-001", syntheticKpiEvidence("KPI-001"), asOf)]);
+  const b = fabric.files.get("Files/kpi-export/source_observations.parquet");
+  const columns = Object.fromEntries(parquetSchema(parquetMetadata(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)))
+    .children.map((c) => [c.element.name, c.element]));
+  assert.equal(columns.instant.type, "BYTE_ARRAY");
+  assert.equal(columns.instant.converted_type, "UTF8");
+  assert.equal(columns.recorded_at.converted_type, "UTF8");
+  assert.equal(columns.hours.type, "DOUBLE");
+  assert.equal(columns.flag.type, "BOOLEAN");
 });
 
 test("Fabric columns inferred as text are read back with the declared types", async () => {

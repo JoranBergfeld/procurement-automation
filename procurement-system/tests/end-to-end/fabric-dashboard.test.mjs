@@ -1,8 +1,9 @@
 import { test } from "node:test";
+import { parquetMetadata, parquetReadObjects, parquetSchema } from "hyparquet";
 import assert from "node:assert/strict";
 import { syntheticKpiEvidence } from "../../src/officer-workspace/kpis.ts";
 import { readFileSync } from "node:fs";
-import { buildFabricKpiDataset, fabricSchemas, parseCsv, publishFabricKpis, readFabricTables, reconcileFabricKpis } from "../../src/reporting/fabric-kpis.ts";
+import { buildFabricKpiDataset, fabricSchemas, publishFabricKpis, readFabricTables, reconcileFabricKpis } from "../../src/reporting/fabric-kpis.ts";
 import { publishReconciliation, reportDefinition, semanticModelDefinition } from "../../src/reporting/fabric-dashboard.ts";
 
 const asOf = "2026-03-01T00:00:00Z";
@@ -15,8 +16,8 @@ const observed = (override = {}) => Object.fromEntries(Object.entries(fabricSche
 function fakeFabric() {
   const files = new Map(), tables = new Map();
   return {
-    async uploadFile(path, text) { files.set(path, text); },
-    async loadTable(table, path) { tables.set(table, parseCsv(table, files.get(path))); },
+    async uploadFile(path, bytes) { files.set(path, bytes); },
+    async loadTable(table, path) { const b = files.get(path); tables.set(table, await parquetReadObjects({ file: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) })); },
     async readTable(table, dataset) { return (tables.get(table) ?? []).filter((r) => r.dataset === dataset); },
   };
 }
@@ -29,7 +30,7 @@ test("the dashboard semantic model refuses KPI measures over columns Fabric infe
 test("every dashboard visual binds to a column or measure that exists in the semantic model", () => {
   const model = semanticModelDefinition(lakehouse, observed());
   const tmdl = model.parts.map((p) => p.payload).join("\n");
-  const fields = reportDefinition("00000000-0000-0000-0000-000000000000").fields;
+  const fields = reportDefinition({ id: "00000000-0000-0000-0000-000000000000", name: "Procurement KPIs", workspace: "synthetic" }).fields;
   assert.ok(fields.length >= 8);
   for (const { table, field } of fields) {
     assert.match(tmdl, new RegExp(`table ${table}\\b[\\s\\S]*?(column|measure) '?${field}'?\\b`), `${table}.${field}`);

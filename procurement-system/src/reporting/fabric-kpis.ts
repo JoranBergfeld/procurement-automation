@@ -1,6 +1,7 @@
 // Fabric is rebuildable analytics, not the authoritative store; every exported row keeps
 // enough provenance to be recomputed and reconciled against the source evidence.
 import { createHash } from "node:crypto";
+import { parquetWriteBuffer } from "hyparquet-writer";
 import { calculateKpis, type Unit } from "../officer-workspace/kpis.ts";
 
 export type ColumnType = "string" | "double" | "bool";
@@ -284,51 +285,26 @@ export function reconcileFabricKpis(contract: { id: string; checks: Check[] }, t
 }
 
 export type FabricPort = {
-  uploadFile(path: string, text: string): Promise<void>;
+  uploadFile(path: string, data: Uint8Array): Promise<void>;
   loadTable(table: string, path: string): Promise<void>;
   readTable(table: string, dataset: string): Promise<Record<string, unknown>[]>;
 };
 
-const csvCell = (v: Row[string]) => {
-  if (v === null || v === undefined) return "";
-  const text = String(v);
-  if (text === "") throw new Error("Empty strings are indistinguishable from null in the Fabric CSV export");
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-};
+const parquetTypes = { string: "STRING", double: "DOUBLE", bool: "BOOLEAN" } as const;
 
-export function toCsv(table: string, rows: Row[]) {
-  const columns = Object.keys(fabricSchemas[table]);
-  return [columns.join(","), ...rows.map((r) => columns.map((c) => csvCell(r[c])).join(","))].join("\n") + "\n";
+// Parquet carries the declared schema, so Fabric's table load cannot reinterpret instants as timestamps.
+export function toParquet(table: string, rows: Row[]): Uint8Array {
+  const columnData = Object.entries(fabricSchemas[table]).map(([name, type]) => ({
+    name, type: parquetTypes[type], nullable: true, data: rows.map((r) => r[name] ?? null),
+  }));
+  return new Uint8Array(parquetWriteBuffer({ columnData } as Parameters<typeof parquetWriteBuffer>[0]));
 }
-
-export function parseCsv(table: string, text: string): Row[] {
-  const schema = fabricSchemas[table];
-  const records: string[][] = [];
-  let field = "", record: string[] = [], quoted = false, wasQuoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (quoted) {
-      if (ch === '"' && text[i + 1] === '"') { field += '"'; i++; } else if (ch === '"') quoted = false; else field += ch;
-    } else if (ch === '"') { quoted = true; wasQuoted = true; } else if (ch === ",") { record.push(field); field = ""; wasQuoted = false; } else if (ch === "\n") {
-      record.push(field); records.push(record); record = []; field = ""; wasQuoted = false;
-    } else if (ch !== "\r") field += ch;
-  }
-  if (field !== "" || wasQuoted || record.length) { record.push(field); records.push(record); }
-  const [header, ...body] = records;
-  if (header.join(",") !== Object.keys(schema).join(",")) throw new Error(`Unexpected ${table} columns`);
-  return body.map((cells) => Object.fromEntries(header.map((c, i) => {
-    const v = cells[i];
-    if (v === "") return [c, null];
-    return [c, schema[c] === "double" ? Number(v) : schema[c] === "bool" ? v === "true" : v];
-  })));
-}
-
 // Fabric is rebuilt deterministically from the append-only source log on every publish.
 export async function publishFabricKpis(port: FabricPort, datasets: ReturnType<typeof buildFabricKpiDataset>[]) {
   for (const table of ["source_observations", "unit_metrics", "workflow_rollups", "kpi_manifest"]) {
     const rows = datasets.flatMap((d) => (d.tables as Record<string, Row[]>)[table]);
-    const path = `Files/kpi-export/${table}.csv`;
-    await port.uploadFile(path, toCsv(table, rows));
+    const path = `Files/kpi-export/${table}.parquet`;
+    await port.uploadFile(path, toParquet(table, rows));
     await port.loadTable(table, path);
   }
 }

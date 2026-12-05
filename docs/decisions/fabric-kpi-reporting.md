@@ -1,6 +1,6 @@
 # Fabric KPI reporting
 
-**Status:** Implemented for synthetic data. A live run depends on a visible Fabric capacity.
+**Status:** Implemented for synthetic data. Verified live on the Fabric trial capacity by applying, destroying and reapplying from scratch.
 
 ## Decision
 
@@ -19,9 +19,10 @@ The append-only source observation log stays the authority. Fabric tables are ov
 
 - every check in the approved KPI contract;
 - the source digest and row count;
-- a recompute from the source rows held in Fabric.
+- a recompute from the source rows held in Fabric;
+- a DAX query of the refreshed semantic model, compared with totals from the local source.
 
-The reconciliation results are published with the KPIs.
+Tables are loaded from typed Parquet, because CSV type inference dropped timestamp offsets in the first live run. The reconciliation results are published with the KPIs.
 
 ## Context
 
