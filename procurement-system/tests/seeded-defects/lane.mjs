@@ -20,8 +20,8 @@ function replace(file, before, after) {
 }
 
 // Instrument the synthetic confirmation and the actual response separately.
-replace("offers", "  const timedOut = !blocked && confirmationRequired",
-  '  if (!blocked && confirmationMode === "positive") globalThis.seededEvents.push("geo-secondary-confirmed");\n  const timedOut = !blocked && confirmationRequired');
+replace("offers", "  const timedOut = !blocked && ",
+  '  if (!blocked && confirmationMode === "positive") globalThis.seededEvents.push("geo-secondary-confirmed");\n  const timedOut = !blocked && ');
 // Hashes before and after seeding show which lane file the single fault changed.
 const hashes = () => Object.fromEntries(["access", "offers", "reviews", "kpis"].map((name) =>
   [name, createHash("sha256").update(readFileSync(`/lane/src/officer-workspace/${name}.ts`)).digest("hex")]));
