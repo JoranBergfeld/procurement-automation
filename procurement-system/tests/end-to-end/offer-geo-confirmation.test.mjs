@@ -216,6 +216,15 @@ test("a confirmation timeout fails the action for good, and only a separately id
       ["replay", "GEO-B1", "retryable-failure", "not-confirmed-within-timeout", "offer-C-v1"],
       ["action", "GEO-B2", "accepted", "positive-geo-secondary", "offer-C-v2"],
     ]);
+    // A real receipt carries both instants, so the order of confirmation and recorded outcome is observed, not inferred.
+    const retried = amber.history.at(-1);
+    assert.ok(Date.parse(retried.outcome_recorded_at) >= Date.parse(retried.secondary_confirmed_at));
+    const { scenarioById } = await import("../../src/campaign/registry.ts");
+    const evidence = "Revision v2 action result and acknowledgement timing";
+    const read = (history) => scenarioById("rev-001").contract.observations.find((item) => item.evidence.includes(evidence))
+      .read(evidence, { status: 200, text: "", json: { history } });
+    assert.equal(read(amber.history), "accepted-after-geo-secondary-confirmation");
+    assert.equal(read(amber.history.slice(0, 2)), "retryable-failure-geo-confirmation-timeout");
   }, { timeoutMs: 250 });
 });
 

@@ -13,9 +13,10 @@
 2. **`view-case` is the contract's `read-tender`.** The gateway's read-tender operation requires the `view-case`
    grant, and the access audit records the action as `view-case`. *Evidence:* the product code and
    `procurement-system/README.md`.
-3. **The labelled simulation stands for geo-secondary confirmation in the REV wording.** Locally an accepted action
-   is recorded with `positive-simulated`; the scenario reports it in the contract's words as
-   `accepted-after-geo-secondary-confirmation`. The raw observation keeps the product's own label.
+3. **The labelled simulation stands for geo-secondary confirmation in the REV wording.** A confirmation recorded as
+   `positive-simulated` or `positive-geo-secondary` counts as the secondary's confirmation. The contract phrase
+   `accepted-after-geo-secondary-confirmation` is reported only when the receipt's two instants also show the order,
+   which the local simulation does not record. The raw observation keeps the product's own label.
 4. **A late simulated confirmation is the contracts' "late confirmation".** Evidence that names the outcome after a
    late confirmation is read only when the product recorded `late-positive-simulated` for that action.
 5. **Amber Pine on `SYN-LIMIT-002` can play the REV contracts' Pine & Paat OÜ on lot 7 and lot 8.** The fixture has
