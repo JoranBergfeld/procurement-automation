@@ -14,3 +14,5 @@ __pycache__/
 
 # Prepared eForms SDK artefacts (scripts/prepare-eforms-sdk.mjs); rebuilt from the pinned lock.
 .eforms-sdk/
+# Throwaway browser profile of the keyboard journey test.
+.browser-check-*/
