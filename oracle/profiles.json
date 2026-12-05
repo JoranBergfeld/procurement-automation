@@ -1,5 +1,5 @@
 {
-  "note": "Decides, on the oracle side and per contract, whether a contract is judged in a campaign profile and environment. Never per check, and never by an adapter or the campaign. A contract that is not judged is reported with its reason and is never counted.",
+  "note": "Decides, on the oracle side and per contract, whether a contract is judged in a campaign profile and environment. Never per check, and never by an adapter or the campaign. A contract that is not judged is reported with its reason and is never counted. A contract listed under labels is judged in that profile and every verdict carries the label.",
   "campaign_profiles": {
     "ci-local": { "*": "local-simulation" },
     "developer-local": { "*": "local-simulation" },
@@ -15,6 +15,11 @@
       "not_judged": {
         "GEO-001": "fixture precondition (actual geo-secondary confirmation in a two-region environment) absent in this profile; a stubbed confirmation is not GEO evidence",
         "GEO-002": "fixture precondition (actual geo-secondary confirmation in a two-region environment) absent in this profile; a stubbed confirmation is not GEO evidence"
+      },
+      "labels": {
+        "DEPLOY-002": "controlled-clock simulation of a prescribed exercise record; not evidence of actual recovery capability",
+        "REV-001": "the confirmation in this profile is the labelled local simulation, not an actual geo-secondary; this verdict covers the revision lifecycle and the acknowledgement rule, not regional durability",
+        "REV-002": "the confirmation in this profile is the labelled local simulation, not an actual geo-secondary; this verdict covers the revision lifecycle and the acknowledgement rule, not regional durability"
       }
     },
     "deployed-two-region": {
