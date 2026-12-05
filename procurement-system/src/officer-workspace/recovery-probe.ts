@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { completeOfferAction, offerAudit, offerConfirmationPolicy, recordOfferAction } from "./offers.ts";
+import { evidenceConsistency } from "./evidence-consistency.ts";
 
 // A dedicated fictional tender for recovery exercises. Its marker offers run the ordinary supplier offer lifecycle and
 // its confirmation boundary, but not supplier gateway authorisation: only these two fixed synthetic identities reach it.
@@ -29,6 +30,11 @@ function ensureFixture(db: DatabaseSync): void {
 export async function handleRecoveryProbe(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
 ): Promise<boolean> {
+  if (url.pathname === "/recovery/exercise/evidence-consistency") {
+    if (req.method !== "GET" || ![RECOVERY_OPERATOR, RECOVERY_OBSERVER].includes(user)) json(res, 403, { status: "denied" });
+    else json(res, 200, evidenceConsistency(db));
+    return true;
+  }
   if (url.pathname !== path) return false;
   if (req.method === "GET") {
     if (![RECOVERY_OPERATOR, RECOVERY_OBSERVER].includes(user)) json(res, 403, { status: "denied" });

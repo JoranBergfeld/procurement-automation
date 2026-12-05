@@ -858,10 +858,13 @@ Executable paths (dry run unless `--execute`; every Azure call names `--subscrip
   the ledger and prints DEPLOY-001 selectors. Unobserved values stay `null`.
   `observation_gaps` reports missing or incomplete required stages (`test`,
   `qualification`, `prod-sim`), including stages omitted by `--environments`.
-- `npm run deploy:recovery -- ...` records business-owner approval, deactivates
-  the qualification primary revisions, runs the standby journey and prints
-  DEPLOY-002 evidence. `--replay <log.jsonl>` rebuilds evidence from a recorded
-  or controlled-clock log. The primary is not reactivated automatically.
+- `npm run deploy:recovery -- --sql-failover ...` fails the SQL failover group
+  over and back around regional journeys and writes DEPLOY-002 and GEO
+  evidence; see "Regional recovery exercise" below. Without `--sql-failover` it
+  is the earlier workflow-only exercise: it records business-owner approval,
+  deactivates the qualification primary revisions, runs the standby journey and
+  does not reactivate the primary. `--replay <log.jsonl>` rebuilds evidence from
+  a recorded or controlled-clock log.
 
 Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 
@@ -871,9 +874,23 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 - Provisioning currently creates the application revision before running its
   migration job. The journey is gated on successful migration, but
   `replication_wait_completed_before_deploy` must not be reported true for that
-  revision. A staged expand/migrate/deploy rollout is not implemented.
+  revision. A staged expand/migrate/deploy rollout is not implemented. Closing
+  this needs three coupled changes that were judged too risky to make without a
+  live promotion to test them: provision the jobs before the application
+  revision, record a per-release migration-and-replication fence in SQL, and
+  compare each release's fence with that release's first revision in the observer.
+- `deployment.identity.isolation`, `deployment.migration.evidence` and
+  `deployment.datastore` are all-or-nothing: one environment without a current
+  SQL probe from each identity makes all three `null`. A read-only collection
+  on 2026-12-05, during a promotion, found valid probes for `test` and
+  `prod-sim` and a missing or stale runtime probe for `qualification`. The
+  collector now names the cause (probe output not yet in the workspace, a probe
+  older than the active revision, or a different identity), so the remedy is
+  clear: wait for ingestion or run the probe job again.
 - Offer actions are now confirmed on the geo-secondary (see "Offer
-  geo-confirmation" below). RPO and ledger-digest evidence remain unavailable.
+  geo-confirmation" below). A planned SQL failover and failback was exercised
+  once in the isolated datastore group, not in qualification. Recovery point in
+  an unplanned outage and ledger-digest evidence remain unavailable.
 - A GitHub OIDC promotion completed all stages after trust and grants were
   bootstrapped. Earlier DEPLOY-001 evidence had null identity-isolation,
   migration and datastore fields, mixed digests and an OIDC-subject mismatch.
@@ -1112,6 +1129,109 @@ Limits: this is not GEO-001/002 acceptance. The receipts are produced by the
 system under test, offer reads are not gated on the secondary, and an unplanned
 failover can lose the record of a failed (never an acknowledged) action. No
 legal timeliness, ledger-digest RPO or cross-store consistency is claimed.
+
+**GEO-001 and GEO-002 campaign scenarios.** `src/campaign/scenarios/geo.ts`
+performs both contracts' journeys in scripted and model-driven mode. Because a
+real secondary confirms in about a second, the timing comes from an exercise
+schedule: the fixed fictional identity `offer-exercise-controller` posts to
+`/synthetic/offer-exercise-schedule` a hold before the real fence starts, and
+optionally a deadline placed after the next action's commit and a snapshot
+evaluation during the hold. A hold can only delay or fail an action. Held past
+the timeout, the action fails and the real fence then runs and is recorded as a
+late confirmation. Locally such a hold is the labelled `late` simulation. The
+case audit shows `exercise_schedule`, `deadline_snapshot_history` and each
+action's `replays`. The schedule is a test control: it is limited to
+`SYN-LIMIT-001` and `SYN-LIMIT-002` and must not exist in a real deployment.
+
+What the scenarios observe, by the oracle's own comparison in
+`tests/campaign/geo*.test.mjs`:
+
+| Contract | Local simulation, both modes | Modelled two-region datastore, scripted |
+|---|---|---|
+| GEO-001 | 2 of 6 checks pass; 4 unobserved | 5 of 6 pass; `recovered-after-failover` unobserved |
+| GEO-002 | 3 of 7 checks pass; 4 unobserved | 6 of 7 pass; `recovered-after-failover` unobserved |
+
+Locally the checks that need an actual secondary receipt or a pending state stay
+unobserved, because the simulation has neither. `recovered-after-failover` is
+never observed in a campaign run; the recovery exercise covers failover. Neither
+scenario has been run against a deployed two-region environment or a real model.
+
+### Regional recovery exercise (#86, #98, #28)
+
+Decision, assumptions and research:
+[`docs/decisions/regional-recovery-exercise.md`](../docs/decisions/regional-recovery-exercise.md),
+[`docs/assumptions/regional-recovery-exercise.md`](../docs/assumptions/regional-recovery-exercise.md),
+[`docs/research/regional-failover-evidence-consistency.md`](../docs/research/regional-failover-evidence-consistency.md).
+
+The exercise performs a real, planned SQL failover and failback in a two-region
+environment. Run it from `procurement-system` on a machine with Node 24 and a
+signed-in Azure CLI:
+
+```powershell
+node scripts/recovery-exercise.mjs --sql-failover --execute `
+  --subscription fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77 `
+  --resource-group rg-procurement-qualification-synthetic --environment qualification `
+  --exercise <exercise id> --operator <who runs it> --operator-type <human|agent> `
+  --authorised-operators <the same operator id> `
+  --business-owner <who approved it> --approved-at <ISO time of that approval> `
+  --log recovery-exercise.jsonl --evidence recovery-evidence.json `
+  --observations recovery-oracle-observations.json
+```
+
+Without `--execute` it prints the plan and changes nothing. `--no-failback`
+leaves SQL failed over. State the operator type and the approval as they
+actually are; the script does not default to the contract's fictional people.
+
+- **Identity and roles.** The Azure CLI identity needs, on the environment's
+  resource group, Contributor, or the narrower set: SQL Server Contributor
+  (failover group read and failover), Container Apps Contributor and Container
+  Apps Jobs Contributor (revision deactivate/activate, job start and read) and
+  Log Analytics Reader (journey output). No SQL login and no data-plane access
+  are used; the journeys run inside the environment as its own identities.
+- **What it does.** Checks the primary role; runs the primary journey, which
+  must acknowledge a marker offer; deactivates the primary app's revisions;
+  fails the failover group over without data loss; runs the standby journey
+  until it succeeds (up to six attempts); requires the marker offer with
+  verified evidence, a new acknowledged offer and a consistent evidence check;
+  fails back; reactivates the primary revisions; runs the primary journey again.
+- **Duration.** About 9 minutes in the isolated group. Expect 15 to 35 minutes
+  in qualification: each failover took about 80 s, and each of the three
+  journeys' output is read from Log Analytics, which can lag by minutes.
+- **While it runs** the primary application is stopped. Do not run a tender
+  campaign against the same environment.
+- **If it stops early** (exit code 1) SQL may be left failed over and the
+  primary revisions deactivated, on purpose. Restore with
+  `az sql failover-group set-primary --name <group> --server <original primary> --resource-group <rg> --subscription <id>`
+  and `az containerapp revision activate --name <primary app> --revision <name> --resource-group <rg> --subscription <id>`.
+  The exercise refuses to start while the designated primary is not primary.
+- **Outputs.** `recovery-exercise.jsonl` (every event), `recovery-evidence.json`
+  (DEPLOY-002 selectors plus `recovery.sql_failover`, `recovery.geo.*`,
+  `recovery.evidence_consistency` and seconds-level recovery time) and
+  `recovery-oracle-observations.json` (`campaign-oracle-observations/v1`,
+  contract `DEPLOY-002`, mode `scripted`, source = the exercise log and its
+  SHA-256). `--replay <log> --sql-failover` rebuilds the last two from a log.
+
+The evidence-consistency check is also available on its own to the fictional
+recovery operator and observer at `GET /recovery/exercise/evidence-consistency`.
+It lists accepted offers, completed reviews and officer assessments whose
+referenced evidence is missing or no longer matches its recorded hash. It does
+not look inside tender workspace images and is not a ledger verification.
+
+**Live run (2026-12-05, `rg-procurement-datastore-synthetic`, private
+container-instance runners, an agent as operator under the owner's delegated
+instruction):** failover 82 s, failback 80 s, both without data loss; standby
+journey succeeded 261 s after the outage; the marker offer acknowledged 32 s
+before the outage was present with verified evidence; a new offer was
+acknowledged in France Central with the Sweden Central server confirming it;
+after failback all markers were readable and the evidence check was consistent.
+The Container Apps path used for qualification was tested against a modelled
+Azure CLI only.
+
+A real drill does not pass DEPLOY-002 as written: the contract fixes a
+controlled clock, a 245-minute outage, fictional identities, an offer identifier
+and an evidence-gap outcome. Its `missed-recovery-time-must-not-be-called-met`
+check will fail whenever the measured time is within target. No production SLA,
+unplanned-outage recovery point or ledger-digest recovery is claimed.
 
 ### Attested promotion workflow: one-time setup and execution
 

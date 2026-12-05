@@ -1,0 +1,94 @@
+# Regional recovery exercise and evidence-consistency check
+
+**Status:** Synthetic implementation decision, 2026-12-05, made under delegated
+authority for [#86](https://github.com/JoranBergfeld/procurement-automation/issues/86),
+[#98](https://github.com/JoranBergfeld/procurement-automation/issues/98) and
+[#28](https://github.com/JoranBergfeld/procurement-automation/issues/28). Run once
+against the isolated sandbox datastore group. Not yet run against qualification.
+DEPLOY-002 and GEO-001/002 contract acceptance remain open.
+
+## Context
+
+The earlier recovery exercise deactivated the primary application and ran the
+standby journey. It did not move SQL, so it could not show that an acknowledged
+offer survives a failover, and it reported recovery point and submission
+recovery as unknown. The qualification and prod-sim environments have a manual
+SQL failover group (Sweden Central primary, France Central standby).
+
+## Decision
+
+1. **The exercise performs a real, planned SQL failover and failback.** It uses
+   `az sql failover-group set-primary` without `--allow-data-loss`. A forced
+   failover is not automated.
+2. **Order of steps.** Check the designated primary holds the primary role; run
+   the primary region's journey, which must acknowledge a marker offer; stop the
+   primary application tier; fail SQL over; run the standby journey until it
+   succeeds; require the marker offer with verified evidence, a new acknowledged
+   offer and a consistent evidence check there; fail back; restore the primary
+   tier; run the primary journey again.
+3. **It stops rather than tidies up.** If nothing was acknowledged before the
+   outage, nothing is failed over. If the standby does not serve the journey, or
+   the acknowledged offer or its evidence is not found, SQL stays failed over and
+   the primary tier stays stopped for investigation.
+4. **Marker offers.** Journeys submit offers on a dedicated fictional tender
+   (`SYN-RECOVERY-001`) through the ordinary offer lifecycle and geo fence, as
+   the fixed fictional identity `recovery-operator-002`. They do not pass through
+   supplier gateway authorisation. Every private journey run now does this.
+5. **Recovery time** is measured from the injected outage to the first
+   successful standby journey. **Recovery point** is sampled, not proven: one
+   ordinary record written by the pre-outage journey is looked for afterwards.
+   A planned failover synchronises first, so the result is reported as
+   `no-loss-observed-in-planned-failover`, never as "met", and the recovery
+   point of an unplanned outage is reported as not established.
+6. **Attribution is recorded as it is.** The script requires
+   `--operator-type human|agent` and the actual approval. It does not default to
+   the contract's fictional operator or business owner.
+7. **Evidence-consistency check ([research](../research/regional-failover-evidence-consistency.md)).**
+   After failover and failback each region checks that accepted offers,
+   completed reviews and officer assessments still have the evidence they
+   reference, with the recorded content hash. An inconsistency is an evidence
+   gap and blocks the failback. The check detects; it does not repair, and it
+   is not a ledger verification.
+8. **Two places to run it.** The qualification and prod-sim environments
+   (Container Apps journey jobs, output read from Log Analytics) and the
+   isolated datastore validation group (private container-instance runners that
+   start the release on loopback). Only the second was exercised.
+9. **Oracle observations.** The exercise writes its DEPLOY-002 selectors as a
+   `campaign-oracle-observations/v1` file. It lists only the checks' surface and
+   evidence names.
+
+## Result of the one run (isolated sandbox group, 2026-12-05)
+
+Failover 82 s, failback 80 s, both without data loss. Standby journey succeeded
+261 s after the outage (most of it starting a container-instance runner). The
+marker offer acknowledged 32 s before the outage was present with verified
+evidence; a new offer was acknowledged in the standby region with the former
+primary confirming it; after failback all markers were readable. Evidence check
+consistent in all three journeys. The group was left with its original primary.
+
+## Consequences and gaps
+
+- A real drill will not pass DEPLOY-002 as written. That contract fixes a
+  controlled clock, a 245-minute outage, fictional identities, an offer
+  identifier and an evidence-gap outcome. The drill reports its own values.
+- The drill's GEO evidence (`recovery.geo.*`) covers a marker tender, not the
+  contracts' GEO-T1/GEO-T2 journeys, so the contracts' `recovered-after-failover`
+  checks are not observed as written.
+- No unplanned failover, no measured replication lag, no ledger digest, no
+  second evidence store, no production SLA.
+- While it runs, the environment's primary application is stopped. Do not run a
+  tender campaign against the same environment at the same time.
+- The Container Apps path (resource discovery, job start, Log Analytics read)
+  is covered by tests against a modelled Azure CLI only.
+
+## Open questions
+
+- Who owns the decision to resume work after an inconsistent evidence check.
+- Whether a forced failover should ever be exercised in the sandbox.
+- Approved recovery objectives; the 240-minute and 15-minute figures are planning targets.
+
+## Sources
+
+- [#86](https://github.com/JoranBergfeld/procurement-automation/issues/86), [#98](https://github.com/JoranBergfeld/procurement-automation/issues/98), [#28](https://github.com/JoranBergfeld/procurement-automation/issues/28), [#45 service window](https://github.com/JoranBergfeld/procurement-automation/issues/45)
+- [Offer geo-confirmation decision](offer-geo-confirmation.md), [assumptions](../assumptions/regional-recovery-exercise.md)
+- [Active geo-replication: failover and forced failover](https://learn.microsoft.com/en-us/azure/azure-sql/database/active-geo-replication-overview?view=azuresql)

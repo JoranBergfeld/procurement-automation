@@ -13,6 +13,7 @@ export type JourneyOutput = {
   case_reference?: string;
   case_created_at?: string;
   journey_cases_readable_before?: { total: number; latest: string[] };
+  evidence_consistency?: { status: string; decisions_checked?: number; checked_at?: string; inconsistency_count?: number; inconsistencies?: unknown[]; reason?: string };
   offer_recovery?: {
     status: string; confirmation_mode?: string;
     marker?: MarkerRecord & { http_status: number; submitted_at: string; responded_at: string };
@@ -130,8 +131,9 @@ export async function runRegionalRecoveryExercise(input: RegionalExerciseInput) 
   }
   await input.record({ type: "workflow-restored", region: standby.region, journey_execution: standby.execution, at: input.clock() });
   const recovered = standby.output?.offer_recovery?.readable_before_marker?.latest.find((m) => m.action_id === marker!.action_id);
-  if (!accepted(recovered) || recovered!.evidence_integrity !== "verified" || !accepted(standby.output?.offer_recovery?.marker)) {
-    return stop("the acknowledged marker offer or a new acknowledgement was not observed after failover; the failed-over state is kept for investigation", "restored-with-evidence-gap");
+  if (!accepted(recovered) || recovered!.evidence_integrity !== "verified" || !accepted(standby.output?.offer_recovery?.marker) ||
+      standby.output?.evidence_consistency?.status !== "consistent") {
+    return stop("the acknowledged marker offer, a new acknowledgement or consistent supporting evidence was not observed after failover; the failed-over state is kept for investigation", "restored-with-evidence-gap");
   }
   if (input.failback === false) return { status: "restored" as const, reason: "failback not requested; SQL stays failed over" };
 
@@ -172,16 +174,22 @@ export function buildRegionalRecoveryEvidence(log: RegionalEvent[]) {
   return {
     ...base,
     "recovery.exercise.outcome": !outage ? null : !restored ? "not-restored"
-      : offerRecovered && sampledPresent === true && accepted(reverse) ? "restored" : "restored-with-evidence-gap",
+      : offerRecovered && sampledPresent === true && accepted(reverse) && after?.output?.evidence_consistency?.status === "consistent"
+        ? "restored" : "restored-with-evidence-gap",
     "recovery.submission.acknowledgement": marker && outage ? {
       submission: marker.action_id,
       secondary_confirmed_before_acknowledgement: acknowledged && confirmedFirst !== false ? (confirmedFirst ?? acknowledged) : false,
       acknowledged_before_outage: acknowledged && Date.parse(marker.responded_at) < Date.parse(outage.at),
     } : null,
-    "recovery.submission.recovered": marker && after ? {
-      submission: marker.action_id, present_after_failover: accepted(recovered), status: recovered?.status ?? "absent",
-      supporting_evidence_integrity: recovered?.evidence_integrity ?? null,
-    } : null,
+    "recovery.submission.recovered": marker && after ? { submission: marker.action_id, present_after_failover: accepted(recovered) } : null,
+    "recovery.submission.recovered_detail": marker && after
+      ? { status: recovered?.status ?? "absent", supporting_evidence_integrity: recovered?.evidence_integrity ?? null } : null,
+    // The check run in each region on the state it could read; it covers evidence held in the same store only.
+    "recovery.evidence_consistency": {
+      before_outage: before?.output?.evidence_consistency ?? null,
+      after_failover: after?.output?.evidence_consistency ?? null,
+      after_failback: home?.output?.evidence_consistency ?? null,
+    },
     "recovery.sql_failover": { failover: move("failover"), failback: move("failback") },
     "recovery.report.recovery_time_seconds": outage && restored ? Math.round((Date.parse(restored.at) - Date.parse(outage.at)) / 1000) : null,
     // One ordinary record written just before the outage is sampled. A planned failover synchronises first, so this
