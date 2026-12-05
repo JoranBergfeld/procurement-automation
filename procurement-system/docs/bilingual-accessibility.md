@@ -56,7 +56,7 @@ In the pipeline, `.github/workflows/workspace-accessibility-journey.yml` runs th
 
 ## Results
 
-Scripted participant, 2026-12-05 and 2026-12-06: all four journeys completed with matching audit records, no axe violation and no other finding, in Edge 158 on Windows, Chromium 156 in a Linux container and Chrome 158 in the pipeline ([run 47572050395](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47572050395), an earlier version of this test). axe marked nothing as needing manual review.
+Scripted participant, 2026-12-05 and 2026-12-06: all four journeys completed with matching audit records, no axe violation and no other finding, in Edge 158 on Windows, Chromium 156 in a Linux container and Chrome 158 in the pipeline ([run 47584408194](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47584408194) at commit `b849cea`: 26 pages checked, and the oracle step judged all four contracts as in the table below, with the model-driven mode recorded as not run). axe marked nothing as needing manual review.
 
 Model-driven participant, `gpt-4.1-mini` on the synthetic persona deployment, one repetition per journey, run of record on 2026-12-06:
 

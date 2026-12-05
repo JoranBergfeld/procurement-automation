@@ -24,7 +24,7 @@ On Windows and macOS there is no bubblewrap, so the lane reports `inconclusive` 
 
 `.github/workflows/seeded-defect-lane.yml` runs the lane on every push that touches product source, the lane or the MUT contracts, and on request. It installs bubblewrap on the GitHub-hosted runner, lifts Ubuntu's AppArmor restriction on unprivileged user namespaces for that job, runs the lane, has the oracle re-judge the evidence, writes a summary and uploads both JSON files as the artifact `seeded-defect-lane-<commit>-<attempt>` (kept 30 days).
 
-First pipeline runs, 2026-12-05: [run 47571064584](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47571064584) at commit `41f698a` and [run 47572050306](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47572050306) at commit `9c15911`. Each reported a passing baseline and 4/4 seeded defects detected, and the oracle confirmed 4/4.
+First pipeline runs, 2026-12-05: [run 47571064584](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47571064584) at commit `41f698a` and [run 47572050306](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47572050306) at commit `9c15911`. Each reported a passing baseline and 4/4 seeded defects detected, and the oracle confirmed 4/4. [Run 47583947631](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47583947631) at commit `d975ab7` did the same after the offer geo fence and also ran the oracle's campaign step: MUT-002 `pass`, MUT-001 `inconclusive`.
 
 ## Why a seeded build cannot be promoted
 
