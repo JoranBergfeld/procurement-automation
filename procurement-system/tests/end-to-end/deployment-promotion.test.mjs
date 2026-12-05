@@ -6,7 +6,7 @@ const digest = "sha256:" + "a".repeat(64);
 const image = `crsynthetic.azurecr.io/procurement/officer-workspace@${digest}`;
 const subscriptionId = "00000000-0000-0000-0000-000000000000";
 
-function fakeAzure({ failVerification = {}, journeyStatus = "Succeeded" } = {}) {
+function fakeAzure({ failVerification = {}, journeyStatus = "Succeeded", migrationStatus = "Succeeded" } = {}) {
   const calls = [];
   let tick = 0;
   const runner = async (command, args) => {
@@ -18,10 +18,18 @@ function fakeAzure({ failVerification = {}, journeyStatus = "Succeeded" } = {}) 
     }
     if (command === "azd" && args[0] === "env" && args[1] === "get-values") {
       const current = calls.filter((c) => c.startsWith("azd env get-values")).length;
-      return { exitCode: 0, stdout: JSON.stringify({ AZURE_RESOURCE_GROUP: `rg-${args[args.indexOf("-e") + 1]}`, JOURNEY_JOB_NAME: `job-${current}` }), stderr: "" };
+      return { exitCode: 0, stdout: JSON.stringify({
+        AZURE_RESOURCE_GROUP: `rg-${args[args.indexOf("-e") + 1]}`, JOURNEY_JOB_NAME: `job-${current}`,
+        SQL_BOOTSTRAP_JOB_NAME: `sql-${current}-bootstrap`, SQL_MIGRATION_JOB_NAME: `sql-${current}-migrate`,
+        SQL_RUNTIME_PROBE_JOB_NAME: `sql-${current}-probe-runtime`, SQL_MIGRATION_PROBE_JOB_NAME: `sql-${current}-probe-migration`,
+      }), stderr: "" };
     }
     if (command === "az" && args.includes("start")) return { exitCode: 0, stdout: JSON.stringify({ name: "exec-1" }), stderr: "" };
-    if (command === "az" && args.includes("execution")) return { exitCode: 0, stdout: JSON.stringify({ properties: { status: journeyStatus } }), stderr: "" };
+    if (command === "az" && args.includes("execution")) {
+      const job = args[args.indexOf("--name") + 1];
+      const status = job.endsWith("-migrate") ? migrationStatus : job.startsWith("sql-") ? "Succeeded" : journeyStatus;
+      return { exitCode: 0, stdout: JSON.stringify({ properties: { status } }), stderr: "" };
+    }
     void env;
     return { exitCode: 0, stdout: "", stderr: "" };
   };
@@ -62,11 +70,12 @@ test("promotion verifies both attestations before provisioning each environment,
   }
   assert.ok(azure.calls.includes(`azd env set PROCUREMENT_IMAGE_REFERENCE ${image} -e prod-sim`));
   assert.ok(azure.calls.every((c) => !c.startsWith("az ") || c.includes(`--subscription ${subscriptionId}`)));
-  assert.deepEqual(records.map((r) => [r.environment, r.step, r.outcome]), [
-    ["test", "attestation-verification", "verified"], ["test", "provision", "succeeded"], ["test", "private-journey", "Succeeded"],
-    ["qualification", "attestation-verification", "verified"], ["qualification", "provision", "succeeded"], ["qualification", "private-journey", "Succeeded"],
-    ["prod-sim", "attestation-verification", "verified"], ["prod-sim", "provision", "succeeded"], ["prod-sim", "private-journey", "Succeeded"],
-  ]);
+  assert.deepEqual(records.map((r) => [r.environment, r.step, r.outcome]), ["test", "qualification", "prod-sim"].flatMap((environment) => [
+    [environment, "attestation-verification", "verified"], [environment, "provision", "succeeded"],
+    [environment, "storage-bootstrap", "Succeeded"], [environment, "schema-migration", "Succeeded"],
+    [environment, "datastore-probe", "Succeeded"], [environment, "datastore-probe", "Succeeded"],
+    [environment, "private-journey", "Succeeded"],
+  ]));
   assert.ok(records.every((r) => r.image === image && r.recorded_by === "promotion-pipeline"));
 });
 
@@ -109,4 +118,16 @@ test("environments must follow the test, qualification, prod-sim promotion order
     runner: azure.runner, clock: azure.clock, record: () => {},
   }), /order/);
   assert.equal(azure.calls.length, 0);
+});
+
+test("a failed schema migration stops before either probe or private journey runs", async () => {
+  const azure = fakeAzure({ migrationStatus: "Failed" });
+  const records = [];
+  const result = await promote({
+    image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId, environments: ["test", "qualification"],
+    runner: azure.runner, clock: azure.clock, record: (record) => records.push(record),
+  });
+  assert.equal(result.status, "stopped");
+  assert.equal(records.at(-1).step, "schema-migration");
+  assert.ok(!azure.calls.some((call) => call.includes("job start --name job-") || call.includes("job start --name sql-1-probe")));
 });

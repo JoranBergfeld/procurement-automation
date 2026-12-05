@@ -90,8 +90,8 @@ function fakeAzure() {
     "containerapp revision": [{ name: "rev-1", properties: { template: { containers: [{ image: IMAGE }] }, createdTime: "2026-01-01T00:00:00Z", active: true } }],
     "keyvault list": [{ id: "/vaults/kv-pri", location: "swedencentral" }, { id: "/vaults/kv-sby", location: "westeurope" }],
     "identity list": [
-      { name: "id-procurement-q-runtime", principalId: "p-runtime" },
-      { name: "id-procurement-q-migration", principalId: "p-migration" },
+      { name: "id-procurement-q-runtime", principalId: "p-runtime", clientId: "c-runtime" },
+      { name: "id-procurement-q-migration", principalId: "p-migration", clientId: "c-migration" },
       { name: "id-procurement-q-deployment", principalId: "p-deploy" },
     ],
     "identity federated-credential": [{ subject: "repo:JoranBergfeld/procurement-automation:environment:qualification" }],
@@ -129,4 +129,60 @@ test("a failed read marks the environment incomplete instead of inventing absenc
   const observed = await collectEnvironment({ runner, subscriptionId: SUB, environment: "test" });
   assert.equal(observed.complete, false);
   assert.match(observed.error, /ResourceGroupNotFound/);
+});
+
+test("SQL permission evidence is collected only from successful probe jobs with the expected managed identity", async () => {
+  const azure = fakeAzure();
+  const runner = async (command, args) => {
+    const key = args.slice(0, 3).join(" ");
+    if (key === "containerapp job list") return { exitCode: 0, stdout: JSON.stringify(["runtime", "migration"].map((role) => ({
+      name: `job-probe-${role}`, tags: { "procurement-store-job": `probe-${role}` },
+      identity: { userAssignedIdentities: { [`/identities/${role}`]: { principalId: `p-${role}` } } },
+      properties: { template: { containers: [{ name: `sql-probe-${role}`, image: IMAGE }] } },
+    }))), stderr: "" };
+    if (key === "containerapp job execution") return { exitCode: 0, stdout: JSON.stringify([
+      { name: "probe-execution", properties: { status: "Succeeded", startTime: "2026-01-02T00:00:00Z" } },
+    ]), stderr: "" };
+    if (key === "containerapp job logs") {
+      const role = args[args.indexOf("--name") + 1].endsWith("runtime") ? "runtime" : "migration";
+      return { exitCode: 0, stdout: JSON.stringify({ Log: JSON.stringify({
+        source: "azure-sql", observed_at: "2026-01-02T00:00:01Z", database: "procurement",
+        store: "whole-sqlite-checkpoint-in-one-azure-sql-row", permissions: { client_id: `c-${role}` },
+      }) }), stderr: "" };
+    }
+    const result = await azure.runner(command, args);
+    if (args.slice(0, 2).join(" ") === "containerapp list") {
+      const apps = JSON.parse(result.stdout);
+      apps[0].properties.template.containers[0].env.push({ name: "WORKSPACE_STORAGE", value: "azure-sql-checkpoint" });
+      result.stdout = JSON.stringify(apps);
+    }
+    return result;
+  };
+  const observed = await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification" });
+  assert.equal(observed.complete, true);
+  assert.equal(observed.datastore.runtime.permissions.client_id, "c-runtime");
+  assert.equal(observed.datastore.migration.permissions.client_id, "c-migration");
+  const mismatchedIdentity = async (command, args) => {
+    const result = await runner(command, args);
+    if (args.slice(0, 3).join(" ") === "containerapp job list") {
+      const jobs = JSON.parse(result.stdout);
+      jobs[0].identity.userAssignedIdentities["/identities/runtime"].principalId = "unrelated-identity";
+      result.stdout = JSON.stringify(jobs);
+    }
+    return result;
+  };
+  const rejected = await collectEnvironment({ runner: mismatchedIdentity, subscriptionId: SUB, environment: "qualification" });
+  assert.equal(rejected.complete, true, "ARM completeness does not hide a distinct SQL observation gap");
+  assert.equal(rejected.datastore.runtime, undefined);
+  assert.match(rejected.datastore.error, /identity or release does not match/);
+  const missingExecutionTime = async (command, args) => {
+    const result = await runner(command, args);
+    if (args.slice(0, 3).join(" ") === "containerapp job execution") {
+      result.stdout = JSON.stringify([{ name: "probe-execution", properties: { status: "Succeeded" } }]);
+    }
+    return result;
+  };
+  const unknownFreshness = await collectEnvironment({ runner: missingExecutionTime, subscriptionId: SUB, environment: "qualification" });
+  assert.equal(unknownFreshness.datastore.runtime, undefined);
+  assert.match(unknownFreshness.datastore.error, /execution time/);
 });

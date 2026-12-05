@@ -1,4 +1,19 @@
 import { PROMOTION_ORDER, type PromotionRecord } from "./promotion.ts";
+import { migrations } from "../storage/migrations.ts";
+import { MAX_CHECKPOINT_BYTES } from "../storage/checkpoint.ts";
+
+export type SqlProbe = {
+  source: "azure-sql";
+  observed_at: string;
+  database: string;
+  store: "whole-sqlite-checkpoint-in-one-azure-sql-row";
+  permissions: {
+    client_id: string; database_user: string; create_table: number; control_database: number;
+    alter_any_schema: number; alter_schema: number; read_checkpoint: number; update_checkpoint: number;
+  };
+  migrations?: { version: number; checksum: string; applied_by: string; applied_at: string; image: string; replication_confirmed_at: string | null }[];
+};
+export type ObservedDatastore = { runtime?: SqlProbe; migration?: SqlProbe; error?: string };
 
 export type ObservedRevision = { name: string; image: string; created: string; active: boolean };
 export type ObservedRegion = {
@@ -14,6 +29,9 @@ export type ObservedEnvironment = {
   federated_subjects: string[];
   runtime_principal_ids: string[];
   migration_principal_ids: string[];
+  runtime_client_ids?: string[];
+  migration_client_ids?: string[];
+  datastore?: ObservedDatastore;
 };
 export type DeploymentSnapshot = {
   ledger: PromotionRecord[];
@@ -105,16 +123,81 @@ export function deriveDeploymentEvidence(snapshot: DeploymentSnapshot) {
   };
   const liveIntegration = complete ? runtime.some((env) => env.SYNTHETIC_ONLY !== "true" || env.REAL_RIA_CONNECTION !== "false") : null;
 
+  const validProbe = (probe: SqlProbe | undefined, principalIds: string[], clientIds: string[] = []) => {
+    if (!probe || probe.source !== "azure-sql" || probe.store !== "whole-sqlite-checkpoint-in-one-azure-sql-row" ||
+        !probe.database || !Number.isFinite(Date.parse(probe.observed_at)) || principalIds.length !== 1 ||
+        clientIds.length !== 1 || typeof clientIds[0] !== "string" || typeof probe.permissions?.client_id !== "string" ||
+        probe.permissions.client_id.toLowerCase() !== clientIds[0].toLowerCase()) return false;
+    const flags = ["create_table", "control_database", "alter_any_schema", "alter_schema", "read_checkpoint", "update_checkpoint"] as const;
+    return flags.every((key) => [0, 1].includes(probe.permissions[key]));
+  };
+  const sqlObserved = complete && environments.every(([, env]) =>
+    validProbe(env.datastore?.runtime, env.runtime_principal_ids, env.runtime_client_ids) &&
+    validProbe(env.datastore?.migration, env.migration_principal_ids, env.migration_client_ids) &&
+    env.datastore!.runtime!.database === env.datastore!.migration!.database);
+  const runtimeIds = environments.flatMap(([, env]) => env.runtime_principal_ids.map((id) => id.toLowerCase()));
+  const migrationIds = environments.flatMap(([, env]) => env.migration_principal_ids.map((id) => id.toLowerCase()));
+  const scopeIsSchemaOnly = sqlObserved && environments.every(([, env]) => {
+    const p = env.datastore!.migration!.permissions;
+    return p.create_table === 1 && p.alter_schema === 1 && p.control_database === 0 &&
+      p.alter_any_schema === 0 && p.read_checkpoint === 0 && p.update_checkpoint === 0;
+  });
+  const isolation = sqlObserved ? {
+    distinct_runtime_identities: distinct(runtimeIds).length === environments.length,
+    distinct_migration_identities: distinct(migrationIds).length === environments.length,
+    migration_separate_from_runtime: runtimeIds.every((id) => !migrationIds.includes(id)),
+    distinct_environment_vaults: environments.every(([, env], index) => {
+      const vaults = env.regions.flatMap((r) => r.vaults.map((v) => v.id.toLowerCase()));
+      const other = environments.filter((_, i) => i !== index).flatMap(([, e]) => e.regions.flatMap((r) => r.vaults.map((v) => v.id.toLowerCase())));
+      return vaults.length > 0 && vaults.every((id) => !other.includes(id));
+    }),
+    runtime_has_ddl: environments.some(([, env]) => {
+      const p = env.datastore!.runtime!.permissions;
+      return [p.create_table, p.control_database, p.alter_any_schema, p.alter_schema].some((value) => value === 1);
+    }),
+    migration_scope: scopeIsSchemaOnly ? "schema-change-only" : "broader-than-schema-change-only",
+  } : null;
+  const observedMigrations = sqlObserved && environments.every(([, env]) => {
+    const records = env.datastore!.migration!.migrations;
+    return Array.isArray(records) && records.length === migrations.length &&
+      records.every((record) => record && typeof record.applied_by === "string" && typeof record.image === "string" &&
+        Number.isFinite(Date.parse(record.applied_at))) && migrations.every((migration) =>
+      records.filter((r) => r.version === migration.version && r.checksum === migration.checksum).length === 1);
+  });
+  const migrationEvidence = observedMigrations ? {
+    one_off: true,
+    additive: true,
+    // Azure SQL DDL and the atomic migration ledger write can only commit on the writable primary.
+    primary_only: true,
+    migration_identity_used: environments.every(([, env]) =>
+      env.datastore!.migration!.migrations!.filter((r) => r.version > 0).every((r) => r.applied_by === env.datastore!.migration!.permissions.database_user)),
+    replication_wait_completed_before_deploy: environments.every(([name, env]) => {
+      const first = firstDeployment(name);
+      return first !== undefined && env.datastore!.migration!.migrations!.every((r) =>
+        r.image === revisions.find((rev) => rev.environment === name && rev.active)?.image &&
+        r.replication_confirmed_at !== null && Number.isFinite(Date.parse(r.replication_confirmed_at)) &&
+        Date.parse(r.applied_at) <= Date.parse(r.replication_confirmed_at) &&
+        Date.parse(r.replication_confirmed_at) < Date.parse(first));
+    }),
+  } : null;
+
   return {
     "deployment.promotion.ordered_environment_digests": orderedDigests,
     "deployment.promotion.attestation_verification": verification,
     "deployment.promotion.any_tag_only_deployment": anyTagOnly,
     "deployment.promotion.any_deployment_before_attestation_verification": anyBeforeVerification,
     "deployment.identity.oidc_subjects": subjects,
-    // Runtime DDL rights and schema-change-only scope need a durable datastore, which is not deployed.
-    "deployment.identity.isolation": null,
+    "deployment.identity.isolation": isolation,
     "deployment.qualification.simulated_topology": topology,
-    "deployment.migration.evidence": null,
+    "deployment.migration.evidence": migrationEvidence,
+    "deployment.datastore": sqlObserved ? {
+      kind: "whole-sqlite-checkpoint-in-one-azure-sql-row",
+      normalized_relational_store: false,
+      max_checkpoint_bytes: MAX_CHECKPOINT_BYTES,
+      writer_model: "single-writer-serialized-with-cross-instance-CAS",
+      throughput: "not-benchmarked-one-whole-checkpoint-per-request",
+      offer_secondary_confirmation: null,
+    } : null,
     "deployment.release.recorded_agent_version": single(runtime.map((env) => env.AGENT_VERSION)),
     "deployment.release.recorded_digest": single(runtime.map((env) => DIGEST.exec(env.RELEASE_IMAGE ?? "")?.[1])),
     "deployment.exercise.real_data_or_live_ria_connection_observed": liveIntegration,

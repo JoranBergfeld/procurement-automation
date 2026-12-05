@@ -20,6 +20,9 @@ try {
         ? environments[name].error ?? "no regional apps observed"
         : "required environment observation not collected",
     }));
+  for (const [environment, observed] of Object.entries(environments)) {
+    if (observed.datastore?.error) gaps.push({ environment, error: observed.datastore.error });
+  }
   process.stdout.write(`${JSON.stringify({ contract: "DEPLOY-001", evidence, observation_gaps: gaps, synthetic_only: true, contract_approved: false }, null, 2)}\n`);
 } catch (error) {
   fail(error);

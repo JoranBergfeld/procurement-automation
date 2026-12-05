@@ -1,70 +1,36 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
+import { openLocalWorkspace } from "../storage/workspace.ts";
+import { openCheckpointWorkspace } from "../storage/checkpoint.ts";
+import { initializeWorkspace } from "../storage/initialize.ts";
+import { serveStoredRequest } from "../storage/http.ts";
 import { randomBytes } from "node:crypto";
-import { handleAccess, initAccess, knownAccessIdentity } from "./access.ts";
+import { handleAccess, knownAccessIdentity } from "./access.ts";
 import {
-  escalationAuditEvidence, handleEscalations, initEscalations, renderEscalationPanel,
+  escalationAuditEvidence, handleEscalations, renderEscalationPanel,
 } from "./escalation.ts";
-import { handleLimits, initLimits } from "./limits.ts";
-import { handleOperations, initOperations } from "./operations.ts";
-import { handleOffers, initOffers } from "./offers.ts";
-import { handleClarifications, initClarifications } from "./clarifications.ts";
-import { handleReviews, initReviews } from "./reviews.ts";
-import { handleAward, initAward } from "./award.ts";
-import { handleTransparency, initTransparency } from "./transparency.ts";
+import { handleLimits } from "./limits.ts";
+import { handleOperations } from "./operations.ts";
+import { handleOffers } from "./offers.ts";
+import { handleClarifications } from "./clarifications.ts";
+import { handleReviews } from "./reviews.ts";
+import { handleAward } from "./award.ts";
+import { handleTransparency } from "./transparency.ts";
 import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
 import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
 import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase } from "./business-case.ts";
-import { handleWorkspace, initWorkspace, officerError } from "./workspace.ts";
-import { handleQualification, initQualification } from "./qualification.ts";
+import { handleWorkspace, officerError } from "./workspace.ts";
+import { handleQualification } from "./qualification.ts";
 import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const runtimeMode = resolveRuntimeMode(process.env);
-const db = new DatabaseSync(process.env.CASE_DB ?? "cases.sqlite");
-db.exec(`
-  PRAGMA foreign_keys = ON;
-  CREATE TABLE IF NOT EXISTS cases (
-    reference TEXT PRIMARY KEY, need TEXT NOT NULL, creator TEXT NOT NULL,
-    authorized_at_action INTEGER NOT NULL, created_at TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS versions (
-    id TEXT PRIMARY KEY, case_reference TEXT NOT NULL REFERENCES cases(reference),
-    number INTEGER NOT NULL, quantity INTEGER NOT NULL, author TEXT NOT NULL,
-    supersedes TEXT REFERENCES versions(id), created_at TEXT NOT NULL,
-    UNIQUE(case_reference, number)
-  );
-  CREATE TABLE IF NOT EXISTS approvals (
-    version_id TEXT PRIMARY KEY REFERENCES versions(id), actor TEXT NOT NULL,
-    actor_type TEXT NOT NULL, authorized_at_action INTEGER NOT NULL, created_at TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS approval_attempts (
-    id INTEGER PRIMARY KEY, case_reference TEXT NOT NULL REFERENCES cases(reference),
-    version_id TEXT NOT NULL, actor TEXT NOT NULL, authorized INTEGER NOT NULL,
-    result TEXT NOT NULL, before_status TEXT NOT NULL, before_approved INTEGER NOT NULL, created_at TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS notices (
-    case_reference TEXT PRIMARY KEY REFERENCES cases(reference),
-    version INTEGER NOT NULL, title TEXT NOT NULL, context TEXT NOT NULL,
-    requirements_version TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0
-  );
-  CREATE TABLE IF NOT EXISTS notice_events (
-    id INTEGER PRIMARY KEY, case_reference TEXT NOT NULL REFERENCES cases(reference),
-    version INTEGER NOT NULL, type TEXT NOT NULL, actor TEXT NOT NULL,
-    details TEXT NOT NULL, created_at TEXT NOT NULL
-  );
-`);
-initAccess(db);
-initEscalations(db);
-initLimits(db);
-initOffers(db);
-initReviews(db);
-initAward(db);
-initClarifications(db);
-initTransparency(db);
-initOperations(db);
-initWorkspace(db);
-initQualification(db);
+const storageMode = process.env.WORKSPACE_STORAGE ?? "sqlite";
+if (!["sqlite", "azure-sql-checkpoint"].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
+const store = storageMode === "azure-sql-checkpoint"
+  ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env))
+  : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
+let db: DatabaseSync;
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
   "officer-case-001": { create: true, edit: true, approve: true, view: true, audit: null },
@@ -458,7 +424,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
 const server = createServer((req, res) => {
   if (guardRequest(runtimeMode, req, res)) return;
-  handle(req, res).catch((error: unknown) => {
+  serveStoredRequest(store, req, res, async (database, response) => {
+    db = database;
+    await handle(req, response);
+  }).catch((error: unknown) => {
     console.error(error);
     if (!res.headersSent) send(res, 500, page("Error", "The operation failed."));
     else res.destroy();
@@ -469,3 +438,4 @@ server.listen(Number(process.env.PORT ?? 3000), runtimeMode.host, () => {
   if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");
   console.log(JSON.stringify({ port: address.port, host: runtimeMode.host }));
 });
+process.once("SIGTERM", () => { server.close(() => { void store.close(); }); });

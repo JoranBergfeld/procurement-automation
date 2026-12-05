@@ -10,7 +10,7 @@ export type CommandRunner = (command: string, args: string[]) => Promise<Command
 export type PromotionRecord = {
   recorded_by: "promotion-pipeline";
   environment: EnvironmentName;
-  step: "attestation-verification" | "provision" | "private-journey";
+  step: "attestation-verification" | "provision" | "storage-bootstrap" | "schema-migration" | "datastore-probe" | "private-journey";
   outcome: string;
   image: string;
   at: string;
@@ -96,18 +96,28 @@ export async function promote(input: PromotionInput) {
 
     const values = JSON.parse((await must(input.runner, "azd", ["env", "get-values", "-e", environment, "--output", "json"])).stdout);
     const scope = ["--resource-group", values.AZURE_RESOURCE_GROUP, "--subscription", input.subscriptionId];
-    const started = JSON.parse((await must(input.runner, "az", ["containerapp", "job", "start", "--name", values.JOURNEY_JOB_NAME, ...scope, "--output", "json"])).stdout);
-    let status = "Unknown";
-    for (let attempt = 0; attempt < attempts; attempt++) {
-      const execution = JSON.parse((await must(input.runner, "az", [
-        "containerapp", "job", "execution", "show", "--name", values.JOURNEY_JOB_NAME, "--job-execution-name", started.name, ...scope, "--output", "json",
-      ])).stdout);
-      status = execution.properties?.status ?? "Unknown";
-      if (!["Running", "Processing", "Unknown"].includes(status)) break;
-      await sleep(10_000);
+    const jobs: { name: string; step: PromotionRecord["step"] }[] = [
+      { name: values.SQL_BOOTSTRAP_JOB_NAME, step: "storage-bootstrap" },
+      { name: values.SQL_MIGRATION_JOB_NAME, step: "schema-migration" },
+      { name: values.SQL_RUNTIME_PROBE_JOB_NAME, step: "datastore-probe" },
+      { name: values.SQL_MIGRATION_PROBE_JOB_NAME, step: "datastore-probe" },
+      { name: values.JOURNEY_JOB_NAME, step: "private-journey" },
+    ];
+    for (const job of jobs) {
+      if (!job.name) throw new Error(`Provisioning did not export the ${job.step} job name`);
+      const started = JSON.parse((await must(input.runner, "az", ["containerapp", "job", "start", "--name", job.name, ...scope, "--output", "json"])).stdout);
+      let status = "Unknown";
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        const execution = JSON.parse((await must(input.runner, "az", [
+          "containerapp", "job", "execution", "show", "--name", job.name, "--job-execution-name", started.name, ...scope, "--output", "json",
+        ])).stdout);
+        status = execution.properties?.status ?? "Unknown";
+        if (!["Running", "Processing", "Unknown"].includes(status)) break;
+        await sleep(10_000);
+      }
+      await note(environment, job.step, status, { job: job.name, execution: started.name });
+      if (status !== "Succeeded") return { status: "stopped" as const, stopped_at: environment, completed };
     }
-    await note(environment, "private-journey", status, { job: values.JOURNEY_JOB_NAME, execution: started.name });
-    if (status !== "Succeeded") return { status: "stopped" as const, stopped_at: environment, completed };
     completed.push(environment);
   }
   return { status: "promoted" as const, completed };

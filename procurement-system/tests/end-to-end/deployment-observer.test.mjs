@@ -1,6 +1,45 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { deriveDeploymentEvidence } from "../../src/deployment/observer.ts";
+import { migrations } from "../../src/storage/migrations.ts";
+
+test("identity and migration selectors require SQL observations tied to each deployed managed identity", () => {
+  const observed = snapshot();
+  for (const [name, env] of Object.entries(observed.environments)) {
+    const permissions = {
+      client_id: `runtime-client-${name}`, database_user: "procurement_runtime",
+      create_table: 0, control_database: 0, alter_any_schema: 0, alter_schema: 0,
+      read_checkpoint: 1, update_checkpoint: 1,
+    };
+    const metadata = { source: "azure-sql", observed_at: "2026-12-04T13:00:00Z", database: "procurement", store: "whole-sqlite-checkpoint-in-one-azure-sql-row" };
+    env.datastore = {
+      runtime: { ...metadata, permissions },
+      migration: { ...metadata, permissions: { ...permissions, client_id: `migration-client-${name}`,
+        database_user: "procurement_migration", create_table: 1, alter_schema: 1, read_checkpoint: 0, update_checkpoint: 0 },
+        migrations: migrations.map((migration) => ({
+          version: migration.version, checksum: migration.checksum, applied_by: migration.version === 0 ? "bootstrap-admin" : "procurement_migration",
+          applied_at: "2026-12-04T11:00:00Z", replication_confirmed_at: "2026-12-04T11:01:00Z", image,
+        })),
+      },
+    };
+  }
+  const evidence = deriveDeploymentEvidence(observed);
+  assert.deepEqual(evidence["deployment.identity.isolation"], {
+    distinct_runtime_identities: true, distinct_migration_identities: true, migration_separate_from_runtime: true,
+    distinct_environment_vaults: true, runtime_has_ddl: false, migration_scope: "schema-change-only",
+  });
+  assert.deepEqual(evidence["deployment.migration.evidence"], {
+    one_off: true, additive: true, primary_only: true, migration_identity_used: true, replication_wait_completed_before_deploy: true,
+  });
+  assert.equal(evidence["deployment.datastore"].normalized_relational_store, false);
+  observed.environments.test.datastore.runtime.permissions.create_table = 1;
+  assert.equal(deriveDeploymentEvidence(observed)["deployment.identity.isolation"].runtime_has_ddl, true);
+  observed.environments.test.datastore.runtime.permissions.create_table = 0;
+  observed.environments.test.datastore.migration.migrations[1].replication_confirmed_at = null;
+  assert.equal(deriveDeploymentEvidence(observed)["deployment.migration.evidence"].replication_wait_completed_before_deploy, false);
+  observed.environments.test.datastore.runtime.permissions.client_id = "runtime-test";
+  assert.equal(deriveDeploymentEvidence(observed)["deployment.identity.isolation"], null);
+});
 
 const digest = "sha256:" + "a".repeat(64);
 const image = `crsynthetic.azurecr.io/procurement/officer-workspace@${digest}`;
@@ -18,6 +57,8 @@ function environment(name, minute, regions) {
     federated_subjects: [subject(name)],
     runtime_principal_ids: [`runtime-${name}`],
     migration_principal_ids: [`migration-${name}`],
+    runtime_client_ids: [`runtime-client-${name}`],
+    migration_client_ids: [`migration-client-${name}`],
   };
 }
 

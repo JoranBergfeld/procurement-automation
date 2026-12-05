@@ -548,8 +548,8 @@ is not a general procurement engine, and no Azure or live X-Road was used.
 
 Ticket #86 adds a deployable azd/Bicep environment and executable deployment and
 recovery evidence paths for draft contracts `DEPLOY-001` and `DEPLOY-002`. It
-does not edit or approve either contract, has not been provisioned yet, and
-provides no qualification evidence until it runs against real resources.
+does not edit or approve either contract. The private datastore validation
+below does not establish deployment qualification or contract acceptance.
 
 The officer workspace remains an insecure, impersonable synthetic prototype. It
 listens on `127.0.0.1` unless `SYNTHETIC_PRIVATE_DEPLOYMENT=internal-container-apps`
@@ -558,7 +558,7 @@ is set together with `SYNTHETIC_ONLY=true`, `REAL_RIA_CONNECTION=false`, a
 and `DEPLOYMENT_ENVIRONMENT`. In that mode every request except `/healthz`
 needs the `x-synthetic-access-key` header. Never expose it publicly.
 
-What is deployed (`infrastructure/main.bicep`, Azure Verified Modules):
+What is deployed (`infrastructure/main.bicep`, Azure Verified Modules plus explicit SQL/private-link resources):
 
 - One resource group per environment, `rg-procurement-<test|qualification|prod-sim>-synthetic`,
   tagged synthetic-only. `test` deploys Sweden Central only; `qualification`
@@ -567,8 +567,12 @@ What is deployed (`infrastructure/main.bicep`, Azure Verified Modules):
   network access disabled, an internal-ingress single-replica app, a manual
   private journey job, and a Key Vault (RBAC, purge protection, private endpoint,
   no public access) holding the azd-generated synthetic access key.
-- Runtime, journey, migration (no rights) and deployment managed identities.
+- Runtime, journey, schema-scoped migration and deployment managed identities.
   The deployment identity trusts only `repo:JoranBergfeld/procurement-automation:environment:<env>`.
+- A private, Entra-only Basic 5-DTU Azure SQL database (2 GB). Two-region environments
+  have an equal-sized active geo-secondary and a **manual** failover group. SQL
+  private endpoints, private DNS and VNet peering keep either SQL endpoint
+  reachable from either application region. There are no SQL passwords or public SQL access.
 - The image is referenced by digest only; `azure.yaml` has no `services` and its
   preprovision hook (`scripts/preprovision-check.mjs`) refuses tags, unknown
   environments and unexpected resource groups.
@@ -578,7 +582,8 @@ Executable paths (dry run unless `--execute`; every Azure call names `--subscrip
 
 - `npm run deploy:promote -- --image <registry>/<repo>@sha256:<digest> --agent-version <v> [--execute --subscription <id>]`
   verifies provenance and SPDX attestations, provisions each environment in
-  order, runs its private journey job and appends `promotion-ledger.jsonl`. It
+  order, runs SQL bootstrap, migration and permission-probe jobs before the
+  private journey job, and appends `promotion-ledger.jsonl`. It
   stops at the first failure.
 - `npm run deploy:collect -- --subscription <id>` reads ARM state read-only and
   the ledger and prints DEPLOY-001 selectors. Unobserved values stay `null`.
@@ -591,8 +596,16 @@ Executable paths (dry run unless `--execute`; every Azure call names `--subscrip
 
 Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 
-- There is no durable datastore: cases use ephemeral `/tmp` SQLite, so migration,
-  DDL-isolation, RPO, ledger-digest and submission-recovery evidence are unavailable.
+- The durable adapter below is a bounded checkpoint prototype, not a native
+  relational port. SQL permission/migration selectors remain `null` without
+  successful, matching-identity SQL probes for every environment.
+- Provisioning currently creates the application revision before running its
+  migration job. The journey is gated on successful migration, but
+  `replication_wait_completed_before_deploy` must not be reported true for that
+  revision. A staged expand/migrate/deploy rollout is not implemented.
+- RPO, ledger-digest and offer-recovery evidence are unavailable: the existing
+  recovery exercise restores only the workflow and does not fail over SQL or
+  verify recovered offer checkpoints.
 - The GitHub OIDC promotion workflow is code-only until the environment trust
   and scoped Azure grants below are bootstrapped; it has not been run.
 - Real recovery timing is wall-clock and is not a production SLA.
@@ -603,6 +616,8 @@ Bootstrap order (only after an approved target subscription):
 2. Bootstrap the protected GitHub environments and Azure OIDC identities below.
 3. After approval, manually dispatch `Attested synthetic promotion` from a
    reviewed ref. It builds once and promotes the same digest through all stages.
+   Each stage waits for SQL bootstrap, migration and both permission probes
+   before running the private journey.
 4. Download the three promotion ledger artifacts, concatenate their JSONL
    records in promotion order, then use `deploy:collect` against all environments
    with that ledger to observe the real resources. A successful workflow alone
@@ -614,6 +629,143 @@ app and job, so the first pull by managed identity does not race the grant.
 Docker, `az acr build` builds remotely and never puts registry credentials on the
 local machine; such an image has no GitHub attestation, so DEPLOY-001 evidence
 reports its attestation as unverified and `deploy:promote` refuses it.
+
+### Durable regional checkpoint datastore (#86, #98)
+
+**This is a whole SQLite checkpoint persisted in one Azure SQL row, not a
+normalized relational Azure SQL store.** The domain still executes SQLite
+queries. `WORKSPACE_STORAGE=sqlite` (the default) retains the ordinary local
+file and requires no Azure connection. Azure Bicep sets
+`WORKSPACE_STORAGE=azure-sql-checkpoint`, `AZURE_SQL_SERVER` (the failover-group
+read/write listener when present), `AZURE_SQL_DATABASE`, and the runtime
+managed identity's `AZURE_CLIENT_ID`. There is no password or CLI-token
+fallback. A failed SQL connection never falls back to local persistence.
+
+`src/storage/workspace.ts` and `checkpoint.ts` provide the same domain-operation
+boundary. In checkpoint mode each request downloads the authoritative
+checkpoint, runs the operation in a temporary SQLite file, and uploads the
+result with a monotonically increasing version and SHA-256 integrity check.
+SQL `SERIALIZABLE`, `UPDLOCK`/`HOLDLOCK` and a version predicate protect the
+compare-and-set (CAS). Concurrent or stale writers fail closed; they are not
+silently retried. A buffered HTTP response, including redirects and error
+bodies containing audit outcomes, is released only after the checkpoint
+transaction commits. A failed operation is discarded. A process restart
+reloads the committed checkpoint, not a local cache. If SQL commits but the
+response is lost, clients must reconcile/replay their domain action ID;
+transport delivery is not exactly-once.
+
+Limits: **16 MiB per checkpoint**, one complete download/upload per application
+request (including reads that append audit records), **single-writer
+serialization per process**, and cross-process/region CAS conflicts rather
+than horizontal write scaling. The app remains one replica per region.
+Throughput is **not benchmarked**; at most one domain operation per process
+can finish per complete SQL round trip, SQLite execution and checkpoint
+upload. This is intentionally for low-volume synthetic use. Streaming HTTP
+responses are rejected. The SQL service's 2-GB data-size limit is not the
+supported checkpoint size; log and backup limits/billing are Azure-managed.
+The runtime can rewrite the embedded SQLite audit history along with the rest
+of its checkpoint. Durability is not independent protection or tamper resistance;
+this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
+
+`src/storage/command.ts` provides explicit managed-identity jobs:
+
+- `bootstrap`: the separate deployment administrator creates the SQL checkpoint
+  table, version/checksum ledger, initial synthetic SQLite image and contained
+  users by managed-identity application/client SID (`WITH SID, TYPE = E`),
+  not the service-principal object ID. It never replaces an existing checkpoint.
+  Bootstrap requires `ALLOW_SQL_BOOTSTRAP=true`; that administrator is not the
+  runtime or migration identity.
+- `migrate`: the migration identity executes the additive SQL migration once
+  under a serializable ledger lock, verifies all applied version/checksum
+  records and refuses a read-only database. It has `CREATE TABLE` and `ALTER`
+  only within the `procurement` schema, plus DML on the migration ledger.
+  Checkpoint DML is explicitly denied to it. The runtime has only
+  `SELECT`/`UPDATE` on the checkpoint, no schema DDL, and no ledger DML.
+  These intended grants are not live evidence until probed.
+- `probe`: each identity reports its own effective SQL permissions and SID;
+  the runtime also attempts a transactional `CREATE TABLE` which must be
+  rejected. The migration probe exports its ledger. The collector reads only
+  successful probe-job logs whose ARM identity and image match the deployment.
+  Failed, missing or stale SQL observations are explicit gaps, not successful
+  isolation. The ledger detects changed migration definitions, not arbitrary
+  out-of-band schema tampering.
+- `verify-persistence`: a synthetic, uniquely named case is written through
+  the checkpoint adapter; a separate invocation must report it recovered.
+  `verify-cas` sends two concurrent SQL updates from the same version and must
+  observe exactly one committed writer and one stale-version rejection.
+  `infrastructure/datastore-validation.bicep` and `datastore-runner.bicep`
+  support an isolated private-network validation without changing the test RG.
+
+When a secondary exists, `migrate` calls
+[`sys.sp_wait_for_database_copy_sync`](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-wait-for-database-copy-sync-transact-sql)
+after the schema transaction, and records the completed wait. That is a
+**schema** fence, not an offer receipt. All Azure offer submissions/withdrawals
+continue to fail closed without an offer-specific committed-checkpoint fence;
+simulation headers or environment settings cannot produce an acknowledgement,
+including replay of an acknowledgement imported from local SQLite.
+`deployment.datastore` explicitly describes the one-row checkpoint model and
+leaves offer-secondary confirmation `null`. A healthy replication link alone
+is never converted into offer confirmation. No GEO-001/002 acceptance, zero-loss
+failover, legal acknowledgement, cross-store consistency or production SLA is
+claimed. SQLite-schema upgrades inside an existing checkpoint require a future
+explicit data-upgrade migration; runtime initialization is not used to mutate
+Azure checkpoints.
+
+**Live sandbox validation (2026-12-04):** the isolated
+`rg-procurement-datastore-synthetic` has a Sweden Central Basic 5-DTU, 2-GB
+primary, Entra-only authentication, TLS 1.2 minimum, disabled public SQL access
+and an approved private endpoint. Private ACI runners observed runtime
+checkpoint `SELECT`/`UPDATE`, no database/schema DDL, and a rejected
+`CREATE TABLE`; the separate migrator observed schema-scoped DDL and denied
+checkpoint DML. Migration version 1 committed under `procurement_migration`;
+a separate invocation applied no migrations, with both version/checksum
+records retained. Two real concurrent SQL CAS writes produced exactly one
+commit and one stale-version rejection. A synthetic case written through the
+adapter was recovered by a separate container process.
+
+The target West Europe SQL server returned Azure `ProvisioningDisabled` for
+this subscription (as did North Europe, Norway East and Germany West Central),
+so the **validation** standby was placed in **France Central** instead; the
+product templates still target West Europe and need a quota exception or a
+region decision before qualification/prod-sim. In the validation group a
+Basic 5-DTU active geo-secondary (`secondaryType: Geo`, ASYNC, seeding 100%,
+link state `CATCH_UP`) and a **manual** failover group
+(`sql-procurement-durable-fog`, one database, partner role `Secondary`) were
+provisioned; the standby server is also Entra-only, TLS 1.2, public access
+disabled, with an approved private endpoint. Runtime/migration probes and the
+CAS check above were repeated through the failover-group listener with the
+same results. The migration job, run as `procurement_migration`, completed
+`sys.sp_wait_for_database_copy_sync` against the standby
+(`replication_wait_completed: true`) and stamped `replication_confirmed_at`;
+a private runner then read the identical ledger (both checksums and the
+fence timestamp) **directly from the France Central secondary**. The fence
+was applied after both versions already existed (the standby did not exist at
+migration time), so it proves the current schema reached the standby, not
+that those historical migrations waited before deployment.
+These were standalone private-runner checks using unattested validation images,
+not a promoted Container Apps release or all-environment collector evidence.
+The shared test environment was not reprovisioned. Offer-specific geo fences,
+an actual SQL failover/failback drill, measured RPO and
+migration-before-application rollout remain unproven; there is no GEO-001/002
+or DEPLOY-001/002 acceptance claim.
+
+**Recurring cost estimate (public USD retail, 2026-12-04):** the Azure Retail
+Prices API lists `SQL Database Single Basic`, `B DTU` and `B Secondary Active DTU`,
+at **$0.161/day each** in Sweden Central and West Europe. At 730 hours/month the
+pair is about **$9.79/month**; Basic does not auto-pause. Two private endpoints
+at $0.01/hour add $14.60 and one private DNS zone adds about $0.50:
+**about $24.89/month per two-region datastore**, before data processing,
+cross-region peering/replication traffic, DNS queries, taxes, extra backups,
+job execution or existing Container Apps/registry/logging/vault costs.
+The single-region counterpart is about **$12.70/month** on the same assumptions.
+The live validation pair (Sweden Central + France Central, where both Basic
+meters list **$0.20/day**) is about **$26.08/month** on the same assumptions.
+These are usage-based estimates, not an invoice or a negotiated sandbox price.
+Basic avoids the minimum provisioned-vCore cost; geo-replication prevents
+serverless auto-pause, so serverless is not assumed to be cheaper.
+See [SQL pricing](https://azure.microsoft.com/en-us/pricing/details/azure-sql-database/single/),
+[Private Link pricing](https://azure.microsoft.com/en-us/pricing/details/private-link/)
+and [failover groups](https://learn.microsoft.com/en-us/azure/azure-sql/database/failover-group-sql-db).
 
 ### Attested promotion workflow: one-time setup and execution
 

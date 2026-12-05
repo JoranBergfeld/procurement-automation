@@ -1,0 +1,68 @@
+targetScope = 'resourceGroup'
+
+param location string = 'swedencentral'
+param secondaryLocation string = 'westeurope'
+param deploySecondary bool = true
+
+var locations = deploySecondary ? [location, secondaryLocation] : [location]
+var tags = { 'data-classification': 'synthetic-only', 'not-production': 'true', purpose: 'datastore-validation' }
+
+resource identities 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = [for role in ['runtime', 'migration', 'deployment']: {
+  name: 'id-procurement-datastore-${role}'
+  location: location
+  tags: tags
+}]
+
+resource vnets 'Microsoft.Network/virtualNetworks@2024-05-01' = [for (region, i) in locations: {
+  name: 'vnet-procurement-datastore-${i}'
+  location: region
+  tags: tags
+  properties: {
+    addressSpace: { addressPrefixes: ['10.${80 + i}.0.0/16'] }
+    subnets: [
+      { name: 'private-endpoints', properties: { addressPrefix: '10.${80 + i}.0.0/24', privateEndpointNetworkPolicies: 'Disabled' } }
+      {
+        name: 'runner'
+        properties: {
+          addressPrefix: '10.${80 + i}.1.0/24'
+          delegations: [{ name: 'aci', properties: { serviceName: 'Microsoft.ContainerInstance/containerGroups' } }]
+        }
+      }
+    ]
+  }
+}]
+resource peerings 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2024-05-01' = [for (region, i) in locations: if (deploySecondary) {
+  name: '${vnets[i].name}/sql-peer'
+  properties: {
+    allowVirtualNetworkAccess: true
+    allowForwardedTraffic: false
+    allowGatewayTransit: false
+    useRemoteGateways: false
+    remoteVirtualNetwork: { id: vnets[1 - i].id }
+  }
+  dependsOn: [vnets]
+}]
+
+module datastore 'modules/datastore.bicep' = {
+  name: 'durable-datastore'
+  params: {
+    locations: locations
+    namePrefix: 'sql-procurement-durable'
+    privateEndpointSubnetIds: [for (region, i) in locations: '${vnets[i].id}/subnets/private-endpoints']
+    virtualNetworkIds: [for (region, i) in locations: vnets[i].id]
+    administratorPrincipalId: identities[2].properties.principalId
+    tags: tags
+  }
+}
+
+output primaryServer string = datastore.outputs.primaryServer
+output secondaryServer string = datastore.outputs.secondaryServer
+output server string = datastore.outputs.server
+output database string = datastore.outputs.database
+output identityIds array = [for (region, i) in ['runtime', 'migration', 'deployment']: {
+  role: region
+  id: identities[i].id
+  principal: identities[i].properties.principalId
+  client: identities[i].properties.clientId
+}]
+output runnerSubnet string = '${vnets[0].id}/subnets/runner'

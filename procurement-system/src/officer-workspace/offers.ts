@@ -83,16 +83,17 @@ function digest(value: string): string {
 }
 
 function attemptResponse(attempt: Row): Record<string, unknown> {
+  const unproven = process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint" && !!attempt.acknowledged;
   return {
     action_id: attempt.action_id,
-    status: attempt.status,
-    accepted: !!attempt.accepted,
+    status: unproven ? "secondary-evidence-unavailable" : attempt.status,
+    accepted: !unproven && !!attempt.accepted,
     offer_version: attempt.offer_version,
     signed_version: attempt.signed_version,
     signature_mode: attempt.signature_mode,
-    secondary_confirmation: attempt.secondary_confirmation,
-    confirmation_within_timeout: !!attempt.confirmation_within_timeout,
-    acknowledged: !!attempt.acknowledged,
+    secondary_confirmation: unproven ? "unproven" : attempt.secondary_confirmation,
+    confirmation_within_timeout: !unproven && !!attempt.confirmation_within_timeout,
+    acknowledged: !unproven && !!attempt.acknowledged,
     ...(attempt.action_kind === "withdraw" ? { action: "withdraw" } : {}),
   };
 }
@@ -325,6 +326,9 @@ export function recordOfferAction(
         VALUES (?, ?, ?, ?, 'action-id-conflict', ?)`).run(actionId, caseId, member, user, new Date().toISOString());
       return { status: 409, body: { status: "action-id-conflict" } };
     }
+    if (process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint" && previous.acknowledged) {
+      return { status: 503, body: attemptResponse(previous) };
+    }
     return { status: 200, body: attemptResponse(previous) };
   }
 
@@ -362,7 +366,9 @@ export function recordOfferAction(
   else if (!evidenceValid) blocked = "required-evidence-missing-or-inaccessible";
   else if (limit?.status !== "published" || amount > maximum) blocked = "case-limit-not-satisfied";
 
-  const confirmationRequired = !!tender?.secondary_confirmation_required;
+  const confirmationRequired = process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint" || !!tender?.secondary_confirmation_required;
+  // Configuration and healthy replication links are not transaction-specific secondary receipts.
+  if (process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint") confirmationMode = "missing";
   const confirmationStatus = !confirmationRequired ? "not-required" :
     confirmationMode === "positive" ? "positive-simulated" :
       confirmationMode === "late" ? "late-positive-simulated" : "missing";

@@ -12,8 +12,12 @@
     "deploy:recovery": "node scripts/recovery-exercise.mjs"
   },
   "devDependencies": {
+    "@types/mssql": "^12.3.2",
     "@types/node": "^24.0.0",
     "typescript": "^5.8.3",
     "yaml": "^2.8.2"
+  },
+  "dependencies": {
+    "mssql": "^12.8.2"
   }
 }
