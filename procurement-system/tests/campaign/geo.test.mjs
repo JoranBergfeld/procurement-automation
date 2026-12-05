@@ -47,3 +47,42 @@ for (const [scenarioId, contractId, unobserved] of [
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 }
+
+// The contracts describe their evidence in prose, so each observation is computed from the read-only response.
+// These show that a different recorded state is reported as that state, and that missing evidence is unavailable.
+const observe = (scenarioId, surface, startsWith, json, status = 200) => {
+  const observation = scenarioById(scenarioId).contract.observations.find((item) => item.surface === surface && item.evidence.some((name) => name.startsWith(startsWith)));
+  return observation.read(observation.evidence.find((name) => name.startsWith(startsWith)), { status, text: JSON.stringify(json), json });
+};
+const receipt = (overrides = {}) => ({ confirmed: true, primary_committed_at: "2026-12-06T10:00:00.000Z", confirmed_at: "2026-12-06T10:00:10.000Z", timeout_ms: 30000, ...overrides });
+
+test("GEO observations report the state the views show, not the state the contracts describe", () => {
+  const accepted = { action_id: "GEO-B1", offer_version: "offer-C-v2", status: "accepted", accepted: true, acknowledged: true };
+  assert.deepEqual(observe("geo-002", "supplier-portal", "Supplier A's independently retrieved scoped timeline at the timeout", { submissions: [accepted] }),
+    { action_id: "GEO-B1", status: "accepted", retryable: false }, "an attempt that was accepted is not reported as failed");
+  assert.equal(observe("geo-002", "supplier-portal", "Supplier A's independently retrieved scoped timeline at the timeout", { submissions: [] }), undefined);
+  assert.equal(observe("geo-002", "supplier-portal", "Supplier A's independently retrieved scoped timeline at the timeout", { submissions: [accepted] }, 403), undefined);
+
+  // An acknowledgement recorded before the secondary's confirmation is reported as premature.
+  const early = { action_id: "GEO-A1", status: "accepted", accepted: true, resolved_at: "2026-12-06T10:00:05.000Z", confirmation: receipt() };
+  assert.equal(observe("geo-001", "audit-export", "From complete independent response", { submissions: [early] }), true);
+  assert.equal(observe("geo-001", "audit-export", "From complete independent response", { submissions: [{ ...early, resolved_at: "2026-12-06T10:00:11.000Z" }] }), false);
+  assert.equal(observe("geo-001", "audit-export", "From complete independent response", { submissions: [{ ...early, confirmation: undefined }] }), undefined,
+    "without a receipt the evidence is incomplete, not a clean result");
+
+  // A confirmation that arrived before the deadline, or an acknowledgement that preceded it, shows in the ordering.
+  const order = observe("geo-001", "audit-export", "Independently correlate primary commit", {
+    deadline_snapshot: { deadline_at: "2026-12-06T10:00:20.000Z" }, submissions: [{ ...early, resolved_at: "2026-12-06T10:00:11.000Z" }] });
+  assert.deepEqual(order, { action_id: "GEO-A1", commit_before_deadline: true, confirmation_after_deadline: false,
+    confirmation_within_timeout: true, all_success_acknowledgements_after_confirmation: true });
+
+  // A snapshot that was already final at the checkpoint is reported as final, with the action no longer pending.
+  const checkpoint = { trigger: "exercise-schedule-checkpoint", deadline_at: "2026-12-06T10:00:05.000Z", as_of: "2026-12-06T10:00:12.000Z", snapshot_final: true, pending_actions: [] };
+  assert.deepEqual(observe("geo-001", "audit-export", "At 10:00:05Z", { deadline_snapshot_history: [checkpoint], submissions: [{ ...early, resolved_at: "2026-12-06T10:00:11.000Z" }] }),
+    { action_id: "GEO-A1", committed: true, secondary_confirmed: true, success_acknowledged: true, snapshot_final: true });
+
+  // A failed attempt that did change the accepted offer, and an offer version outside the fixture binding, are shown as such.
+  assert.deepEqual(observe("geo-002", "audit-export", "Independent accepted-state history", {
+    offers: [{ supplier_organisation: "org-amber-pine", offer_version: "offer-C-v9", status: "accepted" }], submissions: [{ ...accepted, accepted: true }] }),
+    { current_offer_version: "offer-C-v9", "GEO-B1_changed_accepted_state": true });
+});

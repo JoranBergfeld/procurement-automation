@@ -1,8 +1,8 @@
 # Offer geo-confirmation
 
 **Status:** Conditional assumptions for the synthetic sandbox, 2026-12-05.
-Assumptions 1 and 5 were observed once in the isolated sandbox datastore; none
-is validated for real use.
+Assumptions 1, 5 and 7 were observed in the isolated sandbox datastore and in
+the qualification and prod-sim runtime probes; none is validated for real use.
 
 ## Assumptions
 
@@ -30,8 +30,8 @@ is validated for real use.
    are labelled as not geo-confirmed.
 7. **Both regions keep a private route to both SQL servers.** The fence reads
    the secondary directly. Observed for the sandbox runners; the shared
-   environments use the same peering and private DNS design but were not
-   exercised by this work.
+   environments use the same peering and private DNS design; their runtime
+   probes confirmed the fence after the first promotion of this change.
 
 ## Impact if false
 

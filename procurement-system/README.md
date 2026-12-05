@@ -1310,8 +1310,15 @@ unattested validation image, private ACI runner as the runtime identity):**
 the fence confirmed checkpoint version 7 on the France Central secondary in
 1030 ms, with matching version and hash. A marker offer submitted through the
 application on loopback was accepted with `positive-geo-secondary` 1.5 s after
-submission. The shared environments were not touched; their first evidence
-comes from the runtime probe at the next promotion.
+submission.
+
+**Shared environments (job logs read on 2026-12-05, read-only, after the
+promotion that deployed this fence):** the runtime probes in `qualification`
+(22:18 UTC) and `prod-sim` (22:29 UTC) each reported the fence confirmed with
+`sp_wait_for_database_copy_sync+secondary-checkpoint-read`, and each primary
+journey's marker offer was accepted with `positive-geo-secondary`. The `test`
+probe reported `single-region-primary-commit` with no fence. These are the
+system's own job outputs, not independently collected evidence.
 
 Limits: this is not GEO-001/002 acceptance. The receipts are produced by the
 system under test, offer reads are not gated on the secondary, and an unplanned
@@ -1331,18 +1338,26 @@ case audit shows `exercise_schedule`, `deadline_snapshot_history` and each
 action's `replays`. The schedule is a test control: it is limited to
 `SYN-LIMIT-001` and `SYN-LIMIT-002` and must not exist in a real deployment.
 
-What the scenarios observe, by the oracle's own comparison in
-`tests/campaign/geo*.test.mjs`:
+What the scenarios observe, by the oracle's own comparison (`tests/campaign/geo*.test.mjs`
+for the first two columns):
 
-| Contract | Local simulation, both modes | Modelled two-region datastore, scripted |
-|---|---|---|
-| GEO-001 | 2 of 6 checks pass; 4 unobserved | 5 of 6 pass; `recovered-after-failover` unobserved |
-| GEO-002 | 3 of 7 checks pass; 4 unobserved | 6 of 7 pass; `recovered-after-failover` unobserved |
+| Contract | Local simulation, both modes | Modelled two-region datastore, scripted | Real failover group, scripted |
+|---|---|---|---|
+| GEO-001 | 2 of 6 checks match; 4 unobserved | 5 of 6 match | 5 of 6 match |
+| GEO-002 | 3 of 7 checks match; 4 unobserved | 6 of 7 match | 6 of 7 match |
 
 Locally the checks that need an actual secondary receipt or a pending state stay
 unobserved, because the simulation has neither. `recovered-after-failover` is
-never observed in a campaign run; the recovery exercise covers failover. Neither
-scenario has been run against a deployed two-region environment or a real model.
+never observed in a campaign run; the recovery exercise covers failover.
+
+The last column is one run on 2026-12-05 in `rg-procurement-datastore-synthetic`:
+`node src/deployment/geo-scenario-check.ts` started the release on loopback in a
+private runner against the real Sweden Central / France Central failover group
+and ran both scenarios with the real fence. It is not a campaign run: no deployed
+environment, no model-driven actor and no oracle step were involved, and the
+observers are identities of the same application. Every GEO observation is
+computed from the read-only response (the contracts name their evidence in
+prose); the scenario interface at this commit has no field to declare that.
 
 ### Regional recovery exercise (#86, #98, #28)
 
