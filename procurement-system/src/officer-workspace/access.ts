@@ -200,7 +200,7 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
     const reason = person?.kind === "agent" && member === person.organisation
       ? authorization(db, user, caseId, "view-case") : "member-mismatch";
     log(db, user, person?.organisation ?? "", user, caseId, "view-case", "authorization", reason === "allowed" ? "allowed" : "denied", reason);
-    response(res, reason === "allowed" ? 200 : 403, reason === "allowed" ? cases[caseId].private : "Denied");
+    response(res, reason === "allowed" ? 200 : 403, reason === "allowed" ? cases[caseId]?.private ?? "Synthetic tender" : "Denied");
     return true;
   }
   if (req.method === "POST" && ["/access/grants", "/access/revoke", "/access/approve-grant"].includes(url.pathname)) {
@@ -244,7 +244,7 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
   if (req.method === "GET" && portal) {
     const result = person?.kind === "representative" ? authorization(db, user, portal[1], "view-case") : "no-current-assignment";
     log(db, user, person?.organisation ?? "", user, portal[1], "view-case", "authorization", result === "allowed" ? "allowed" : "denied", result);
-    response(res, result === "allowed" ? 200 : 403, result === "allowed" ? cases[portal[1]].private : "Denied");
+    response(res, result === "allowed" ? 200 : 403, result === "allowed" ? cases[portal[1]]?.private ?? "Synthetic tender" : "Denied");
     return true;
   }
   if (req.method === "GET" && url.pathname === "/cases/case-cedar-41") {

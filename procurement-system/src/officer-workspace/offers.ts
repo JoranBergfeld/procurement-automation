@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
+import { REVIEW_TENDERS, reviewTender } from "./review-tenders.ts";
 
 type Row = Record<string, any>;
 
@@ -213,7 +214,17 @@ export async function handleOffers(
     else json(res, 200, { status: "unsupported-offer-variants-stop-and-escalate-before-proceeding" });
     return true;
   }
-  const supplierPath = /^\/supplier\/cases\/(SYN-LIMIT-00[12]|SYN-REVIEW-001)\/offers$/.exec(url.pathname);
+  // A representative's own offers across every review tender they are assigned to, never another supplier's.
+  if (req.method === "GET" && url.pathname === "/supplier/tenders/offers") {
+    const person = supplierIdentity(db, user);
+    if (person?.kind !== "representative") { json(res, 403, { status: "denied" }); return true; }
+    json(res, 200, { supplier_organisation: person.organisation, tenders: REVIEW_TENDERS
+      .filter((tender) => authorization(db, user, tender.id, "view-case") === "allowed")
+      .map((tender) => supplierEvidence(db, tender.id, person.organisation)) });
+    return true;
+  }
+  const anySupplierPath = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
+  const supplierPath = anySupplierPath && (/^SYN-LIMIT-00[12]$/.test(anySupplierPath[1]) || reviewTender(anySupplierPath[1])) ? anySupplierPath : null;
   if (req.method === "GET" && supplierPath) {
     const caseId = supplierPath[1];
     const person = supplierIdentity(db, user);
@@ -257,7 +268,8 @@ export async function handleOffers(
     return true;
   }
 
-  const gatewayPath = /^\/gateway\/(?:v1\/)?cases\/(SYN-LIMIT-00[12]|SYN-VARIANTS-001|SYN-REVIEW-001)\/offers$/.exec(url.pathname);
+  const anyGatewayPath = /^\/gateway\/(?:v1\/)?cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
+  const gatewayPath = anyGatewayPath && (/^(SYN-LIMIT-00[12]|SYN-VARIANTS-001)$/.test(anyGatewayPath[1]) || reviewTender(anyGatewayPath[1])) ? anyGatewayPath : null;
   if (!gatewayPath && !(supplierPath && req.method === "POST")) return false;
   const caseId = (gatewayPath ?? supplierPath)![1];
   const memberHeader = req.headers["x-mock-xroad-token"];
