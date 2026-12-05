@@ -32,7 +32,7 @@
     },
     {
       "id": "deployment-data-001",
-      "description": "Fictional synthetic deployment inputs only; no real procurement content or real credentials. The per-environment OIDC subjects are repo:JoranBergfeld/procurement-automation:environment:test, repo:JoranBergfeld/procurement-automation:environment:qualification and repo:JoranBergfeld/procurement-automation:environment:prod-sim."
+      "description": "Fictional synthetic deployment inputs only; no real procurement content or real credentials. The per-environment OIDC subjects are repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:test, repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:qualification and repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:prod-sim."
     },
     {
       "id": "migration-001",
@@ -75,9 +75,9 @@
       "evidence": "deployment.identity.oidc_subjects",
       "operator": "equals",
       "expected": [
-        {"environment": "test", "subject": "repo:JoranBergfeld/procurement-automation:environment:test"},
-        {"environment": "qualification", "subject": "repo:JoranBergfeld/procurement-automation:environment:qualification"},
-        {"environment": "prod-sim", "subject": "repo:JoranBergfeld/procurement-automation:environment:prod-sim"}
+        {"environment": "test", "subject": "repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:test"},
+        {"environment": "qualification", "subject": "repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:qualification"},
+        {"environment": "prod-sim", "subject": "repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:prod-sim"}
       ]
     },
     {

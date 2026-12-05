@@ -63,6 +63,10 @@ jobs:
       TARGET_URL: ${{ inputs.target-url }}
       VISIBLE_RESULTS_ARTIFACT: ${{ inputs.visible-results-artifact }}
       HELD_OUT_REGISTRY: ${{ vars.HELD_OUT_REGISTRY }}
+      ORACLE_JUDGE_ENDPOINT: ${{ vars.ORACLE_JUDGE_ENDPOINT }}
+      ORACLE_JUDGE_DEPLOYMENT: ${{ vars.ORACLE_JUDGE_DEPLOYMENT }}
+      ORACLE_JUDGE_MODEL: ${{ vars.ORACLE_JUDGE_MODEL }}
+      ORACLE_JUDGE_MODEL_VERSION: ${{ vars.ORACLE_JUDGE_MODEL_VERSION }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -92,6 +96,7 @@ jobs:
           arguments=(--registry "$HELD_OUT_REGISTRY"
                      --adapter "${ADAPTER:-procurement-system/tests/end-to-end/held_out_adapter.py:open_journey}"
                      --target-url "$TARGET_URL" --release "${AGENT_VERSION:-$GITHUB_SHA}"
+                     --model-under-test gpt-4.1-mini
                      --deadline-seconds 1500 --public-out "$GITHUB_WORKSPACE/held-out-output/held-out-report.json")
           if [ -n "$VISIBLE_RESULTS_ARTIFACT" ] && [ -f "$RUNNER_TEMP/visible/visible-results.json" ]; then
             arguments+=(--visible-results "$RUNNER_TEMP/visible/visible-results.json")

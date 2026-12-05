@@ -169,6 +169,12 @@ class HeldOutRunnerTests(unittest.TestCase):
         public, _ = run(visible_contracts=contracts, visible_results=results)
         self.assert_contains(public["groups"][0], {"correct": 9, "total": 10, "incomplete": 1, "outcome": "inconclusive"})
 
+    def test_repeated_visible_results_for_one_contract_count_once_and_the_worst_stands(self):
+        contracts, results = visible(5)
+        results += [{**results[0], "status": "fail", "deterministic": [{"status": "fail", "severity": "non-serious"}]},
+                    {**results[1], "status": "pass"}]
+        public, _ = run(visible_contracts=contracts, visible_results=results)
+        self.assert_contains(public["groups"][0], {"visible_cases": 5, "total": 10, "correct": 9, "outcome": "flagged"})
     def test_report_is_withheld_when_the_disclosure_review_finds_private_content(self):
         public, _ = run(release="release private-canary-2-7f3a")
         self.assert_contains(public, {"outcome": "inconclusive", "reason": "disclosure-review-failed", "groups": []})
