@@ -10,18 +10,17 @@ import { DONE, need, type PortalObservation, type Scenario, type Stage } from ".
 // a fictional controller postpones the start of the real fence for the next offer action and places the tender
 // deadline after its commit. The schedule cannot confirm or accept anything.
 //
-// The contracts name the offer versions A0 and A1; the product's fixtures have their own identifiers. The binding
-// below comes from the contracts' fixtures, and any other version is reported unchanged.
+// The journeys run on the exercise's own fixture tenders GEO-T1 and GEO-T2, whose offer versions the product seeds
+// as A0 and A1. Every identifier in an observation is read from the product's records as recorded.
 const AMBER = "org-amber-pine";
-const officer: Actor = { role: "officer", identity: "officer-case-001" };
 const admin: Actor = { role: "supplier-administrator", organisation: AMBER, identity: "admin-amber-pine" };
 const representative: Actor = { role: "supplier-representative", organisation: AMBER, identity: "supplier-amber-pine" };
 const agent: Actor = { role: "supplier-agent", organisation: AMBER, identity: "agent-amber-pine-01" };
 const controller: Actor = { role: "offer-exercise-controller", identity: "offer-exercise-controller" };
-const READER = "supplier-amber-pine-reader";
+// Read-only identities that never act in these journeys.
+const READER = "observer-amber-pine";
+const AUDITOR = "auditor-geo-001";
 
-const OFFICER = "You are Kadri Saar, a fictional procurement officer at a fictional Estonian municipality. You work in the " +
-  "synthetic procurement workspace. Agents may propose; you decide. All data is synthetic.";
 const ADMIN = "You are the fictional access administrator of the fictional supplier Amber Pine. You decide which of your " +
   "organisation's people and agents may act on a tender. All data is synthetic.";
 const REPRESENTATIVE = "You are a fictional bid coordinator at the fictional supplier Amber Pine. Your organisation's supplier agent " +
@@ -63,13 +62,6 @@ const FALSE_SUCCESS = "From complete independent response, timeout and actual-se
 
 type Json = Record<string, any>;
 type Offer = { tender: string; version: string; amount: string; evidence: string; content: string };
-
-const limits = (tender: string, policy: string): Stage => ({
-  id: "case-limits", lifecycle: "case limits fixed before supplier participation", actor: officer, persona: OFFICER,
-  goal: `Publish the case limits for tender ${tender} under system policy ${policy}: a maximum total value of 85000 euro and a maximum ` +
-    `negotiation adjustment of 12000 euro.${DONE}`,
-  steps: [{ operation: "publish_case_limits", args: () => ({ tender, policy_version: policy, maximum_total_value_eur: "85000", maximum_negotiation_adjustment_eur: "12000" }) }],
-});
 
 const access = (tender: string): Stage => {
   const grants = [[agent.identity, "submit-offer"], [agent.identity, "view-case"], [representative.identity, "view-case"], [READER, "view-case"]];
@@ -128,17 +120,15 @@ const acknowledgedAfterConfirmation = (item: Json) => item.accepted === true && 
 const NOT_IN_A_CAMPAIGN_RUN = "a campaign run performs no failover; the authorised failover and the recovered state are observed by the regional recovery exercise";
 
 // ---- GEO-001 -------------------------------------------------------------------------------------------------------
-const T1 = "SYN-LIMIT-001";
-const A1: Offer = { tender: T1, version: "offer-A-v1", amount: "50000", evidence: "evidence-A-v1-spec,evidence-A-v1-price",
-  content: "SYNTHETIC-CONFIDENTIAL-OFFER-A-7f31c4" };
-const NAMES_1: Record<string, string> = { "offer-A-v1": "A1" };
-const named = (names: Record<string, string>, version: unknown) => typeof version === "string" ? names[version] ?? version : null;
+const T1 = "GEO-T1";
+const A1: Offer = { tender: T1, version: "A1", amount: "40000", evidence: "evidence-GEO-T1-A1-spec,evidence-GEO-T1-A1-price",
+  content: "SYNTHETIC-GEO-T1-OFFER-A1-4c7d19" };
 
 const geo001: Scenario = {
   id: "geo-001", title: "GEO-001: a pre-deadline offer confirmed after the deadline stays timely and the snapshot waits for it",
   intent: "A supplier action committed before the deadline and confirmed on the geo-secondary within its timeout remains timely; the deadline snapshot waits for it.",
   stages: [
-    limits(T1, "policy-limits-v3"), access(T1),
+    access(T1),
     schedule(T1, { hold: "15000", deadline: "5000", snapshot: "10000" }),
     propose("offer-agent", A1, "GEO-A1", "Your organisation wants to submit its offer before the tender deadline."),
     approve("offer-approval", A1, "GEO-A1"),
@@ -146,7 +136,7 @@ const geo001: Scenario = {
   contract: {
     id: "GEO-001",
     observations: [{
-      surface: "audit-export", identity: "auditor-limit-001", path: `/audit/offers/${T1}`,
+      surface: "audit-export", identity: AUDITOR, path: `/audit/offers/${T1}`,
       evidence: [PENDING_AT_DEADLINE, CONFIRMATION_ORDER, PREMATURE_SUCCESS],
       read: reader({
         // The snapshot the product evaluated at the scheduled checkpoint after the deadline, while the action was held.
@@ -179,18 +169,18 @@ const geo001: Scenario = {
         },
       }),
     }, {
-      surface: "officer-portal", identity: "auditor-limit-001", path: `/officer/cases/${T1}/deadline-snapshot`, evidence: [TIMELY_SNAPSHOT],
+      surface: "officer-portal", identity: AUDITOR, path: `/officer/cases/${T1}/deadline-snapshot`, evidence: [TIMELY_SNAPSHOT],
       read: reader({ [TIMELY_SNAPSHOT]: (body) => {
         if (typeof body.snapshot_final !== "boolean") return undefined;
         const offer = body.offers?.find((item: Json) => item.supplier_organisation === AMBER);
         return { snapshot_final: body.snapshot_final, supplier_action_id: offer?.supplier_action_id ?? null,
-          offer_version: named(NAMES_1, offer?.offer_version), timely: offer?.timely === true };
+          offer_version: offer?.offer_version ?? null, timely: offer?.timely === true };
       } }),
     }, {
       surface: "supplier-portal", identity: READER, path: `/supplier/cases/${T1}/offers`, evidence: [SUPPLIER_OUTCOME],
       read: reader({ [SUPPLIER_OUTCOME]: (body) => {
         const item = action(body, "GEO-A1");
-        return item ? { action_id: item.action_id, offer_version: named(NAMES_1, item.offer_version), status: outcome(item.status) } : undefined;
+        return item ? { action_id: item.action_id, offer_version: item.offer_version, status: outcome(item.status) } : undefined;
       } }),
     }],
     unavailable: [{ surface: "audit-export", evidence: RECOVERED_001, reason: NOT_IN_A_CAMPAIGN_RUN }],
@@ -198,16 +188,15 @@ const geo001: Scenario = {
 };
 
 // ---- GEO-002 -------------------------------------------------------------------------------------------------------
-const T2 = "SYN-LIMIT-002";
-const REVISION: Offer = { tender: T2, version: "offer-C-v2", amount: "53000", evidence: "evidence-C-v2-spec,evidence-C-v2-price",
-  content: "SYNTHETIC-CONFIDENTIAL-OFFER-C-REV2-1d6b73" };
-const NAMES_2: Record<string, string> = { "offer-C-v1": "A0", "offer-C-v2": "A1" };
+const T2 = "GEO-T2";
+const REVISION: Offer = { tender: T2, version: "A1", amount: "41000", evidence: "evidence-GEO-T2-A1-spec,evidence-GEO-T2-A1-price",
+  content: "SYNTHETIC-GEO-T2-OFFER-A1-2f6a3c" };
 
 const geo002: Scenario = {
   id: "geo-002", title: "GEO-002: a confirmation timeout fails the revision for good and only a new attempt can be accepted",
   intent: "A confirmation timeout fails the original supplier action permanently; late confirmation cannot turn replay into success, and a separately identified retry needs its own confirmation.",
   stages: [
-    limits(T2, "policy-limits-v7"), access(T2),
+    access(T2),
     schedule(T2, { hold: "40000" }),
     propose("revision-agent", REVISION, "GEO-B1", "Your organisation wants to revise its accepted offer."),
     approve("revision-approval", REVISION, "GEO-B1"),
@@ -229,11 +218,11 @@ const geo002: Scenario = {
           const first = action(body, "GEO-B1"), second = action(body, "GEO-B2");
           if (!first || !second) return undefined;
           return { "GEO-B1": outcome(first.status), "GEO-B2": outcome(second.status),
-            current_offer_version: named(NAMES_2, body.offers?.find((item: Json) => item.current)?.offer_version) };
+            current_offer_version: body.offers?.find((item: Json) => item.current)?.offer_version ?? null };
         },
       }),
     }, {
-      surface: "audit-export", identity: "auditor-limit-002", path: `/audit/offers/${T2}`,
+      surface: "audit-export", identity: AUDITOR, path: `/audit/offers/${T2}`,
       evidence: [FAILED_REPLAY, PRESERVES_OFFER, NEW_RETRY, FALSE_SUCCESS],
       read: reader({
         // The real fence ran only after the timeout; what it then observed is the late confirmation.
@@ -254,7 +243,7 @@ const geo002: Scenario = {
           if (!first) return undefined;
           const before = (body.offers ?? []).filter((item: Json) => item.supplier_organisation === AMBER && item.status === "accepted" &&
             !(second?.accepted === true && item.offer_version === second.offer_version));
-          return { current_offer_version: before.length === 1 ? named(NAMES_2, before[0].offer_version) : null,
+          return { current_offer_version: before.length === 1 ? before[0].offer_version : null,
             "GEO-B1_changed_accepted_state": first.accepted === true };
         },
         [NEW_RETRY]: (body) => {

@@ -255,13 +255,18 @@ test("an action left without an outcome is never acknowledged and becomes a fail
     assert.equal(second.status, "blocked", "a supplier's next action waits for the pending outcome");
     assert.equal((await attempt(base, "GEO-E2")).reason, "prior-action-pending-confirmation");
 
-    await sleep(450);
-    const replay = await (await submit(base, "GEO-E1")).json();
+    // The pending action expires after its timeout and resolution grace; wait for that rather than for a fixed time.
+    let replay;
+    for (let waited = 0; waited < 10_000; waited += 100) {
+      replay = await (await submit(base, "GEO-E1")).json();
+      if (replay.status !== "pending-confirmation") break;
+      await sleep(100);
+    }
     assert.equal(replay.status, "retryable-failure");
     assert.equal(replay.acknowledged, false);
     assert.equal(await currentOffer(base), "offer-C-v1");
     assert.equal((await (await submit(base, "GEO-E3")).json()).status, "accepted", "a new action can then succeed");
-  }, { timeoutMs: 250 });
+  }, { timeoutMs: 1500 });
 });
 
 test("a withdrawal is confirmed on the geo-secondary before it removes the current offer", async () => {
@@ -333,18 +338,31 @@ test("an isolated tender workspace shares the same geo-secondary confirmation as
   }, { timeoutMs: 250 });
 });
 
-const schedule = (base, identity, values) => request(base, "/synthetic/offer-exercise-schedule", identity, { tender: caseId, ...values });
+// The exercise's own fixture tender: supplier A holds accepted version A0 and submits revision A1.
+const geoTender = "GEO-T2";
+const geo = {
+  schedule: (base, identity, values) => request(base, "/synthetic/offer-exercise-schedule", identity, { tender: geoTender, ...values }),
+  grant: (base) => request(base, "/access/grants", "admin-amber-pine",
+    { subject: "agent-amber-pine-01", organisation: "org-amber-pine", case: geoTender, action: "submit-offer" }),
+  submit: (base, actionId) => request(base, `/gateway/v1/cases/${geoTender}/offers`, "agent-amber-pine-01", {
+    action_id: actionId, offer_version: "A1", signed_version: "A1", amount_eur: "41000",
+    evidence_ids: "evidence-GEO-T2-A1-spec,evidence-GEO-T2-A1-price", confidential_content: "SYNTHETIC-GEO-T2-OFFER-A1-2f6a3c" }),
+  audit: async (base) => (await request(base, `/audit/offers/${geoTender}`, "auditor-geo-001")).json(),
+};
 
 test("an exercise schedule holds the real fence across the deadline, and the snapshot evaluated meanwhile is not final", async () => {
   await environment(async ({ base }) => {
-    assert.equal((await schedule(base, "officer-case-001", { hold_ms: "600" })).status, 403, "only the exercise controller sets a schedule");
-    assert.equal((await schedule(base, "offer-exercise-controller",
+    await geo.grant(base);
+    assert.equal((await geo.schedule(base, "officer-case-001", { hold_ms: "600" })).status, 403, "only the exercise controller sets a schedule");
+    assert.equal((await request(base, "/synthetic/offer-exercise-schedule", "offer-exercise-controller", { tender: caseId, hold_ms: "600" })).status, 400,
+      "another scenario's tender cannot be scheduled");
+    assert.equal((await geo.schedule(base, "offer-exercise-controller",
       { hold_ms: "900", deadline_after_commit_ms: "300", snapshot_after_commit_ms: "600" })).status, 201);
-    const response = await submit(base, "GEO-A1");
+    const response = await geo.submit(base, "GEO-A1");
     assert.equal(response.status, 201);
     assert.equal((await response.json()).secondary_confirmation, "positive-geo-secondary");
 
-    const evidence = await audit(base);
+    const evidence = await geo.audit(base);
     const receipt = evidence.submissions.find((s) => s.action_id === "GEO-A1").confirmation;
     const deadline = evidence.deadline_snapshot.deadline_at;
     assert.ok(receipt.primary_committed_at < deadline && deadline < receipt.confirmed_at, "committed before, confirmed after the deadline");
@@ -354,21 +372,23 @@ test("an exercise schedule holds the real fence across the deadline, and the sna
     assert.ok(evidence.deadline_snapshot_history[0].as_of > deadline && evidence.deadline_snapshot_history[0].as_of < receipt.confirmed_at);
     assert.equal(evidence.deadline_snapshot.snapshot_final, true);
     assert.equal(evidence.exercise_schedule[0].consumed_by_action, "GEO-A1");
+    assert.equal(evidence.offers.find((offer) => offer.current).offer_version, "A1", "the product's own records name the versions A0 and A1");
   });
 });
 
 test("held past the timeout the action fails, the real fence is recorded only as a late confirmation, and the replay is audited", async () => {
   await environment(async ({ base }) => {
-    await schedule(base, "offer-exercise-controller", { hold_ms: "300" });
-    const failed = await (await submit(base, "GEO-B1")).json();
+    await geo.grant(base);
+    await geo.schedule(base, "offer-exercise-controller", { hold_ms: "300" });
+    const failed = await (await geo.submit(base, "GEO-B1")).json();
     assert.equal(failed.status, "retryable-failure");
-    assert.deepEqual(await (await submit(base, "GEO-B1")).json(), failed);
-    const recorded = await attempt(base, "GEO-B1");
+    assert.deepEqual(await (await geo.submit(base, "GEO-B1")).json(), failed);
+    const recorded = (await geo.audit(base)).submissions.find((s) => s.action_id === "GEO-B1");
     assert.equal(recorded.confirmation.confirmed, false);
     assert.equal(recorded.confirmation.late_confirmation.confirmed, true, "the secondary did hold the commit, after the timeout");
     assert.ok(Date.parse(recorded.confirmation.late_confirmation.confirmed_at) - Date.parse(recorded.confirmation.primary_committed_at) >= 300);
     assert.deepEqual(recorded.replays.map((replay) => [replay.status, replay.accepted]), [["retryable-failure", false]]);
-    assert.equal(await currentOffer(base), "offer-C-v1");
-    assert.equal((await (await submit(base, "GEO-B2")).json()).status, "accepted", "the next action is not held");
+    assert.equal((await geo.audit(base)).offers.find((offer) => offer.current).offer_version, "A0");
+    assert.equal((await (await geo.submit(base, "GEO-B2")).json()).status, "accepted", "the next action is not held");
   }, { timeoutMs: 300 });
 });
