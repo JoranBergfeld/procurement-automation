@@ -3,3 +3,4 @@
 /procurement-system/tests/synthetic-users/contracts/ @JoranBergfeld
 /.github/CODEOWNERS @JoranBergfeld
 /.github/workflows/oracle-custody.yml @JoranBergfeld
+/.github/workflows/held-out.yml @JoranBergfeld
