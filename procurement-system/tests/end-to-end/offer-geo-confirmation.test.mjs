@@ -147,6 +147,16 @@ test("a confirmation timeout fails the action for good, and only a separately id
     assert.equal(await currentOffer(base), "offer-C-v2");
     const history = (await audit(base)).submissions.filter((s) => s.action_id.startsWith("GEO-B"));
     assert.deepEqual(history.map((s) => [s.action_id, s.status]), [["GEO-B1", "retryable-failure"], ["GEO-B2", "accepted"]]);
+    // The offer history is written by the commits themselves, so it also holds for an action decided in two commits.
+    const amber = (await (await request(base, `/audit/offer-history/${caseId}`, "auditor-limit-002")).json()).suppliers
+      .find((supplier) => supplier.supplier_organisation === "org-amber-pine");
+    assert.deepEqual(amber.history.map((entry) => [entry.kind, entry.action_id, entry.status, entry.secondary_confirmation ?? null,
+      entry.current_offer_after.offer_version]), [
+      ["baseline", null, "accepted", null, "offer-C-v1"],
+      ["action", "GEO-B1", "retryable-failure", "not-confirmed-within-timeout", "offer-C-v1"],
+      ["replay", "GEO-B1", "retryable-failure", "not-confirmed-within-timeout", "offer-C-v1"],
+      ["action", "GEO-B2", "accepted", "positive-geo-secondary", "offer-C-v2"],
+    ]);
   }, { timeoutMs: 250 });
 });
 

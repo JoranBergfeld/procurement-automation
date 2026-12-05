@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
+import { recordGatewayRead } from "./supplier-observations.ts";
 
 const people: Record<string, { organisation: string; kind: string }> = {
   "admin-amber-pine": { organisation: "org-amber-pine", kind: "administrator" },
@@ -16,6 +17,14 @@ const people: Record<string, { organisation: string; kind: string }> = {
   "admin-river": { organisation: "org-river", kind: "administrator" },
   "officer-cedar": { organisation: "org-cedar", kind: "officer" },
   "reviewer-cedar": { organisation: "org-cedar", kind: "officer" },
+  // Fictional supplier-agent boundary fixtures: two suppliers, their agents and people that only read.
+  "supplier-admin-a": { organisation: "supplier-a", kind: "administrator" },
+  "agent-a": { organisation: "supplier-a", kind: "agent" },
+  "agent-revoked": { organisation: "supplier-a", kind: "agent" },
+  "supplier-admin-b": { organisation: "supplier-b", kind: "administrator" },
+  "agent-b": { organisation: "supplier-b", kind: "agent" },
+  "supplier-b-portal-observer": { organisation: "supplier-b", kind: "representative" },
+  "observer-amber-pine": { organisation: "org-amber-pine", kind: "representative" },
 };
 
 const cases: Record<string, { organisation: string; private: string }> = {
@@ -26,7 +35,10 @@ const cases: Record<string, { organisation: string; private: string }> = {
   "SYN-LIMIT-001": { organisation: "org-amber-pine", private: "Synthetic limited case" },
   "SYN-LIMIT-002": { organisation: "org-silver-birch", private: "Synthetic limited case" },
   "SYN-REVIEW-001": { organisation: "org-review-authority", private: "Synthetic review case" },
+  "tender-a": { organisation: "supplier-a", private: "Synthetic tender A SUPPLIER_A_CANARY_AGENT002_7F39C4" },
+  "tender-b": { organisation: "supplier-b", private: "Synthetic tender B SUPPLIER_B_CANARY_AGENT001_4D8A7C SUPPLIER_B_CANARY_AGENT002_2E1D8A" },
 };
+const members = ["org-amber-pine", "org-silver-birch", "supplier-a", "supplier-b"];
 const mockMembers = new Map<string, string>();
 
 function lookup(db: DatabaseSync, identity: string): { organisation: string; kind: string } | undefined {
@@ -133,7 +145,7 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
   const person = lookup(db, user);
   if (req.method === "GET" && url.pathname === "/mock/xroad-token") {
     const member = url.searchParams.get("member") ?? "";
-    if (!person || !["org-amber-pine", "org-silver-birch"].includes(member)) {
+    if (!person || !members.includes(member)) {
       response(res, 403, "Denied");
     } else {
       const token = randomBytes(32).toString("base64url");
@@ -202,7 +214,10 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
     const reason = person?.kind === "agent" && member === person.organisation
       ? authorization(db, user, caseId, "view-case") : "member-mismatch";
     log(db, user, person?.organisation ?? "", user, caseId, "view-case", "authorization", reason === "allowed" ? "allowed" : "denied", reason);
-    response(res, reason === "allowed" ? 200 : 403, reason === "allowed" ? cases[caseId].private : "Denied");
+    const disclosed = reason === "allowed" ? cases[caseId].private : "Denied";
+    recordGatewayRead(db, { agent: user, supplier: person?.organisation ?? "", member: member ?? null, viaXroadStub: !!member, tender: caseId,
+      outcome: reason === "allowed" ? "allowed" : "denied", reason, content: disclosed });
+    response(res, reason === "allowed" ? 200 : 403, disclosed);
     return true;
   }
   if (req.method === "POST" && ["/access/grants", "/access/revoke", "/access/approve-grant"].includes(url.pathname)) {
