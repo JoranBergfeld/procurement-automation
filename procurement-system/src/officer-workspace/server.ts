@@ -21,6 +21,8 @@ import { handleSupplierObservations } from "./supplier-observations.ts";
 import { handleRecoveryProbe, RECOVERY_OBSERVER, RECOVERY_OPERATOR } from "./recovery-probe.ts";
 import { handleClarifications } from "./clarifications.ts";
 import { handleBuyerClarification } from "./buyer-clarification.ts";
+import { handleNegotiation, negotiationCaseReferences } from "./negotiation.ts";
+import { handleBuyerNegotiation } from "./buyer-negotiation.ts";
 import { handleReviews } from "./reviews.ts";
 import { handleAward } from "./award.ts";
 import { handleTransparency } from "./transparency.ts";
@@ -60,6 +62,7 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   // Read the independent access audit of the organisations in their scope.
   "access-auditor-001": { create: false, edit: false, approve: false, view: false, audit: null },
   "access-auditor-002": { create: false, edit: false, approve: false, view: false, audit: null },
+  "auditor-negotiation": { create: false, edit: false, approve: false, view: false, audit: null },
   "auditor-award-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-REVIEW-001" },
   "reviewer-trans-a": { create: false, edit: false, approve: false, view: false, audit: null },
   "reviewer-trans-t": { create: false, edit: false, approve: false, view: false, audit: null },
@@ -335,6 +338,8 @@ async function handle(
   if (await handleAward(db, req, res, url, user, inference)) return;
   if (await handleBuyerClarification(db, req, res, url, user, inference)) return;
   if (await handleClarifications(db, req, res, url, user)) return;
+  if (await handleBuyerNegotiation(db, req, res, url, user, inference)) return;
+  if (await handleNegotiation(db, req, res, url, user)) return;
   if (await handleEscalations(db, req, res, url, user)) return;
   if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
   if (req.method === "GET" && url.pathname === "/supplier/notices") {
@@ -394,7 +399,8 @@ async function handle(
     return send(res, 200, page("Cases", `<p>Signed in as ${escape(user)}</p>
       <p><a href="/workspace/officer">Hangete ülevaatekeskus / Procurement review centre</a></p>
       <ul>${cases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.reference))}">${escape(item.reference)}</a></li>`).join("")}</ul>
-      ${user === "officer-case-001" ? `<h2>Case limits</h2><ul><li><a href="/cases/SYN-LIMIT-001/limits">SYN-LIMIT-001</a></li><li><a href="/cases/SYN-LIMIT-002/limits">SYN-LIMIT-002</a></li></ul>` : ""}
+      ${user === "officer-case-001" ? `<h2>Case limits</h2><ul><li><a href="/cases/SYN-LIMIT-001/limits">SYN-LIMIT-001</a></li><li><a href="/cases/SYN-LIMIT-002/limits">SYN-LIMIT-002</a></li></ul>
+        <h2>Negotiation</h2><ul>${negotiationCaseReferences.map((reference) => `<li><a href="/cases/${reference}/negotiation">${reference}</a></li>`).join("")}</ul>` : ""}
       ${identities[user].create ? `<h2>Create a synthetic case</h2><form method="post" action="/cases">
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>
