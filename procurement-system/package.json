@@ -17,7 +17,9 @@
     "deploy:collect": "node scripts/collect-deployment-evidence.mjs",
     "deploy:recovery": "node scripts/recovery-exercise.mjs",
     "fabric:apply": "node scripts/fabric-kpis.mjs apply",
-    "fabric:destroy": "node scripts/fabric-kpis.mjs destroy"
+    "fabric:destroy": "node scripts/fabric-kpis.mjs destroy",
+    "report:campaign": "node scripts/campaign-report.mjs",
+    "costs:azure": "node scripts/azure-cost-actuals.mjs"
   },
   "devDependencies": {
     "@types/mssql": "^12.3.2",

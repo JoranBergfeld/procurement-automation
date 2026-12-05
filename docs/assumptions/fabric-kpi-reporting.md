@@ -4,15 +4,15 @@ These assumptions underpin the synthetic KPI export to Microsoft Fabric ([#100](
 
 ## Assumptions
 
-### `excluded_missing_dates` counts unknown applicability and invalid order
+### `excluded_missing_dates` counts invalid order only
 
-**Status:** Interpretation; not confirmed by the contract owner.
+**Status:** Decided by the implementing session on 2026-12-05; not confirmed by the contract owner. See the [decision](../decisions/fabric-kpi-reporting.md).
 
-The KPI-002 contract field `excluded_missing_dates` is reconciled as the sum of the calculator's `unknown_applicability` and `invalid_order` counts for the publication interval. The timing statuses `missing-start`, `missing-signature` and `invalid-order` are all reported as "unavailable".
+The KPI-002 contract field `excluded_missing_dates` is reconciled as the calculator's `invalid_order` count for the publication interval: published and signed, but the recorded dates give no valid interval. Unknown publication applicability is reported separately as `excluded_unknown_applicability`. The timing statuses `missing-start`, `missing-signature` and `invalid-order` are all reported as "unavailable".
 
-**Evidence:** Under this mapping, every check in `oracle/contracts/kpi-002.json` passes in `tests/end-to-end/fabric-kpi.test.mjs`.
+**Evidence:** Every check in `oracle/contracts/kpi-001.json` and `kpi-002.json` passes under this reading in `tests/end-to-end/fabric-kpi.test.mjs`. Both contracts expect 0 for the field, so they do not distinguish this reading from the earlier one.
 
-**Inference:** The contract does not define the field's composition.
+**Inference:** The contract does not define the field's composition. The KPI framework lists "missing dates" as an exclusion among published procedures reaching signature.
 
 **Impact if false:** The reconciled exclusion count may disagree with the intended KPI definition.
 

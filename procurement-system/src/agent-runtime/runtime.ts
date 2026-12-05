@@ -11,6 +11,8 @@ export type ProposedAction = {
   summary: string;
   payload: unknown;
   valueEur?: number;
+  // A negotiation position. The policy gate decides it from recorded case facts, never from this proposal alone.
+  negotiation?: { term: string; value: number; caseVersion: string };
 };
 
 export type AgentDefinition<Input, Output> = {
@@ -218,7 +220,7 @@ export async function runAgent<Input, Output>(
   const policy = proposals.map((proposal) => {
     const check = checkAgentAction(context.db, {
       caseReference: context.caseReference, agentId: definition.agentId, action: proposal.action,
-      permittedActions: definition.permittedActions, valueEur: proposal.valueEur, runId,
+      permittedActions: definition.permittedActions, valueEur: proposal.valueEur, negotiation: proposal.negotiation, runId,
     });
     return check.allowed
       ? { action: proposal.action, allowed: true as const, policyVersion: check.policyVersion }
@@ -284,7 +286,7 @@ export async function applyProposal(db: DatabaseSync, request: {
   const permittedActions = JSON.parse(run.permitted_actions_json) as string[];
   const blocked = proposals.map((proposal) => checkAgentAction(db, {
     caseReference: run.case_reference, agentId: run.agent_id, action: proposal.action, permittedActions,
-    valueEur: proposal.valueEur, runId: run.run_id,
+    valueEur: proposal.valueEur, negotiation: proposal.negotiation, runId: run.run_id,
   })).filter((check) => !check.allowed);
   if (blocked.length) return { status: "blocked", reason: "policy-blocked", escalationIds: blocked.map((check) => check.allowed ? "" : check.escalationId) };
   await request.apply(proposals, run.output_json === null ? null : JSON.parse(run.output_json));
