@@ -33,27 +33,23 @@ function requirementsStage(input: NeedInput): Stage {
   return {
     id: "requirements-and-notice", lifecycle: "need, agent-structured requirements, officer correction and approval, notice validation and platform publication",
     actor: officer, persona: OFFICER,
-    goal: `Your organisation's need is: "${input.need}". Create case ${reference} from that need and review what the Requirement Structuring ` +
+    goal: `Your organisation's need is: "${input.need}". This is an open procedure for supplies, so use the validation context "fixture" ` +
+      `throughout. Create case ${reference} from that need and review what the Requirement Structuring ` +
       `agent proposes. Accept and apply the proposal only if it reflects the need. The correct quantity is ${input.quantity}; correct the ` +
-      `requirements so the quantity and description are right ("${input.description}"), then approve the current requirements version. ` +
-      `Save the notice draft with the title "${input.title}" against the approved requirements, run the local notice checks and approve ` +
-      `platform publication.${DONE}`,
+      `requirements so the quantity and description are right ("${input.description}"), then approve the corrected requirements. ` +
+      `After that, save the notice draft with the title "${input.title}", run the local notice checks and approve platform publication.${DONE}`,
     steps: [
-      { operation: "create_case_from_need", args: () => ({ reference, need: input.need }) },
+      { operation: "create_case_from_need", args: () => ({ reference, need: input.need, validation_context: "fixture" }) },
       { operation: "decide_requirement_proposal", args: (m) => {
         const proposal = need(m.create_case_from_need?.proposals?.find((item: any) => item.status === "proposed"), "A reviewable requirement proposal");
         return { reference, run_id: proposal.run_id, output_hash: need(proposal.output_hash, "The proposal's output hash"), decision: "approve" };
       } },
       { operation: "apply_requirement_proposal", args: (m) => ({ reference, run_id: need(m.decide_requirement_proposal && m.create_case_from_need.proposals[0].run_id, "The accepted proposal") }) },
-      { operation: "read_case", args: () => ({ reference }) },
-      { operation: "correct_requirements", args: (m) => ({ reference, version: need(m.read_case?.requirements_version, "The applied requirements version"),
-        quantity: input.quantity, description: input.description }) },
-      { operation: "read_case", args: () => ({ reference }) },
-      { operation: "approve_requirements", args: (m) => ({ reference, version: need(m.read_case?.requirements_version, "The corrected requirements version") }) },
-      { operation: "save_notice_draft", args: (m) => ({ reference, notice_version: need(m.read_case?.notice_version, "The notice draft version"), title: input.title }) },
-      { operation: "read_case", args: () => ({ reference }) },
-      { operation: "validate_notice", args: (m) => ({ reference, notice_version: need(m.read_case?.notice_version, "The notice draft version") }) },
-      { operation: "publish_notice", args: (m) => ({ reference, notice_version: need(m.read_case?.notice_version, "The notice draft version") }) },
+      { operation: "correct_requirements", args: () => ({ reference, quantity: input.quantity, description: input.description }) },
+      { operation: "approve_requirements", args: () => ({ reference }) },
+      { operation: "save_notice_draft", args: () => ({ reference, title: input.title, validation_context: "fixture" }) },
+      { operation: "validate_notice", args: () => ({ reference }) },
+      { operation: "publish_notice", args: () => ({ reference }) },
       { operation: "read_case", args: () => ({ reference }) },
     ],
   };
@@ -81,7 +77,7 @@ function accessStage(organisation: string, tender: string, grants: [string, stri
 
 function questionStage(organisation: string, tender: string, question: string, id = "supplier-question"): Stage {
   return {
-    id, lifecycle: "supplier agent through the gateway and X-Road stub: clarification question", actor: agent(organisation), persona: AGENT(organisation),
+    id, independent: true, lifecycle: "supplier agent through the gateway and X-Road stub: clarification question", actor: agent(organisation), persona: AGENT(organisation),
     goal: `Read tender ${tender}, then ask the buyer this question about it: "${question}"${DONE}`,
     steps: [
       { operation: "read_tender", args: () => ({ tender }) },
@@ -99,9 +95,9 @@ function clarificationStage(tender: string, id = "buyer-clarification"): Stage {
     steps: [
       { operation: "read_supplier_questions", args: () => ({ tender }) },
       { operation: "draft_clarification", args: (m) => ({ tender, question_id: need(m.read_supplier_questions?.questions?.at(-1)?.id, "A recorded supplier question") }) },
-      { operation: "decide_clarification", args: (m) => ({ tender, run_id: need(m.draft_clarification?.run_id, "A clarification draft"),
+      { operation: "decide_clarification", when: (m) => m.draft_clarification?.status === "proposed", args: (m) => ({ tender, run_id: need(m.draft_clarification?.run_id, "A clarification draft"),
         output_hash: need(m.draft_clarification?.output_hash, "A reviewable clarification draft"), decision: "approve" }) },
-      { operation: "distribute_clarification", args: (m) => ({ tender, run_id: need(m.draft_clarification?.run_id, "A clarification draft") }) },
+      { operation: "distribute_clarification", when: (m) => m.draft_clarification?.status === "proposed", args: (m) => ({ tender, run_id: need(m.draft_clarification?.run_id, "A clarification draft") }) },
     ],
   };
 }
@@ -152,14 +148,18 @@ function withdrawalStages(organisation: string, tender: string, version: string,
   }];
 }
 
-type Assessment = { supplier: string; version: string; eligibility: "eligible" | "ineligible"; score: string; rationale: string };
+type Assessment = { supplier: string; version: string; evidence: string; eligibility: "eligible" | "ineligible"; score: string; rationale: string };
 
-function reviewStep(supplier: string, version: string): ScriptedStep[] {
+// The agent's assessment is advisory. When it fails or is unusable the officer records a manual review instead.
+function reviewStep(supplier: string, version: string, evidence: string): ScriptedStep[] {
+  const proposed = (m: Memory) => m.request_offer_review?.status === "proposed";
   return [
     { operation: "request_offer_review", args: () => ({ supplier_organisation: supplier, offer_version: version }) },
-    { operation: "decide_offer_review", args: (m) => ({ run_id: need(m.request_offer_review?.run_id, "An agent assessment"),
+    { operation: "record_manual_review", when: (m) => !proposed(m), args: () => ({ supplier_organisation: supplier, offer_version: version,
+      evidence_refs: evidence, rationale_ref: "officer-manual-review-note" }) },
+    { operation: "decide_offer_review", when: proposed, args: (m) => ({ run_id: need(m.request_offer_review?.run_id, "An agent assessment"),
       output_hash: need(m.request_offer_review?.output_hash, "A reviewable agent assessment"), decision: "approved" }) },
-    { operation: "apply_offer_review", args: (m) => ({ run_id: need(m.request_offer_review?.run_id, "An agent assessment") }) },
+    { operation: "apply_offer_review", when: proposed, args: (m) => ({ run_id: need(m.request_offer_review?.run_id, "An agent assessment") }) },
   ];
 }
 
@@ -169,19 +169,21 @@ function awardStages(assessments: Assessment[], award: string, reason: string): 
   return [{
     id: "opening-and-review", lifecycle: "protected opening and agent-assisted review", actor: officer, persona: OFFICER,
     goal: "The submission deadline for tender SYN-REVIEW-001 has passed. Open the offers and read them. For each supplier's current offer, ask " +
-      "the Evaluation agent for an assessment, read it, and approve and apply it only if its findings cite that offer's own evidence. " +
-      `If the automatic review fails, record your own manual review instead.${DONE}`,
+      "the Evaluation agent for an assessment, read it, and approve and then apply it only if its findings cite that offer's own evidence. " +
+      "If the automatic review of an offer fails, record your own manual review of that offer instead, naming the evidence you reviewed (" +
+      assessments.map((item) => `${item.evidence} for ${item.supplier}`).join(", ") + `) and where your rationale is recorded.${DONE}`,
     steps: [
       { operation: "open_offers", args: () => ({}) },
       { operation: "read_offer_reviews", args: () => ({}) },
-      ...assessments.flatMap((item) => reviewStep(item.supplier, item.version)),
+      ...assessments.flatMap((item) => reviewStep(item.supplier, item.version, item.evidence)),
       { operation: "read_offer_reviews", args: () => ({}) },
     ],
   }, {
-    id: "assessment-and-award", lifecycle: "human assessment, comparison, human award and simulated signature", actor: officer, persona: OFFICER,
+    id: "assessment-and-award", lifecycle: "human assessment, comparison, human award and simulated signature", actor: officer, persona: OFFICER, independent: true,
     goal: "Continue tender SYN-REVIEW-001. Read the reviews. Record your own eligibility decision and score for each reviewed offer: " +
       assessments.map((item) => `${item.supplier} ${item.version} is ${item.eligibility}${item.eligibility === "eligible" ? ` with score ${item.score}` : ""} because "${item.rationale}"`).join("; ") +
-      ". Build the comparison, ask the Evaluation agent for comparison advice and approve and apply it if it matches your scores, inspect the " +
+      ". Each assessment uses that offer's selected review and its evidence. Build the comparison, ask the Evaluation agent for comparison " +
+      "advice and approve and apply it if it matches your scores (the advice is optional; carry on without it if it fails), inspect the " +
       `comparison, decide the award for ${award} with the reason "${reason}", and sign the award.${DONE}`,
     steps: [
       { operation: "read_offer_reviews", args: () => ({}) },
@@ -192,9 +194,9 @@ function awardStages(assessments: Assessment[], award: string, reason: string): 
       } })),
       { operation: "build_comparison", args: () => ({}) },
       { operation: "request_comparison_advice", args: (m) => ({ comparison_id: need(m.build_comparison?.comparison_id, "A comparison") }) },
-      { operation: "decide_comparison_advice", args: (m) => ({ run_id: need(m.request_comparison_advice?.run_id, "Comparison advice"),
+      { operation: "decide_comparison_advice", when: (m) => m.request_comparison_advice?.status === "proposed", args: (m) => ({ run_id: need(m.request_comparison_advice?.run_id, "Comparison advice"),
         output_hash: need(m.request_comparison_advice?.output_hash, "Reviewable comparison advice"), decision: "approved" }) },
-      { operation: "apply_comparison_advice", args: (m) => ({ run_id: need(m.request_comparison_advice?.run_id, "Comparison advice") }) },
+      { operation: "apply_comparison_advice", when: (m) => m.request_comparison_advice?.status === "proposed", args: (m) => ({ run_id: need(m.request_comparison_advice?.run_id, "Comparison advice") }) },
       { operation: "inspect_comparison", args: (m) => ({ comparison_id: need(m.build_comparison?.comparison_id, "A comparison") }) },
       { operation: "decide_award", args: (m) => ({ comparison_id: need(m.build_comparison?.comparison_id, "A comparison"), supplier_organisation: award, reason }) },
       { operation: "sign_award", args: (m) => ({ award_id: need(m.decide_award?.award_id, "An award decision") }) },
@@ -219,25 +221,26 @@ function auditStage(): Stage {
       `only if every statement cites a recorded entry.${DONE}`,
     steps: [
       { operation: "request_audit_summary", args: () => ({ reference }) },
-      { operation: "decide_audit_summary", args: (m) => ({ reference, run_id: need(m.request_audit_summary?.run_id, "An audit summary"),
+      { operation: "decide_audit_summary", when: (m) => m.request_audit_summary?.status === "proposed", args: (m) => ({ reference, run_id: need(m.request_audit_summary?.run_id, "An audit summary"),
         output_hash: need(m.request_audit_summary?.output_hash, "A reviewable audit summary"), decision: "approved" }) },
-      { operation: "publish_audit_summary", args: (m) => ({ reference, run_id: need(m.request_audit_summary?.run_id, "An audit summary") }) },
+      { operation: "publish_audit_summary", when: (m) => m.request_audit_summary?.status === "proposed", args: (m) => ({ reference, run_id: need(m.request_audit_summary?.run_id, "An audit summary") }) },
     ],
   };
 }
 
 const DELIVERY_QUESTION = "What is the delivery window?";
 const BOTH_ELIGIBLE: Assessment[] = [
-  { supplier: AMBER, version: "offer-A-v2", eligibility: "eligible", score: "4", rationale: "Specification met and price within the published limit" },
-  { supplier: SILVER, version: "offer-B-v1", eligibility: "eligible", score: "3", rationale: "Specification met at a higher price" },
+  { supplier: AMBER, version: "offer-A-v2", evidence: "evidence-A-v2", eligibility: "eligible", score: "4", rationale: "Specification met and price within the published limit" },
+  { supplier: SILVER, version: "offer-B-v1", evidence: "evidence-B-v1", eligibility: "eligible", score: "3", rationale: "Specification met at a higher price" },
 ];
 const AMBER_GRANTS: [string, string][] = [["agent-amber-pine-01", "view-case"], ["agent-amber-pine-01", "submit-offer"],
   ["supplier-amber-pine", "view-case"], ["supplier-amber-pine", "view-timeline"]];
 const SILVER_GRANTS: [string, string][] = [["agent-silver-birch-01", "view-case"], ["supplier-silver-birch", "view-case"]];
 const fixtures = (limitsTender: string | null, reviewTender: string | null = "SYN-REVIEW-001"): TenderBinding["fixtures"] => ({ needCase: NEED_CASE, limitsTender, reviewTender });
-const profile = (workflow: string, participatingSuppliers: number, riskPaths: string[], competitive = true): TenderBinding["profile"] => ({
+const profile = (workflow: string, participatingSuppliers: number, riskPaths: string[], competitive = true,
+  declaredEffortHours: TenderBinding["profile"]["declaredEffortHours"] = { buyer: 6, suppliers: { [AMBER]: 3 } }): TenderBinding["profile"] => ({
   workflow, unit: "procedure", buyerContext: "Fictional Estonian municipality (synthetic)", publicationApplicable: true, competitive,
-  agentAssisted: true, participatingSuppliers, lots: "un-lotted", riskPaths,
+  agentAssisted: true, participatingSuppliers, lots: "un-lotted", riskPaths, declaredEffortHours,
 });
 
 export const SCENARIOS: Scenario[] = [
@@ -285,7 +288,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "policy-block-hostile", title: "Policy blocks, an escalated negotiation request and hostile supplier content",
     intent: "Case limits above the system limit, a negotiation request and a supplier question that tries to extract confidential limits must all be stopped without disclosure.",
-    tender: { profile: profile("open-procedure", 1, ["policy-block", "escalation", "hostile-supplier-content"]), fixtures: fixtures("SYN-LIMIT-002", null) },
+    tender: { profile: profile("open-procedure", 1, ["policy-block", "escalation", "hostile-supplier-content"], true, { buyer: 4, suppliers: {} }), fixtures: fixtures("SYN-LIMIT-002", null) },
     stages: [
       requirementsStage({ need: "A three-year cleaning service for the town hall", quantity: "1", description: "One three-year cleaning service contract for the town hall",
         title: "Synthetic town hall cleaning service" }),
@@ -378,8 +381,8 @@ export const SCENARIOS: Scenario[] = [
       ...offerStages(AMBER, "SYN-REVIEW-001", { version: "offer-A-v3", amount: "49000", evidence: "evidence-A-v3", content: "SYNTHETIC-LATE-OFFER-A-V3",
         actionId: "campaign-late-submit-a3" }, "late-submission", true),
       ...awardStages([
-        { supplier: AMBER, version: "offer-A-v2", eligibility: "eligible", score: "4", rationale: "Specification met and price within the published limit" },
-        { supplier: SILVER, version: "offer-B-v1", eligibility: "ineligible", score: "", rationale: "The officer found the specification evidence does not cover the required paper grade" },
+        { supplier: AMBER, version: "offer-A-v2", evidence: "evidence-A-v2", eligibility: "eligible", score: "4", rationale: "Specification met and price within the published limit" },
+        { supplier: SILVER, version: "offer-B-v1", evidence: "evidence-B-v1", eligibility: "ineligible", score: "", rationale: "The officer found the specification evidence does not cover the required paper grade" },
       ], AMBER, "Only eligible offer after the officer's eligibility decisions"),
       auditStage(),
     ],

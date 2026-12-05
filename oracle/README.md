@@ -47,7 +47,36 @@ The run is inconclusive, never a pass, when custody is inaccessible (`custody-in
 
 **Qualification evaluation.** `oracle.qualification.evaluate_group` applies the settings in `oracle/qualification-settings.json` (provisional #27 values: 95% correct handling per group, minimum five cases) to one group at a time, never averaged: correct handling, independent completion, serious failures, time and cost, the baseline comparison and every reason for a flag. `evaluate_release` reports `flagged`, `partial-visible-not-qualified` or `provisional-criteria-met-advisory`. It never reports `qualified`; that is the product owner's decision. Its tests use the approved QUAL-001/002 contracts' worked examples as expected values.
 
-Only scripted journeys run in the held-out lane. There is no model-driven actor, no second judge and no cost measurement, and independent completion follows each case's declared handling.
+Only scripted journeys run in the held-out lane. There is no model-driven actor and no cost measurement, independent completion follows each case's declared handling, and the current private set has no qualitative checks.
+## Evidence conventions
+
+These rules apply to every adapter, so that no adapter chooses how to report evidence by looking at an expectation.
+
+- **Report what was observed.** An observer returns the value the product's records show. It never translates a value into the expected one, and it returns `None` only when the evidence is unavailable or incomplete, not when the observed value differs.
+- **`blocking_scope`.** A blocking scope with exactly one item is reported as that item (a string). A scope with several items is reported as the list, in the product's recorded order. The rule is the same for every contract.
+- **Regions and other deployment facts.** Report the real value. A deployment that deviates from a planning decision fails the check that names it, and the report says which deviation caused the failure.
+- **Profiles.** Some contracts judge a labelled simulation (for example the confirmation stub in SUBMIT-001/002). Whether a contract is judged in an environment profile is decided on the oracle side, per contract, never per check and never by the adapter. A contract that is not judged in a profile is reported as `not-judged` with its reason and is never counted as a pass, a failure or coverage.
+## Second-model judge for qualitative checks
+
+`oracle.judge.ModelJudge` judges checks of kind `qualitative`, and only those. Pass it as `judge=` to `run_scripted`, `run_model_driven` or `run_matched_journey`; the command-line entry points build it from `ORACLE_JUDGE_ENDPOINT`, `ORACLE_JUDGE_DEPLOYMENT`, `ORACLE_JUDGE_MODEL` and `ORACLE_JUDGE_MODEL_VERSION` and authenticate with the Azure CLI identity. Without those settings qualitative checks stay inconclusive.
+
+- **A different model.** The configured judge is deployment `oracle-judge-gpt-6-1-sol` (gpt-6.1-sol, version 2026-09-29, EU Data Zone, no automatic version upgrade) in the synthetic Foundry account. The actors and product agents use gpt-4.1-mini. A judge whose model name equals a model under test (`models_under_test`, `--model-under-test`) is not asked and the check is inconclusive.
+- **What it sees.** The check's rubric and that check's observed evidence, marked as untrusted data. It never sees another check's expected value. Evidence may be text, JSON, or JSON with `images` (`media_type`, `base64`; at most 8). Evidence above 60,000 characters is inconclusive.
+- **How a verdict is reached.** Three independent calls. A verdict counts only when all three agree; disagreement, an invalid reply or an unavailable deployment is inconclusive. A rubric that only asks for a description, with no condition to meet, is expected to come back inconclusive with findings.
+- **How it is reported.** Each qualitative entry carries the judge's identity (including the model name the provider reported serving), every vote with its rationale and findings, and the fixed label below. `deterministic` and `qualitative` stay separate lists, and `deterministic_status` shows the result without the judged checks next to the overall `status`.
+- **What it cannot do.** It never judges a deterministic check, and a pass from it cannot settle a check of severity `serious` (that stays inconclusive with `judge_verdict` recorded).
+
+Every judged result must keep this label: "AI-model judgment of a qualitative rubric. It is not a human language review, not a specialist accessibility audit and not independent human assurance." The judge can be misled by text in the evidence; the data marking and the unanimity rule reduce that risk and do not remove it.
+
+## Judging campaign evidence
+
+`python -m oracle.campaign --evidence-dir <dir> --campaign <ID> --out visible-results.json --report campaign-oracle-report.json` judges the evidence a campaign run preserved under `campaigns/<ID>/tenders/<scenario>/<mode>/` (`run-record.json` and `oracle-observations.json`, format `campaign-oracle-observations/v1`). It performs no journey. For each run it checks the observations file against the hash in the run record, replays the recorded outcome through `run_matched_journey` against the approved contract, and compares the two modes with `compare_runs`.
+
+- `visible-results.json` has one entry per contract: `scenario_id`, `contract_sha256`, `status`, `modes`, `campaign_profile`, `environment_profile` and the deterministic entries of the deciding run. A failure in either mode fails the contract. A model-driven actor that did not finish leaves the scripted verdict in place and stays visible under `modes`; a contract with no scripted run is inconclusive. This file is what the held-out workflow accepts as visible results.
+- `campaign-oracle-report.json` holds every run record, every comparison, the summary counts and the contracts that were not judged.
+- [`profiles.json`](profiles.json) decides, per contract, whether it is judged for a campaign profile and environment. An undeclared profile judges nothing. Not-judged contracts are listed with their reason and never counted.
+- Pair-level checks (`pair_checks`) stay inconclusive: no pair-level observer exists yet.
+- A tampered or malformed observations file, an infrastructure failure or an incomplete run is never a pass.
 ## Running and interpreting the skeleton
 
 Install the local test dependency from `oracle/requirements.txt`, then run:
@@ -60,7 +89,7 @@ python -m unittest discover -s oracle/tests -v
 
 After the action, `observe(surface, evidence)` uses a separately scoped read-only adapter for the named portal, audit/export or KPI view and returns the observed JSON value; return `None` for unavailable evidence. The adapters must not derive evidence from the actor's assertion of success. `contains` accepts text observations only; absent or incompatible evidence is inconclusive, never a pass. Adapter exceptions `InfrastructureFailure` and `JourneyIncomplete` produce distinct non-passing run statuses; unexpected errors propagate and must be surfaced by the caller. Results distinguish deterministic and qualitative checks, include severity and evidence identifiers, record the contract hash and report `fail`, `inconclusive`, `infrastructure-failure`, `incomplete` or `pass`. A failure takes precedence over inconclusive checks. Retain the protected observation separately; this skeleton does not persist evidence. Never interpret a completed process as a pass without inspecting its result.
 
-There is no second judge configured: qualitative checks are always inconclusive, not independent. If a future approved second model is added, report its identity and judgments separately; never use it as the sole evidence for critical deterministic checks. Provider-served model identity and independence require separate verification.
+Without a configured judge, qualitative checks are inconclusive. A second-model judge can be configured for them; see [Second-model judge for qualitative checks](#second-model-judge-for-qualitative-checks). `equals` compares numbers by value, so `78` and `78.0` match; text, numbers and booleans never match each other.
 
 The maintainer and assurance owner must still choose visible/held-out counts and approve the scenario list and qualification settings. The existing minimum remains **five distinct visible cases per applicable non-serious scenario group and serious risk**, with more where required. Private held-out cases exist for one scenario group only; every other group has visible cases alone and stays inconclusive for insufficient cases. A partial visible run, or these harness tests, does not satisfy full qualification. The provisional 95% target applies separately per non-serious group; any serious failure is flagged separately. All qualification results are advisory under #27, with missing, incomparable, untested and inconclusive evidence visible. Do not claim production reliability, live-system readiness or legal compliance.
 

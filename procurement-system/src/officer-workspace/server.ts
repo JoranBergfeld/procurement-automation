@@ -24,18 +24,19 @@ import { handleReviews } from "./reviews.ts";
 import { handleAward } from "./award.ts";
 import { handleTransparency } from "./transparency.ts";
 import { handleAuditAgent } from "./audit-agent.ts";
+import { evidenceDeliveryIdentities, handleEvidenceDelivery } from "./evidence-delivery.ts";
 import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
 import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
 import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase } from "./business-case.ts";
 import { handleWorkspace, officerError } from "./workspace.ts";
 import { handleQualification } from "./qualification.ts";
 import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
-import { validateNoticeFixture } from "./notice-validation.ts";
+import { NOTICE_DISCLAIMER, noticeContexts, noticeDescription, noticeKnownGaps, validateNotice, type NoticeValidation } from "./notice-validation.ts";
 import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import {
   TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, createTenderWorkspace, exportTenderWorkspace,
-  listTenderWorkspaces, tenderWorkspaceStore,
+  listTenderWorkspaces, releaseTenderWorkspace, tenderWorkspaceStore,
 } from "../storage/tender-workspaces.ts";
 import { createHash } from "node:crypto";
 
@@ -84,11 +85,13 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "ops-supplier-ops001-work-resume": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops001-work-cancel": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops002-paused-work": { create: false, edit: false, approve: false, view: false, audit: null },
+  ...Object.fromEntries(evidenceDeliveryIdentities.map((identity) =>
+    [identity, { create: false, edit: false, approve: false, view: false, audit: null }])),
+  [RECOVERY_OPERATOR]: { create: false, edit: false, approve: false, view: false, audit: null },
+  [RECOVERY_OBSERVER]: { create: false, edit: false, approve: false, view: false, audit: null },
   // Synthetic campaign identities: the operator provisions isolated tender workspaces; the collector exports them.
   "campaign-operator": { create: false, edit: false, approve: false, view: false, audit: null },
   "campaign-evidence-collector": { create: false, edit: false, approve: false, view: false, audit: null },
-  [RECOVERY_OPERATOR]: { create: false, edit: false, approve: false, view: false, audit: null },
-  [RECOVERY_OBSERVER]: { create: false, edit: false, approve: false, view: false, audit: null },
 };
 const mockTokens = new Map<string, string>();
 
@@ -158,11 +161,18 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 async function handleTenderWorkspaces(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string | undefined, inTender: boolean,
 ): Promise<boolean> {
-  const route = /^\/campaign\/tender-workspaces(?:\/([A-Z0-9-]+)\/export)?$/.exec(url.pathname);
+  const route = /^\/campaign\/tender-workspaces(?:\/([A-Z0-9-]+)\/(export|release))?$/.exec(url.pathname);
   if (!route) return false;
   if (inTender) { sendJson(res, 400, { status: "manage-tender-workspaces-from-the-shared-workspace" }); return true; }
   const operator = user === "campaign-operator";
   const collector = user === "campaign-evidence-collector";
+  if (route[2] === "release") {
+    // Short-lived scenario workspaces are released after their image is exported, so the shared checkpoint stays small.
+    if (req.method !== "POST" || !operator) { sendJson(res, 403, { status: "denied" }); return true; }
+    const released = releaseTenderWorkspace(db, route[1]);
+    sendJson(res, released ? 200 : 404, { status: released ? "released" : "unknown-tender-workspace", workspace_id: route[1] });
+    return true;
+  }
   if (route[1]) {
     if (req.method !== "GET" || !collector) { sendJson(res, 403, { status: "denied" }); return true; }
     const image = exportTenderWorkspace(db, route[1]);
@@ -184,6 +194,24 @@ async function handleTenderWorkspaces(
   const status = await createTenderWorkspace(db, id, user!, initializeWorkspace);
   sendJson(res, status === "created" ? 201 : status === "invalid" ? 400 : 409, { status, workspace_id: id });
   return true;
+}
+
+function contextOptions(selected: unknown): string {
+  return `<option value="missing"${selected === "missing" || !Object.hasOwn(noticeContexts, String(selected)) ? " selected" : ""}>Missing (inconclusive)</option>
+    ${Object.entries(noticeContexts).map(([id, context]) => `<option value="${escape(id)}"${selected === id ? " selected" : ""}>${escape(context.label)}</option>`).join("")}`;
+}
+
+function renderValidation(details: Partial<NoticeValidation>): string {
+  const list = (items: readonly string[] | undefined) => (items ?? []).map((item) => `<li>${escape(item)}</li>`).join("");
+  return `<p>${escape(details.message ?? "")}</p>
+    ${details.failures?.length ? `<h3>Failed required checks</h3><ul>${list(details.failures)}</ul>` : ""}
+    ${details.missing?.length ? `<h3>Missing rules or context</h3><ul>${list(details.missing)}</ul>` : ""}
+    ${details.sdk ? `<p>eForms SDK ${escape(details.sdk.version)} (SHA-256 ${escape(details.sdk.sha256)}), notice subtype ${escape(details.sdk.notice_subtype)}:
+      schema ${details.sdk.xsd.valid ? "valid" : "invalid"}; ${escape(details.sdk.schematron.fired_rules)} rule contexts evaluated,
+      ${escape(details.sdk.schematron.error_count)} errors, ${escape(details.sdk.schematron.warning_count)} warnings.
+      Generated notice SHA-256 ${escape(details.notice_sha256)}.</p>` : details.validator_version ? "<p>The eForms SDK was not executed for this result.</p>" : ""}
+    ${details.estonian_checks?.length ? `<h3>Estonian procedure checks (hand-encoded, not legally reviewed)</h3><ul>${list(details.estonian_checks
+      .map((check) => `${check.id} (${check.source}): ${check.status}. ${check.detail}`))}</ul>` : ""}`;
 }
 
 async function handle(
@@ -268,6 +296,7 @@ async function handle(
   }
   if (await handleWorkspace(db, req, res, url, user ?? "", user ? identities[user] : undefined, mayView)) return;
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
+  if (await handleEvidenceDelivery(db, req, res, url, user)) return;
   if (await handleAuditAgent(db, req, res, url, user, (identity, reference) => ({
     read: !!identities[identity] && (identities[identity].audit === reference || mayView(identity, reference)),
     approve: !!identities[identity]?.approve && mayView(identity, reference),
@@ -349,8 +378,7 @@ async function handle(
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>
       <input type="hidden" name="draft_mode" value="model">
-      <label>Validation context <select name="context"><option value="missing">Missing (inconclusive)</option>
-      <option value="fixture">Synthetic fixture only; SDK not executed</option></select></label>
+      <label>Validation context <select name="context">${contextOptions("missing")}</select></label>
       <button>Create and request model proposal</button></form>` : ""}
       ${["reviewer-esc-001", "reviewer-esc-002", "senior-reviewer-esc-001"].includes(user)
         ? '<p><a href="/escalations">Shared reviewer queue</a></p>' : ""}`));
@@ -365,7 +393,7 @@ async function handle(
     const validationContext = values.get("context") ?? "missing";
     if (!/^[A-Z0-9-]+-SYNTHETIC$/.test(reference) || !need ||
       (!modelDriven && (!Number.isSafeInteger(quantity) || quantity < 1)) ||
-      (modelDriven && validationContext !== "fixture" && validationContext !== "missing")) {
+      (modelDriven && validationContext !== "missing" && !Object.hasOwn(noticeContexts, validationContext))) {
       return send(res, 400, page("Invalid input", "Use a synthetic reference, need and positive integer quantity."));
     }
     if (db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) return send(res, 409, page("Conflict", "Case already exists."));
@@ -381,7 +409,7 @@ async function handle(
     }
     if (modelDriven) await proposeRequirements({
       db, caseReference: reference, requestedBy: user, requesterAuthorised: identities[user].create, inference,
-    }, validationContext as "fixture" | "missing");
+    }, validationContext);
     res.writeHead(303, { location: `/cases/${encodeURIComponent(reference)}${modelDriven ? "/requirements-agent" : ""}` });
     res.end();
     return;
@@ -407,7 +435,7 @@ async function handle(
     const structured = db.prepare("SELECT description, uncertainties_json FROM structured_requirements WHERE version_id = ?").get(String(version.id));
     const notice = db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(match[1]);
     const validation = notice && noticeValidation(db, match[1], Number(notice.version));
-    const validationDetails = validation ? JSON.parse(String(validation.details)) as { message: string } : null;
+    const validationDetails = validation ? JSON.parse(String(validation.details)) as Partial<NoticeValidation> : null;
     return send(res, 200, page(String(item.reference), `<p>Need: ${escape(item.need)}</p>
       <p><a href="/cases/${match[1]}/requirements-agent">Requirement Structuring agent proposals</a></p>
       ${match[1] === "SYN-REVIEW-001" && user === "officer-case-001" ? '<p><a href="/officer/cases/SYN-REVIEW-001/award/portal">Synthetic award workspace</a></p>' : ""}
@@ -421,16 +449,18 @@ async function handle(
       <button>Save new version</button></form>` : ""}
       ${identities[user].approve && !approved ? `<form method="post" action="/cases/${match[1]}/approve">
       <input type="hidden" name="version" value="${escape(version.id)}"><button>Approve this version</button></form>` : ""}
-      <h2>Synthetic notice</h2><p>Mock fixture checks only; not official publication, TED acceptance or legal assurance. The eForms SDK is not executed.</p>
+      <h2>Synthetic notice</h2><p>${escape(NOTICE_DISCLAIMER)}</p>
+      <p>Local validation generates an eForms notice from this synthetic draft and executes the pinned eForms SDK's own schema and
+      business rules against it, together with the hand-encoded Estonian procedure checks listed with each result.</p>
       <p>Status: ${notice?.published ? "platform-published" : "editable draft"}; local validation: ${escape(validation?.type ?? "not run")}</p>
-      ${validationDetails ? `<p>${escape(validationDetails.message)}</p>` : ""}
+      ${validationDetails ? renderValidation(validationDetails) : ""}
+      <h3>Not checked</h3><ul>${noticeKnownGaps.map((gap) => `<li>${escape(gap)}</li>`).join("")}</ul>
       ${identities[user].edit && !notice?.published ? `<form method="post" action="/cases/${match[1]}/notice/edit">
       <input type="hidden" name="version" value="${escape(notice?.version ?? 0)}">
       <label>Synthetic title <input name="title" value="${escape(notice?.title ?? "")}"></label>
-      <label>Validation context <select name="context"><option value="missing"${notice?.context !== "fixture" ? " selected" : ""}>Missing (inconclusive)</option>
-      <option value="fixture"${notice?.context === "fixture" ? " selected" : ""}>Synthetic fixture only</option></select></label>
+      <label>Validation context <select name="context">${contextOptions(notice?.context ?? "missing")}</select></label>
       <button>Save notice draft</button></form>` : ""}
-      ${notice && !notice.published && identities[user].edit ? `<form method="post" action="/cases/${match[1]}/notice/validate"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Run mock local checks</button></form>` : ""}
+      ${notice && !notice.published && identities[user].edit ? `<form method="post" action="/cases/${match[1]}/notice/validate"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Run local eForms validation</button></form>` : ""}
       ${notice && !notice.published && identities[user].approve ? `<form method="post" action="/cases/${match[1]}/notice/publish"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Approve synthetic platform publication</button></form>` : ""}
       ${renderEscalationPanel(db, user, match[1])}`));
   }
@@ -452,7 +482,7 @@ async function handle(
     if (operation === "edit") {
       const title = values.get("title")?.trim() ?? "";
       const context = values.get("context") ?? "missing";
-      if (title.length > 200 || !["fixture", "missing"].includes(context)) return send(res, 400, page("Invalid input", "Invalid synthetic notice."));
+      if (title.length > 200 || (context !== "missing" && !Object.hasOwn(noticeContexts, context))) return send(res, 400, page("Invalid input", "Invalid synthetic notice."));
       const next = Number(notice?.version ?? 0) + 1;
       db.prepare(`INSERT INTO notices (case_reference, version, title, context, requirements_version) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(case_reference) DO UPDATE SET version=excluded.version, title=excluded.title, context=excluded.context, requirements_version=excluded.requirements_version`)
@@ -461,13 +491,24 @@ async function handle(
     } else if (!notice) {
       return send(res, 409, page("Conflict", "Create a notice first."));
     } else if (operation === "validate") {
-      const { result, ...details } = validateNoticeFixture(String(notice.title), String(notice.context));
-      noticeEvent(db, reference, Number(notice.version), `local-validation-${result}`, user, details);
+      // The notice is generated from the requirements version it is bound to, not from whatever is newest.
+      const bound = db.prepare("SELECT quantity FROM versions WHERE id = ? AND case_reference = ?").get(String(notice.requirements_version), reference);
+      const structured = db.prepare("SELECT description FROM structured_requirements WHERE version_id = ?").get(String(notice.requirements_version));
+      const item = db.prepare("SELECT need FROM cases WHERE reference = ?").get(reference);
+      const { result, ...details } = await validateNotice({
+        caseReference: reference, version: Number(notice.version), title: String(notice.title),
+        description: noticeDescription(String(structured?.description ?? item?.need ?? ""), bound ? Number(bound.quantity) : null),
+      }, String(notice.context));
+      noticeEvent(db, reference, Number(notice.version), `local-validation-${result}`, user, { ...details, requirements_version: notice.requirements_version });
     } else {
       const validation = noticeValidation(db, reference, Number(notice.version));
-      if (validation?.type !== "local-validation-pass" || notice.context !== "fixture" || notice.requirements_version !== requirements.id || !isApproved(db, requirements.id)) {
-        noticeEvent(db, reference, Number(notice.version), "publication-blocked", user, { reason: "Current approved requirements and a current complete fixture pass are required." });
-        return send(res, 409, page("Blocked", "Current approved requirements and a current complete fixture pass are required."));
+      const passed = validation?.type === "local-validation-pass" ? JSON.parse(String(validation.details)) as Partial<NoticeValidation> : null;
+      // A pass recorded before the SDK was executed (the earlier fixture validator) does not permit publication.
+      if (!passed || passed.validator_version !== "notice-validator-2" || passed.sdk_executed !== true ||
+        !Object.hasOwn(noticeContexts, String(notice.context)) || notice.requirements_version !== requirements.id || !isApproved(db, requirements.id)) {
+        const reason = "Current approved requirements and a current complete local validation pass with the pinned eForms SDK executed are required.";
+        noticeEvent(db, reference, Number(notice.version), "publication-blocked", user, { reason });
+        return send(res, 409, page("Blocked", reason));
       }
       db.exec("BEGIN IMMEDIATE");
       try {

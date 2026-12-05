@@ -111,11 +111,20 @@ test("the Docker build context excludes local state and secrets but keeps the Do
     assert.ok(patterns.some((p) => p === required || p === `**/${required}` || p.startsWith(`${required}`)), `missing ${required}`);
   }
   const dockerfile = await readFile(resolve(root, "Dockerfile"), "utf8");
-  const inputs = [...dockerfile.matchAll(/^COPY\s+(.+?)\s+\S+$/gm)].flatMap((m) => m[1].split(/\s+/));
-  assert.deepEqual(inputs.sort(), ["package-lock.json", "package.json", "src"]);
+  const copies = [...dockerfile.matchAll(/^COPY\s+(.+?)\s+\S+$/gm)].map((m) => m[1]);
+  const inputs = [...new Set(copies.filter((source) => !source.startsWith("--from=")).flatMap((source) => source.split(/\s+/)))];
+  assert.deepEqual(inputs.sort(), ["package-lock.json", "package.json", "scripts/prepare-eforms-sdk.mjs", "src", "src/eforms/eforms-sdk.lock.json"]);
   for (const input of inputs) {
     assert.ok(!patterns.some((p) => p.replace(/^\*\*\//, "") === input || p === "*"), `${input} must stay in the build context`);
   }
+  // The image's eForms SDK rules are always rebuilt from the pinned lock in a build stage, never copied from a developer machine.
+  assert.ok(patterns.includes(".eforms-sdk"), "locally prepared SDK artefacts must stay out of the build context");
+  const [build, runtime] = dockerfile.split(/^(?=FROM )/m).filter((stage) => stage.startsWith("FROM "));
+  assert.match(build, /^FROM \S+ AS eforms$/m);
+  assert.match(build, /^RUN node scripts\/prepare-eforms-sdk\.mjs\b/m);
+  assert.deepEqual(copies.filter((source) => source.startsWith("--from=")), ["--from=eforms /app/.eforms-sdk"]);
+  assert.match(runtime, /^RUN npm ci --omit=dev$/m);
+  assert.doesNotMatch(runtime, /prepare-eforms-sdk|xslt3/);
 });
 
 test("the preprovision hook refuses tag images, unknown environments and unexpected resource groups", () => {
@@ -145,7 +154,7 @@ test("the private journey and storage jobs pass container cpu as the string the 
       JSON.stringify(node.properties.template ?? {}).includes('"Microsoft.App/jobs"')) jobs.push(node.properties.parameters.containers.value);
     Object.values(node).forEach(walk);
   })(template);
-  assert.equal(jobs.length, 2, "expected journey and looped storage job deployments");
+  assert.equal(jobs.length, 3, "expected journey, campaign and looped storage job deployments");
   // A json() expression compiles to "[json('0.25')]" and reaches ARM as a Float, which the job module rejects.
   for (const containers of jobs) for (const container of containers) assert.match(container.resources.cpu, /^\d+(\.\d+)?$/);
 });

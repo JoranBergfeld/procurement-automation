@@ -25,6 +25,13 @@ npm test
 npm start
 ```
 
+`npm test` first runs `scripts/prepare-eforms-sdk.mjs`, which downloads the
+pinned eForms SDK and SchXslt from Maven Central, verifies their SHA-256 and
+compiles the SDK rules into `.eforms-sdk/` (ignored by Git). The first run
+needs network access and takes about four minutes; later runs reuse the
+result. Run `npm run eforms:prepare` before `npm start` if you have not run
+the tests; without the prepared rules every notice validation is inconclusive.
+
 Open `http://127.0.0.1:3000`, select the fictional officer, and create a
 synthetic case. A reference must end in `-SYNTHETIC`. The agent is a
 model-driven Requirement Structuring agent (L3) using the shared Foundry
@@ -62,14 +69,42 @@ requirements approval, notice editing/validation and separate human platform
 publication gates remain in place; negotiation is not an L3 action and stays
 disabled pending #56.
 
-The existing local notice validator is **only a synthetic title/context
-fixture**, shared by the agent and officer route. It records SDK target
-`1.16.0` and `sdk_executed: false`; it does not execute the eForms SDK or
-validate the complete Estonian field/rule matrix. Choose the synthetic fixture
-context explicitly for a local demonstration; missing context fails closed.
-NOTICE-001/002 approval records were absent from this branch at the time of
-these checks; acceptance remains inconclusive because SDK-dependent evidence
-is unavailable.
+### Local notice validation (#83)
+
+The agent and the officer route share one validator,
+`src/officer-workspace/notice-validation.ts`. For each validation it generates
+an eForms notice (subtype 16, contract notice under Directive 2014/24/EU) from
+the synthetic draft and executes the pinned **eForms SDK 1.16.1** against it:
+the SDK's XSD schemas and its static Schematron rules. It then applies three
+hand-encoded Estonian procedure checks, each citing its provision (RHS §§
+45(6), 93 and 125). The pin is `src/eforms/eforms-sdk.lock.json`; the engine
+choice and its limits are in
+[the decision record](../docs/decisions/eforms-notice-validation.md).
+
+- **failed**: an SDK schema or rule error, or a failed Estonian check. The
+  officer page lists each failed rule with the SDK's identifier and text. The
+  draft stays editable.
+- **inconclusive**: missing context, an unresolved notice subtype, SDK
+  artefacts that are absent, altered or could not run, or an Estonian check
+  that the encoded rule cannot decide. Never treated as a pass.
+- **pass**: every required check ran and passed.
+
+Platform publication needs a pass for the current notice version produced
+with the SDK executed, approved current requirements and an authorised human
+approver. A pass recorded by the earlier fixture validator no longer counts.
+
+A pass is a local prediction. It is not TED approval, not acceptance by the
+public register, not official publication and not proof of legal compliance.
+Not checked: the Estonian eForms field matrix (no machine-readable profile
+exists), register-side rules, the SDK's dynamic rules, threshold amounts and
+publication sequencing. Only the title is editable; the description comes
+from the bound requirements version and the remaining notice fields from the
+versioned synthetic context. Only subtype 16 is supported; the
+`simple-unresolved` context shows the missing-rules path.
+
+`tests/eforms/sdk-conformance.test.mjs` compares the engine with the
+validation reports the SDK publishes for its own subtype-16 example notices.
+The image builds the rules in a build stage; see the Dockerfile.
 
 The legacy `/cases` request with a `quantity` and without `draft_mode=model`
 remains a deterministic fixture for existing scripted journeys, not model
@@ -169,13 +204,35 @@ new attempt. Secondary confirmation is simulated (set
 path) and is not proof of regional durability. Auditors see the attempts in
 `/audit/offers/SYN-LIMIT-001` or `SYN-LIMIT-002`.
 
-The visible UI contracts had no approval records on this branch when tested.
-Local product and keyboard browser tests are not independent or model-driven
-evidence and do not establish contract acceptance. Chrome is needed for the
-browser test; it skips when `/usr/bin/google-chrome` is absent, or set
-`CHROME_PATH`. See
-[accessibility observations](docs/bilingual-accessibility.md) for scope and
-barriers. The bilingual browser tests use no Azure service or live X-Road.
+The UI-001 and UI-002 contracts and their supplier counterparts have maintainer
+approval assertions. `tests/end-to-end/bilingual-browser.test.mjs` drives all
+four journeys in a headless Chromium-based browser with the keyboard only and
+runs the axe-core WCAG 2.1 A and AA rules, accessible-name, visible-focus and
+200% / 400% zoom checks on every page visited. It finds Chrome, Chromium or
+Edge by itself (or use `CHROME_PATH`), is skipped when none is installed, and
+fails instead when `REQUIRE_BROWSER=1`. Set `BILINGUAL_EVIDENCE_DIR` to keep the
+trace and screenshots. The pipeline runs it in
+`.github/workflows/workspace-accessibility-journey.yml`. Judged against the
+approved contracts the scripted result is `inconclusive`, not a pass: language
+understanding needs a reviewer and the qualitative rubrics have no judge. No
+model-driven journey runs against these contracts. Automated checks do not
+replace a specialist accessibility audit. See
+[accessibility observations](docs/bilingual-accessibility.md) for results and
+the barriers that remain. The bilingual browser tests use no Azure service or
+live X-Road.
+
+## Seeded-defect detection lane (#102)
+
+`tests/seeded-defects/run.mjs` runs a healthy baseline and four single-fault
+builds in throwaway bubblewrap namespaces on Linux and judges them against the
+approved MUT-001 and MUT-002 contracts; `oracle_judge.py` has the scenario
+oracle re-judge the kept evidence. The pipeline runs both in
+`.github/workflows/seeded-defect-lane.yml`, which has read-only access and no
+identity, registry or environment, so a seeded build cannot be promoted. The
+promotion command accepts only attestations signed by `attested-promotion.yml`.
+The result is detection coverage of four seeded defects, not production
+safety. See [the lane description](docs/seeded-defect-lane.md) for how to run
+it, the evidence and what remains open.
 
 The staff identity can view only `CASE-002-SYNTHETIC` and cannot approve it.
 Separate fixed auditor identities can read only their assigned case through
@@ -688,6 +745,137 @@ acceptance:
   MATCH-001 journey was reported inconclusive; the matched harness has not
   exercised a deployed environment, and the provider's model identity is
   unverified.
+
+## Synthetic tender campaign for ticket #84
+
+The campaign (`src/campaign/`) runs synthetic tenders and oracle-contract
+journeys end to end through the product's real routes, once with scripted
+actors and once with model-driven actors, and preserves the evidence outside
+the environment. It records what happened; the oracle judges it afterwards.
+A completed journey, a zero exit code or a green workflow is not a pass.
+See [the decision](../docs/decisions/synthetic-tender-campaign.md),
+[the evidence store decision](../docs/decisions/campaign-evidence-store.md)
+and [the assumptions](../docs/assumptions/synthetic-tender-campaign.md).
+
+**What runs.** Six varied tenders (`src/campaign/scenarios/tenders.ts`) and
+the contract scenarios in the same folder (`case.ts` is CASE-001, the worked
+example). Each tender goes from need through agent-structured requirements,
+officer correction and approval, notice checks and platform publication,
+case limits, supplier access grants, a supplier agent through the gateway
+and X-Road stub, clarification, offer submission approved by a supplier
+representative, opening, agent-assisted review, human assessment,
+comparison, human award, simulated signature, the supplier's record and an
+audit summary. The tenders vary the policy fixture, the number of
+participating suppliers and the risk path: missing evidence, revision,
+withdrawal and resubmission, case limits above the system limit, a blocked
+negotiation request, a hostile supplier question, cross-supplier access
+attempts, a revoked agent, a signature-version mismatch, an unsupported
+variants procedure and a late offer.
+
+**Tender workspaces.** Every run gets its own freshly seeded workspace in the
+application, selected with the `x-synthetic-tender-workspace` header.
+`campaign-operator` creates one with `POST /campaign/tender-workspaces`
+(`workspace_id` such as `TENDER-C1-T01-S-SYNTHETIC`), lists them with
+`GET` and releases one with `POST .../<id>/release`.
+`campaign-evidence-collector` exports one as a SQLite image with
+`GET /campaign/tender-workspaces/<id>/export`. Images live inside the shared
+workspace and its Azure SQL checkpoint. At most 40 exist at a time. They
+isolate synthetic runs from each other; they are not a security boundary.
+
+**Run it locally** (Node 24, from `procurement-system`). Start the product
+with the `FOUNDRY_*` settings above if the product's agents should use the
+real model, then:
+
+```sh
+CAMPAIGN_TARGET_URL=http://127.0.0.1:3000 CAMPAIGN_EVIDENCE_DIR=<dir-outside-the-checkout> \
+CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION=positive CAMPAIGN_SCENARIOS=open-two-suppliers,case-001 \
+npm run campaign
+```
+
+| Setting | Meaning |
+|---|---|
+| `CAMPAIGN_TARGET_URL` | The product to act on. Required. |
+| `CAMPAIGN_EVIDENCE_DIR` or `CAMPAIGN_EVIDENCE_REGISTRY` | Where evidence goes. One is required; without it the job refuses to run. |
+| `CAMPAIGN_PROFILE` | `ci-local`, `deployed` or `developer-local` (default). Recorded in every result. |
+| `CAMPAIGN_SCENARIOS` | `all`, `tenders`, `contracts` or a comma-separated list of scenario ids. |
+| `CAMPAIGN_MODES` | `scripted,model-driven` (default) or one of them. |
+| `CAMPAIGN_MODEL_ENDPOINT`, `_DEPLOYMENT`, `_NAME`, `_VERSION` | The model that plays the synthetic people. Locally also set `AZURE_TENANT_ID` and `FOUNDRY_AZURE_SUBSCRIPTION_ID` for the Azure CLI sign-in. Without a model, model-driven runs are recorded as `incomplete` and no endpoint is called. |
+| `CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION` | Local simulation only (`positive`). Refused in the `deployed` profile. |
+| `CAMPAIGN_MAX_TURNS` | Model turns per stage, default 24. |
+| `SYNTHETIC_ACCESS_KEY`, `EXPECTED_RELEASE_IMAGE` | For a private deployment: the access key and the release the job expects to find. |
+
+The job prints one content-free JSON line. `npm run campaign` exits 0 when
+the campaign ran and its evidence is preserved, and 1 on an infrastructure
+failure.
+
+**Evidence.** Under `campaigns/<campaign>/`: `summary.json`,
+`campaign-manifest.json` and, per run in
+`tenders/<scenario>/<mode>/`, `run-record.json` (content-free),
+`oracle-observations.json` (for contract scenarios), `observations.json`,
+`actor-transcript.json`, `requests.json` and `workspace.sqlite`.
+`campaign-manifest.json` is the input of the KPI reports: one unit per tender
+run with its `image`, `imageSha256`, `mode`, `fixtures`
+(`needCase`, `limitsTender`, `reviewTender`) and declared labels. Every
+tender appears once per mode; the two are one tender run twice. Labels such
+as `workflow` are campaign-declared, not product state.
+
+**Judging.** From the repository root, with `oracle/requirements.txt`
+installed:
+
+```sh
+PYTHONPATH=procurement-system python -m campaign_oracle --evidence-dir <dir> --output-dir <dir>
+PYTHONPATH=procurement-system python -m unittest discover -s procurement-system/tests/campaign_oracle
+```
+
+It replays each contract run into `oracle.run_matched_journey` and
+`oracle.compare_runs` against the approved contract and writes
+`campaign-oracle-result.json` and `visible-results.json`, both
+content-free. It exits 1 when a check fails and 2 when no evidence was
+found. Tenders without a bound contract are listed as unjudged with their
+lifecycle facts.
+
+**In Azure.** The environment template deploys a manual job
+`job-procurement-<tst|qual|psim>-pri-tenders` that runs the campaign in the
+`deployed` profile as the journey identity against the internal app and
+pushes one evidence artifact to the evidence registry. Two one-off
+deployments belong to it and were made on 2026-12-06:
+
+```sh
+az deployment group create --subscription <id> --resource-group rg-procurement-evidence-synthetic \
+  --template-file infrastructure/evidence-registry.bicep
+az deployment group create --subscription <id> --resource-group rg-procurement-foundry-synthetic \
+  --template-file infrastructure/foundry-access.bicep
+```
+
+**Workflow.** `.github/workflows/synthetic-campaign.yml` ("Synthetic tender
+campaign") is manual. Inputs: `environment` (`prod-sim`, `qualification` or
+`test`) and `profiles` (`both`, `ci-local` or `deployed`). The
+`ci-local` job starts an ephemeral product on the runner and runs the
+contract scenarios with the real model. The `deployed` job starts the
+environment's private job, waits, and pulls the evidence artifact tagged with
+the job execution. Both judge the evidence with the oracle at the dispatched
+commit, using `oracle.campaign` when that commit has it. `publish` writes
+the attested artifact `campaign-result-<attempt>` with `campaign-result.json`
+and `visible-results.json`, listing the profiles separately. Evidence files
+never become workflow artifacts.
+
+**Limits.**
+
+- No browser is used. Actors call the portal routes and the gateway, and
+  every record says so. The Playwright harness above remains the browser path.
+- The campaign's supplier agent is a Node gateway client. The Python SDK and
+  the Agent Framework reference agent are not exercised by it.
+- A tender is composed from fixture slices. The award runs on the review
+  fixture's seeded offers, not on the offers submitted earlier in the same
+  tender. Lots are unsupported.
+- Observers are mock read-only identities of the same application, so the
+  product-side oracle step reports matched pairs as `inconclusive` at best.
+- The deployed job and the workflow have not run. Local runs used the sandbox
+  `gpt-4.1-mini` deployment; one repetition per mode; no statistical claim.
+- The evidence registry is tamper-evident and append-only by role, not a
+  write-once lock, and has no retention rule.
+
+Scenario authors: see `src/campaign/CONTRIBUTING.md`.
 
 ## Synthetic supplier offer submission for ticket #93
 
@@ -1356,6 +1544,62 @@ retained multi-identity evidence or matched model-driven journey on an approved
 contract version was collected. Those acceptance-evidence gaps remain open.
 There is no live X-Road, Azure, real evidence delivery or legal assurance.
 
+## Synthetic evidence delivery for procurement reviews (#53)
+
+When a review application reaches the buying entity, assigned internal staff
+prepare the evidence here and file it with the review body themselves. No
+external reviewer, court or supplier gets access; there is no endpoint for them
+and the platform sends nothing. Read the
+[decision](../docs/decisions/review-evidence-delivery.md),
+[assumptions](../docs/assumptions/review-evidence-delivery.md) and
+[legal research](../docs/research/review-evidence-delivery.md) first. The
+research is not legal advice.
+
+Three fixed mock identities work on `SYN-REVIEW-001` only:
+`review-evidence-officer` (registers, assembles, exports, records delivery),
+`review-release-approver` (approves or rejects release, exports) and
+`review-evidence-auditor` (reads the audit trail only).
+
+| Step | Request | Who |
+|---|---|---|
+| Register the review body's request | `POST /evidence-delivery/requests` with `case`, `applicant`, `kind`, `received_on`, `review_reference`, `contested_decision` | officer |
+| Track deadlines | `GET /evidence-delivery/requests?as_of=YYYY-MM-DD` | any of the three |
+| Assemble a package | `POST /evidence-delivery/requests/<request>/packages` | officer |
+| Approve or reject release | `POST /evidence-delivery/packages/<package>/decision` with `decision`, `manifest_hash`, `note` | approver |
+| Export | `GET /evidence-delivery/packages/<package>/export?rendition=review-body` or `party` | officer, approver |
+| Record the filing | `POST /evidence-delivery/requests/<request>/delivery` with `delivered_on`, `channel_reference` | officer |
+| Read the audit trail | `GET /evidence-delivery/requests/<request>/audit` | auditor |
+
+`kind` sets the due date in working days from `received_on`:
+`written-response` three (RHS § 194(5)), `additional-evidence` two (§ 194(9)),
+`suspension-position` one (§ 193(3)). Supply `due_on` and `due_basis` to use a
+date set by the review body instead. `court-request` always needs both; no
+court term is computed. The holiday list is an unverified assumption.
+
+A package reads the case's authoritative records only, never Fabric, KPI
+output, agent runs or model-written summaries. Its manifest lists a SHA-256
+hash per record (over key-sorted JSON), a hash per rendition, the covered
+record classes and `completeness: "unknown"`. The `review-body` rendition holds
+every collected record with its supplier scope. The `party` rendition holds the
+applicant's own records and the common procedure record, with a manifest
+extract and a withheld statement that reveals no other supplier, record or
+count. Whether the law requires more disclosure to a party is left to an
+officer with legal advice.
+
+Release needs the approver, who cannot be the assembler, and the exact manifest
+hash. If any collected record changed after assembly the package is refused as
+`stale-package` and must be assembled again. Nothing exports before release.
+Overdue packages can still be released; the request shows `overdue` and a late
+filing is recorded as `after-deadline`. A recorded delivery is a staff
+attestation, not something the platform observed.
+
+Known gaps: the manifest, hash-chained audit trail and records share one
+database and application, so they do not protect against someone who controls
+it. The party copy is not redacted field by field and business-secret marking
+is not modelled. Court-stage rules, the filing channel, signatures, retention
+and deadline reminders are not implemented. Tests are scripted local checks
+with mock identities; they are not independent evidence or legal assurance.
+
 ## Synthetic procurement KPI reconciliation
 
 ### Fabric KPI reporting (#100)
@@ -1548,17 +1792,56 @@ group are provisional minima, not approved agent-specific settings; this is
 not a statistical reliability claim. A mismatch or absence of exact path hashes,
 missing evidence or measurements, and insufficient coverage are surfaced.
 
-The public QUAL scenarios have no protected approval custody, held-out cases,
-trusted observation adapter, configured model judge, comparable qualified
-baseline, or independently protected evidence. Hash equality is not approval;
-self-reported results are not independent. There is no model execution in this
-endpoint.
-Therefore every report remains flagged or inconclusive and **not qualified**,
-even after a decision or override. No deployment, production reliability, or
-legal permission is implied. Real qualification needs separately approved
-settings and exact contract hashes, protected independent evidence and
-judging, matched candidate/baseline conditions, resource thresholds, and
-authenticated role assignments; none is supplied by this prototype.
+### Protected oracle results for a release (#92)
+
+A snapshot may also carry `protectedOracleResults`: the content-free
+`held-out-report/v1` document published by the oracle's held-out runner
+(`oracle/README.md`). With it, `cases` may be empty. The document is accepted
+only in its group-level form; unknown fields or anything per-case is rejected
+with 400. The agent runtime never reads these reports or their results.
+
+The report then adds `protectedEvidence` and `flags`:
+
+- `protectedEvidence.status` is `absent`, `applied`, `no-group-results` (the
+  run stopped before judging, for example inaccessible custody) or
+  `release-mismatch` (the document names another release than `agentVersion`
+  and is not applied).
+- `protectedEvidence.groups` shows, per scenario group, visible and held-out
+  coverage, correct and total counts, missing evidence, serious failures, the
+  group outcome and reason, the baseline (`first-baseline` until a qualified
+  baseline exists), regression, time, cost and the oracle's qualification
+  reasons.
+- `protectedEvidence.source` shows the case-set hash and version, who approved
+  the expectations and the settings and on what basis, the execution state and
+  whether the disclosure review was clean.
+- `status` is `flagged` when any group failed its target or has a serious
+  failure, `inconclusive` when evidence is missing or the results could not be
+  applied, `flagged` when only review reasons remain (for example cost was not
+  measured), and `criteria-met-advisory` only when nothing is flagged.
+- Reading a run returns `ownerDecision` (the product owner's latest decision,
+  or `pending`) and `administratorOverride`. Neither changes `status`.
+
+Without protected results every report stays flagged or inconclusive as
+before. In all cases `qualified` is `false` and `guardrailsWaived` is `false`:
+qualification is the product owner's recorded decision, and neither a
+decision nor an override relaxes legal, operational or human controls.
+
+Limits: the document is submitted by the mock `assurance-owner` and its
+authenticity is not verified here (the workflow attests it, but this endpoint
+does not check the attestation). Its approvals are exact-hash assertions made
+under delegation, not independent assurance. No qualified baseline exists, so
+there is no regression comparison. Only scripted journeys run in the held-out
+lane; there is no model-driven path or second judge, and cost is not measured.
+No deployment, production reliability, or legal permission is implied.
+
+`tests/end-to-end/held_out_adapter.py` is the product-side adapter the
+held-out runner calls. It supports the CASE-001 and CASE-002 journeys against
+a throwaway local workspace (or `target_url`), receives journey steps only,
+and reads evidence through the audit export. The audit export is readable
+only for the two public case references, so held-out cases cannot vary the
+reference. Run its tests with
+`python procurement-system/tests/end-to-end/test_held_out_adapter.py`
+(needs `oracle/requirements.txt`).
 
 ## Shared agent runtime (Foundry inference)
 

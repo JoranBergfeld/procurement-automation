@@ -54,6 +54,17 @@ Negotiation remains disabled pending [#56](https://github.com/JoranBergfeld/proc
 Simulated signatures and geo-secondary confirmations are not real signatures
 or evidence of regional durability.
 
+### Amendments and dispute outcomes
+
+Implementers report disputed expectations; a separate reviewer decides, and an
+amendment needs a new exact-hash approval. Outcomes of the 2026-12-05 review:
+
+| Contract | Outcome |
+|---|---|
+| DEPLOY-001 | **Amended.** GitHub issues this repository immutable OIDC subjects, so the three expected subjects use the form `repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:<stage>`. Only fixture `deployment-data-001` and check `oidc-subjects-are-environment-scoped` changed. Superseded hash `8ae44a3eead8212b5f9e5e1b4b385713838c5061708ba8f7a824f4e62f266521` (approved by @JoranBergfeld); current hash `d71d8215e49945973d8d32fe6ac4738693a9a3d6291d54e8f5a363a67e9c1b85`, approved by the coordinating agent under the owner's delegation, not reviewed by the owner. |
+| DEPLOY-001, DEPLOY-002 | **Kept.** The West Europe warm standby is the owner's planning decision. A deployment with another standby region fails the non-serious `qualification-topology` check and is reported as that deviation; it is not normalised away. |
+| SUBMIT-001, SUBMIT-002 | **Kept.** They judge the labelled confirmation stub and are judged only where that stub exists. Elsewhere they are `not-judged`, never counted; see [evidence conventions](README.md#evidence-conventions). |
+| LIMIT-002, ESC-001 | **Kept.** One uniform reporting rule for `blocking_scope` satisfies both; see [evidence conventions](README.md#evidence-conventions). |
 ## Procurement journey
 
 | Contract | Intended behavior |

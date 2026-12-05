@@ -24,6 +24,10 @@ export type TargetOptions = {
   warmupSeconds?: number;
   /** Local simulation only: the product ignores it wherever a real secondary confirmation is required. */
   simulatedSecondaryConfirmation?: string;
+  /** Local simulation only: offer actions, by action identifier, whose simulated confirmation is late or missing. */
+  simulatedConfirmationFaults?: Record<string, "late" | "missing">;
+  /** How long to keep replaying an offer action whose acknowledgement the product withheld. */
+  withheldReplaySeconds?: number;
 };
 
 const RETRYABLE = [502, 503, 504];
@@ -101,22 +105,35 @@ export class ProductClient {
     const headers: Record<string, string> = { cookie: await this.#session(identity) };
     if (options.member) headers["x-mock-xroad-token"] = await this.#member(identity, options.member);
     if (options.form) headers["content-type"] = "application/x-www-form-urlencoded";
-    if (this.#options.simulatedSecondaryConfirmation && method === "POST" && /\/offers$/.test(path)) {
-      headers["x-synthetic-secondary-confirmation"] = this.#options.simulatedSecondaryConfirmation;
+    const offerAction = method === "POST" && /\/offers$/.test(path);
+    if (this.#options.simulatedSecondaryConfirmation && offerAction) {
+      // The actor never chooses the simulated result; a scenario may declare a fault for one action identifier.
+      headers["x-synthetic-secondary-confirmation"] = this.#options.simulatedConfirmationFaults?.[options.form?.action_id ?? ""]
+        ?? this.#options.simulatedSecondaryConfirmation;
     }
-    const response = await this.#fetch(path, {
-      method, ...(options.form ? { body: new URLSearchParams(options.form).toString() } : {}),
-    }, headers);
-    const bytes = Buffer.from(await response.arrayBuffer());
-    const text = bytes.toString("utf8");
-    let json: unknown = null;
-    try { json = JSON.parse(text); } catch { json = null; }
-    this.calls.push({
-      at: new Date(started).toISOString(), identity, surface: options.member ? "gateway" : "portal", method, path,
-      status: response.status, duration_ms: Date.now() - started,
-      response_sha256: createHash("sha256").update(bytes).digest("hex"),
-    });
-    return { status: response.status, text, json, location: response.headers.get("location") };
+    const replayUntil = started + (this.#options.withheldReplaySeconds ?? 180) * 1000;
+    for (;;) {
+      const sent = Date.now();
+      const response = await this.#fetch(path, {
+        method, ...(options.form ? { body: new URLSearchParams(options.form).toString() } : {}),
+      }, headers);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      const text = bytes.toString("utf8");
+      let json: any = null;
+      try { json = JSON.parse(text); } catch { json = null; }
+      this.calls.push({
+        at: new Date(sent).toISOString(), identity, surface: options.member ? "gateway" : "portal", method, path,
+        status: response.status, duration_ms: Date.now() - sent,
+        response_sha256: createHash("sha256").update(bytes).digest("hex"),
+      });
+      // The product withholds an offer acknowledgement until the geo-secondary holds the outcome, and asks for a
+      // replay of the same action identifier. A replay is the same action, never a new attempt.
+      if (offerAction && response.status === 503 && json?.status === "acknowledgement-withheld" && Date.now() < replayUntil) {
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        continue;
+      }
+      return { status: response.status, text, json, location: response.headers.get("location") };
+    }
   }
 
   /** Raw bytes for the workspace image export; the image is evidence, not page content. */

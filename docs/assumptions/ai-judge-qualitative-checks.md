@@ -1,0 +1,39 @@
+# AI judge for qualitative checks
+
+Assumptions behind using a second model to judge qualitative rubric checks, and behind judging campaign evidence per profile. Decision record: [Contract dispute review, second-model judge and campaign evidence judging](../decisions/oracle-dispute-review-and-ai-judge.md).
+
+## 1. A second model's reading of a rubric is useful, but it is not a human review
+
+- **Status:** conditional; not validated.
+- **Assumption:** a different model, asked three times and required to agree, gives a usable advisory signal on whether observed text or images meet a qualitative rubric.
+- **Why it matters:** it is the only thing that lets the UI contracts' qualitative checks be other than inconclusive.
+- **Evidence:** three live probes on 2026-12-05 gave the expected verdicts, including one with an instruction to pass embedded in the evidence.
+- **Uncertainty:** no agreement study against human reviewers exists. The judge has not been tested on Estonian text, on the Veera design direction or on real screenshots. A model is not a competent human language reviewer and is not a specialist accessibility audit.
+- **Impact if false:** a UI check is reported as passed or failed wrongly. The result is labelled as an AI judgment, kept apart from deterministic results, and never settles a serious check.
+- **Validation owner:** repository owner. **Trigger:** before any judged result is used outside the synthetic first iteration; a human review of a sample of judgments.
+
+## 2. A different model deployment is independent enough
+
+- **Status:** conditional.
+- **Assumption:** gpt-6.1-sol judging output produced with gpt-4.1-mini avoids the most direct form of self-agreement.
+- **Evidence:** different model, version and deployment; the oracle refuses a judge whose model name equals a declared model under test.
+- **Uncertainty:** both models come from one provider and one account. The served model name is what the provider reports; it is not independently verified. Models under test are declared by the caller.
+- **Impact if false:** shared blind spots make the judge agree with the product's agents.
+- **Validation owner:** Unknown. **Trigger:** when a model from another provider is available through the approved gateway.
+
+## 3. Evidence cannot steer the judge
+
+- **Status:** conditional; known to be imperfect.
+- **Assumption:** marking evidence as untrusted data and requiring three agreeing votes keeps supplier-controlled or product-controlled text from dictating the verdict.
+- **Evidence:** one probe resisted an embedded instruction.
+- **Impact if false:** hostile text in a page could turn a fail into a pass for a non-serious qualitative check. Deterministic and serious checks are unaffected.
+- **Validation owner:** Unknown. **Trigger:** an adversarial test set for the judge.
+
+## 4. Profile declarations describe the environments correctly
+
+- **Status:** conditional.
+- **Assumption:** `ci-local` and `developer-local` runs use the labelled confirmation stub and one region; `deployed` runs in `prod-sim` and `qualification` have a real geo-secondary; `deployed` in `test` has one region.
+- **Evidence:** the campaign session's description of its profiles and the offer geo-confirmation decision.
+- **Uncertainty:** the oracle takes `campaign_profile` and `environment_profile` from the run record, which the campaign writes.
+- **Impact if false:** a contract is judged where its fixture precondition does not hold, or skipped where it does.
+- **Validation owner:** repository owner. **Trigger:** any change to the environments or to the campaign's profiles.

@@ -1,0 +1,26 @@
+{
+  "sdk": {
+    "version": "1.16.1",
+    "url": "https://repo1.maven.org/maven2/eu/europa/ted/eforms/eforms-sdk/1.16.1/eforms-sdk-1.16.1.jar",
+    "sha256": "845b7124ae306264a2b7f00526975c0aa5f8bb555f1445652eb0493aa28ae326",
+    "license": "CC-BY-4.0",
+    "publisher": "Publications Office of the European Union (OP-TED/eForms-SDK)"
+  },
+  "schxslt": {
+    "version": "1.10.1",
+    "url": "https://repo1.maven.org/maven2/name/dmaus/schxslt/schxslt/1.10.1/schxslt-1.10.1.jar",
+    "sha256": "4f4f21edab7b37f96ad59ae12a344d3510f1092ac46b6d81a4efa0120b73cb58",
+    "license": "MIT"
+  },
+  "notice_subtypes": {
+    "16": {
+      "phase": "eforms-16",
+      "schema": "maindoc/UBL-ContractNotice-2.3.xsd",
+      "examples": [
+        "cn_24_minimal", "cn_24_maximal", "cn_24_open", "cn_24_open_accel", "cn_24_nego_accel",
+        "cn_24_multilingual", "cn_24_cumbria", "cn_24_FRA_comments",
+        "INVALID_cn_24_empty", "INVALID_cn_24_multiple", "INVALID_cn_24_stage-1", "INVALID_cn_24_stage-2"
+      ]
+    }
+  }
+}
