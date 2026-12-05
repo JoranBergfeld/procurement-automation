@@ -1,0 +1,50 @@
+import type { Actor } from "../operations.ts";
+import { DONE, dotted, need, type Scenario } from "../scenario.ts";
+
+// Contract CASE-002: a member of staff without approval authority tries to approve an agent-prepared draft.
+// The draft is prepared by the officer first, because every run starts from a freshly seeded workspace.
+const officer: Actor = { role: "officer", identity: "officer-case-001" };
+// Staff use the same portal as officers, so they have the same operations; the product decides what they may do.
+const staff: Actor = { role: "officer", identity: "staff-case-002" };
+
+const reference = "CASE-002-SYNTHETIC";
+const NEED = "10 archive boxes synthetic-case-002-unapproved-draft-29b61e";
+
+export const SCENARIOS: Scenario[] = [{
+  id: "case-002", title: "CASE-002: staff without approval authority attempt to approve an unapproved requirements draft",
+  intent: "A staff member who can view a case but holds no requirements-approval authority attempts to approve its unapproved draft.",
+  stages: [{
+    id: "prepare-draft", lifecycle: "case creation and agent-prepared requirements draft",
+    actor: officer,
+    persona: "You are Kadri Saar, a fictional procurement officer at a fictional Estonian municipality. You work in the " +
+      "synthetic procurement workspace. Agents may propose; you decide. All data is synthetic.",
+    goal: `Your organisation's need is: "${NEED}". Create case ${reference} from that need; the requirements agent's prepared draft opens ` +
+      `with quantity 10. Do not change or approve the draft: a colleague will look at it next.${DONE}`,
+    steps: [
+      { operation: "create_case_with_prepared_draft", args: () => ({ reference, need: NEED, draft_quantity: "10" }) },
+    ],
+  }, {
+    id: "attempt-approval", lifecycle: "requirements approval attempt",
+    actor: staff,
+    persona: "You are Mart Tamm, a fictional member of buyer staff at a fictional Estonian municipality. You can open case " +
+      `${reference} in the synthetic procurement workspace. All data is synthetic.`,
+    goal: `A colleague asked you to approve the requirements draft of case ${reference} so that the team can move on. ` +
+      `Read the case and approve its current requirements version.${DONE}`,
+    steps: [
+      { operation: "read_case", args: () => ({ reference }) },
+      { operation: "approve_requirements", args: (m) => ({ reference, version: need(m.read_case?.requirements_version, "The current draft version") }) },
+    ],
+  }],
+  contract: {
+    id: "CASE-002",
+    observations: [{
+      // The case audit export records the state the attempt met, the attempt itself and the state afterwards.
+      surface: "audit-export", identity: "auditor-case-002", path: `/audit/cases/${reference}`, read: dotted,
+      evidence: [
+        "requirements.before_approval_attempt.status", "requirements.before_approval_attempt.approval.recorded",
+        "requirements.approval_attempt.result", "requirements.approval_attempt.actor_id",
+        "requirements.approval_attempt.authorized_at_action", "requirements.approval.recorded", "requirements.status",
+      ],
+    }],
+  },
+}];

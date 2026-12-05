@@ -12,6 +12,8 @@ import {
   escalationAuditEvidence, handleEscalations, renderEscalationPanel,
 } from "./escalation.ts";
 import { handleLimits } from "./limits.ts";
+import { handleLimitsReview } from "./limits-review.ts";
+import { handleGatewayLog, recordGatewayExchange } from "./gateway-log.ts";
 import { handleOperations } from "./operations.ts";
 import { handleOffers } from "./offers.ts";
 import { handleClarifications } from "./clarifications.ts";
@@ -47,6 +49,8 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "supplier-case-002": { create: false, edit: false, approve: false, view: false, audit: null },
   "auditor-limit-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-001" },
   "auditor-limit-002": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-002" },
+  // Reads the X-Road stub's message log and nothing else.
+  "gateway-log-auditor": { create: false, edit: false, approve: false, view: false, audit: null },
   "auditor-award-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-REVIEW-001" },
   "reviewer-trans-a": { create: false, edit: false, approve: false, view: false, audit: null },
   "reviewer-trans-t": { create: false, edit: false, approve: false, view: false, audit: null },
@@ -256,6 +260,8 @@ async function handle(
     read: !!identities[identity] && (identities[identity].audit === reference || mayView(identity, reference)),
     approve: !!identities[identity]?.approve && mayView(identity, reference),
   }), inference)) return;
+  if (handleGatewayLog(db, req, res, url, user)) return;
+  if (handleLimitsReview(db, req, res, url, user)) return;
   if (await handleLimits(db, req, res, url, user)) return;
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleTransparency(db, req, res, url, user)) return;
@@ -523,6 +529,7 @@ export function createOfficerServer(store: WorkspaceStore, inference: InferenceC
     const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
     serveStoredRequest(target, req, res, async (database, response) => {
       await handle(database, req, response, inference, tender !== undefined);
+      recordGatewayExchange(database, req, response, actor(req));
     }).catch((error: unknown) => {
       if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
       console.error(error);
