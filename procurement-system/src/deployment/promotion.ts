@@ -89,37 +89,57 @@ export async function promote(input: PromotionInput) {
       ["PROCUREMENT_IMAGE_REFERENCE", image],
       ["PROCUREMENT_AGENT_VERSION", input.agentVersion],
     ]) await must(input.runner, "azd", ["env", "set", name, value, "-e", environment]);
-    const provision = await run(input.runner, "azd", ["provision", "-e", environment, "--no-prompt"]);
-    if (!provision.ok) {
-      await note(environment, "provision", "failed", { stderr: provision.stderr.slice(-2000) });
-      return { status: "stopped" as const, stopped_at: environment, completed };
-    }
-    await note(environment, "provision", "succeeded");
 
-    const values = JSON.parse((await must(input.runner, "azd", ["env", "get-values", "-e", environment, "--output", "json"])).stdout);
-    const scope = ["--resource-group", values.AZURE_RESOURCE_GROUP, "--subscription", input.subscriptionId];
-    const jobs: { name: string; step: PromotionRecord["step"] }[] = [
+    // The datastore phase updates everything except the application revision and journey job to the attested digest,
+    // so the schema is migrated (with its replication wait) before any revision of this release exists.
+    const values: Record<string, string> = {};
+    const provisionPhase = async (phase: "datastore" | "application") => {
+      await must(input.runner, "azd", ["env", "set", "PROCUREMENT_DEPLOYMENT_PHASE", phase, "-e", environment]);
+      const provision = await run(input.runner, "azd", ["provision", "-e", environment, "--no-prompt"]);
+      if (!provision.ok) {
+        await note(environment, "provision", "failed", { phase, stderr: provision.stderr.slice(-2000) });
+        return false;
+      }
+      Object.assign(values, JSON.parse((await must(input.runner, "azd", ["env", "get-values", "-e", environment, "--output", "json"])).stdout));
+      if (values.RELEASE_IMAGE !== image) {
+        await note(environment, "provision", "release-image-mismatch", { phase, release_image: values.RELEASE_IMAGE ?? null });
+        return false;
+      }
+      await note(environment, "provision", "succeeded", { phase, release_image: values.RELEASE_IMAGE });
+      return true;
+    };
+    const runJobs = async (jobs: { name: string; step: PromotionRecord["step"] }[]) => {
+      const scope = ["--resource-group", values.AZURE_RESOURCE_GROUP, "--subscription", input.subscriptionId];
+      for (const job of jobs) {
+        if (!job.name) throw new Error(`Provisioning did not export the ${job.step} job name`);
+        const started = JSON.parse((await must(input.runner, "az", ["containerapp", "job", "start", "--name", job.name, ...scope, "--output", "json"])).stdout);
+        let status = "Unknown";
+        for (let attempt = 0; attempt < attempts; attempt++) {
+          const execution = JSON.parse((await must(input.runner, "az", [
+            "containerapp", "job", "execution", "show", "--name", job.name, "--job-execution-name", started.name, ...scope, "--output", "json",
+          ])).stdout);
+          status = execution.properties?.status ?? "Unknown";
+          if (!["Running", "Processing", "Unknown"].includes(status)) break;
+          await sleep(10_000);
+        }
+        await note(environment, job.step, status, { job: job.name, execution: started.name });
+        if (status !== "Succeeded") return false;
+      }
+      return true;
+    };
+    const stopped = { status: "stopped" as const, stopped_at: environment, completed };
+
+    if (!(await provisionPhase("datastore"))) return stopped;
+    if (!(await runJobs([
       { name: values.SQL_BOOTSTRAP_JOB_NAME, step: "storage-bootstrap" },
       { name: values.SQL_MIGRATION_JOB_NAME, step: "schema-migration" },
+    ]))) return stopped;
+    if (!(await provisionPhase("application"))) return stopped;
+    if (!(await runJobs([
       { name: values.SQL_RUNTIME_PROBE_JOB_NAME, step: "datastore-probe" },
       { name: values.SQL_MIGRATION_PROBE_JOB_NAME, step: "datastore-probe" },
       { name: values.JOURNEY_JOB_NAME, step: "private-journey" },
-    ];
-    for (const job of jobs) {
-      if (!job.name) throw new Error(`Provisioning did not export the ${job.step} job name`);
-      const started = JSON.parse((await must(input.runner, "az", ["containerapp", "job", "start", "--name", job.name, ...scope, "--output", "json"])).stdout);
-      let status = "Unknown";
-      for (let attempt = 0; attempt < attempts; attempt++) {
-        const execution = JSON.parse((await must(input.runner, "az", [
-          "containerapp", "job", "execution", "show", "--name", job.name, "--job-execution-name", started.name, ...scope, "--output", "json",
-        ])).stdout);
-        status = execution.properties?.status ?? "Unknown";
-        if (!["Running", "Processing", "Unknown"].includes(status)) break;
-        await sleep(10_000);
-      }
-      await note(environment, job.step, status, { job: job.name, execution: started.name });
-      if (status !== "Succeeded") return { status: "stopped" as const, stopped_at: environment, completed };
-    }
+    ]))) return stopped;
     completed.push(environment);
   }
   return { status: "promoted" as const, completed };

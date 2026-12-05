@@ -29,6 +29,10 @@ param githubRepository string = 'JoranBergfeld/procurement-automation'
 @minValue(0)
 param minReplicas int = environmentName == 'test' ? 0 : 1
 
+@description('datastore provisions everything except the application revisions and journey jobs, so the release can migrate the schema (and wait for geo-replication) before any revision of it exists; application then deploys the revisions. A manual provision deploys everything.')
+@allowed(['datastore', 'application'])
+param deploymentPhase string = 'application'
+
 @secure()
 @minLength(32)
 @metadata({ azd: { type: 'generate', config: { length: 48, noSpecial: true } } })
@@ -88,6 +92,7 @@ module environment 'modules/environment.bicep' = {
     registryLoginServer: imageRegistry == registry.properties.loginServer ? registry.properties.loginServer : fail('imageReference must come from the configured container registry')
     agentVersion: agentVersion
     minReplicas: minReplicas
+    deployApplication: deploymentPhase == 'application'
     runtimeIdentityId: identities.outputs.runtimeIdentityId
     runtimePrincipalId: identities.outputs.runtimePrincipalId
     runtimeClientId: identities.outputs.runtimeClientId

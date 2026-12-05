@@ -23,6 +23,8 @@ param imageReference string
 param registryLoginServer string
 param agentVersion string
 param minReplicas int
+@description('False in the datastore phase: the existing revision and journey job are left untouched until the release has migrated the schema.')
+param deployApplication bool
 @secure()
 param syntheticAccessKey string
 param tags object
@@ -100,7 +102,7 @@ var runtimeEnv = [
 ]
 
 // Ingress is not exposed outside the internal environment; only the journey job in the same environment can reach it.
-module app 'br/public:avm/res/app/container-app:0.23.1' = {
+module app 'br/public:avm/res/app/container-app:0.23.1' = if (deployApplication) {
   name: 'ca-${location}'
   params: {
     name: 'ca-${namePrefix}'
@@ -132,7 +134,7 @@ module app 'br/public:avm/res/app/container-app:0.23.1' = {
   }
 }
 
-module journey 'br/public:avm/res/app/job:0.7.2' = {
+module journey 'br/public:avm/res/app/job:0.7.2' = if (deployApplication) {
   name: 'job-${location}'
   params: {
     name: 'job-${namePrefix}-journey'
@@ -154,7 +156,7 @@ module journey 'br/public:avm/res/app/job:0.7.2' = {
         command: ['node', 'src/deployment/journey.ts']
         resources: { cpu: '0.25', memory: '0.5Gi' }
         env: [
-          { name: 'JOURNEY_TARGET_URL', value: 'https://${app.outputs.fqdn}' }
+          { name: 'JOURNEY_TARGET_URL', value: 'https://${app!.outputs.fqdn}' }
           { name: 'EXPECTED_RELEASE_IMAGE', value: imageReference }
           { name: 'SYNTHETIC_ACCESS_KEY', secretRef: accessKeySecret }
         ]
@@ -163,7 +165,7 @@ module journey 'br/public:avm/res/app/job:0.7.2' = {
   }
 }
 
-output appName string = app.outputs.name
-output journeyJobName string = journey.outputs.name
+output appName string = deployApplication ? app!.outputs.name : ''
+output journeyJobName string = deployApplication ? journey!.outputs.name : ''
 output vaultId string = vault.outputs.resourceId
 output environmentId string = containerEnvironment.outputs.resourceId

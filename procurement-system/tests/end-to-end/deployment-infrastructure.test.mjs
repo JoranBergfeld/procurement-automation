@@ -24,7 +24,43 @@ function moduleParameterValues(template, name) {
   return found;
 }
 
+// Collects every nested deployment anywhere in the compiled template, with its symbolic name where the template has one.
+function nestedDeployments(template) {
+  const found = [];
+  (function walk(node, key) {
+    if (Array.isArray(node)) return node.forEach((item) => walk(item));
+    if (!node || typeof node !== "object") return;
+    if (node.type === "Microsoft.Resources/deployments") found.push({ key, name: node.name, deployment: node });
+    for (const [childKey, value] of Object.entries(node)) walk(value, childKey);
+  })(template);
+  return found;
+}
+
 const template = compile("main.bicep");
+
+test("a datastore-phase provision creates everything the migration needs but no application revision or journey", async () => {
+  assert.deepEqual(template.parameters.deploymentPhase.allowedValues, ["datastore", "application"]);
+  assert.equal(template.parameters.deploymentPhase.defaultValue, "application", "a manual azd provision still deploys the application");
+  const parameters = JSON.parse(await readFile(resolve(root, "infrastructure", "main.parameters.json"), "utf8")).parameters;
+  assert.equal(parameters.deploymentPhase.value, "${PROCUREMENT_DEPLOYMENT_PHASE=application}");
+  const deployments = nestedDeployments(template);
+  const find = (label, match) => {
+    const matches = deployments.filter(match);
+    assert.equal(matches.length, 1, label);
+    return matches[0].deployment;
+  };
+  const named = (name) => ({ name: candidate }) => candidate === name;
+  const environment = find("environment", named("[format('procurement-{0}', parameters('environmentName'))]"));
+  assert.match(JSON.stringify(environment.properties.parameters.deployApplication), /equals\(parameters\('deploymentPhase'\), 'application'\)/);
+  const regions = find("regions", ({ key }) => key === "regions");
+  assert.equal(regions.properties.parameters.deployApplication.value, "[parameters('deployApplication')]");
+  for (const gated of ["ca", "job"]) assert.equal(find(gated, named(`[format('${gated}-{0}', parameters('location'))]`)).condition, "[parameters('deployApplication')]", gated);
+  for (const [label, match] of [
+    ["vault", named("[format('kv-{0}', parameters('location'))]")], ["container environment", named("[format('cae-{0}', parameters('location'))]")],
+    ["storage jobs", ({ key }) => key === "storageJobs"], ["datastore", ({ key }) => key === "datastore"], ["regions", ({ key }) => key === "regions"],
+    ["identities", named("[format('procurement-{0}-identities', parameters('environmentName'))]")],
+  ]) assert.equal(find(label, match).condition, undefined, `${label} must deploy in both phases`);
+});
 
 test("the environment template requires a digest image and synthetic environment name", () => {
   assert.deepEqual(template.parameters.environmentName.allowedValues, ["test", "qualification", "prod-sim"]);

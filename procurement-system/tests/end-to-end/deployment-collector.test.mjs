@@ -243,6 +243,83 @@ test("SQL permission evidence is collected only from successful probe jobs with 
   assert.match(unknownFreshness.datastore.error, /execution time/);
 });
 
+test("migration runs pair the migrate job's successful executions with the statement each execution logged", async () => {
+  const azure = fakeAzure();
+  const other = "cr.azurecr.io/procurement/officer-workspace@sha256:" + "c".repeat(64);
+  const statement = (image, applied) => JSON.stringify({ source: "schema-migration", image, completed_at: "2026-01-02T00:00:20Z", applied,
+    primary_only: true, additive: true, replication: { mode: "single-region" }, replication_wait_required: false, replication_wait_completed: false });
+  const queries = [];
+  let migrateIdentity = "p-migration";
+  const runner = async (command, args) => {
+    for (const arg of args) assert.doesNotMatch(arg, /[|&<>^]/, "Windows runs az through cmd.exe, which would interpret these");
+    const key = args.slice(0, 3).join(" ");
+    if (key === "containerapp job list") return { exitCode: 0, stdout: JSON.stringify([
+      ...["runtime", "migration"].map((role) => ({
+        name: `job-probe-${role}`, tags: { "procurement-store-job": `probe-${role}` },
+        identity: { userAssignedIdentities: { [`/identities/${role}`]: { principalId: `p-${role}` } } },
+        properties: { template: { containers: [{ name: `sql-probe-${role}`, image: IMAGE }] } },
+      })),
+      { name: "job-q-migrate", tags: { "procurement-store-job": "migrate" },
+        identity: { userAssignedIdentities: { "/identities/migration": { principalId: migrateIdentity } } },
+        properties: { template: { containers: [{ name: "sql-migrate", image: IMAGE }] } } },
+    ]), stderr: "" };
+    if (key === "containerapp job execution") {
+      if (args[args.indexOf("--name") + 1] === "job-q-migrate") return { exitCode: 0, stdout: JSON.stringify([
+        { name: "migrate-new", properties: { status: "Succeeded", startTime: "2026-01-02T00:00:05Z", endTime: "2026-01-02T00:00:25Z",
+          template: { containers: [{ image: IMAGE }] } } },
+        { name: "migrate-failed", properties: { status: "Failed", startTime: "2026-01-02T00:00:01Z", endTime: "2026-01-02T00:00:02Z",
+          template: { containers: [{ image: IMAGE }] } } },
+        { name: "migrate-old", properties: { status: "Succeeded", startTime: "2026-01-01T00:00:05Z", endTime: "2026-01-01T00:00:25Z",
+          template: { containers: [{ image: other }] } } },
+      ]), stderr: "" };
+      return { exitCode: 0, stdout: JSON.stringify([{ name: "probe-execution", properties: { status: "Succeeded", startTime: "2026-01-02T00:00:00Z" } }]), stderr: "" };
+    }
+    if (key === "monitor log-analytics workspace") return { exitCode: 0, stdout: JSON.stringify([{ customerId: "ws-customer" }]), stderr: "" };
+    if (args[0] === "rest") {
+      const { query, timespan } = JSON.parse(readFileSync(args[args.indexOf("--body") + 1].slice(1), "utf8"));
+      queries.push(query);
+      if (query.includes("JobName == 'job-q-migrate'")) {
+        assert.match(query, /ContainerName == 'sql-migrate'/);
+        assert.match(query, /project ContainerGroupName, Log/);
+        assert.equal(timespan, "P30D", "a release needing no migration relies on runs older than a week");
+        return { exitCode: 0, stdout: JSON.stringify({ tables: [{ rows: [
+          ["migrate-new-abc12", "connecting"],
+          ["migrate-new-abc12", statement(IMAGE, [])],
+          ["migrate-failed-zz", statement(IMAGE, [1])],
+          ["migrate-newer-x", statement(IMAGE, [2])],
+        ] }] }), stderr: "" };
+      }
+      const role = /JobName == 'job-probe-(\w+)'/.exec(query)[1];
+      return { exitCode: 0, stdout: JSON.stringify({ tables: [{ rows: [[JSON.stringify({
+        source: "azure-sql", observed_at: "2026-01-02T00:00:01Z", database: "procurement",
+        store: "whole-sqlite-checkpoint-in-one-azure-sql-row", permissions: { client_id: `c-${role}` },
+      })]] }] }), stderr: "" };
+    }
+    const result = await azure.runner(command, args);
+    if (args.slice(0, 2).join(" ") === "containerapp list") {
+      const apps = JSON.parse(result.stdout);
+      apps[0].properties.template.containers[0].env.push({ name: "WORKSPACE_STORAGE", value: "azure-sql-checkpoint" });
+      result.stdout = JSON.stringify(apps);
+    }
+    return result;
+  };
+  const observed = await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification" });
+  assert.equal(observed.datastore.error, undefined);
+  assert.equal(observed.datastore.migration_runs_error, undefined);
+  assert.deepEqual(observed.datastore.migration_runs, [
+    { execution: "migrate-new", image: IMAGE, started_at: "2026-01-02T00:00:05Z", ended_at: "2026-01-02T00:00:25Z", statement: JSON.parse(statement(IMAGE, [])) },
+    { execution: "migrate-old", image: other, started_at: "2026-01-01T00:00:05Z", ended_at: "2026-01-01T00:00:25Z", statement: null },
+  ], "a failed execution is dropped, and a statement from another execution's container group is never borrowed");
+  assert.equal(queries.filter((q) => q.includes("job-q-migrate")).length, 1);
+
+  migrateIdentity = "unrelated-identity";
+  const rejected = await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification" });
+  assert.equal(rejected.datastore.migration_runs, undefined);
+  assert.match(rejected.datastore.migration_runs_error, /migrate job identity/);
+  assert.equal(rejected.datastore.runtime.permissions.client_id, "c-runtime", "a migration-run gap leaves the probes' evidence intact");
+  assert.equal(rejected.datastore.error, undefined);
+});
+
 test("several promotion ledgers are read in the given order, and a named ledger that is missing is an error", () => {
   const directory = mkdtempSync(join(tmpdir(), "ledgers-"));
   try {

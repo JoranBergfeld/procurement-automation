@@ -6,6 +6,7 @@ param imageReference string
 param registryLoginServer string
 param agentVersion string
 param minReplicas int
+param deployApplication bool
 param runtimeIdentityId string
 param runtimePrincipalId string
 param runtimeClientId string
@@ -113,6 +114,7 @@ module regions 'region.bicep' = [
       registryLoginServer: registryLoginServer
       agentVersion: agentVersion
       minReplicas: minReplicas
+      deployApplication: deployApplication
       syntheticAccessKey: syntheticAccessKey
       tags: tags
     }
