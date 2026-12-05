@@ -197,7 +197,7 @@ export async function runAgent<Input, Output>(
       messages, responseSchema: { name: definition.agentId, schema: definition.outputSchema }, timeoutMs: context.timeoutMs,
     });
   } catch (error) {
-    const problems = [`inference failed: ${(error as Error).name}`];
+    const problems = [`inference failed: ${(error as Error).name}: ${(error as Error).message}`];
     return { status: "failed", runId, reason: "model-unavailable", problems, record: finish("failed", "model-unavailable", { problems }) };
   }
 
