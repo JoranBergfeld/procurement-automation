@@ -1,0 +1,11 @@
+# Decisions
+
+This directory records the context, rationale and consequences of material project decisions. These records are public; use sanitized references for restricted evidence.
+
+Each topic record identifies its status, decision, context, consequences, open questions and sources. Update the record and this index when a decision changes. For Wayfinder work, the issue remains canonical; link the supporting record from the issue.
+
+## Current records
+
+- [Azure primary region and data boundary](azure-region-and-data-boundary.md) - partial decision; deployment qualification remains open.
+- [Azure deployment envelope](azure-deployment-envelope.md) - completed planning decision; qualification and controlled-implementation gates remain open.
+- [CI/CD pipeline identity, access control, and supply-chain security](cicd-pipeline-and-supply-chain.md) - design decisions only; not implemented or verified.
