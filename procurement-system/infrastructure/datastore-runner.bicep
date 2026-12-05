@@ -2,7 +2,7 @@ targetScope = 'resourceGroup'
 
 param location string = 'swedencentral'
 param name string
-@allowed(['bootstrap', 'migrate', 'probe', 'verify-cas', 'verify-persistence'])
+@allowed(['bootstrap', 'migrate', 'probe', 'verify-cas', 'verify-persistence', 'verify-offer-fence', 'offer-fence-check'])
 param command string
 param image string
 param registryServer string
@@ -13,6 +13,8 @@ param migrationClientId string
 param subnetId string
 param sqlServer string
 param secondaryServer string = ''
+@description('Both logical SQL servers of the failover group, comma-separated; empty for a single-region datastore.')
+param geoPartners string = ''
 param persistenceProbeReference string = 'DATASTORE-PROBE-20261204'
 
 resource runner 'Microsoft.ContainerInstance/containerGroups@2023-05-01' = {
@@ -29,12 +31,15 @@ resource runner 'Microsoft.ContainerInstance/containerGroups@2023-05-01' = {
       name: 'store-runner'
       properties: {
         image: image
-        command: ['node', 'src/storage/command.ts', command]
+        command: command == 'offer-fence-check' ? ['node', 'src/deployment/offer-fence-check.ts'] : ['node', 'src/storage/command.ts', command]
         resources: { requests: { cpu: 1, memoryInGB: 1 } }
         environmentVariables: [
           { name: 'AZURE_SQL_SERVER', value: sqlServer }
           { name: 'AZURE_SQL_DATABASE', value: 'procurement' }
           { name: 'AZURE_SQL_SECONDARY_SERVER', value: secondaryServer }
+          { name: 'AZURE_SQL_GEO_PARTNERS', value: geoPartners }
+          { name: 'WORKSPACE_STORAGE', value: 'azure-sql-checkpoint' }
+          { name: 'OFFER_CONFIRMATION_MODE', value: empty(geoPartners) ? 'single-region-primary-commit' : 'geo-secondary' }
           { name: 'AZURE_CLIENT_ID', value: clientId }
           { name: 'RUNTIME_CLIENT_ID', value: runtimeClientId }
           { name: 'MIGRATION_CLIENT_ID', value: migrationClientId }

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { authorization, supplierIdentity } from "./access.ts";
-import { recordOfferAction } from "./offers.ts";
+import { completeOfferAction, offerConfirmationPolicy, recordOfferAction } from "./offers.ts";
 
 // The portal's secondary-confirmation boundary is a local simulator only; it never receives a real geo-secondary
 // receipt. SYNTHETIC_SECONDARY_CONFIRMATION=late or missing simulates a confirmation that misses the timeout.
@@ -27,6 +27,9 @@ const words = {
     disclaimer: "Allkirjastamine on simuleeritud ja mittekrüptograafiline. Õiguslikult kehtetu. Allkirjastamine üksi pakkumust ei esita.",
     sign: "Simuleeri selle versiooni allkirjastamist", signed: "Allkirjastamine simuleeritud",
     confirmationNotice: "Teisene geograafiline kinnitus on simuleeritud ja ei tõenda tegelikku piirkondlikku püsivust.",
+    confirmationNoticeGeo: "Esitamine kinnitatakse alles pärast seda, kui teisene piirkondlik andmehoidla on selle kinnitanud. Andmed on sünteetilised; see ei anna õiguslikku kindlust.",
+    confirmationNoticeSingle: "Selles ühe piirkonna keskkonnas puudub teisene piirkondlik kinnitus; kinnitus ei tõenda piirkondlikku püsivust.",
+    pendingConfirmation: "Ootab teisese piirkonna kinnitust",
     evidence: "Lisatavad tõendid", unavailable: "kättesaamatu", submit: "Esita pakkumus",
     submission: "Esitamise tulemus", accepted: "Vastu võetud",
     retryable: "Ebaõnnestus: teisene kinnitus ei saabunud tähtaja jooksul. Proovi uuesti uue toiminguna.",
@@ -48,6 +51,9 @@ const words = {
     disclaimer: "Signing is simulated and non-cryptographic. Legally invalid. Signing alone does not submit the offer.",
     sign: "Simulate signing this version", signed: "Signing simulated",
     confirmationNotice: "Secondary geo-confirmation is simulated and is not proof of actual regional durability.",
+    confirmationNoticeGeo: "A submission is acknowledged only after the geo-secondary datastore confirms it. The data is synthetic; this is not legal assurance.",
+    confirmationNoticeSingle: "This single-region environment has no geo-secondary confirmation; an acknowledgement is not proof of regional durability.",
+    pendingConfirmation: "Awaiting geo-secondary confirmation",
     evidence: "Evidence to include", unavailable: "not accessible", submit: "Submit offer",
     submission: "Submission outcome", accepted: "Accepted",
     retryable: "Failed: secondary confirmation did not arrive within the timeout. Retry as a new action.",
@@ -216,13 +222,15 @@ export async function handleWorkspace(
         page(req, res, 409, t.notSigned, `<p><a href="${path}">${t.return}</a></p>`, "supplier"); return true;
       }
       const actionId = values.get("action_id") ?? "";
-      const result = recordOfferAction(db, caseId, person.organisation, user, new URLSearchParams({
+      completeOfferAction(db, res, recordOfferAction(db, caseId, person.organisation, user, new URLSearchParams({
         action_id: actionId, action: "submit", offer_version: version, signed_version: values.get("version") ?? "",
         evidence_ids: values.getAll("evidence_id").join(","), amount_eur: String(offer.amount_eur),
         confidential_content: String(offer.content),
-      }), simulatedSecondaryConfirmation());
-      if (result.status >= 400) { page(req, res, 409, t.conflict, `<p><a href="${path}">${t.return}</a></p>`, "supplier"); return true; }
-      redirect(res, `${path}?action=${encodeURIComponent(actionId)}`); return true;
+      }), simulatedSecondaryConfirmation()), (response, result) => {
+        if (result.status >= 400) page(req, response, 409, t.conflict, `<p><a href="${path}">${t.return}</a></p>`, "supplier");
+        else redirect(response, `${path}?action=${encodeURIComponent(actionId)}`);
+      });
+      return true;
     }
     if (!step && req.method === "GET") {
       const signed = !!db.prepare("SELECT 1 FROM workspace_signatures WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND content_hash = ? AND actor = ?").get(caseId, person.organisation, version, hash(offer), user);
@@ -230,7 +238,9 @@ export async function handleWorkspace(
       const attempts = db.prepare(`SELECT action_id, status, reason FROM offer_submissions WHERE tender_id = ? AND supplier_org = ?
         AND offer_version = ? AND action_kind = 'submit' ORDER BY created_at DESC, action_id DESC`).all(caseId, person.organisation, version) as Row[];
       const shown = attempts.find((a) => a.action_id === url.searchParams.get("action")) ?? attempts[0];
-      const outcome = (a: Row) => a.status === "accepted" ? t.accepted : a.status === "retryable-failure" ? t.retryable : `${t.rejected} (${escape(a.reason)})`;
+      const outcome = (a: Row) => a.status === "accepted" ? t.accepted : a.status === "retryable-failure" ? t.retryable
+        : a.status === "pending-confirmation" ? t.pendingConfirmation : `${t.rejected} (${escape(a.reason)})`;
+      const confirmation = offerConfirmationPolicy().kind;
       const evidence = db.prepare("SELECT evidence_id, content, available FROM offer_evidence WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? ORDER BY evidence_id")
         .all(caseId, person.organisation, version) as Row[];
       const submitForm = offer.status === "draft" && signed && mayAct ? `<form method="post" action="${path}/submit">
@@ -242,7 +252,7 @@ export async function handleWorkspace(
       page(req, res, 200, t.offer, `<p><a href="/workspace/supplier">${t.back}</a></p><section class="card">
         <p>${t.cases}: ${escape(caseId)}</p><p>${t.version}: ${escape(version)}</p><p>${t.status}: ${offer.status === "draft" ? t.draft : offer.status === "accepted" ? t.accepted : escape(offer.status)}</p>
         <p>${t.content}: ${escape(offer.content)}</p><p>${t.amount}: ${escape(offer.amount_eur)} EUR</p><p><strong>${t.disclaimer}</strong></p>
-        <p>${t.confirmationNotice}</p>
+        <p>${confirmation === "geo-secondary" ? t.confirmationNoticeGeo : confirmation === "single-region" ? t.confirmationNoticeSingle : t.confirmationNotice}</p>
         ${signed ? `<p role="status">${t.signed}: ${escape(version)}</p>` : ""}
         ${shown ? `<p role="status">${t.submission}: ${outcome(shown)} — ${escape(shown.action_id)}</p>` : ""}
         ${attempts.length > 1 ? `<ul>${attempts.filter((a) => a !== shown).map((a) => `<li>${outcome(a)} — ${escape(a.action_id)}</li>`).join("")}</ul>` : ""}
