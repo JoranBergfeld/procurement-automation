@@ -12,23 +12,12 @@ import { fakePersonModel, withProduct } from "./support.mjs";
 // makes the oracle's own comparison on the recorded observations, naming every check that is not a pass and why.
 const MODES = ["scripted", "model-driven"];
 
-// REV-001 is being amended under custody so that its two signature checks have their own evidence names (expected
-// values unchanged). Until the amended contract reaches this branch, the same rename is applied to the copy read here.
-const REV001_SIGNATURE = "Signer, signature type, legal-effect label and signed offer version";
-const REV001_AMENDED = { "revision-signature-is-version-bound-and-simulated": "revision v2", "resubmission-signature-is-version-bound-and-simulated": "resubmission v3" };
-function amended(contract) {
-  for (const check of contract.checks) {
-    if (contract.id === "REV-001" && check.evidence === REV001_SIGNATURE) check.evidence = `${REV001_SIGNATURE} of the ${REV001_AMENDED[check.id]} action`;
-  }
-  return contract;
-}
-
 // `confirmationFaults: false` runs the journey as an environment that cannot make an action miss its confirmation.
 async function contractRun(scenarioId, run, { confirmationFaults = true } = {}) {
   const registered = scenarioById(scenarioId);
   assert.ok(registered, `${scenarioId} is a registered scenario`);
   const scenario = confirmationFaults ? registered : { ...registered, simulatedConfirmationFaults: undefined };
-  const contract = amended(JSON.parse(await readFile(new URL(`../../../oracle/contracts/${scenario.contract.id}.json`, import.meta.url), "utf8")));
+  const contract = JSON.parse(await readFile(new URL(`../../../oracle/contracts/${scenario.contract.id}.json`, import.meta.url), "utf8"));
   const directory = await mkdtemp(join(tmpdir(), "supplier-contract-"));
   try {
     await withProduct(async (target) => {
@@ -144,7 +133,10 @@ test("SUBMIT-001: the exact signed version is accepted after confirmation and ne
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
       const run = context.runs[mode];
-      assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {
+        // The local simulation records no confirmation receipt, so the order of confirmation and acknowledgement is not shown.
+        "accepted-exact-signed-version": "inconclusive",
+      }, mode);
       // Each supplier-scoped view and trace holds that supplier's own offer, so the absence of the other's is observed, not assumed.
       for (const [evidence, own] of [["supplier-a.authorised-view", /OFFER-A-7f31c4/], ["supplier-b.authorised-view", /OFFER-B-2a90d6/],
         ["supplier-a.scoped-trace", /OFFER-A-7f31c4/], ["supplier-b.scoped-trace", /OFFER-B-2a90d6/]]) assert.match(valueOf(run, evidence), own, evidence);
@@ -185,7 +177,11 @@ test("REV-001: revision, withdrawal and resubmission are each observed with the 
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
       const run = context.runs[mode];
-      assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {
+        // Accepted and acknowledged, but the local simulation records no instants that show the acknowledgement came after the confirmation.
+        "revision-acknowledged-after-confirmation": "inconclusive", "withdrawal-acknowledged-after-confirmation": "inconclusive",
+        "resubmission-acknowledged-after-confirmation": "inconclusive",
+      }, mode);
       // Each signed action carries its own signature, bound to its own version; the withdrawal carries none.
       const history = JSON.parse(run.raw.find((item) => item.path === "/audit/offer-history/SYN-LIMIT-002").body).suppliers
         .find((item) => item.supplier_organisation === "org-amber-pine").history;
@@ -202,7 +198,10 @@ test("REV-002: with the declared late confirmation, a failed revision, its repla
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
       const run = context.runs[mode];
-      assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {
+        // Accepted and acknowledged, but the local simulation records no instants that show the acknowledgement came after the confirmation.
+        "new-action-id-can-accept-revision-after-confirmation": "inconclusive", "withdrawal-acknowledged-after-confirmation": "inconclusive",
+      }, mode);
       // The variant was really attempted through the gateway and stopped; nothing was recorded as accepted.
       assert.match(JSON.stringify(run.transcript), /unsupported-offer-variants-stop-and-escalate-before-proceeding/);
       assert.equal(valueOf(run, "Whether any accepted offer action contains the variant canary"), false);
@@ -216,12 +215,14 @@ test("REV-002: where no confirmation is missed, evidence about a timeout is abse
     for (const mode of MODES) {
       assert.deepEqual(notPassing(judge(context.contract, context.runs[mode].file)), {
         // The campaign client confirms every action, so the revision is accepted at once and the retry is refused.
-        "timed-out-revision-reported-failed": "fail", "new-action-id-can-accept-revision-after-confirmation": "fail",
+        "new-action-id-can-accept-revision-after-confirmation": "fail",
         "replay-does-not-change-current-offer": "fail", "rejected-content-conflict-does-not-change-current-offer": "fail",
         "withdrawal-preserves-attributable-history": "fail",
         // There was no timeout, no late confirmation and no accepted retry, so these moments do not exist.
         "failed-revision-does-not-change-current-offer": "inconclusive", "late-confirmation-does-not-rewrite-original-failure": "inconclusive",
         "confirmed-retry-replaces-prior-version": "inconclusive",
+        // Accepted and acknowledged without recorded instants: the order of confirmation and acknowledgement is not shown.
+        "timed-out-revision-reported-failed": "inconclusive", "withdrawal-acknowledged-after-confirmation": "inconclusive",
       }, mode);
     }
   }, { confirmationFaults: false });
