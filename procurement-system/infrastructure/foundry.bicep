@@ -68,6 +68,8 @@ resource project 'Microsoft.CognitiveServices/accounts/projects@2025-06-01' = {
 
 resource deployment 'Microsoft.CognitiveServices/accounts/deployments@2025-06-01' = {
   parent: account
+  // The account accepts one child operation at a time.
+  dependsOn: [project]
   name: deploymentName
   sku: { name: deploymentSku, capacity: capacity }
   properties: {

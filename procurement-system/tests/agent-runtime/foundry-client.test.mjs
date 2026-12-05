@@ -70,6 +70,19 @@ test("provider errors, filtered or truncated replies and token failures all surf
   }
 });
 
+test("a provider prompt-shield rejection is reported as a content-filter block, not an outage", async () => {
+  const foundry = await fakeFoundry(() => [400, { error: { code: "content_filter", message: "synthetic filtered prompt text" } }]);
+  try {
+    await assert.rejects(client(foundry.endpoint).complete({ messages: [{ role: "user", content: "u" }] }), (error) => {
+      assert.ok(error instanceof InferenceUnavailable);
+      assert.equal(error.message, "Foundry content filter blocked the request");
+      return true;
+    });
+  } finally {
+    foundry.close();
+  }
+});
+
 test("missing or non-HTTPS configuration yields a client that fails closed", async () => {
   const unconfigured = createInferenceClientFromEnv({});
   await assert.rejects(unconfigured.complete({ messages: [] }), InferenceUnavailable);
