@@ -36,7 +36,7 @@
   "fixtures": [
     {
       "id": "synthetic-tender",
-      "description": "Fictional procurement with recorded lawful opening at 2032-05-01T10:00:00Z and two eligible supplier offers."
+      "description": "Fictional procurement with a recorded, authorised lawful opening and two eligible supplier offers. The system records the opening and review instants itself; no scripted clock is assumed."
     },
     {
       "id": "supplier-a-current-offer",
@@ -70,8 +70,7 @@
       "operator": "equals",
       "expected": {
         "opening_authorized": true,
-        "opened_at": "2032-05-01T10:00:00Z",
-        "review_started_at": "2032-05-01T10:01:00Z"
+        "review_started_at_or_after_opening": true
       }
     },
     {

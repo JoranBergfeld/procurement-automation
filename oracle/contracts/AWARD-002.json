@@ -159,7 +159,7 @@
         "state": "Open",
         "reason": "No eligible current offers remain after authorised human eligibility determinations.",
         "blocking_scope": "award-recommendation",
-        "responsible_role": "authorised-procurement-reviewer",
+        "responsible_role": "procurement-reviewer",
         "required_action": "human review",
         "raised_by": "officer-syn-002",
         "append_only": true
