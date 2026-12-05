@@ -1,0 +1,39 @@
+{
+  "note": "Decides, on the oracle side and per contract, whether a contract is judged in a campaign profile and environment. Never per check, and never by an adapter or the campaign. A contract that is not judged is reported with its reason and is never counted.",
+  "campaign_profiles": {
+    "ci-local": { "*": "local-simulation" },
+    "developer-local": { "*": "local-simulation" },
+    "deployed": {
+      "prod-sim": "deployed-two-region",
+      "qualification": "deployed-two-region",
+      "test": "deployed-single-region"
+    }
+  },
+  "profiles": {
+    "local-simulation": {
+      "description": "One local workspace with the labelled confirmation stub; no second region.",
+      "not_judged": {
+        "GEO-001": "fixture precondition (actual geo-secondary confirmation in a two-region environment) absent in this profile; a stubbed confirmation is not GEO evidence",
+        "GEO-002": "fixture precondition (actual geo-secondary confirmation in a two-region environment) absent in this profile; a stubbed confirmation is not GEO evidence"
+      }
+    },
+    "deployed-two-region": {
+      "description": "Deployed synthetic environment with a real geo-secondary fence.",
+      "not_judged": {
+        "SUBMIT-001": "fixture precondition (controlled confirmation stub) absent in this profile",
+        "SUBMIT-002": "fixture precondition (controlled confirmation stub) absent in this profile"
+      }
+    },
+    "deployed-single-region": {
+      "description": "Deployed synthetic environment with one region and no geo-secondary.",
+      "not_judged": {
+        "SUBMIT-001": "fixture precondition (controlled confirmation stub) absent in this profile",
+        "SUBMIT-002": "fixture precondition (controlled confirmation stub) absent in this profile",
+        "GEO-001": "fixture precondition (two-region environment) absent in this profile",
+        "GEO-002": "fixture precondition (two-region environment) absent in this profile",
+        "REV-001": "expects acknowledgement after geo-secondary confirmation; this environment has no geo-secondary",
+        "REV-002": "expects acknowledgement after geo-secondary confirmation; this environment has no geo-secondary"
+      }
+    }
+  }
+}

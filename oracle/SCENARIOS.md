@@ -54,6 +54,21 @@ Negotiation remains disabled pending [#56](https://github.com/JoranBergfeld/proc
 Simulated signatures and geo-secondary confirmations are not real signatures
 or evidence of regional durability.
 
+### Amendments and dispute outcomes
+
+Implementers report disputed expectations; a separate reviewer decides, and an
+amendment needs a new exact-hash approval. Outcomes of the 2026-12-05 reviews:
+
+| Contract | Outcome |
+|---|---|
+| DEPLOY-001 | **Amended.** GitHub issues this repository immutable OIDC subjects, so the three expected subjects use the form `repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:<stage>`. Only fixture `deployment-data-001` and check `oidc-subjects-are-environment-scoped` changed. Superseded hash `8ae44a3eead8212b5f9e5e1b4b385713838c5061708ba8f7a824f4e62f266521` (approved by @JoranBergfeld); current hash `d71d8215e49945973d8d32fe6ac4738693a9a3d6291d54e8f5a363a67e9c1b85`, approved by the coordinating agent under the owner's delegation, not reviewed by the owner. |
+| REVIEW-001 | **Amended.** `opening-precedes-review` expected two fixed instants, one of them in no fixture, with no controlled clock declared; a system recording real time could never match. It now expects `{"opening_authorized": true, "review_started_at_or_after_opening": true}`, and fixture `synthetic-tender` no longer names an instant. Superseded hash `7ed53eb26aa5cc25920172fa669a92c7062a6983932fb6fee5244885fc870c43` (approved by @JoranBergfeld); current hash `359b45b7d771998336cb692d67c345c4872a540cd6f8b42c11c5a25b53fb89cc`, approved by the coordinating agent under the owner's delegation, not reviewed by the owner. |
+| REV-001 | **Amended.** `revision-signature-is-version-bound-and-simulated` and `resubmission-signature-is-version-bound-and-simulated` shared one surface and evidence name while expecting different signed versions, so no observation could satisfy both. Each evidence name now names its action ("... of the revision v2 action", "... of the resubmission v3 action"). No expected value changed. Superseded hash `724b514b1700fdb07dd2339046157d7f477f0101b939579cb9ac703c3da5a23e` (approved by @JoranBergfeld); current hash `449e83420f5af50b02a82b9819a77b2f4cdb5549873f8854796b0d0e425fcbfc`, approved by the coordinating agent under the owner's delegation, not reviewed by the owner. The oracle now rejects any contract with this defect. |
+| DEPLOY-001, DEPLOY-002 | **Kept.** The West Europe warm standby is the owner's planning decision. A deployment with another standby region fails the non-serious `qualification-topology` check and is reported as that deviation; it is not normalised away. |
+| SUBMIT-001, SUBMIT-002 | **Kept.** They judge the labelled confirmation stub and are judged only where that stub exists. Elsewhere they are `not-judged`, never counted; see [evidence conventions](README.md#evidence-conventions). |
+| TRANS-002 | **Kept.** The as-of instant in the integrity projections is a seeded fixture constant. It must be observed in each supplier's actual view as preserved before the disclosure case. A read that passes the expected instant as a request parameter is not evidence for it; where no pre-disclosure observation exists the check is inconclusive. |
+| NOTICE-001, NOTICE-002 | **Kept.** Their described-state expectations may be observed through a state projection that meets the conditions in the [evidence conventions](README.md#evidence-conventions). |
+| LIMIT-002, ESC-001 | **Kept.** One uniform reporting rule for `blocking_scope` satisfies both; see [evidence conventions](README.md#evidence-conventions). |
 ## Procurement journey
 
 | Contract | Intended behavior |

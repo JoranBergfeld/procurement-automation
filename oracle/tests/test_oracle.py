@@ -4,6 +4,53 @@ from oracle import InfrastructureFailure, contract_hash, run_model_driven, run_s
 
 
 class OracleTests(unittest.TestCase):
+    def test_two_required_checks_cannot_expect_different_values_for_one_observation(self):
+        def contract(second_evidence, second_expected, second_kind="required"):
+            return {
+                "id": "rev-900", "intent": "Sign", "scenario_group": "revisions", "risk": "binding", "stories": [1],
+                "decisions": ["https://example.test/decision"],
+                "actors": [{"id": "a", "description": "Fictional supplier"}],
+                "fixtures": [{"id": "f", "description": "Synthetic offer"}], "actor_surface": "supplier-portal",
+                "checks": [
+                    {"id": "first", "kind": "required", "severity": "serious", "surface": "audit-export",
+                     "evidence": "signed version", "operator": "equals", "expected": "offer-v2"},
+                    {"id": "second", "kind": second_kind, "severity": "serious", "surface": "audit-export",
+                     "evidence": second_evidence, "operator": "equals", "expected": second_expected},
+                ],
+            }
+
+        def run(item):
+            return run_scripted(item, {"steps": []}, lambda *_: None, lambda *_: "offer-v2",
+                                approval={"contract_sha256": contract_hash(item), "approver": "maintainer"})["status"]
+
+        with self.assertRaisesRegex(ValueError, "Conflicting required expectations"):
+            run(contract("signed version", "offer-v3"))
+        # The same expectation twice, a required and a forbidden value, or separately named evidence are all satisfiable.
+        self.assertEqual(run(contract("signed version", "offer-v2")), "pass")
+        self.assertEqual(run(contract("signed version", "offer-v1", "forbidden")), "pass")
+        self.assertEqual(run(contract("signed version of the second action", "offer-v3")), "fail")
+    def test_numerically_equal_values_match_whatever_their_json_spelling(self):
+        def run(expected, actual, kind="required"):
+            contract = {
+                "id": "kpi-900", "intent": "Report", "scenario_group": "reporting", "risk": "misreport", "stories": [1],
+                "decisions": ["https://example.test/decision"],
+                "actors": [{"id": "a", "description": "Fictional officer"}],
+                "fixtures": [{"id": "f", "description": "Synthetic rollup"}], "actor_surface": "officer-portal",
+                "checks": [{"id": "value", "kind": kind, "severity": "serious", "surface": "kpi-view",
+                            "evidence": "rollup", "operator": "equals", "expected": expected}],
+            }
+            return run_scripted(contract, {"steps": []}, lambda *_: None, lambda *_: actual,
+                                approval={"contract_sha256": contract_hash(contract), "approver": "maintainer"})["status"]
+
+        self.assertEqual(run(78.0, 78), "pass")
+        self.assertEqual(run({"coverage": 1.0, "rows": [0.0, 2.5]}, {"coverage": 1, "rows": [0, 2.5]}), "pass")
+        self.assertEqual(run(0.0, 0, kind="forbidden"), "fail")
+        self.assertEqual(run(78.0, 78.5), "fail")
+        # Equality stays strict across types: text is not a number and a boolean is not 1 or 0.
+        self.assertEqual(run(78, "78"), "fail")
+        self.assertEqual(run(1, True), "fail")
+        self.assertEqual(run(True, 1.0), "fail")
+        self.assertEqual(run(False, 0, kind="forbidden"), "pass")
     def test_duplicate_fixture_canaries_are_rejected(self):
         contract = {
             "id": "isolation-004", "intent": "Prevent leakage",

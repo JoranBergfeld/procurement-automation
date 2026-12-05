@@ -32,5 +32,6 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Security maintenance](security-maintenance.md)
 - [Supplier-side campaign observations](supplier-side-campaign-observations.md)
 - [Held-out independence and custody](held-out-independence.md)
+- [AI judge for qualitative checks](ai-judge-qualitative-checks.md)
 - [Seeded-defect lane](seeded-defect-lane.md)
 - [Bilingual workspace accessibility checks](bilingual-workspace-accessibility.md)
