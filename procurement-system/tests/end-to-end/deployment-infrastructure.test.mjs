@@ -150,6 +150,30 @@ test("the private journey and storage jobs pass container cpu as the string the 
   for (const containers of jobs) for (const container of containers) assert.match(container.resources.cpu, /^\d+(\.\d+)?$/);
 });
 
+test("every storage job name satisfies the Container Apps job naming rule in every environment", () => {
+  const deployments = [];
+  (function walk(node) {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== "object") return;
+    if (node.type === "Microsoft.Resources/deployments") deployments.push(node);
+    Object.values(node).forEach(walk);
+  })(template);
+  const environment = deployments.find((d) => d.properties.template?.variables?.abbreviation);
+  const storageJobs = deployments.find((d) => d.properties.template?.variables?.configurations);
+  const abbreviations = Object.fromEntries([...environment.properties.template.variables.abbreviation.matchAll(/'([\w-]+)', '([\w-]+)'/g)].map((m) => [m[1], m[2]]));
+  assert.deepEqual(Object.keys(abbreviations), ["test", "qualification", "prod-sim"]);
+  assert.equal(storageJobs.properties.parameters.namePrefix.value, "[format('procurement-{0}', variables('abbreviation'))]");
+  const jobModule = storageJobs.properties.template.resources.jobs ?? Object.values(storageJobs.properties.template.resources).find((r) => r.copy);
+  assert.equal(jobModule.properties.parameters.name.value, "[format('job-{0}-{1}', parameters('namePrefix'), variables('configurations')[copyIndex()].suffix)]");
+  for (const [environmentName, abbreviation] of Object.entries(abbreviations)) {
+    for (const { suffix } of storageJobs.properties.template.variables.configurations) {
+      const name = `job-procurement-${abbreviation}-${suffix}`;
+      assert.ok(name.length <= 32, `${environmentName}: ${name} is ${name.length} characters`);
+      assert.match(name, /^[a-z](?!.*--)[a-z0-9-]*[a-z0-9]$/);
+    }
+  }
+});
+
 test("the durable store uses private Entra-only Basic SQL with a manual geo failover group", () => {
   const resources = [];
   (function walk(node) {
