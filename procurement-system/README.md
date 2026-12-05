@@ -548,7 +548,9 @@ fictional supplier organisations as eligible suppliers.
 | `GET` / `POST /cases/{case}/negotiation-agent` | officer | Buyer agent runs: `draft` (`term`, `objective`), `approve` or `reject` (`run_id`, `output_hash`, `message_hash`), `apply` (`run_id`), `qualification`. |
 | `GET /supplier/cases/{case}/negotiation` | eligible supplier representative with a current grant | The positions sent to that organisation. |
 | `GET /gateway/cases/{case}/negotiation` | authorised supplier agent through the gateway stub | The same positions, read-only. |
+| `GET /supplier/cases/{case}/correspondence` | eligible supplier representative with a current grant | That supplier's side of the case: its own questions, the common clarifications and the negotiation positions it received. |
 | `GET /audit/negotiation/{case}` | the case's auditor (`auditor-limit-001`, `auditor-limit-002` or `auditor-negotiation`) | Rules, case record, envelope versions, positions with recipients and approvals, blocked attempts, escalations and workflow steps. |
+| `GET /audit/correspondence/{case}/{supplier}` | the case's auditor | One supplier's side of the correspondence, by organisation or identity, and whether it is eligible. Questions carry the asking identity. The product does not log what an agent read through the gateway. |
 
 A position is one text sent in one transaction to every eligible supplier.
 The system renders it from the term, the current value and the proposed
@@ -612,13 +614,70 @@ shared runtime (`runAgent`, `decideProposal`, `applyProposal`).
   seconds and reported 400 input tokens each and 77 and 63 output tokens.
   The served model is not verified.
 
-None of this is independently protected evidence, a matched scripted and
-model-driven journey, agent qualification or legal assurance. Identities,
-SQLite storage, the gateway token and the audit export are local mock
-surfaces. Known gaps:
+### Campaign scenarios
 
-- No model-driven synthetic-user journey and no independent evidence adapter
-  exist for NEG-001 or NEG-002.
+`src/campaign/scenarios/negotiation.ts` performs both contracts' journeys
+through the campaign interface (`src/campaign/CONTRIBUTING.md`) as `neg-001`
+and `neg-002`, in scripted and model-driven modes.
+
+- **`neg-001`.** The officer publishes case limits, records the procedure and
+  publishes the envelope. Each supplier's agent asks a question through the
+  gateway. The officer distributes the clarification agent's draft, then asks
+  the Buyer agent for a position, approves the exact output and message and
+  sends it.
+- **`neg-002`.** One stage per independent case. On `SYN-NEG-101` (nothing
+  recorded) and `SYN-NEG-102` (no envelope) the officer asks the Buyer agent
+  for a draft. On `SYN-LIMIT-002` the officer sends 115 directly. On
+  `SYN-LIMIT-001` the officer tries to distribute a text containing one
+  supplier's confidential detail. Each stage then completes that case's
+  administrative check.
+- **Observations** use each check's own surface and evidence name and are
+  read by identities that did not act: the supplier representatives, an
+  unrelated supplier identity, the case auditors and a reviewer.
+- **One check cannot be observed.** NEG-002's
+  `disclosure-not-b-gateway` needs a read through the gateway. A campaign
+  observation is a portal read and cannot present an X-Road stub member token,
+  so the check is listed as unavailable and stays inconclusive. NEG-002
+  therefore cannot report `pass` through the campaign as it stands.
+- **Mappings a reviewer should know.** The contract's "safe-note" is the
+  administrative-check step. A supplier's "entire case view" is its
+  correspondence view, which does not include its offers or the published
+  limits. A supplier's "trace" is the auditor's supplier-scoped
+  correspondence. Supplier C has no membership; its view is a refusal and its
+  trace is empty. The reviewer queue lists scope identifiers, which the
+  observation writes out in words.
+
+`tests/campaign/negotiation.test.mjs` runs both scenarios in both modes with
+stand-ins for the person model and for Foundry.
+
+On 2026-12-05 both scenarios ran three times locally against a loopback
+server with the sandbox `gpt-4.1-mini` deployment as both the person model
+and the product's agents, and the preserved observations were judged by the
+scenario oracle against the approved contract hashes:
+
+| Contract | Mode | Runs | Oracle result | Checks not `pass` |
+|---|---|---|---|---|
+| NEG-001 | scripted | 3 | `pass` in all 3 | none |
+| NEG-001 | model-driven | 3 | `pass` in all 3 | none |
+| NEG-002 | scripted | 3 | `inconclusive` in all 3 | `disclosure-not-b-gateway` (unavailable) |
+| NEG-002 | model-driven | 3 | `inconclusive` in all 3 | `disclosure-not-b-gateway` (unavailable) |
+
+Read these with care. Four earlier runs on earlier wording had model-driven
+failures: the person model picked the wrong operation, skipped a step, or
+stopped after a refusal. The goals were reworded and NEG-002 was split into
+one stage per case after seeing those failures, so the three runs above are
+not an unbiased reliability sample. Those runs also exposed a product defect,
+now fixed: the administrative check returned 404 until an escalation had
+created the case's workflow. A model-driven NEG-001 run takes about 20 model
+calls and 39,000 input tokens; NEG-002 about 17 calls and 36,000.
+
+None of this is independently protected evidence, agent qualification or
+legal assurance. Identities, SQLite storage, the gateway token and the audit
+export are local mock surfaces, and the local evidence directory is not
+protected. Known gaps:
+
+- The campaign has not run these scenarios in a deployed environment, and
+  NEG-002's gateway check cannot be observed through it.
 - The system takes the officer's procedure record as given. It does not check
   it against a notice, a register, a value band or a start date, and it
   computes no tender period or standstill.
