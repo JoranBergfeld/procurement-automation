@@ -2,10 +2,13 @@
   "name": "synthetic-procurement-workspace",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node src/officer-workspace/server.ts",
-    "test": "node --test tests/end-to-end/*.test.mjs",
+    "test": "node --test tests/end-to-end/*.test.mjs tests/agent-runtime/*.test.mjs",
+    "test:live-foundry": "node --test tests/live/foundry-live.test.mjs",
     "typecheck": "tsc --noEmit",
     "deploy:promote": "node scripts/promote.mjs",
     "deploy:collect": "node scripts/collect-deployment-evidence.mjs",
@@ -18,6 +21,7 @@
     "yaml": "^2.8.2"
   },
   "dependencies": {
+    "@azure/identity": "^4.14.1",
     "mssql": "^12.8.2"
   }
 }

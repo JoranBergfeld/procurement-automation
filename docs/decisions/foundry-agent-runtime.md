@@ -1,0 +1,34 @@
+# Foundry agent runtime
+
+**Status:** Implementation decision for the synthetic sandbox, 2026. Not qualified for production; the gaps below stay open.
+
+## Decision
+
+- Government agents run as application code in Azure Container Apps. Azure AI Foundry supplies **model inference only**, through the Azure OpenAI-compatible chat completions endpoint of a Foundry (AIServices) resource with a Foundry project. Foundry Agent Service hosted agents, threads and file stores are not used, so procurement content and agent state stay in the system's own stores ([#57](https://github.com/JoranBergfeld/procurement-automation/issues/57): "Foundry supplies inference").
+- Every agent is built on one shared runtime seam, `procurement-system/src/agent-runtime/`. An agent declares its id, version, instructions, permitted actions, output JSON schema, input renderer, optional domain validation and a mapping from output to proposed actions. The runtime owns everything that must not differ between agents.
+- **Agents propose; humans approve.** A run ends as `proposed` (awaiting a recorded human decision), `held` (policy-blocked and escalated), `blocked` (unauthorised requester, paused, or version-pin mismatch) or `failed` (model unavailable or invalid output). Nothing an agent produces takes effect until `decideProposal` records an authorised human approval bound to the exact output hash and `applyProposal` re-checks pause and policy.
+- Every proposed action passes `checkAgentAction` in `officer-workspace/limits.ts`, the same policy and case-limit rules the officer route uses. Blocks raise a policy escalation attributed to `agent:<id>`. Negotiation actions are blocked unconditionally until legal clearance ([#56](https://github.com/JoranBergfeld/procurement-automation/issues/56)).
+- Fail closed: a missing or non-HTTPS configuration, token failure, provider error, content filter, truncated reply, non-JSON output or schema/domain violation never produces a proposal.
+- The first run of an agent on a case pins its agent version and model binding (deployment, model name, version). Later runs with a different version are blocked until a named human moves the pin at a recorded checkpoint.
+- Model and version are configured centrally through the release (`FOUNDRY_*` environment, `infrastructure/foundry.bicep` with no default model or version, `versionUpgradeOption: NoAutoUpgrade`, `DataZoneStandard` only). A model change is a new release that must pass [#92](https://github.com/JoranBergfeld/procurement-automation/issues/92) qualification.
+- Authentication is Entra-only (`disableLocalAuth: true`); callers receive only the Cognitive Services OpenAI User role.
+- Requester and supplier text is passed to the model only inside a delimited untrusted-input block, with a system rule that it is data, not instructions.
+- Each run is recorded with input and output hashes, binding, reported served model (recorded as unverified), token usage and duration. `qualificationAttemptFromRun` maps a run into a #92 attempt with `outcome` and `qualitative` left `inconclusive`; the runtime never claims correctness against the scenario oracle.
+
+## Consequences
+
+- Agent sessions (Requirement Structuring, Evaluation, Audit & Transparency, Buyer clarification) implement only an `AgentDefinition` and the domain `apply` function; they inherit gating, pinning, recording and fail-closed behaviour.
+- Unit and integration tests inject a fake `InferenceClient` and need no Azure. A separate opt-in live test (`npm run test:live-foundry`) exercises the real deployment.
+
+## Open questions and gaps
+
+- The Foundry resource is deployed with a public, Entra-only endpoint for the synthetic sandbox. Private endpoint, DNS and per-environment wiring into `main.bicep` are not done.
+- Resume after a pause is deliberately not implemented in the runtime; it belongs to the escalation/authority flow.
+- Token cost is not priced, so qualification attempts carry `costUsd: null`.
+- See [Foundry inference assumptions](../assumptions/foundry-inference.md).
+
+## Sources
+
+- [#57 specification](https://github.com/JoranBergfeld/procurement-automation/issues/57)
+- [Azure primary region and data boundary](azure-region-and-data-boundary.md)
+- [#92 qualify an agent release](https://github.com/JoranBergfeld/procurement-automation/issues/92)

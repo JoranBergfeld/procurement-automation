@@ -16,6 +16,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 
 - [AI Act classification and logging](ai-act-classification.md)
 - [Business case and counterfactual](business-case-and-counterfactual.md)
+- [Foundry inference](foundry-inference.md)
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)
 - [Procurement records and retention](records-and-retention.md)

@@ -1,0 +1,171 @@
+// Inference port for government agents. Agents run in Container Apps; Azure AI Foundry supplies inference only.
+// Callers depend on InferenceClient, so tests inject a fake and production injects FoundryInferenceClient.
+
+export type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
+
+// The centrally configured deployment an agent release is pinned to. The served model name the provider reports is
+// recorded separately and never treated as verified identity.
+export type ModelBinding = {
+  provider: string;
+  deployment: string;
+  modelName: string;
+  modelVersion: string;
+  endpointHost: string;
+};
+
+export type InferenceRequest = {
+  messages: ChatMessage[];
+  responseSchema?: { name: string; schema: Record<string, unknown> };
+  maxOutputTokens?: number;
+  timeoutMs?: number;
+};
+
+export type InferenceResult = {
+  content: string;
+  servedModel: string | null;
+  usage: { inputTokens: number; outputTokens: number } | null;
+};
+
+export interface InferenceClient {
+  readonly binding: ModelBinding;
+  complete(request: InferenceRequest): Promise<InferenceResult>;
+}
+
+export class InferenceUnavailable extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InferenceUnavailable";
+  }
+}
+
+export type FoundryClientOptions = {
+  endpoint: string;
+  deployment: string;
+  modelName: string;
+  modelVersion: string;
+  apiVersion?: string;
+  getToken?: () => Promise<string>;
+  timeoutMs?: number;
+};
+
+const COGNITIVE_SCOPE = "https://cognitiveservices.azure.com/.default";
+const DEFAULT_API_VERSION = "2024-10-21";
+
+function safeEndpoint(endpoint: string): URL | null {
+  try {
+    const url = new URL(endpoint);
+    const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+    return url.protocol === "https:" || (url.protocol === "http:" && loopback) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+// Entra-only token acquisition. In Container Apps AZURE_CLIENT_ID selects the runtime user-assigned identity;
+// locally DefaultAzureCredential uses the developer's Azure CLI sign-in. API keys are never used.
+export function entraTokenProvider(clientId?: string): () => Promise<string> {
+  let credential: { getToken(scope: string): Promise<{ token: string } | null> } | undefined;
+  return async () => {
+    if (!credential) {
+      const identity = await import("@azure/identity");
+      credential = new identity.DefaultAzureCredential(clientId ? { managedIdentityClientId: clientId } : {});
+    }
+    const token = await credential.getToken(COGNITIVE_SCOPE);
+    if (!token?.token) throw new Error("no Entra token");
+    return token.token;
+  };
+}
+
+// Azure OpenAI-compatible chat completions on the Foundry resource. Any failure fails closed as InferenceUnavailable;
+// response bodies are not echoed into errors so supplier or case content cannot leak into logs.
+export class FoundryInferenceClient implements InferenceClient {
+  readonly binding: ModelBinding;
+  readonly #url: string;
+  readonly #getToken: () => Promise<string>;
+  readonly #timeoutMs: number;
+
+  constructor(options: FoundryClientOptions) {
+    const url = safeEndpoint(options.endpoint);
+    if (!url) throw new InferenceUnavailable("Foundry endpoint must be HTTPS");
+    this.binding = {
+      provider: "azure-ai-foundry", deployment: options.deployment, modelName: options.modelName,
+      modelVersion: options.modelVersion, endpointHost: url.host,
+    };
+    const base = url.href.replace(/\/+$/, "");
+    this.#url = `${base}/openai/deployments/${encodeURIComponent(options.deployment)}/chat/completions?api-version=${encodeURIComponent(options.apiVersion ?? DEFAULT_API_VERSION)}`;
+    this.#getToken = options.getToken ?? entraTokenProvider();
+    this.#timeoutMs = options.timeoutMs ?? 60000;
+  }
+
+  async complete(request: InferenceRequest): Promise<InferenceResult> {
+    let token: string;
+    try {
+      token = await this.#getToken();
+    } catch {
+      throw new InferenceUnavailable("Entra token unavailable");
+    }
+    const body: Record<string, unknown> = { messages: request.messages, temperature: 0 };
+    if (request.maxOutputTokens) body.max_tokens = request.maxOutputTokens;
+    if (request.responseSchema) {
+      body.response_format = { type: "json_schema", json_schema: { ...request.responseSchema, strict: false } };
+    }
+    let response: Response;
+    try {
+      response = await fetch(this.#url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(request.timeoutMs ?? this.#timeoutMs),
+      });
+    } catch (error) {
+      throw new InferenceUnavailable(`Foundry request failed: ${(error as Error).name}`);
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new InferenceUnavailable(`Foundry returned HTTP ${response.status}`);
+    }
+    let payload: any;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new InferenceUnavailable("Foundry returned unreadable JSON");
+    }
+    const choice = payload?.choices?.[0];
+    if (choice?.finish_reason !== "stop" || typeof choice?.message?.content !== "string") {
+      throw new InferenceUnavailable(`Foundry reply incomplete: ${String(choice?.finish_reason ?? "missing")}`);
+    }
+    const usage = payload.usage;
+    return {
+      content: choice.message.content,
+      servedModel: typeof payload.model === "string" ? payload.model : null,
+      usage: usage && Number.isFinite(usage.prompt_tokens) && Number.isFinite(usage.completion_tokens)
+        ? { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens } : null,
+    };
+  }
+}
+
+class UnavailableInferenceClient implements InferenceClient {
+  readonly binding: ModelBinding = { provider: "unconfigured", deployment: "", modelName: "", modelVersion: "", endpointHost: "" };
+  readonly #reason: string;
+  constructor(reason: string) {
+    this.#reason = reason;
+  }
+  async complete(): Promise<InferenceResult> {
+    throw new InferenceUnavailable(this.#reason);
+  }
+}
+
+// Central SDLC configuration: the deployment and its fixed model version come from the environment of the release,
+// never from the agent or the model. Incomplete or insecure configuration fails closed rather than throwing at start-up.
+export function createInferenceClientFromEnv(env: Record<string, string | undefined> = process.env): InferenceClient {
+  const endpoint = env.FOUNDRY_OPENAI_ENDPOINT;
+  const deployment = env.FOUNDRY_MODEL_DEPLOYMENT;
+  const modelName = env.FOUNDRY_MODEL_NAME;
+  const modelVersion = env.FOUNDRY_MODEL_VERSION;
+  if (!endpoint || !deployment || !modelName || !modelVersion) return new UnavailableInferenceClient("Foundry inference is not configured");
+  if (!safeEndpoint(endpoint)) return new UnavailableInferenceClient("Foundry endpoint must be HTTPS");
+  return new FoundryInferenceClient({
+    endpoint, deployment, modelName, modelVersion, apiVersion: env.FOUNDRY_API_VERSION,
+    getToken: entraTokenProvider(env.AZURE_CLIENT_ID),
+  });
+}

@@ -1151,3 +1151,27 @@ legal permission is implied. Real qualification needs separately approved
 settings and exact contract hashes, protected independent evidence and
 judging, matched candidate/baseline conditions, resource thresholds, and
 authenticated role assignments; none is supplied by this prototype.
+
+## Shared agent runtime (Foundry inference)
+
+Agents are built on `src/agent-runtime/` (see
+`docs/decisions/foundry-agent-runtime.md`). An agent supplies an
+`AgentDefinition` (`id`, `version`, `instructions`, `permittedActions`,
+`outputSchema`, `renderInput`, optional `validateOutput`, `proposals`).
+`runAgent(db, client, definition, context)` checks the requester, pause state
+and per-case version pin, calls the model, validates the JSON output and
+checks every proposed action with `checkAgentAction` (the officer policy and
+case-limit rules; negotiation is always blocked until #56). Results are
+`proposed`, `held`, `blocked` or `failed`; nothing takes effect until
+`decideProposal` records an authorised human approval of the exact output
+hash and `applyProposal` re-checks pause and policy. `qualificationAttemptFromRun`
+maps a run to a #92 attempt, leaving the oracle outcome `inconclusive`.
+
+Tests inject a fake `InferenceClient`; `npm test` needs no Azure. Production
+uses `createInferenceClientFromEnv`, which reads `FOUNDRY_OPENAI_ENDPOINT`,
+`FOUNDRY_MODEL_DEPLOYMENT`, `FOUNDRY_MODEL_NAME`, `FOUNDRY_MODEL_VERSION`,
+optional `FOUNDRY_API_VERSION` and `AZURE_CLIENT_ID`, authenticates with Entra
+and fails closed when configuration is missing. `infrastructure/foundry.bicep`
+deploys the Entra-only Foundry account, project and a `DataZoneStandard`,
+`NoAutoUpgrade` model deployment in Sweden Central. With those outputs set,
+`FOUNDRY_LIVE_TEST=1 npm run test:live-foundry` runs the opt-in live probe.
