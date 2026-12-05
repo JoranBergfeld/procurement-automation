@@ -65,15 +65,14 @@ test("buyer drafts from a recorded question, and only an exact human approval pu
   assert.doesNotMatch(published.text, /NEG001-ORIGIN-A-7c91|org-amber-pine/);
 });
 
-test("negotiation and price-change proposals are held by policy and never approved or applied", async (t) => {
-  for (const action of ["propose-negotiation-round", "apply-negotiation-envelope", "change-price", "record-value-commitment"]) {
+test("negotiation and price-change proposals from the clarification agent are held by policy and never approved or applied", async (t) => {
+  for (const action of ["propose-negotiation-position", "propose-negotiation-round", "apply-negotiation-envelope", "change-price", "record-value-commitment"]) {
     const { db, questionId } = setup();
     t.after(() => db.close());
     const run = await draftBuyerClarification({ db, caseReference, questionId, requestedBy: "officer-case-001",
       inference: fakeInference(questionId, { action }) });
     assert.equal(run.status, "held", action);
-    assert.equal(run.policy[0].reason, /negotiat/.test(action)
-      ? "negotiation-disabled-pending-legal-clearance" : "action-not-permitted-for-agent");
+    assert.equal(run.policy[0].reason, "action-not-permitted-for-agent");
     assert.ok(run.policy[0].escalationId);
     assert.equal(decideProposal(db, { runId: run.runId, decidedBy: "officer-case-001", authorised: true,
       decision: "approved", outputHash: run.record.outputHash }).status, "rejected");

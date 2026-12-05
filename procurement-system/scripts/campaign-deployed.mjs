@@ -11,7 +11,7 @@ import { registryTokenProvider } from "../src/campaign/model.ts";
 
 const { values } = parseArgs({ options: {
   environment: { type: "string" }, subscription: { type: "string" }, registry: { type: "string" },
-  evidence: { type: "string" }, result: { type: "string" }, "timeout-minutes": { type: "string" }, scenarios: { type: "string" },
+  evidence: { type: "string" }, result: { type: "string" }, "timeout-minutes": { type: "string" },
 } });
 for (const name of ["environment", "subscription", "registry", "evidence", "result"]) {
   if (!values[name]) throw new Error(`--${name} is required`);
@@ -23,7 +23,7 @@ try {
   const getAadToken = registryTokenProvider({ FOUNDRY_AZURE_SUBSCRIPTION_ID: values.subscription });
   const result = await runDeployedCampaign({
     environment: values.environment, subscriptionId: values.subscription, registry: values.registry, output: values.evidence,
-    runner: run, log: (message) => console.error(message), ...(values.scenarios ? { scenarios: values.scenarios } : {}),
+    runner: run, log: (message) => console.error(message),
     timeoutMinutes: Number(values["timeout-minutes"] ?? 200),
     pull: (options) => pullEvidence({ ...options, getAadToken, tenantId: process.env.AZURE_TENANT_ID }),
   });

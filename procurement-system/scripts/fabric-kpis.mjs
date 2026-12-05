@@ -9,7 +9,10 @@ import { fileURLToPath } from "node:url";
 import sql from "mssql";
 import { syntheticKpiEvidence } from "../src/officer-workspace/kpis.ts";
 import { buildFabricKpiDataset, fabricSchemas, publishFabricKpis, readFabricTables, reconcileFabricKpis } from "../src/reporting/fabric-kpis.ts";
-import { publishReconciliation, reportDefinition, semanticModelDefinition } from "../src/reporting/fabric-dashboard.ts";
+import { checkVisual, publishReconciliation, reconciliationRows, reportDefinition, semanticModelDefinition, visualChecks } from "../src/reporting/fabric-dashboard.ts";
+import { loadCampaign } from "../src/reporting/campaign.ts";
+import { recomputeCampaignKpis } from "../src/reporting/campaign-recompute.ts";
+import { campaignFabricDatasets, reconcileCampaignFabric } from "../src/reporting/fabric-campaign.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const env = (name, fallback) => process.env[name] || fallback;
@@ -25,6 +28,8 @@ const config = {
   admins: env("FABRIC_WORKSPACE_ADMIN_OBJECT_IDS", "").split(",").map((s) => s.trim()).filter(Boolean),
   asOf: env("FABRIC_KPI_AS_OF", "2026-03-01T00:00:00Z"),
   evidence: env("FABRIC_EVIDENCE_PATH", resolve(process.cwd(), "fabric-kpi-evidence.json")),
+  // Optional campaign export (manifest plus one workspace image per tender run), published beside the contract fixtures.
+  campaign: process.argv.find((a) => a.startsWith("--campaign-manifest="))?.slice("--campaign-manifest=".length) || env("FABRIC_CAMPAIGN_MANIFEST"),
 };
 const FABRIC = "https://api.fabric.microsoft.com/v1";
 const log = (message) => console.log(`[fabric-kpis] ${message}`);
@@ -183,13 +188,20 @@ async function apply() {
       };
       const port = onelakePort(ws, lakehouse, query, refresh);
       const datasets = ["KPI-001", "KPI-002"].map((id) => buildFabricKpiDataset(id, syntheticKpiEvidence(id), config.asOf));
+      const campaign = config.campaign ? loadCampaign(resolve(config.campaign)) : null;
+      const campaignDatasets = campaign ? campaignFabricDatasets(campaign) : [];
+      const fixtureDatasets = datasets.length;
+      datasets.push(...campaignDatasets);
       await publishFabricKpis(port, datasets);
       const contracts = { "KPI-001": "kpi-001", "KPI-002": "kpi-002" };
       const results = [];
-      for (const d of datasets) {
+      for (const d of datasets.slice(0, fixtureDatasets)) {
         const contract = JSON.parse(readFileSync(resolve(root, "..", "oracle", "contracts", `${contracts[d.manifest.dataset]}.json`), "utf8"));
         results.push(reconcileFabricKpis(contract, await readFabricTables(port, d.manifest.dataset), d.manifest));
       }
+      // Campaign data has no oracle contract: it is reconciled against its source digest and a separate SQL recompute.
+      const recompute = campaign ? recomputeCampaignKpis(resolve(config.campaign), campaign.manifest.exportedAt) : {};
+      for (const d of campaignDatasets) results.push(reconcileCampaignFabric(d, await readFabricTables(port, d.manifest.dataset), recompute));
       await publishReconciliation(port, results);
       await refresh();
       const columns = await query("SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'dbo'");
@@ -208,28 +220,41 @@ async function apply() {
         if (latest?.status === "Failed" || i > 60) throw new Error(`Semantic model refresh ${latest?.status ?? "did not start"}`);
         await sleep(5000);
       }
-      const dax = 'EVALUATE ROW("eligible", [Eligible units], "observed", [Observed units], "missing", [Missing units], ' +
-        '"sources", [Source observations], "passed", [Checks passed], "failed", [Checks failed])';
-      const [served] = (await json(await call("POST", `${datasetUrl}/executeQueries`, { queries: [{ query: dax }] }, pbi))).results[0].tables[0].rows;
-      const rollups = datasets.flatMap((d) => d.tables.workflow_rollups);
-      const total = (k) => rollups.reduce((a, r) => a + (r[k] ?? 0), 0);
-      const expected = { eligible: total("eligible"), observed: total("observed"), missing: total("missing"),
-        sources: datasets.reduce((a, d) => a + d.manifest.source_observation_count, 0),
-        passed: results.reduce((a, r) => a + r.checks.filter((c) => c.passed).length, 0),
-        failed: results.reduce((a, r) => a + r.checks.filter((c) => !c.passed).length, 0) };
-      const actual = Object.fromEntries(Object.keys(expected).map((k) => [k, Number(served[`[${k}]`] ?? 0)]));
-      const dashboard = { expected_from_source: expected, served_by_semantic_model: actual,
-        passed: Object.keys(expected).every((k) => expected[k] === actual[k]) };
-      log(`dashboard measures ${dashboard.passed ? "match" : "DO NOT match"} the local source`);
-      const report = await ensureItem(ws, "Report", config.report, definition(reportDefinition({ id: model.id, name: config.model, workspace: config.workspace }).parts));
+      // Each visual's own query is run against the refreshed model and its rows compared with the local source tables.
+      const source = { workflow_rollups: datasets.flatMap((d) => d.tables.workflow_rollups),
+        kpi_manifest: datasets.flatMap((d) => d.tables.kpi_manifest), kpi_reconciliation: reconciliationRows(results) };
+      const visualResults = [];
+      for (const check of visualChecks(source)) {
+        const served = (await json(await call("POST", `${datasetUrl}/executeQueries`, { queries: [{ query: check.dax }] }, pbi))).results[0].tables[0].rows;
+        visualResults.push(checkVisual(check, served));
+      }
+      const reportParts = reportDefinition({ id: model.id, name: config.model, workspace: config.workspace }).parts;
+      const report = await ensureItem(ws, "Report", config.report, definition(reportParts));
+      // Read the stored report back: the visuals Fabric holds must be the ones that were checked.
+      const stored = await lro("POST", `${FABRIC}/workspaces/${ws.id}/reports/${report.id}/getDefinition`);
+      const storedReport = stored?.definition?.parts?.find((p) => p.path === "report.json");
+      const titles = (text) => JSON.parse(text).sections.flatMap((s) => s.visualContainers.map((v) => {
+        const c = JSON.parse(v.config).singleVisual;
+        return `${c.visualType}:${(c.projections?.Values ?? []).map((x) => x.queryRef).join(",")}`;
+      })).sort();
+      const sent = titles(reportParts.find((p) => p.path === "report.json").payload);
+      const held = storedReport ? titles(Buffer.from(storedReport.payload, "base64").toString("utf8")) : null;
+      const rendered = await renderReport(ws, report, pbi);
+      const dashboard = { visuals: visualResults, stored_report_matches_definition: !!held && JSON.stringify(held) === JSON.stringify(sent),
+        rendered, passed: visualResults.every((v) => v.passed) && !!held && JSON.stringify(held) === JSON.stringify(sent) };
+      log(`${visualResults.filter((v) => v.passed).length}/${visualResults.length} report visuals match the local source; ` +
+        `stored report ${dashboard.stored_report_matches_definition ? "matches" : "DOES NOT match"} the definition; ` +
+        `render ${rendered.status}`);
       const evidence = { generated_at: new Date().toISOString(), synthetic: true, tenant: config.tenant,
         capacity: { id: capacity.id, sku: capacity.sku, region: capacity.region },
         workspace: { id: ws.id, name: config.workspace }, lakehouse: { id: lakehouse.id, sql_endpoint_id: endpoint.id },
         semantic_model: { id: model.id }, report: { id: report.id, url: `https://app.fabric.microsoft.com/groups/${ws.id}/reports/${report.id}` },
         observed_column_types: Object.fromEntries(Object.keys(fabricSchemas).map((t) => [t, observed[t]])),
+        campaign: campaign ? { id: campaign.manifest.campaign, exported_at: campaign.manifest.exportedAt,
+          units: campaign.units.map((u) => ({ id: u.id, mode: u.mode, workflow: u.workflow, image_sha256: u.image.sha256, excluded: u.excluded })) } : null,
         reconciliation: results, dashboard, passed: results.every((r) => r.passed) && dashboard.passed };
       writeFileSync(config.evidence, JSON.stringify(evidence, null, 2) + "\n");
-      for (const r of results) log(`${r.contract}: ${r.checks.filter((c) => c.passed).length}/${r.checks.length} checks passed`);
+      for (const r of results) log(`${r.dataset}: ${r.checks.filter((c) => c.passed).length}/${r.checks.length} checks passed`);
       log(`evidence written to ${config.evidence}`);
       if (!evidence.passed) process.exitCode = 1;
     } finally { await pool.close(); }
@@ -238,6 +263,28 @@ async function apply() {
       az(["resource", "invoke-action", "--action", "suspend", "--ids", config.azureCapacity, "--subscription", config.azureSubscription]);
       log("suspended Azure Fabric capacity");
     }
+  }
+}
+
+// Rendering is attempted so the pixels can be inspected; a capacity that does not support export is recorded, not hidden.
+async function renderReport(ws, report, pbi) {
+  const target = config.evidence.replace(/\.json$/, "") + "-report.png";
+  try {
+    const base = `https://api.powerbi.com/v1.0/myorg/groups/${ws.id}/reports/${report.id}`;
+    const started = await json(await call("POST", `${base}/ExportTo`, { format: "PNG" }, pbi));
+    for (let i = 0; i < 60; i++) {
+      await sleep(5000);
+      const state = await json(await call("GET", `${base}/exports/${started.id}`, undefined, pbi));
+      if (state.status === "Succeeded") {
+        const file = Buffer.from(await (await call("GET", `${base}/exports/${started.id}/file`, undefined, pbi)).arrayBuffer());
+        writeFileSync(target, file);
+        return { status: "exported", file: target, bytes: file.length };
+      }
+      if (state.status === "Failed") return { status: "failed", error: JSON.stringify(state.error ?? state).slice(0, 400) };
+    }
+    return { status: "failed", error: "export did not finish" };
+  } catch (error) {
+    return { status: "not-available", error: String(error.message ?? error).slice(0, 400) };
   }
 }
 

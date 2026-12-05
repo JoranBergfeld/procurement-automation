@@ -1,5 +1,5 @@
 import { entraTokenProvider } from "../agent-runtime/inference.ts";
-import { ModelRefused, ModelUnavailable, type ChatMessage, type ChatReply, type ToolChatModel } from "./actors.ts";
+import { ModelUnavailable, type ChatMessage, type ChatReply, type ToolChatModel } from "./actors.ts";
 
 export type FoundryToolChatOptions = {
   endpoint: string; deployment: string; modelName: string; modelVersion: string; apiVersion?: string;
@@ -37,12 +37,7 @@ export class FoundryToolChat implements ToolChatModel {
     } catch (error) {
       throw new ModelUnavailable(`request failed: ${(error as Error).name}`);
     }
-    if (!response.ok) {
-      let code: unknown;
-      try { code = ((await response.json()) as any)?.error?.code; } catch { code = undefined; }
-      if (code === "content_filter") throw new ModelRefused("content filter");
-      throw new ModelUnavailable(`HTTP ${response.status}`);
-    }
+    if (!response.ok) throw new ModelUnavailable(`HTTP ${response.status}`);
     let payload: any;
     try { payload = await response.json(); } catch { throw new ModelUnavailable("unreadable reply"); }
     const message = payload?.choices?.[0]?.message;

@@ -25,9 +25,6 @@ for (const scenario of loaded) {
       else if (found.role !== stage.actor.role) problems.push(`${scenario.id}/${stage.id}: ${step.operation} is not an operation of ${stage.actor.role}`);
     }
   }
-  for (const item of scenario.contract?.observations ?? []) {
-    if (item.afterStage && !scenario.stages.some((stage) => stage.id === item.afterStage)) problems.push(`${scenario.id}: observation checkpoint names unknown stage ${item.afterStage}`);
-  }
   const observers = new Set(scenario.contract?.observations.map((item) => item.identity));
   for (const stage of scenario.stages) {
     if (observers.has(stage.actor.identity)) problems.push(`${scenario.id}: ${stage.actor.identity} both acts and observes`);

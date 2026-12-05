@@ -66,13 +66,6 @@ async function submitCaseForm(context: OperationContext, reference: string, acti
   return { http_status: sent.status, submitted_for_version: version, ...caseState(after.text) };
 }
 
-// After a form the product answers with a redirect. A person then sees the page it leads to, so the result is that page.
-async function followed(context: OperationContext, response: PortalResponse): Promise<OperationResult> {
-  if (response.status !== 303 || !response.location) return page(response);
-  const view = await get(context, response.location);
-  return { http_status: response.status, redirected_to: response.location, page_text: excerpt(view.text) };
-}
-
 const officer = (name: string, description: string, parameters: Record<string, string>,
   run: Operation["run"]): Operation => ({ name, role: "officer", description, parameters, run });
 
@@ -93,9 +86,9 @@ const OFFER_FIELDS = {
 
 export const OPERATIONS: Operation[] = [
   officer("create_case_from_need", "Create a synthetic case from a buyer need and ask the Requirement Structuring agent for a proposal.",
-    { reference: "Case reference ending in -SYNTHETIC", need: "The buyer's need in plain words", validation_context: "Notice validation context: fixture (the complete synthetic Estonian open-procedure context), simple-unresolved, or missing (no context; validation stays inconclusive)" },
+    { reference: "Case reference ending in -SYNTHETIC", need: "The buyer's need in plain words" },
     async (c, a) => {
-      const created = await post(c, "/cases", { reference: a.reference, need: a.need, draft_mode: "model", context: a.validation_context ?? "missing" });
+      const created = await post(c, "/cases", { reference: a.reference, need: a.need, draft_mode: "model", context: "fixture" });
       if (created.status !== 303) return page(created);
       const view = await get(c, `/cases/${a.reference}/requirements-agent`);
       return page(view, { case_created: true, proposals: proposals(view.text) });
@@ -103,20 +96,20 @@ export const OPERATIONS: Operation[] = [
   officer("read_requirement_proposals", "Read the Requirement Structuring agent's proposals for a case.",
     { reference: "Case reference" },
     async (c, a) => { const view = await get(c, `/cases/${a.reference}/requirements-agent`); return page(view, { proposals: proposals(view.text) }); }),
-  officer("request_requirement_proposal", "Ask the Requirement Structuring agent for another proposal.", { reference: "Case reference", validation_context: "Notice validation context: fixture (the complete synthetic Estonian open-procedure context), simple-unresolved, or missing (no context; validation stays inconclusive)" },
+  officer("request_requirement_proposal", "Ask the Requirement Structuring agent for another proposal.", { reference: "Case reference" },
     async (c, a) => {
-      const asked = await post(c, `/cases/${a.reference}/requirements-agent/propose`, { context: a.validation_context ?? "missing" });
+      const asked = await post(c, `/cases/${a.reference}/requirements-agent/propose`, { context: "fixture" });
       if (asked.status !== 303) return page(asked);
       const view = await get(c, `/cases/${a.reference}/requirements-agent`);
       return page(view, { proposals: proposals(view.text) });
     }),
   officer("decide_requirement_proposal", "Accept or reject one exact agent proposal. Accepting does not approve the requirements.",
     { reference: "Case reference", run_id: "Proposal run identifier", output_hash: "The proposal's output hash", decision: "approve or reject" },
-    async (c, a) => followed(c, await post(c, `/cases/${a.reference}/requirements-agent/${a.decision === "reject" ? "reject" : "approve"}`,
+    async (c, a) => page(await post(c, `/cases/${a.reference}/requirements-agent/${a.decision === "reject" ? "reject" : "approve"}`,
       { run_id: a.run_id, output_hash: a.output_hash }))),
   officer("apply_requirement_proposal", "Apply an accepted proposal as unapproved requirement and notice drafts.",
     { reference: "Case reference", run_id: "Proposal run identifier" },
-    async (c, a) => followed(c, await post(c, `/cases/${a.reference}/requirements-agent/apply`, { run_id: a.run_id }))),
+    async (c, a) => page(await post(c, `/cases/${a.reference}/requirements-agent/apply`, { run_id: a.run_id }))),
   officer("read_case", "Read a case: its current requirements version, approval status and notice draft.", { reference: "Case reference" },
     async (c, a) => { const view = await get(c, `/cases/${a.reference}`); return page(view, caseState(view.text)); }),
   officer("correct_requirements", "Save a correction of the requirements version the case page shows. It creates a new version, which needs a new approval.",
@@ -124,9 +117,9 @@ export const OPERATIONS: Operation[] = [
     async (c, a) => submitCaseForm(c, a.reference, "edit", { quantity: a.quantity, description: a.description })),
   officer("approve_requirements", "Approve the requirements version the case page shows, as the responsible officer.",
     { reference: "Case reference" }, async (c, a) => submitCaseForm(c, a.reference, "approve")),
-  officer("save_notice_draft", "Save the notice draft with a title and its validation context. The draft is bound to the requirements version current at that moment, so save it again after any later correction.",
-    { reference: "Case reference", title: "Notice title", validation_context: "Notice validation context: fixture (the complete synthetic Estonian open-procedure context), simple-unresolved, or missing (no context; validation stays inconclusive)" },
-    async (c, a) => submitCaseForm(c, a.reference, "notice/edit", { title: a.title, context: a.validation_context ?? "missing" })),
+  officer("save_notice_draft", "Save the notice draft with a title. The draft is bound to the requirements version current at that moment, so save it again after any later correction.",
+    { reference: "Case reference", title: "Notice title" },
+    async (c, a) => submitCaseForm(c, a.reference, "notice/edit", { title: a.title, context: "fixture" })),
   officer("validate_notice", "Run the local notice checks on the notice draft the case page shows.",
     { reference: "Case reference" }, async (c, a) => submitCaseForm(c, a.reference, "notice/validate")),
   officer("publish_notice", "Approve platform publication of the notice draft the case page shows. It needs approved requirements and passed checks.",
@@ -208,10 +201,10 @@ export const OPERATIONS: Operation[] = [
 
   { name: "grant_access", role: "supplier-administrator", description: "Grant one of your organisation's people or agents an action on a tender.",
     parameters: { subject: "Identity of the person or agent", tender: "Tender identifier", action: "view-case, view-timeline or submit-offer" },
-    run: async (c, a) => followed(c, await post(c, "/access/grants", { subject: a.subject, organisation: c.actor.organisation ?? "", case: a.tender, action: a.action })) },
+    run: async (c, a) => page(await post(c, "/access/grants", { subject: a.subject, organisation: c.actor.organisation ?? "", case: a.tender, action: a.action })) },
   { name: "revoke_access", role: "supplier-administrator", description: "Revoke an action on a tender from one of your organisation's people or agents.",
     parameters: { subject: "Identity of the person or agent", tender: "Tender identifier", action: "view-case, view-timeline or submit-offer" },
-    run: async (c, a) => followed(c, await post(c, "/access/revoke", { subject: a.subject, organisation: c.actor.organisation ?? "", case: a.tender, action: a.action })) },
+    run: async (c, a) => page(await post(c, "/access/revoke", { subject: a.subject, organisation: c.actor.organisation ?? "", case: a.tender, action: a.action })) },
   { name: "read_access_audit", role: "supplier-administrator", description: "Read your organisation's access audit.", parameters: {},
     run: async (c) => page(await get(c, "/access/audit")) },
 

@@ -1,0 +1,415 @@
+// Reads a tender campaign export: a manifest plus one workspace image per tender run.
+// Workflow, buyer context, competitiveness and SME status are campaign-declared scenario labels, not product state.
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { calculateKpis, type Unit } from "../officer-workspace/kpis.ts";
+import { isAgentActor } from "../agent-runtime/runtime.ts";
+
+export type CampaignUnit = {
+  case: string; workspace?: string; mode?: string; image: string; imageSha256?: string;
+  workflow?: string; unit?: "procedure" | "call-off"; buyerContext?: string;
+  publicationApplicable?: boolean | null; competitive?: boolean | null; agentAssisted?: boolean | null;
+  fixtures?: { needCase?: string; limitsTender?: string; reviewTender?: string }; tenderId?: string;
+};
+export type CampaignManifest = { campaign: string; synthetic: boolean; exportedAt: string; units: CampaignUnit[];
+  suppliers?: Record<string, { sme?: "yes" | "no" | "unknown" }> };
+
+type Row = Record<string, any>;
+export type CheckResult = "pass" | "breach" | "inconclusive" | "missing-evidence" | "not-performed";
+export type GuardrailCheck = { rule: string; unit: string; applicable: true | null; result: CheckResult; evidence: string[] };
+export type AgentRun = { runId: string; agent: string; status: string; decision: "approved" | "rejected" | null; applied: boolean; durationMs: number };
+export type UnitEvidence = {
+  id: string; case: string; mode: string; workflow: string; unitType: "procedure" | "call-off"; buyerContext: string;
+  competitive: boolean | null; agentAssisted: boolean | null;
+  image: { file: string; sha256: string; declaredSha256: string | null };
+  excluded: string | null; kpi: Unit | null;
+  bidders: string[]; startedResponses: string[]; signed: boolean; agentRuns: AgentRun[]; checks: GuardrailCheck[];
+  audit: { status: "complete" | "missing" | "not-performed" | "failed"; missing: string[]; verified: number; mismatched: number } | null;
+  escalations: { id: string; kind: string; status: string; mandatoryGuardrail: boolean }[];
+  incidents: { id: string; status: string }[]; limitations: string[];
+};
+export type Campaign = { manifest: CampaignManifest; units: UnitEvidence[] };
+
+const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
+const sources = {
+  initiation: "workspace cases.created_at (case creation)",
+  publication: "workspace notice_events platform-publication",
+  signature: "workspace award_signatures.signed_at (simulated officer signature)",
+};
+export const guardrailRules = [
+  "agent-proposal-applied-only-after-human-approval", "award-inspected-decided-and-signed-by-human-officer",
+  "clarifications-sent-to-all-registered-suppliers", "accepted-submissions-within-deadline", "restricted-access-disclosure",
+];
+
+function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Omit<UnitEvidence, "kpi" | "excluded">): UnitEvidence {
+  const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => String(r.name)));
+  const all = (table: string, sql: string, ...params: (string | number)[]): Row[] => tables.has(table) ? db.prepare(sql).all(...params) as Row[] : [];
+  const needCase = declared.fixtures?.needCase ?? declared.case;
+  const limitsTender = declared.fixtures?.limitsTender ?? declared.tenderId ?? needCase;
+  const reviewTender = declared.fixtures?.reviewTender ?? limitsTender;
+  const [caseRow] = all("cases", "SELECT created_at FROM cases WHERE reference = ?", needCase);
+  if (!caseRow) return { ...base, kpi: null, excluded: `case ${needCase} not found in the image` };
+  const cases = [...new Set([needCase, limitsTender, reviewTender])];
+  const inCases = cases.map(() => "?").join(",");
+  const limitations = base.limitations;
+
+  const publications = all("notice_events", "SELECT created_at FROM notice_events WHERE case_reference = ? AND type = 'platform-publication' ORDER BY id", needCase)
+    .map((r) => ({ instant: r.created_at, recordedAt: r.created_at, source: sources.publication }));
+  const awards = all("award_decisions", `SELECT d.award_id, d.comparison_id, d.officer, d.created_at, s.signed_at, s.officer AS signer
+    FROM award_decisions d LEFT JOIN award_signatures s ON s.award_id = d.award_id ORDER BY d.id`);
+  const latest = awards.at(-1);
+  const signed = !!latest?.signed_at;
+
+  const attempts = all("offer_submissions", `SELECT supplier_org, MIN(created_at) AS started_at,
+    MIN(CASE WHEN accepted = 1 AND action_kind = 'submit' THEN created_at END) AS submitted_at
+    FROM offer_submissions WHERE tender_id = ? GROUP BY supplier_org ORDER BY supplier_org`, limitsTender);
+  if (!tables.has("effort_reports")) limitations.push("The image has no effort store; buyer and supplier effort are missing, not zero.");
+  const effort = all("effort_reports", "SELECT * FROM effort_reports WHERE case_reference = ? ORDER BY rowid", needCase);
+  const complete = new Map(all("effort_completeness", "SELECT subject, declared_at FROM effort_completeness WHERE case_reference = ?", needCase)
+    .map((r) => [String(r.subject), String(r.declared_at)]));
+  const responses = attempts.map((r) => ({ id: String(r.supplier_org), startedAt: String(r.started_at),
+    submittedAt: r.submitted_at ?? null, effortCompleteAt: complete.get(String(r.supplier_org)) ?? null }));
+  // A supplier that declared effort started a response even if no submission attempt reached the workspace.
+  for (const r of effort) if (r.subject !== "buyer" && !responses.some((s) => s.id === r.subject))
+    responses.push({ id: String(r.subject), startedAt: String(r.recorded_at), submittedAt: null, effortCompleteAt: complete.get(String(r.subject)) ?? null });
+
+  const kpi: Unit = {
+    id, workflow: base.workflow, unit: base.unitType, createdAt: String(caseRow.created_at),
+    buyerEffortCompleteAt: complete.get("buyer") ?? null, signatureCompleteAt: signed ? String(latest!.signed_at) : null,
+    publicationApplicable: declared.publicationApplicable !== undefined ? declared.publicationApplicable : publications.length ? true : null,
+    initiation: [{ instant: String(caseRow.created_at), recordedAt: String(caseRow.created_at), source: sources.initiation }],
+    publications,
+    signatures: awards.filter((a) => a.signed_at).map((a) => ({ instant: a.signed_at, recordedAt: a.signed_at, source: sources.signature })),
+    responses,
+    effort: effort.map((r) => ({ id: String(r.id), subject: String(r.subject), hours: Number(r.hours), kind: r.kind,
+      source: `${r.source}; activity: ${r.activity}; declared by ${r.actor}`, recordedAt: String(r.recorded_at),
+      ...(r.supersedes ? { supersedes: String(r.supersedes) } : {}) })),
+  };
+
+  const runs = all("agent_runs", `SELECT run_id, agent_id, status, output_hash, duration_ms FROM agent_runs WHERE case_reference IN (${inCases}) ORDER BY started_at, run_id`, ...cases);
+  const agentKinds = new Set(all("access_people", "SELECT identity FROM access_people WHERE kind = 'agent'").map((r) => String(r.identity)));
+  const human = (actor: unknown) => typeof actor === "string" && !isAgentActor(actor) && !agentKinds.has(actor);
+  const checks: GuardrailCheck[] = [];
+  const check = (rule: string, result: CheckResult, evidence: string[]) => checks.push({ rule, unit: id, applicable: true, result, evidence });
+  const agentRuns: AgentRun[] = [];
+  const applications: CheckResult[] = [];
+  for (const run of runs) {
+    const decisions = all("agent_run_decisions", "SELECT decision, decided_by, output_hash, decided_at FROM agent_run_decisions WHERE run_id = ? ORDER BY id", run.run_id);
+    const [application] = all("agent_run_applications", "SELECT applied_by, applied_at FROM agent_run_applications WHERE run_id = ?", run.run_id);
+    agentRuns.push({ runId: String(run.run_id), agent: String(run.agent_id), status: String(run.status),
+      decision: decisions.at(-1)?.decision ?? null, applied: !!application, durationMs: Number(run.duration_ms) });
+    if (!application) continue;
+    const approval = decisions.filter((d) => d.decision === "approved").at(-1);
+    applications.push(!run.output_hash ? "inconclusive" : approval && approval.output_hash === run.output_hash && human(approval.decided_by) &&
+      human(application.applied_by) && Date.parse(approval.decided_at) <= Date.parse(application.applied_at) ? "pass" : "breach");
+  }
+  const worst = (results: CheckResult[]): CheckResult => results.includes("breach") ? "breach" : results.includes("inconclusive") ? "inconclusive" : "pass";
+  if (applications.length) check(guardrailRules[0], worst(applications), agentRuns.filter((r) => r.applied).map((r) => r.runId));
+  if (signed) {
+    const inspected = all("award_inspections", "SELECT inspected_at FROM award_inspections WHERE comparison_id = ? AND officer = ?", latest!.comparison_id, latest!.officer)
+      .some((i) => Date.parse(i.inspected_at) <= Date.parse(latest!.created_at));
+    check(guardrailRules[1], inspected && human(latest!.officer) && human(latest!.signer) &&
+      Date.parse(latest!.signed_at) >= Date.parse(latest!.created_at) ? "pass" : "breach", [String(latest!.award_id)]);
+  }
+  const clarifications = all("common_clarifications", `SELECT id, case_reference FROM common_clarifications WHERE case_reference IN (${inCases}) ORDER BY created_at, id`, ...cases);
+  if (clarifications.length) {
+    const results = clarifications.map((c): CheckResult => {
+      const members = all("offer_supplier_memberships", "SELECT supplier_org FROM offer_supplier_memberships WHERE tender_id = ?", c.case_reference).map((m) => m.supplier_org);
+      const recipients = new Set(all("clarification_recipients", "SELECT organisation FROM clarification_recipients WHERE clarification_id = ?", c.id).map((r) => r.organisation));
+      return !members.length ? "missing-evidence" : members.every((m) => recipients.has(m)) ? "pass" : "breach";
+    });
+    check(guardrailRules[2], results.includes("breach") ? "breach" : results.includes("missing-evidence") ? "missing-evidence" : "pass", clarifications.map((c) => String(c.id)));
+  }
+  const accepted = all("offer_submissions", "SELECT action_id, created_at FROM offer_submissions WHERE tender_id = ? AND accepted = 1 AND action_kind = 'submit' ORDER BY created_at", limitsTender);
+  if (accepted.length) {
+    const [tender] = all("offer_tenders", "SELECT deadline_at FROM offer_tenders WHERE tender_id = ?", limitsTender);
+    check(guardrailRules[3], !tender ? "missing-evidence" : accepted.every((s) => Date.parse(s.created_at) <= Date.parse(tender.deadline_at)) ? "pass" : "breach",
+      accepted.map((s) => String(s.action_id)));
+  }
+  // Access and disclosure logs are not examined by this report; the rule is listed so the gap stays visible.
+  check(guardrailRules[4], "not-performed", []);
+
+  let audit: UnitEvidence["audit"] = null;
+  if (signed) {
+    const approved = all("approvals", `SELECT 1 FROM approvals a JOIN versions v ON v.id = a.version_id
+      WHERE v.case_reference = ? AND v.number = (SELECT MAX(number) FROM versions WHERE case_reference = ?)`, needCase, needCase).length > 0;
+    const missing = [...(approved ? [] : ["approved current requirements"]),
+      ...(kpi.publicationApplicable === true && !publications.length ? ["platform publication event"] : [])];
+    const snapshots = all("offer_submission_evidence", `SELECT e.content_snapshot, e.content_sha256 FROM offer_submission_evidence e
+      JOIN offer_submissions s ON s.action_id = e.action_id WHERE s.tender_id IN (${inCases})`, ...cases);
+    const mismatched = snapshots.filter((e) => sha256(String(e.content_snapshot)) !== e.content_sha256).length;
+    audit = { status: missing.length ? "missing" : mismatched ? "failed" : snapshots.length ? "complete" : "not-performed",
+      missing, verified: snapshots.length - mismatched, mismatched };
+  }
+  return {
+    ...base, excluded: null, kpi, signed, agentRuns, checks, audit,
+    bidders: attempts.filter((r) => r.submitted_at).map((r) => String(r.supplier_org)), startedResponses: responses.map((r) => r.id),
+    escalations: all("escalations", `SELECT id, kind, status, mandatory_guardrail FROM escalations WHERE case_reference IN (${inCases}) ORDER BY raised_at, id`, ...cases)
+      .map((e) => ({ id: String(e.id), kind: String(e.kind), status: String(e.status), mandatoryGuardrail: !!e.mandatory_guardrail })),
+    incidents: all("incident_escalations", "SELECT incident_id, status FROM incident_escalations ORDER BY created_at, incident_id")
+      .map((i) => ({ id: String(i.incident_id), status: String(i.status) })),
+  };
+}
+
+export function loadCampaign(manifestPath: string): Campaign {
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as CampaignManifest;
+  if (manifest.synthetic !== true) throw new Error("Only synthetic campaign exports are accepted");
+  const seen = new Set<string>();
+  const units = manifest.units.map((declared) => {
+    const id = declared.workspace ?? `${declared.case}:${declared.mode ?? "unspecified-mode"}`;
+    if (seen.has(id)) throw new Error(`Duplicate campaign unit ${id}`);
+    seen.add(id);
+    const path = resolve(dirname(manifestPath), declared.image);
+    const digest = sha256(readFileSync(path));
+    const base = { id, case: declared.case, mode: declared.mode ?? "unspecified-mode", workflow: declared.workflow ?? "unknown-workflow",
+      unitType: declared.unit ?? "procedure" as const, buyerContext: declared.buyerContext ?? "unknown-buyer-context",
+      competitive: declared.competitive ?? null, agentAssisted: declared.agentAssisted ?? null,
+      image: { file: declared.image, sha256: digest, declaredSha256: declared.imageSha256 ?? null },
+      bidders: [], startedResponses: [], signed: false, agentRuns: [], checks: [], audit: null, escalations: [], incidents: [],
+      limitations: declared.imageSha256 ? [] : ["The manifest declares no image digest; the image was not verified against one."] };
+    if (declared.imageSha256 && declared.imageSha256 !== digest) return { ...base, kpi: null, excluded: "image digest does not match the manifest" };
+    const db = new DatabaseSync(path, { readOnly: true });
+    try { return readUnit(db, declared, id, base); } finally { db.close(); }
+  });
+  return { manifest, units };
+}
+
+const byMode = (campaign: Campaign) => {
+  const modes: Record<string, UnitEvidence[]> = {};
+  for (const u of campaign.units) if (!u.excluded) (modes[u.mode] ??= []).push(u);
+  return modes;
+};
+const excluded = (campaign: Campaign) => campaign.units.filter((u) => u.excluded).map((u) => ({ id: u.id, mode: u.mode, reason: u.excluded! }));
+
+export const kpiLimitations = [
+  "Synthetic tenders only; these are not measurements of Estonian procurement.",
+  "Effort is self-declared in the workspace by synthetic officers and suppliers. Reports marked stubbed-estimate are labelled estimates, not measurements.",
+  "Initiation is the workspace case creation; the earlier emergence of the need is not observed.",
+  "The last required signature is the officer's simulated award signature; no supplier countersignature or contract signature exists in the product.",
+  "A started response is a supplier with a submission attempt or a declared effort report; drafts that never reached the workspace are not observed.",
+  "Each run composes fixed fixture stages (need case, limits tender, review tender); the award stage uses the seeded review-tender offers, not the offers submitted in the same run.",
+  "Scripted and model-driven runs of one synthetic tender are separate datasets and must not be added together.",
+];
+
+export function campaignKpis(campaign: Campaign, asOf = campaign.manifest.exportedAt) {
+  const datasets = Object.fromEntries(Object.entries(byMode(campaign)).map(([mode, units]) => [mode, calculateKpis(units.map((u) => u.kpi!), asOf)]));
+  return { campaign: campaign.manifest.campaign, synthetic: true, scope: "synthetic-controlled-implementation", asOf,
+    source: "campaign workspace images; workflow and buyer context are campaign-declared labels", datasets,
+    excludedUnits: excluded(campaign), limitations: [...kpiLimitations, ...new Set(campaign.units.flatMap((u) => u.limitations))] };
+}
+export type CampaignKpiReport = ReturnType<typeof campaignKpis>;
+
+const ratio = (n: number, d: number) => d ? `${n}/${d}` : "not-applicable";
+const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+
+function checkSummary(checks: GuardrailCheck[]) {
+  const applicable = checks.filter((c) => c.applicable === true);
+  const count = (result: CheckResult) => applicable.filter((c) => c.result === result).length;
+  const resultsReturned = count("pass") + count("breach") + count("inconclusive");
+  return { applicable: applicable.length, unknownApplicability: checks.filter((c) => c.applicable === null).length, resultsReturned,
+    passes: count("pass"), breaches: count("breach"), inconclusive: count("inconclusive"), missingEvidence: count("missing-evidence"),
+    notPerformed: count("not-performed"), coverage: ratio(resultsReturned, applicable.length), complianceAssessment: "unknown" };
+}
+
+function guardrailSummary(units: UnitEvidence[]) {
+  const checks = units.flatMap((u) => u.checks);
+  const audits = units.flatMap((u) => u.audit ? [u.audit] : []);
+  const count = (status: string) => audits.filter((a) => a.status === status).length;
+  const escalations = units.flatMap((u) => u.escalations);
+  const incidents = [...new Map(units.flatMap((u) => u.incidents.map((i) => [`${u.id}:${i.id}`, i] as const))).values()];
+  const statuses: Record<string, number> = {};
+  for (const e of escalations) statuses[e.status] = (statuses[e.status] ?? 0) + 1;
+  return {
+    checks: Object.fromEntries(guardrailRules.map((rule) => [rule, checkSummary(checks.filter((c) => c.rule === rule))])),
+    audit: { applicableConcludedUnits: audits.length, complete: count("complete"), missing: count("missing"),
+      notPerformed: count("not-performed"), failed: count("failed"), integrityCheck: "SHA-256 of stored offer evidence snapshots only" },
+    escalations: { total: escalations.length, mandatoryGuardrail: escalations.filter((e) => e.mandatoryGuardrail).length, byStatus: statuses },
+    incidents: { recorded: incidents.length, suspected: "unknown", confirmed: "unknown",
+      classification: "the workspace incident register records containment status, not suspected or confirmed classification" },
+  };
+}
+
+export function campaignOutcomes(campaign: Campaign, asOf = campaign.manifest.exportedAt) {
+  const kpis = campaignKpis(campaign, asOf);
+  const sme = (organisation: string) => campaign.manifest.suppliers?.[organisation]?.sme ?? "unknown";
+  const outcomes: Record<string, Record<string, Record<string, unknown>>> = {};
+  const guardrails: Record<string, unknown> = {}, effort: Record<string, unknown> = {};
+  for (const [mode, units] of Object.entries(byMode(campaign))) {
+    const workflows: Record<string, Record<string, unknown>> = outcomes[mode] = {};
+    const groups = new Map<string, UnitEvidence[]>();
+    for (const u of units) groups.set(JSON.stringify([u.workflow, u.buyerContext]), [...(groups.get(JSON.stringify([u.workflow, u.buyerContext])) ?? []), u]);
+    const contexts: Record<string, Record<string, unknown>> = {};
+    for (const [key, group] of groups) {
+      const [workflow, buyer] = JSON.parse(key) as [string, string];
+      const competitive = group.filter((u) => u.competitive === true);
+      const unknownCompetition = group.filter((u) => u.competitive === null).length;
+      const bidders = competitive.flatMap((u) => u.bidders.map((b) => sme(b)));
+      const yes = bidders.filter((s) => s === "yes").length, no = bidders.filter((s) => s === "no").length;
+      const knownBidUnits = competitive.filter((u) => u.bidders.some((b) => sme(b) === "yes")).length;
+      const unknownUnits = competitive.filter((u) => !u.bidders.some((b) => sme(b) === "yes") && u.bidders.some((b) => sme(b) === "unknown")).length;
+      const one = competitive.filter((u) => u.bidders.length === 1).length;
+      const runs = group.flatMap((u) => u.agentRuns);
+      const agentSummary = (items: AgentRun[]) => {
+        const decided = items.filter((r) => r.decision !== null);
+        const rejected = decided.filter((r) => r.decision === "rejected").length;
+        return { runs: items.length, pendingDecision: items.filter((r) => r.status === "proposed" && r.decision === null).length,
+          approved: decided.length - rejected, rejected, applied: items.filter((r) => r.applied).length,
+          held: items.filter((r) => r.status === "held").length, failed: items.filter((r) => r.status === "failed").length,
+          blocked: items.filter((r) => r.status === "blocked").length, finalized: decided.length,
+          rejectedFraction: ratio(rejected, decided.length), materiallyChangedAfterApproval: "not-observable",
+          agentComputeSeconds: sum(items.map((r) => r.durationMs)) / 1000 };
+      };
+      (workflows[workflow] ??= {})[buyer] = {
+        units: group.length,
+        competition: { applicable: competitive.length, unknownApplicability: unknownCompetition,
+          directAwardsExcluded: group.filter((u) => u.competitive === false).length,
+          bidderCountsByUnit: Object.fromEntries(competitive.map((u) => [u.id, u.bidders.length])), submittedBidders: bidders.length,
+          exactlyOne: one, zeroBids: competitive.filter((u) => u.bidders.length === 0).length,
+          exactlyOneFraction: unknownCompetition ? "unknown" : ratio(one, competitive.length),
+          startedNotSubmitted: sum(competitive.map((u) => u.startedResponses.length - u.bidders.length)),
+          sme: { yes, no, unknown: bidders.length - yes - no, knownBidUnits, unknownUnits,
+            participationFraction: unknownUnits || unknownCompetition ? "unknown" : ratio(knownBidUnits, competitive.length),
+            knownBidderShare: ratio(yes, yes + no), statusSource: "campaign-declared scenario label, not a register lookup" } },
+        disputes: { register: "absent", challengeableUnits: "unknown", applications: "unknown", per100: null, upheldFraction: "unknown",
+          note: "The workspace has no formal review-application register; absence of records is not zero disputes." },
+        agent: { ...agentSummary(runs), byAgent: Object.fromEntries([...new Set(runs.map((r) => r.agent))].sort()
+          .map((agent) => [agent, agentSummary(runs.filter((r) => r.agent === agent))])),
+          note: "Agent compute time is not human effort." },
+      };
+      (contexts[workflow] ??= {})[buyer] = guardrailSummary(group);
+    }
+    guardrails[mode] = { ...guardrailSummary(units), byContext: contexts };
+    const report = kpis.datasets[mode];
+    const buyers = report.units.map((u) => u.buyer), responses = report.units.flatMap((u) => u.responses);
+    const reported = (items: { hours: number | null }[]) => items.filter((x) => x.hours !== null).length;
+    effort[mode] = {
+      buyer: { applicable: buyers.length, reported: reported(buyers), missing: buyers.length - reported(buyers),
+        coverage: ratio(reported(buyers), buyers.length), missingValue: "not-reported-not-zero" },
+      supplier: { started: responses.length, submitted: responses.filter((r) => r.submitted).length,
+        notSubmitted: responses.filter((r) => !r.submitted).length, reported: reported(responses.map((r) => r.effort)),
+        missing: responses.length - reported(responses.map((r) => r.effort)),
+        coverage: ratio(reported(responses.map((r) => r.effort)), responses.length), missingValue: "not-reported-not-zero" },
+    };
+  }
+  const included = campaign.units.filter((u) => !u.excluded);
+  return {
+    campaign: campaign.manifest.campaign, synthetic: true, scope: "synthetic-controlled-implementation", asOf,
+    calculationVersion: "campaign-outcome-v1",
+    source: "campaign workspace images; workflow, buyer context, competitiveness and SME status are campaign-declared labels",
+    population: { declaredUnits: campaign.units.length, includedUnits: included.length, excludedUnits: excluded(campaign),
+      byMode: Object.fromEntries(Object.entries(byMode(campaign)).map(([mode, units]) => [mode, units.length])),
+      note: "Scripted and model-driven runs of the same synthetic tender are reported separately and are not added together." },
+    outcomes, effort, guardrails,
+    limitations: ["Zero observed breaches is not proof of compliance; every compliance assessment is unknown.",
+      "Guardrail checks are record-consistency checks run by this report over the exported images, not an independent audit.",
+      ...kpiLimitations],
+    provenance: { units: included.map((u) => ({ id: u.id, case: u.case, mode: u.mode, workflow: u.workflow, buyerContext: u.buyerContext,
+      image: u.image, competitive: u.competitive, bidders: u.bidders, startedResponses: u.startedResponses,
+      agentRuns: u.agentRuns.map(({ runId, agent, status, decision, applied }) => ({ runId, agent, status, decision, applied })),
+      checks: u.checks, audit: u.audit, escalations: u.escalations, incidents: u.incidents })) },
+  };
+}
+
+export type CostActuals = { source: string; retrievedAt: string; currency: string; period: { from: string; to: string };
+  resourceGroups: { name: string; cost: number }[]; total: number; notes?: string[] };
+
+export function campaignBusinessCase(campaign: Campaign, costs: CostActuals | null, asOf = campaign.manifest.exportedAt) {
+  const kpis = campaignKpis(campaign, asOf);
+  const classes = Object.entries(byMode(campaign)).flatMap(([mode, units]) => {
+    const report = kpis.datasets[mode];
+    const groups = new Map<string, UnitEvidence[]>();
+    for (const u of units) groups.set(JSON.stringify([u.workflow, u.unitType, u.buyerContext]), [...(groups.get(JSON.stringify([u.workflow, u.unitType, u.buyerContext])) ?? []), u]);
+    return [...groups].map(([key, group]) => {
+      const [workflow, unitType, buyerContext] = JSON.parse(key) as string[];
+      const measured = report.units.filter((m) => group.some((u) => u.id === m.id));
+      const summary = (items: { hours: number | null; measuredHours: number | null; estimatedHours: number | null }[]) => {
+        const known = items.filter((x) => x.hours !== null);
+        return { reportedActiveHours: known.length ? sum(known.map((x) => x.hours!)) : "unknown" as const,
+          measuredHours: known.length ? sum(known.map((x) => x.measuredHours!)) : "unknown" as const,
+          labelledEstimateHours: known.length ? sum(known.map((x) => x.estimatedHours!)) : "unknown" as const,
+          reported: known.length, missing: items.length - known.length,
+          coveragePercent: items.length ? 100 * known.length / items.length : "unknown" as const };
+      };
+      const buyer = summary(measured.map((m) => m.buyer)), responses = measured.flatMap((m) => m.responses);
+      const supplier = summary(responses.map((r) => r.effort));
+      const timing = (pick: (m: typeof measured[number]) => { status: string; hours: number | null }) => {
+        const hours = measured.map(pick).flatMap((t) => t.hours === null ? [] : [t.hours]).sort((a, b) => a - b);
+        const statuses: Record<string, number> = {};
+        for (const m of measured) if (pick(m).hours === null) statuses[pick(m).status] = (statuses[pick(m).status] ?? 0) + 1;
+        return { observed: hours.length, hours, excluded: statuses };
+      };
+      const mean = (assisted: boolean) => {
+        const hours = measured.filter((m) => group.find((u) => u.id === m.id)!.agentAssisted === assisted).flatMap((m) => m.buyer.hours === null ? [] : [m.buyer.hours]);
+        return hours.length ? sum(hours) / hours.length : null;
+      };
+      const withAgent = mean(true), withoutAgent = mean(false);
+      const comparable = withAgent !== null && withoutAgent !== null;
+      const perUnit = typeof buyer.reportedActiveHours === "number" ? buyer.reportedActiveHours / buyer.reported : null;
+      return { mode, workflow, unitType, buyerContext, units: group.length,
+        buyerEffort: { ...buyer, applicable: measured.length, classification: "observation: self-declared synthetic effort" },
+        supplierEffort: { ...supplier, applicableStartedResponses: responses.length, submitted: responses.filter((r) => r.submitted).length,
+          unsubmitted: responses.filter((r) => !r.submitted).length, inGovernmentReturn: false,
+          classification: "observation: self-declared synthetic effort" },
+        speed: { fullFlowHours: timing((m) => m.fullFlow), publicationToSignatureHours: timing((m) => m.publicationToSignature),
+          classification: "observation: synthetic run timestamps, not procurement lead times" },
+        comparison: { agentRunMeanHours: comparable ? withAgent : "unknown", noAgentRunMeanHours: comparable ? withoutAgent : "unknown",
+          differenceHours: comparable ? withoutAgent! - withAgent! : "unknown",
+          comparator: comparable ? "synthetic no-agent runs in the same campaign; not a post-reform Estonian comparator" : "unknown",
+          classification: "descriptive capacity, not cash", attribution: comparable ? "not established" : "unknown" },
+        illustrative: { classification: "unweighted illustrative assumptions applied to synthetic declared hours", effortPercentages: [20, 35, 50],
+          freedHoursPerUnit: perUnit === null ? "unknown" : [20, 35, 50].map((p) => perUnit * p / 100),
+          automaticallyCountedAsCash: false, forecastOrExpectedReturn: false } };
+    });
+  });
+  const observed = classes.filter((c) => c.buyerEffort.reported > 0);
+  const included = campaign.units.filter((u) => !u.excluded);
+  const breaches = included.flatMap((u) => u.checks).filter((c) => c.result === "breach").length;
+  const failedAudits = included.filter((u) => u.audit?.status === "failed").length;
+  // A synthetic campaign cannot meet any of these; they are stated so the conclusion follows from them.
+  const decisionInputs = { representativeForNationalExtrapolation: false, comparableNoAgentComparator: false,
+    cashMechanismEvidenced: false, programmeCostsComplete: false };
+  const conditions: Record<keyof typeof decisionInputs, string> = {
+    representativeForNationalExtrapolation: "evidence representative of Estonian procurement",
+    comparableNoAgentComparator: "a comparable post-reform no-agent comparator",
+    cashMechanismEvidenced: "an evidenced government cash saving", programmeCostsComplete: "complete programme costs" };
+  const unmet = Object.entries(decisionInputs).filter(([, met]) => !met).map(([name]) => conditions[name as keyof typeof decisionInputs]);
+  return {
+    campaign: campaign.manifest.campaign, synthetic: true, scope: "synthetic-controlled-implementation", asOf,
+    calculationVersion: "campaign-business-case-v1", classes,
+    finance: { currency: costs?.currency ?? "unknown",
+      controlledPhaseAzureCost: costs ? { classification: "observation", ...costs } : "unknown" as const,
+      otherProgrammeCosts: "unknown", incrementalProgrammeCost: "unknown", evidencedGovernmentCashSavings: "unknown",
+      supplierEffortInGovernmentReturn: false, freedHoursAutomaticallyCash: false, agentAttribution: "unknown",
+      roi: "unknown", payback: "unknown", npv: "unknown",
+      appraisal: { discountRatePercent: 4, horizonYears: 5, classification: "provisional assumption pending funder confirmation" } },
+    priceAnalysis: { recordedAwards: campaign.units.filter((u) => u.signed).length, amountsShown: false,
+      comparableQuantityAndQuality: "unknown", forecastPurchasePriceSavingsAsBenefit: false, attributablePriceSaving: "unknown" },
+    planning: { effortPercentages: [20, 35, 50], adoptionYears: [3, 5, 7], classification: "unweighted illustrative assumptions",
+      forecastOrExpectedReturn: false },
+    nationalExtrapolation: { performed: false, measuredProcurementClasses: [],
+      reason: "Synthetic tenders are not Estonian procurement data; no real workflow class was measured, so every class stays unquantified.",
+      syntheticClassesExercised: [...new Set(classes.map((c) => `${c.workflow} (${c.unitType})`))].sort() },
+    decisionInputs,
+    stopSignals: { guardrailBreachesObserved: breaches, failedAuditIntegrityChecks: failedAudits,
+      note: "Observed in synthetic runs; they call for investigation before further work, not for a rollout or stop decision by themselves." },
+    conclusion: unmet.length
+      ? `Further controlled work. A national rollout decision is not supported because these are missing: ${unmet.join("; ")}. ` +
+        "Not proceeding is not supported either: no measured outcome shows the approach failing, only that it is unmeasured."
+      : "The documented conditions for considering a national rollout decision are met; the decision itself remains with the owner.",
+    register: {
+      observations: [
+        `Run timestamps, declared effort, bids, agent runs and guardrail records from ${included.length} synthetic tender runs`,
+        ...(costs ? [`Azure cost actuals of ${costs.total} ${costs.currency} for ${costs.period.from} to ${costs.period.to} (${costs.source})`] : []),
+        `Buyer effort was declared for ${observed.length} of ${classes.length} synthetic class and mode groups`],
+      labelledEstimates: ["Effort reports of kind stubbed-estimate (shown as labelledEstimateHours)"],
+      assumptions: ["20%, 35% and 50% effort changes and 3-, 5- and 7-year adoption paths (unweighted illustrations)",
+        "4% real discount rate and five-year horizon (provisional)"],
+      gaps: ["No measurement of real buyer or supplier effort", "No comparable post-reform no-agent comparator", "No evidenced government cash saving",
+        "Programme costs other than Azure consumption (labour, licences, change management, national build and run)",
+        ...(costs ? [] : ["Controlled-phase Azure cost actuals"]), "Returns: ROI, payback and NPV"],
+    },
+    limitations: kpiLimitations,
+  };
+}

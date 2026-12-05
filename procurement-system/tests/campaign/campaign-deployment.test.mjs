@@ -107,30 +107,6 @@ test("the workflow starts the environment's campaign job, waits for it and retri
   assert.equal(commands.every((command) => command.includes("--subscription sub-1")), true);
 });
 
-test("a scenario selection applies to one execution only, by starting the job with its own container plus that setting", async () => {
-  const commands = [];
-  const runner = async (command, args) => {
-    commands.push(args);
-    if (args.includes("show") && !args.includes("execution")) return { exitCode: 0, stderr: "", stdout: JSON.stringify({
-      id: "/subscriptions/sub-1/resourceGroups/rg-procurement-prod-sim-synthetic/providers/Microsoft.App/jobs/job-procurement-psim-pri-tenders",
-      properties: { template: { containers: [{ name: "private-campaign", image: "registry/app@sha256:abc", command: ["node", "src/campaign/job.ts"],
-        env: [{ name: "SYNTHETIC_ACCESS_KEY", secretRef: "synthetic-access-key" }, { name: "CAMPAIGN_SCENARIOS", value: "old" }] }] } } }) };
-    if (args[0] === "rest") return { exitCode: 0, stderr: "", stdout: JSON.stringify({ name: "job-procurement-psim-pri-tenders-cd34" }) };
-    return { exitCode: 0, stderr: "", stdout: JSON.stringify({ properties: { status: "Succeeded" } }) };
-  };
-  const result = await deployed({ runner, scenarios: "case-*,open-two-suppliers" });
-  assert.equal(result.status, "evidence-retrieved");
-  assert.equal(result.execution, "job-procurement-psim-pri-tenders-cd34");
-  const rest = commands.find((args) => args[0] === "rest");
-  assert.match(rest[rest.indexOf("--url") + 1], /\/jobs\/job-procurement-psim-pri-tenders\/start\?api-version=/);
-  const body = JSON.parse(rest[rest.indexOf("--body") + 1]);
-  assert.deepEqual(body.containers[0].env, [{ name: "SYNTHETIC_ACCESS_KEY", secretRef: "synthetic-access-key" }, { name: "CAMPAIGN_SCENARIOS", value: "case-*,open-two-suppliers" }]);
-  assert.equal(body.containers[0].image, "registry/app@sha256:abc", "the execution uses the job's own image");
-  assert.equal(commands.some((args) => args.includes("update")), false, "the job definition itself is never changed");
-  const rejected = await deployed({ runner, scenarios: "case-001; rm -rf" });
-  assert.equal(rejected.status, "job-not-started");
-});
-
 test("a job that fails, cannot start or never finishes is reported as such, and missing evidence is never a success", async () => {
   const failedWithEvidence = await deployed({ runner: fakeRunner(["Failed"]).runner });
   assert.equal(failedWithEvidence.status, "evidence-retrieved");
@@ -155,7 +131,6 @@ test("the campaign workflow is manual, OIDC-only, pinned, and publishes an attes
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
   assert.deepEqual(workflow.on.workflow_dispatch.inputs.environment.options, ["prod-sim", "qualification", "test"]);
   assert.deepEqual(workflow.on.workflow_dispatch.inputs.profiles.options, ["both", "ci-local", "deployed"]);
-  assert.equal(workflow.on.workflow_dispatch.inputs.scenarios.default, "", "an empty selection runs each profile's default set");
   assert.deepEqual(workflow.permissions, { contents: "read" });
   assert.equal(workflow.concurrency["cancel-in-progress"], false);
   for (const [name, job] of Object.entries(workflow.jobs)) {
@@ -182,11 +157,6 @@ test("the campaign workflow is manual, OIDC-only, pinned, and publishes an attes
   const remote = workflow.jobs.deployed.steps.find((step) => step.run?.includes("campaign-deployed.mjs"));
   assert.match(remote.run, /--environment "\$TARGET_ENVIRONMENT"/);
   assert.match(remote.run, /--registry "\$EVIDENCE_REGISTRY"/);
-  for (const step of [local, remote]) {
-    assert.equal(step.env.SCENARIOS, "${{ inputs.scenarios }}", "the input reaches the shell only as an environment variable");
-    assert.match(step.run, /--scenarios "\$SCENARIOS"/);
-    assert.doesNotMatch(step.run, /inputs\./);
-  }
   const publish = workflow.jobs.publish;
   assert.deepEqual(publish.needs, ["ci-local", "deployed"]);
   assert.equal(publish.if, "always()");

@@ -1,0 +1,44 @@
+# Officer-side contract scenarios
+
+**Status:** Synthetic implementation decisions, 2026-12-05, made under delegated authority while the repository owner was away. They are implemented on the scenario branch and await the owner's review. They are not contract acceptance or qualification evidence.
+
+## Context
+
+The campaign runs each approved oracle contract as a scripted and a model-driven journey and records what read-only identities that took no part observe afterwards. For CASE-002, LIMIT-001/002, ESC-001/002, OPS-001/002 and ACCESS-001/002 (tickets [#82](https://github.com/JoranBergfeld/procurement-automation/issues/82), [#85](https://github.com/JoranBergfeld/procurement-automation/issues/85), [#87](https://github.com/JoranBergfeld/procurement-automation/issues/87), [#88](https://github.com/JoranBergfeld/procurement-automation/issues/88), [#90](https://github.com/JoranBergfeld/procurement-automation/issues/90)) the product could not show several checks to such an identity: the only identity able to read a view was the one that acted, supplier-agent gateway exchanges were recorded nowhere, and some records used other names than the contracts. The assumptions these decisions rest on are in [the assumption record](../assumptions/officer-side-contract-scenarios.md).
+
+## Decisions
+
+1. **Add read-only views instead of letting an acting identity observe.** Three small modules each serve one view and change nothing:
+   - `gateway-log.ts`: the X-Road stub's message log of every `/gateway/` exchange with the answer given, readable only by `gateway-log-auditor` at `/gateway/message-log/<caller>`. Campaign observations cannot present a member token, so this is how a supplier agent's trace is observed.
+   - `limits-review.ts`: a procurement reviewer's view of a case's effective limits, blocked attempts and their escalations at `/officer/cases/<case>/limits-review`.
+   - `access-audit.ts`: an organisation's access events with each actor's role, its assignments and queued edits at `/audit/access/<organisation>`, and the portal's current answer for a person's next action at `/access/authorization-status`, for `access-auditor-001` (the two supplier organisations) and `access-auditor-002` (the two buying entities).
+2. **The gateway message log keeps response bodies.** A trace check needs what the agent was answered. Bodies are synthetic, capped in length and readable by one fixed identity. This would need a separate decision before any non-synthetic use.
+3. **`limits.ts` is left unchanged.** Another change is in progress there. The reviewer view reads the limit tables directly, which couples it to their columns.
+4. **The product uses the contracts' fixture identifiers.**
+   - Procedures `SYN-ESC-001` and `SYN-ESC-002` are seeded. Their first escalation is `<procedure>-ESCALATION`; later ones keep the numbered form. `auditor-esc-001` and `auditor-esc-002` read their audit exports.
+   - `ops001-pause-administrator`, `ops001-procurement-reviewer` and `ops002-unauthorised-resolver` exist as identities. The earlier `ops-admin-001` and `ops-reviewer-001` keep their rights and serve as the second holder of each role, who can look on without acting.
+5. **Two incident audit values now follow the contracts.** A refused resolution attempt is recorded as `resume` or `cancel`, by what it tried to do, instead of `resolve`. A reviewer's proceed decision is recorded with outcome `authorised-proceed` instead of `proceed`. The existing incident tests were changed accordingly. Nothing else reads these values.
+6. **Every escalation decision attempt is recorded.** An attempt by someone who may not see the procedure used to be refused without an audit event. It is now recorded as a rejected decision ("Reviewer lacks current authority") and still refused.
+7. **History views are rebuilt from recorded events.** `/escalations/<id>/history` (reviewer roles) and `/operations/incidents/<incident>/escalation` (incident operators) show the queue entry or escalation record as it stood after each recorded change. No new state is stored for them.
+8. **The ESC private markers are seeded in the procedures' need text.** The contracts give no input through which an actor could enter them. This follows the existing seeded tender markers of the access fixtures.
+9. **An actor's operations are those of the portal it uses, not of its authority.** Staff and unauthorised operators get the same operations as the role whose route they attempt; the product refuses them. A scenario never withholds an operation to produce a denial.
+
+## Consequences
+
+- The oracle judged every check of the nine contracts as `pass` from locally recorded observations in both modes. Locally the model-driven actor is a stand-in, so this says nothing yet about real model-driven journeys.
+- All mock identities remain impersonable and the new views share the application and its storage. They separate who reads from who acts; they are not independently protected evidence.
+- Seeding two more cases changes the case list of a fresh workspace.
+- `server.ts` gained identities and four handler lines; `initialize.ts` creates the gateway log table.
+
+## Open questions
+
+- Whether LIMIT-001 needs a confidential text field on the internal limit so that its marker checks are not vacuous.
+- The blocking-scope shape (string in LIMIT-002, list in ESC-001 and OPS-001) is with the custody session as a contract dispute.
+- Whether the negotiation change keeps `policy-indeterminate` as the officer route's answer for `apply-negotiation-envelope`, which LIMIT-002 expects.
+
+## Sources
+
+- Contracts: `oracle/contracts/` (unchanged by this work)
+- Scenario modules and tests: `procurement-system/src/campaign/scenarios/`, `procurement-system/tests/campaign/officer-side.test.mjs`
+- Product tests: `procurement-system/tests/end-to-end/independent-views.test.mjs`, `escalation-procedures.test.mjs`, `operations.test.mjs`
+- [#57 specification](https://github.com/JoranBergfeld/procurement-automation/issues/57)

@@ -105,7 +105,7 @@ export function evidenceFromObservations(rows: Row[]): Unit[] {
 }
 
 type Report = ReturnType<typeof calculateKpis>;
-const timingStatus = (status: string) => ["missing-start", "missing-signature", "invalid-order"].includes(status) ? "unavailable" : status;
+export const timingStatus = (status: string) => ["missing-start", "missing-signature", "invalid-order"].includes(status) ? "unavailable" : status;
 
 function unitMetrics(dataset: string, report: Report): Row[] {
   const rows: Row[] = [];
@@ -203,7 +203,8 @@ function workflowView(rows: Row[]) {
       publication_to_signature_hours: { applicable_published_signed_procedures: pub.eligible, observed_count: pub.observed,
         mean: pub.mean_hours, median: pub.median_hours, durations: durations(pub),
         excluded_no_publication: pub.missing_publication, excluded_no_signature: pub.missing_signature,
-        excluded_missing_dates: (pub.unknown_applicability as number) + (pub.invalid_order as number),
+        // Missing dates: published and signed, but the recorded dates give no valid interval. See docs/decisions/fabric-kpi-reporting.md.
+        excluded_missing_dates: pub.invalid_order, excluded_unknown_applicability: pub.unknown_applicability,
         excluded_not_applicable_no_publication: pub.not_applicable,
         status: pub.eligible === 0 && (pub.not_applicable as number) > 0 ? "not-applicable" : "applicable" },
     } as Json;
@@ -236,7 +237,7 @@ const forbiddenScopes: Record<string, [string, (v: CaseView) => unknown]> = {
 
 const isOffsetTimestamp = (v: Row[string]) => v === null || /(?:Z|[+-]\d\d:\d\d)$/.test(String(v));
 
-function populationView(rows: Row[]) {
+export function populationView(rows: Row[]) {
   const of = (type: string) => rows.filter((r) => r.observation_type === type);
   const casesWith = (type: string) => new Set(of(type).map((r) => r.case_id)).size;
   return {

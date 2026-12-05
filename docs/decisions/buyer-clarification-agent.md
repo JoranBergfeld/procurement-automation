@@ -1,7 +1,11 @@
 # Buyer clarification agent
 
-**Status:** Synthetic implementation decision, 2026-12-05. Clarification only;
-negotiation legality, general disclosure policy and agent qualification remain open.
+**Status:** Synthetic implementation decision, 2026-12-05, for clarification.
+Its "negotiation stays off" scope was replaced later the same day by the
+[negotiation policy decision](negotiation-policy.md): a separate Buyer agent
+task may now draft a policy-gated negotiation position. The clarification
+behaviour below is unchanged. General disclosure policy and agent
+qualification remain open.
 
 ## Context and decision
 
@@ -14,9 +18,12 @@ inference runtime to propose common answers, not to negotiate.
 - A recorded question is read from the case, without its supplier/actor
   metadata, offers or internal limits. Its text reaches inference only as
   delimited untrusted data.
-- Only `distribute-clarification` is permitted. Negotiation remains blocked
-  unconditionally by `checkAgentAction`; price/value-change actions are outside
-  this agent's permission set. Human approval cannot waive either boundary.
+- Only `distribute-clarification` is permitted to the clarification agent.
+  Negotiation and price/value-change actions are outside its permission set,
+  so `checkAgentAction` holds them. Human approval cannot waive that boundary.
+  (When this decision was made `checkAgentAction` blocked every negotiation
+  action unconditionally; the negotiation policy decision replaced that with
+  a policy gate.)
 - `decideProposal` binds an officer's approval to the exact output hash.
   `applyProposal` checks approval, pause and policy again. Publication additionally
   checks the question, current published case version and the existing
@@ -39,9 +46,10 @@ human decision boundary. Other questions need a separately approved disclosure
 policy and grounding before this agent can publish answers. The reviewed fixture
 is not legal clearance or a production confidentiality classifier.
 
-The unchanged NEG-001/002 contracts are unapproved drafts. NEG-001 expects a
-permitted negotiation adjustment; that conflicts with the clarification-only
-scope and stays unimplemented. Focused fake-inference and HTTP handler tests
+The NEG-001/002 contracts were unapproved drafts when this was written and
+have since received approval assertions. NEG-001 expects a permitted
+negotiation adjustment; it was outside this clarification-only scope and is
+now implemented under the [negotiation policy decision](negotiation-policy.md). Focused fake-inference and HTTP handler tests
 check clarification observations against the visible oracle expectations but
 do not establish full contract acceptance or independent assurance.
 

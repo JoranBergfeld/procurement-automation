@@ -39,18 +39,7 @@ export type ContractObservation = {
   evidence: string[];
   identity: string;
   path: string;
-  /**
-   * Read through the supplier-agent gateway as this member organisation, with an X-Road stub member token.
-   * The identity must then be a read-only agent identity of that organisation.
-   */
-  member?: string;
   read?: (evidence: string, response: PortalObservation) => unknown;
-  /**
-   * Take this observation as a checkpoint right after the named stage, before the next stage starts, instead of
-   * at the end of the journey. Use it for evidence about an intermediate state, such as a view before a disclosure.
-   * If the journey never reaches that stage the observation is unavailable.
-   */
-  afterStage?: string;
 };
 
 /**
@@ -75,11 +64,6 @@ export type TenderBinding = {
     workflow: string; unit: "procedure"; buyerContext: string; publicationApplicable: boolean;
     competitive: boolean; agentAssisted: boolean; participatingSuppliers: number; lots: "un-lotted";
     riskPaths: string[];
-    /**
-     * Hours the synthetic personas declare for this tender, posted as labelled stubbed estimates when the
-     * environment has an effort endpoint. They are scenario inputs, never measured and never derived from elapsed time.
-     */
-    declaredEffortHours: { buyer: number; suppliers: Record<string, number> };
   };
   fixtures: { needCase: string; limitsTender: string | null; reviewTender: string | null };
 };

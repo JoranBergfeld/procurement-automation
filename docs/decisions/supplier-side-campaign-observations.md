@@ -74,7 +74,7 @@ had no such view for most checks:
 - AGENT-001 `permitted-sdk-route` is unavailable: the campaign actor is an HTTP client, not the Python supplier SDK,
   and the gateway cannot verify which client library called it.
 - REV-001 gave two checks the same surface and evidence name with different expected versions. This was reported as
-  a contract dispute and not worked around. The contract is being amended under custody to give each check its own
+  a contract dispute and not worked around. The contract was amended under custody to give each check its own
   evidence name (expected values unchanged); the scenario reports each action's own signature under those names.
 - All MATCH-002 checks and two MATCH-001 checks describe the comparison of the two runs. They are declared as pair
   checks for the oracle step; the scenario only performs the journey.

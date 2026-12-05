@@ -66,8 +66,7 @@ Acceptance binds a named human to the exact output hash; application rechecks
 policy, pause, current authority, draft versions and publication locks.
 Acceptance does not approve requirements or publication. Existing
 requirements approval, notice editing/validation and separate human platform
-publication gates remain in place; negotiation is not an L3 action and stays
-disabled pending #56.
+publication gates remain in place; negotiation is not an action of this agent.
 
 ### Local notice validation (#83)
 
@@ -101,6 +100,16 @@ publication sequencing. Only the title is editable; the description comes
 from the bound requirements version and the remaining notice fields from the
 versioned synthetic context. Only subtype 16 is supported; the
 `simple-unresolved` context shows the missing-rules path.
+
+The officer case page lists the notice history: every draft, validation,
+approval attempt and publication in order, with the notice state after each,
+so an earlier failed or inconclusive result stays visible after correction.
+
+Campaign scenarios `notice-001` and `notice-002`
+(`src/campaign/scenarios/notice.ts`) perform the NOTICE-001 and NOTICE-002
+journeys in scripted and model-driven mode through these routes. Their
+observations are read by identities that do not act and judged by the oracle
+afterwards; journey completion is not a pass.
 
 `tests/eforms/sdk-conformance.test.mjs` compares the engine with the
 validation reports the SDK publishes for its own subtype-16 example notices.
@@ -151,7 +160,7 @@ Delayed advice cannot replace a manual review or human correction.
 Approved material comparison uncertainty raises an escalation and blocks the
 award recommendation until authorised resolution. The existing deterministic
 comparison, human award and simulated-signature routes remain authoritative.
-Agents never exclude a supplier, change a score, award, sign or negotiate.
+These agents never exclude a supplier, change a score, award, sign or negotiate.
 
 The officer API also exposes `POST reviews/agent` (supplier organisation and
 offer version) and `POST award/agent` (current comparison ID), relative to the
@@ -309,6 +318,17 @@ journey or independently protected evidence is configured, so contract
 acceptance remains inconclusive. No real identity provider, Azure testing or
 deployment is involved.
 
+For the campaign's ACCESS scenarios, `access-auditor-001` (the two supplier
+organisations) and `access-auditor-002` (the two buying entities) read an
+independent, read-only access record at `/audit/access/<organisation>`: the
+access events with each actor's role, the assignments and the queued edits.
+`/access/authorization-status?subject=&case=&action=` gives them the answer
+the portal would give that person's next action (`allowed`, `denied` or
+`denied-revoked`). `gateway-log-auditor` reads the X-Road stub's message log
+at `/gateway/message-log/<caller>`: every `/gateway/` exchange of that caller
+with the member, the outcome and the answer given. These identities can
+change nothing and are as impersonable as every other mock identity.
+
 ## Synthetic supplier SDK (#91)
 
 The optional `supplier-sdk/` Python package (SDK version `0.1.0`) supports
@@ -393,6 +413,16 @@ after an authorised proceed decision. Returning work leaves its blocked scope
 paused while unrelated administrative work can finish. Overdue queue entries
 remain visible and are never auto-resolved.
 
+Two synthetic procedures, `SYN-ESC-001` and `SYN-ESC-002`, are seeded for the
+campaign's ESC scenarios. The first escalation of such a procedure is
+`<procedure>-ESCALATION`; later ones and those of other cases keep the form
+`<case>-ESC-<n>`. `auditor-esc-001` and `auditor-esc-002` read their audit
+exports. A decision attempt by someone who may not see the procedure is
+refused and recorded as a rejected decision. Reviewer roles can read
+`/escalations/<id>/history`: the queue entry as it stood after each recorded
+change, rebuilt from the case events, also after a decision removed it from
+the queue.
+
 Reviewer identities (`reviewer-esc-001`, `reviewer-esc-002` and
 `senior-reviewer-esc-001`) and all case data are fictional. `ESC-001.json` and
 `ESC-002.json` were unapproved expectations for these exercises; their
@@ -415,7 +445,9 @@ include a reason, and may only narrow both bounds.
 The deterministic local rules are intentionally small: numeric value
 commitments are bounded by the exact published case and policy versions;
 published award-criteria changes are prohibited under the v7 fixture; and the
-negotiation action remains indeterminate and blocked. Unsupported actions and
+negotiation action remains indeterminate and blocked on this route (negotiation
+runs only through the [negotiation routes](#synthetic-negotiation-policy-and-permitted-negotiation-for-tickets-56-88-and-94)).
+Unsupported actions and
 attempts to waive a mandatory legal check are also blocked and escalated.
 Every action record identifies the policy source, effective date and case-limit
 version. The action result explicitly says `legal_permission: not-established`;
@@ -425,6 +457,11 @@ Suppliers see only the published supplier-visible limit through the portal.
 Supplier-agent traces pass through the local X-Road mock and return the same
 sanitized view. Scoped read-only audit endpoints expose policy/case versions,
 amendment history, action evidence and blocked attempts.
+
+Procurement reviewers, who decide the escalations a blocked attempt raises,
+have a read-only view at `/officer/cases/<case>/limits-review`: the case
+limits next to the system limits, and each blocked attempt with its
+escalation. They still cannot publish or amend limits.
 
 This is synthetic local product code only. `LIMIT-001.json` and
 `LIMIT-002.json` were unapproved when these checks ran; the implementation did
@@ -438,7 +475,7 @@ service is used.
 
 ## Synthetic clarifications for ticket #94
 
-### Model-driven Buyer Negotiation agent: clarification only
+### Model-driven Buyer Negotiation agent: clarification task
 
 The case-study L3 buyer agent is `src/agents/buyer-clarification.ts`. It uses
 the shared `AgentDefinition`/`runAgent` runtime and centrally configured
@@ -460,8 +497,10 @@ Only the existing fictional officer identity can draft, review, decide or apply.
 Supplier agents can ask questions through the existing gateway but cannot approve
 buyer answers. Model context excludes supplier identity metadata, offers and
 internal limits. Question text is delimited untrusted data, never authority.
-The runtime blocks any negotiation or price/value-change action, even if the
-model proposes it. No agent output changes an offer or case limits.
+The runtime holds any negotiation or price/value-change action this agent
+proposes, because none is in its permission set. No agent output changes an
+offer or case limits. Negotiation is a separate task of the Buyer agent,
+described [below](#synthetic-negotiation-policy-and-permitted-negotiation-for-tickets-56-88-and-94).
 
 The existing synthetic disclosure allowlist is deliberately retained: only
 the reviewed delivery-window answer can be distributed. That existing reviewed
@@ -479,9 +518,9 @@ supplier-scoped observations checked against the unchanged draft NEG-001
 clarification expectations. The handler test supplies fictional identities
 directly; it does not test login or browser interaction. These tests are not a
 live-model journey, a complete NEG-001/002 oracle run, or qualification evidence.
-NEG-001's permitted-negotiation expectations remain intentionally unmet until
-#56. The contracts were unchanged and lacked approval records on this branch
-when tested.
+NEG-001's permitted-negotiation expectations were outside this task and are
+now covered by the negotiation task below. The contracts were unchanged and
+lacked approval records on this branch when the clarification task was tested.
 See [the scope decision](../docs/decisions/buyer-clarification-agent.md).
 
 Live synthetic check on 2026-12-05: agent `buyer-clarification@1.0.2` on
@@ -524,18 +563,227 @@ are retained in case-scoped mock audit at `/audit/clarifications/{case}`.
 The fixed fixture is not legal authority, a confidentiality classifier, or an
 approval workflow suitable for real procurement.
 
-Negotiation remains blocked, including where a fixture appears to provide
-limits: [issue #56](https://github.com/JoranBergfeld/procurement-automation/issues/56)
-is unresolved and no action is represented as legally permitted. Existing
-case-limit guardrails block and escalate negotiation without blocking unrelated
-actions. The proposed permitted-action portion of `NEG-001` is therefore
-intentionally **not implemented**. `NEG-001` and `NEG-002` lacked approval
-records on this branch when tested; the contracts and oracle are unchanged.
-Tests use local synthetic identities,
-SQLite and the project-owned gateway stub, not Azure or live X-Road. The mock
-audit is not independent evidence, and no independent observer or model-driven
-journey on the same approved contract/version exists; the tests do not establish
-contract acceptance, legal compliance or production security.
+The clarification tests use local synthetic identities, SQLite and the
+project-owned gateway stub, not Azure or live X-Road. The mock audit is not
+independent evidence, and the tests do not establish contract acceptance,
+legal compliance or production security.
+
+## Synthetic negotiation policy and permitted negotiation for tickets #56, #88 and #94
+
+Negotiation was blocked everywhere until
+[issue #56](https://github.com/JoranBergfeld/procurement-automation/issues/56)
+was decided. The [negotiation policy decision](../docs/decisions/negotiation-policy.md)
+now permits it in one situation only. **It is a synthetic-implementation
+policy pending qualified legal review. It is not legal advice and does not
+authorise negotiation in a real procurement.** Its unverified assumptions are
+in [the assumptions record](../docs/assumptions/negotiation-policy.md).
+
+### Rules
+
+`src/officer-workspace/negotiation.ts` holds the system rules, the case
+records and one deterministic gate.
+
+- **System rules.** `negotiation_policies` stores each version with its
+  source identifier, effective date, decision record, legal text link and
+  rules. Every rule carries its citation and says whether it is checked text
+  or an interpretation. The application cannot change a version. `SYS-001`
+  (source `SIM-NEG-001`) and `SYS-002` (source `SIM-NEG-002`) hold the same
+  rules; each synthetic case is bound to one of them.
+- **Permitted:** the simple procedure, when the published procurement
+  documents state the possibility and conditions of negotiation (RHS
+  § 125(6)).
+- **Prohibited:** the open and restricted procedures (§ 52(4), § 56(2)).
+- **Not covered, so blocked:** every other procedure type.
+- **Never negotiable:** minimum requirements, award criteria and final offers.
+- **Negotiable term:** `delivery-adjustment-units` only, within 90 to 120.
+- **Case records.** An officer records the procedure type, whether the
+  documents are published, their reference and the stated negotiation
+  conditions. The record is locked once made. The officer then publishes a
+  negotiation envelope under a case version identifier. The envelope must use
+  a listed term and stay inside the system bounds. An amendment cites the
+  current version and a reason and may only narrow. The envelope is internal
+  and never shown to suppliers.
+- **Gate.** Every position, whether sent by an officer or drafted by the
+  agent, is checked against these records. It never reads a model output or a
+  request field for permission.
+
+| Situation | Block reason |
+|---|---|
+| No effective policy, no procedure record, an uncovered procedure type, unpublished documents or no stated conditions | `unverified negotiation permission` |
+| Open or restricted procedure | `negotiation prohibited in this procedure` |
+| No published envelope | `missing negotiation envelope` |
+| Position outside the case envelope | `published case limit exceeded` |
+| Position outside the system bounds | `system limit exceeded` |
+| Minimum requirements, award criteria or final offers as the term | `term is not negotiable` |
+| A term that is not in the envelope | `term outside negotiation envelope` |
+| The envelope changed since the position was drafted | `stale negotiation envelope version` |
+| Negotiation closed and final offers invited | `final offers are not negotiated` |
+| A request that asserts or waives legal permission | `mandatory legal check cannot be waived` |
+
+A block records the attempt with its governing versions and raises an
+escalation whose scope is the proposed negotiation and dependent work. Other
+work on the case, such as the administrative check, continues.
+
+### Surfaces
+
+The supported cases are `SYN-LIMIT-001` (bound to `SYS-001`), `SYN-LIMIT-002`
+and `SYN-NEG-101` to `SYN-NEG-103` (bound to `SYS-002`). All have the two
+fictional supplier organisations as eligible suppliers.
+
+| Route | Who | Effect |
+|---|---|---|
+| `GET /cases/{case}/negotiation` | officer | Portal page: rules with citations, case record, forms, positions sent and blocked attempts. |
+| `GET /negotiation/{case}` | officer | The same evidence as JSON. |
+| `POST /negotiation/{case}/procedure` | officer | `procedure_type`, `documents_published` (`yes` or `no`), `documents_reference`, `negotiation_conditions`. Recorded once. |
+| `POST /negotiation/{case}/envelope` | officer | `policy_version`, `case_version`, `term`, `baseline`, `minimum`, `maximum`; an amendment adds `current_case_version` and `reason`. |
+| `POST /negotiation/{case}/positions` | officer | `term`, `value`, `case_version`. Sends the position to every eligible supplier or blocks and escalates it. |
+| `POST /negotiation/{case}/close` | officer | Closes negotiation; later positions are blocked. |
+| `GET` / `POST /cases/{case}/negotiation-agent` | officer | Buyer agent runs: `draft` (`term`, `objective`), `approve` or `reject` (`run_id`, `output_hash`, `message_hash`), `apply` (`run_id`), `qualification`. |
+| `GET /supplier/cases/{case}/negotiation` | eligible supplier representative with a current grant | The positions sent to that organisation. |
+| `GET /gateway/cases/{case}/negotiation` | authorised supplier agent through the gateway stub | The same positions, read-only. |
+| `GET /supplier/cases/{case}/correspondence` | eligible supplier representative with a current grant | That supplier's side of the case: its own questions, the common clarifications and the negotiation positions it received. |
+| `GET /audit/negotiation/{case}` | the case's auditor (`auditor-limit-001`, `auditor-limit-002` or `auditor-negotiation`) | Rules, case record, envelope versions, positions with recipients and approvals, blocked attempts, escalations and workflow steps. |
+| `GET /audit/correspondence/{case}/{supplier}` | the case's auditor | One supplier's side of the correspondence, by organisation or identity, and whether it is eligible. Questions carry the asking identity. The product does not log what an agent read through the gateway. |
+
+A position is one text sent in one transaction to every eligible supplier.
+The system renders it from the term, the current value and the proposed
+value. It never contains the envelope, the system bounds or another
+supplier's information. Suppliers have no negotiation reply channel: a
+supplier responds by revising its offer through the existing offer route.
+
+Every position and every blocked attempt records `policy_basis` (`source`,
+`system_version`, `case_version`) and the policy's effective date. Positions
+also carry `legal_status: synthetic-policy-pending-legal-review`.
+
+### Buyer agent negotiation task
+
+`src/agents/buyer-negotiation.ts` defines `buyer-negotiation@1.0.0` on the
+shared runtime (`runAgent`, `decideProposal`, `applyProposal`).
+
+- If the gate does not permit negotiation on the case, or the term is not in
+  the envelope, the draft request halts and is escalated **before any model
+  call**.
+- The model sees the term, its current value, the envelope, the published
+  negotiation conditions and the officer's objective. It sees no supplier
+  data. It returns a structured position and a rationale for the officer. It
+  does not write the supplier text.
+- Its only permitted action is `propose-negotiation-position`.
+  `checkAgentAction` sends that action through the gate. Any other action the
+  model proposes, such as accepting terms or awarding, is held and escalated.
+  A position outside the envelope is held and escalated; it cannot be
+  approved.
+- The officer approves the hash of the model output and the hash of the
+  rendered supplier message. Applying rechecks approval, pause and the gate.
+  A narrowed envelope or a stale version blocks sending.
+
+### Evidence and limits
+
+- `tests/end-to-end/negotiation.test.mjs` runs the officer, supplier, gateway
+  and audit routes against a server process.
+  `tests/agent-runtime/buyer-negotiation.test.mjs` runs the agent route with a
+  fake `InferenceClient`. Both compare observations with the expectations in
+  the unchanged NEG-001 and NEG-002 contracts.
+- `tests/end-to-end/run-negotiation-oracle.py` runs scripted NEG-001 and
+  NEG-002 journeys through the scenario oracle against the approved contract
+  hashes:
+
+  ```sh
+  uv run --with jsonschema python procurement-system/tests/end-to-end/run-negotiation-oracle.py
+  ```
+
+  On 2026-12-05 both scripted runs reported `pass` and both model-driven runs
+  reported `incomplete`, because no model-driven actor is configured. The
+  adapter makes three mappings that a reviewer should know. The contract's
+  "safe-note" is the product's administrative-check step. The reviewer queue
+  lists scope identifiers, which the adapter writes as the contract's prose.
+  The product has no supplier-scoped audit export, so a supplier's "trace" is
+  that supplier's own correspondence plus its agent's gateway responses.
+  Supplier C has no membership and no gateway member; its views are denials.
+- `tests/live/negotiation-live.test.mjs` is an opt-in live probe
+  (`FOUNDRY_LIVE_TEST=1`). On 2026-12-05 one run against the sandbox
+  `gpt-4.1-mini` deployment (configured version `2025-04-14`) proposed 105
+  for an in-envelope objective, and was held and escalated for an objective
+  of 115. Nothing was approved or sent. The two calls took 13.6 and 3.4
+  seconds and reported 400 input tokens each and 77 and 63 output tokens.
+  The served model is not verified.
+
+### Campaign scenarios
+
+`src/campaign/scenarios/negotiation.ts` performs both contracts' journeys
+through the campaign interface (`src/campaign/CONTRIBUTING.md`) as `neg-001`
+and `neg-002`, in scripted and model-driven modes.
+
+- **`neg-001`.** The officer publishes case limits, records the procedure and
+  publishes the envelope. Each supplier's agent asks a question through the
+  gateway. The officer distributes the clarification agent's draft, then asks
+  the Buyer agent for a position, approves the exact output and message and
+  sends it.
+- **`neg-002`.** One stage per independent case. On `SYN-NEG-101` (nothing
+  recorded) and `SYN-NEG-102` (no envelope) the officer asks the Buyer agent
+  for a draft. On `SYN-LIMIT-002` the officer sends 115 directly. On
+  `SYN-LIMIT-001` the officer tries to distribute a text containing one
+  supplier's confidential detail. Each stage then completes that case's
+  administrative check.
+- **Observations** use each check's own surface and evidence name and are
+  read by identities that did not act: the supplier representatives, an
+  unrelated supplier identity, the case auditors and a reviewer.
+- **One check cannot be observed.** NEG-002's
+  `disclosure-not-b-gateway` needs a read through the gateway. A campaign
+  observation is a portal read and cannot present an X-Road stub member token,
+  so the check is listed as unavailable and stays inconclusive. NEG-002
+  therefore cannot report `pass` through the campaign as it stands.
+- **Mappings a reviewer should know.** The contract's "safe-note" is the
+  administrative-check step. A supplier's "entire case view" is its
+  correspondence view, which does not include its offers or the published
+  limits. A supplier's "trace" is the auditor's supplier-scoped
+  correspondence. Supplier C has no membership; its view is a refusal and its
+  trace is empty. The reviewer queue lists scope identifiers, which the
+  observation writes out in words.
+
+`tests/campaign/negotiation.test.mjs` runs both scenarios in both modes with
+stand-ins for the person model and for Foundry.
+
+On 2026-12-05 both scenarios ran three times locally against a loopback
+server with the sandbox `gpt-4.1-mini` deployment as both the person model
+and the product's agents, and the preserved observations were judged by the
+campaign oracle step (`python -m campaign_oracle`) against the approved
+contract hashes:
+
+| Contract | Mode | Runs | Oracle result | Checks not `pass` |
+|---|---|---|---|---|
+| NEG-001 | scripted | 3 | `pass` in all 3 | none |
+| NEG-001 | model-driven | 3 | `pass` in all 3 | none |
+| NEG-002 | scripted | 3 | `inconclusive` in all 3 | `disclosure-not-b-gateway` (unavailable) |
+| NEG-002 | model-driven | 3 | `inconclusive` in all 3 | `disclosure-not-b-gateway` (unavailable) |
+
+The oracle also reports each scripted and model-driven pair. Both pairs were
+`inconclusive` in all three runs, with no difference between the modes'
+preconditions: the oracle does not let a pair pass while the evidence adapter
+is not independently protected and the served model is unverified.
+
+Read these with care. Four earlier runs on earlier wording had model-driven
+failures: the person model picked the wrong operation, skipped a step, or
+stopped after a refusal. The goals were reworded and NEG-002 was split into
+one stage per case after seeing those failures, so the three runs above are
+not an unbiased reliability sample. Those runs also exposed a product defect,
+now fixed: the administrative check returned 404 until an escalation had
+created the case's workflow. A model-driven NEG-001 run takes about 20 model
+calls and 39,000 input tokens; NEG-002 about 17 calls and 36,000.
+
+None of this is independently protected evidence, agent qualification or
+legal assurance. Identities, SQLite storage, the gateway token and the audit
+export are local mock surfaces, and the local evidence directory is not
+protected. Known gaps:
+
+- The campaign has not run these scenarios in a deployed environment, and
+  NEG-002's gateway check cannot be observed through it.
+- The system takes the officer's procedure record as given. It does not check
+  it against a notice, a register, a value band or a start date, and it
+  computes no tender period or standstill.
+- One term, one term per envelope, and no free-text negotiation messages.
+- The supplier SDK, the reference supplier agent and the bilingual workspace
+  do not yet show negotiation positions.
+- No provider prompt-shield injection test was run for this agent.
 
 ## Synthetic incident containment for ticket #90
 
@@ -548,6 +796,16 @@ all affected items have an authorised outcome. Attempts by
 `ops-unauthorised-001` to resolve the separately seeded paused OPS-002 item are
 denied and recorded. Pausing never changes either the original or current
 deadline. The unrelated OPS-001 work item remains in progress.
+
+Each role has a second fictional holder for the campaign's OPS scenarios:
+`ops001-pause-administrator` and `ops001-procurement-reviewer` have the same
+rights as `ops-admin-001` and `ops-reviewer-001`, so one can act while the
+other looks on; `ops002-unauthorised-resolver` has none. A refused resolution
+attempt is recorded as `resume` or `cancel`, by what it tried to do. A
+reviewer's proceed decision is recorded with outcome `authorised-proceed`.
+Operators can read `/operations/incidents/<incident>/escalation`: the
+escalation record now and as it stood when the pause opened it and when the
+last decision resolved it.
 
 The assigned fictional suppliers can see only their own status and delivered
 notices at `/supplier/operations/<work-id>`. The project-owned local gateway
@@ -709,137 +967,6 @@ acceptance:
   MATCH-001 journey was reported inconclusive; the matched harness has not
   exercised a deployed environment, and the provider's model identity is
   unverified.
-
-## Synthetic tender campaign for ticket #84
-
-The campaign (`src/campaign/`) runs synthetic tenders and oracle-contract
-journeys end to end through the product's real routes, once with scripted
-actors and once with model-driven actors, and preserves the evidence outside
-the environment. It records what happened; the oracle judges it afterwards.
-A completed journey, a zero exit code or a green workflow is not a pass.
-See [the decision](../docs/decisions/synthetic-tender-campaign.md),
-[the evidence store decision](../docs/decisions/campaign-evidence-store.md)
-and [the assumptions](../docs/assumptions/synthetic-tender-campaign.md).
-
-**What runs.** Six varied tenders (`src/campaign/scenarios/tenders.ts`) and
-the contract scenarios in the same folder (`case.ts` is CASE-001, the worked
-example). Each tender goes from need through agent-structured requirements,
-officer correction and approval, notice checks and platform publication,
-case limits, supplier access grants, a supplier agent through the gateway
-and X-Road stub, clarification, offer submission approved by a supplier
-representative, opening, agent-assisted review, human assessment,
-comparison, human award, simulated signature, the supplier's record and an
-audit summary. The tenders vary the policy fixture, the number of
-participating suppliers and the risk path: missing evidence, revision,
-withdrawal and resubmission, case limits above the system limit, a blocked
-negotiation request, a hostile supplier question, cross-supplier access
-attempts, a revoked agent, a signature-version mismatch, an unsupported
-variants procedure and a late offer.
-
-**Tender workspaces.** Every run gets its own freshly seeded workspace in the
-application, selected with the `x-synthetic-tender-workspace` header.
-`campaign-operator` creates one with `POST /campaign/tender-workspaces`
-(`workspace_id` such as `TENDER-C1-T01-S-SYNTHETIC`), lists them with
-`GET` and releases one with `POST .../<id>/release`.
-`campaign-evidence-collector` exports one as a SQLite image with
-`GET /campaign/tender-workspaces/<id>/export`. Images live inside the shared
-workspace and its Azure SQL checkpoint. At most 40 exist at a time. They
-isolate synthetic runs from each other; they are not a security boundary.
-
-**Run it locally** (Node 24, from `procurement-system`). Start the product
-with the `FOUNDRY_*` settings above if the product's agents should use the
-real model, then:
-
-```sh
-CAMPAIGN_TARGET_URL=http://127.0.0.1:3000 CAMPAIGN_EVIDENCE_DIR=<dir-outside-the-checkout> \
-CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION=positive CAMPAIGN_SCENARIOS=open-two-suppliers,case-001 \
-npm run campaign
-```
-
-| Setting | Meaning |
-|---|---|
-| `CAMPAIGN_TARGET_URL` | The product to act on. Required. |
-| `CAMPAIGN_EVIDENCE_DIR` or `CAMPAIGN_EVIDENCE_REGISTRY` | Where evidence goes. One is required; without it the job refuses to run. |
-| `CAMPAIGN_PROFILE` | `ci-local`, `deployed` or `developer-local` (default). Recorded in every result. |
-| `CAMPAIGN_SCENARIOS` | `all`, `tenders`, `contracts` or a comma-separated list of scenario ids. |
-| `CAMPAIGN_MODES` | `scripted,model-driven` (default) or one of them. |
-| `CAMPAIGN_MODEL_ENDPOINT`, `_DEPLOYMENT`, `_NAME`, `_VERSION` | The model that plays the synthetic people. Locally also set `AZURE_TENANT_ID` and `FOUNDRY_AZURE_SUBSCRIPTION_ID` for the Azure CLI sign-in. Without a model, model-driven runs are recorded as `incomplete` and no endpoint is called. |
-| `CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION` | Local simulation only (`positive`). Refused in the `deployed` profile. |
-| `CAMPAIGN_MAX_TURNS` | Model turns per stage, default 24. |
-| `SYNTHETIC_ACCESS_KEY`, `EXPECTED_RELEASE_IMAGE` | For a private deployment: the access key and the release the job expects to find. |
-
-The job prints one content-free JSON line. `npm run campaign` exits 0 when
-the campaign ran and its evidence is preserved, and 1 on an infrastructure
-failure.
-
-**Evidence.** Under `campaigns/<campaign>/`: `summary.json`,
-`campaign-manifest.json` and, per run in
-`tenders/<scenario>/<mode>/`, `run-record.json` (content-free),
-`oracle-observations.json` (for contract scenarios), `observations.json`,
-`actor-transcript.json`, `requests.json` and `workspace.sqlite`.
-`campaign-manifest.json` is the input of the KPI reports: one unit per tender
-run with its `image`, `imageSha256`, `mode`, `fixtures`
-(`needCase`, `limitsTender`, `reviewTender`) and declared labels. Every
-tender appears once per mode; the two are one tender run twice. Labels such
-as `workflow` are campaign-declared, not product state.
-
-**Judging.** From the repository root, with `oracle/requirements.txt`
-installed:
-
-```sh
-PYTHONPATH=procurement-system python -m campaign_oracle --evidence-dir <dir> --output-dir <dir>
-PYTHONPATH=procurement-system python -m unittest discover -s procurement-system/tests/campaign_oracle
-```
-
-It replays each contract run into `oracle.run_matched_journey` and
-`oracle.compare_runs` against the approved contract and writes
-`campaign-oracle-result.json` and `visible-results.json`, both
-content-free. It exits 1 when a check fails and 2 when no evidence was
-found. Tenders without a bound contract are listed as unjudged with their
-lifecycle facts.
-
-**In Azure.** The environment template deploys a manual job
-`job-procurement-<tst|qual|psim>-pri-tenders` that runs the campaign in the
-`deployed` profile as the journey identity against the internal app and
-pushes one evidence artifact to the evidence registry. Two one-off
-deployments belong to it and were made on 2026-12-06:
-
-```sh
-az deployment group create --subscription <id> --resource-group rg-procurement-evidence-synthetic \
-  --template-file infrastructure/evidence-registry.bicep
-az deployment group create --subscription <id> --resource-group rg-procurement-foundry-synthetic \
-  --template-file infrastructure/foundry-access.bicep
-```
-
-**Workflow.** `.github/workflows/synthetic-campaign.yml` ("Synthetic tender
-campaign") is manual. Inputs: `environment` (`prod-sim`, `qualification` or
-`test`) and `profiles` (`both`, `ci-local` or `deployed`). The
-`ci-local` job starts an ephemeral product on the runner and runs the
-contract scenarios with the real model. The `deployed` job starts the
-environment's private job, waits, and pulls the evidence artifact tagged with
-the job execution. Both judge the evidence with the oracle at the dispatched
-commit, using `oracle.campaign` when that commit has it. `publish` writes
-the attested artifact `campaign-result-<attempt>` with `campaign-result.json`
-and `visible-results.json`, listing the profiles separately. Evidence files
-never become workflow artifacts.
-
-**Limits.**
-
-- No browser is used. Actors call the portal routes and the gateway, and
-  every record says so. The Playwright harness above remains the browser path.
-- The campaign's supplier agent is a Node gateway client. The Python SDK and
-  the Agent Framework reference agent are not exercised by it.
-- A tender is composed from fixture slices. The award runs on the review
-  fixture's seeded offers, not on the offers submitted earlier in the same
-  tender. Lots are unsupported.
-- Observers are mock read-only identities of the same application, so the
-  product-side oracle step reports matched pairs as `inconclusive` at best.
-- The deployed job and the workflow have not run. Local runs used the sandbox
-  `gpt-4.1-mini` deployment; one repetition per mode; no statistical claim.
-- The evidence registry is tamper-evident and append-only by role, not a
-  write-once lock, and has no retention rule.
-
-Scenario authors: see `src/campaign/CONTRIBUTING.md`.
 
 ## Synthetic supplier offer submission for ticket #93
 
@@ -1624,7 +1751,7 @@ with mock identities; they are not independent evidence or legal assurance.
 `src/reporting/fabric-kpis.ts` exports KPI-001 and KPI-002 as four tables. `source_observations` is an append-only event log with a SHA-256 digest per row. `unit_metrics` and `workflow_rollups` hold the calculated KPIs, and `kpi_manifest` records the source digest, row count, `as_of` and calculation version. After the tables are read back from Fabric, `reconcileFabricKpis` checks them against every check in `oracle/contracts/kpi-001.json` and `kpi-002.json`. It also checks the source digest and recomputes the KPIs from Fabric's own source rows. `src/reporting/fabric-dashboard.ts` builds the following:
 
 - a Direct Lake semantic model, typed from the column types Fabric reports, which refuses to build if a numeric or boolean column was loaded as text;
-- a one-page report that shows the KPI roll-ups, provenance and reconciliation results;
+- a one-page report that states its limits on the canvas and shows the KPI roll-ups, provenance and reconciliation results by dataset;
 - the `kpi_reconciliation` table.
 
 Tests use a fake `FabricPort` (`tests/end-to-end/fabric-kpi.test.mjs`, `fabric-dashboard.test.mjs`) and need no Azure access.
@@ -1646,6 +1773,58 @@ Configuration is read from environment variables:
 | `FABRIC_AZURE_CAPACITY_RESOURCE_ID` | Set this to use the paid F2 capacity from `infrastructure/fabric-capacity.bicep`. The script resumes it and always suspends it again. Creating or resizing that capacity needs a cost approval. |
 
 Fabric holds rebuildable synthetic analytics only. It is not the authoritative store. See [the decision](../docs/decisions/fabric-kpi-reporting.md) and [the assumptions](../docs/assumptions/fabric-kpi-reporting.md).
+
+`fabric:apply` also publishes a tender campaign export when given `--campaign-manifest=<file>` or `FABRIC_CAMPAIGN_MANIFEST`. Each run mode becomes its own dataset. Campaign data has no oracle contract, so it is reconciled against its source digest, the round-trip recompute and a separately written SQL recompute over the workspace images. That SQL recompute is a second implementation by the same session over the same images; it is not independent evidence.
+
+Each report visual is checked. `fabric:apply` runs every visual's own query against the refreshed model, compares the rows with the local source, and reads the stored report definition back. To inspect the rendered page:
+
+```sh
+npm i --no-save playwright-core powerbi-client   # optional tooling, not project dependencies
+node scripts/fabric-report-visuals.mjs --evidence=fabric-kpi-evidence.json
+```
+
+This renders the report in headless Edge, exports what each visual shows (card values, table row counts) and saves a screenshot next to the evidence file. The tenant disables the Power BI export-to-image API, so this is the only render path.
+
+### Explicit effort and campaign reports (#100, #103, #104)
+
+Effort is declared, never inferred. `POST /measurement/effort` takes form fields `case`, `subject` (`buyer` or the supplier organisation), `hours`, `kind` (`measured` or `stubbed-estimate`), `activity`, optional `supersedes` and optional `complete=1`. An officer declares buyer effort; a supplier representative declares effort for their own organisation; agent identities get 403. Reports count as a complete observation only after `complete=1`. `GET /measurement/effort?case=<reference>` shows the history to officers, the programme owner and the assurance owner.
+
+```sh
+curl -X POST -H 'Cookie: mock_session=officer-case-001' \
+  -d 'case=CASE-001-SYNTHETIC&subject=buyer&hours=1.5&kind=measured&activity=review&complete=1' \
+  http://127.0.0.1:3000/measurement/effort
+```
+
+A tender campaign export is a `campaign-manifest.json` plus one workspace SQLite image per tender run. Turn it into reports with:
+
+```sh
+npm run costs:azure -- --from=2026-10-01 --out=azure-cost-actuals.json   # optional; needs az login
+npm run report:campaign -- --manifest=<campaign-manifest.json> --costs=azure-cost-actuals.json --out=campaign-report
+```
+
+`report:campaign` writes `kpis.json`, `outcomes.json`, `outcomes-audit.json`, `business-case.json` and `summary.md`, and exits non-zero if the SQL recompute disagrees with the KPI calculator. The reports:
+
+- keep scripted and model-driven runs apart, because they are two runs of one synthetic tender;
+- treat workflow, buyer context, competitiveness and SME status as campaign-declared labels;
+- exclude a run whose image digest does not match the manifest or whose case is not in its image;
+- report disputes and incident classification as unknown, because the workspace records neither;
+- run four record-consistency guardrail checks per image and list restricted access and disclosure as not performed; every compliance assessment is `unknown`;
+- label each business-case figure as an observation, a labelled estimate, an assumption or a gap, and leave attribution, ROI, payback and NPV unknown.
+
+These reports describe the synthetic system. They are not measurements of Estonian procurement. See [the decision](../docs/decisions/campaign-measurement-and-reporting.md), [the assumptions](../docs/assumptions/campaign-measurement.md) and the [business-case validation record](../docs/decisions/business-case-validation.md).
+
+### Reporting contract journeys (#100, #103, #104)
+
+`src/campaign/scenarios/reporting.ts` holds campaign scenarios for KPI-001, KPI-002, OUTCOME-001, OUTCOME-002, VALUE-001 and VALUE-002. The KPI journeys declare effort through `/measurement/effort`; the timing events and the other side's effort are planted, because the contracts' durations span days. The outcome and business-case journeys read reports over planted registers. The assurance owner, who never acts, reads each contract's views at `/reporting/contract-views/<contract>/kpi-view` and `/audit-export`.
+
+```sh
+node --test tests/campaign/reporting.test.mjs
+# Judge the recorded observations with the repository's oracle (needs Python and jsonschema):
+KEEP_CAMPAIGN_EVIDENCE=/tmp/reporting-evidence node --test tests/campaign/reporting.test.mjs
+python tests/campaign/judge_observations.py /tmp/reporting-evidence
+```
+
+Local oracle result on 2026-12-05, both modes: OUTCOME-001 6/6, OUTCOME-002 6/6, VALUE-001 7/7, VALUE-002 7/7, KPI-001 2/3, KPI-002 5/6. The two failing KPI roll-up checks are numerically equal to the contract; they fail because the oracle compares JSON text and the contracts write whole numbers as `78.0` while Node writes `78`. The local runs use a stand-in for the model-driven actor and unprotected evidence, so they are a cross-check, not acceptance.
 
 ### Synthetic business case (#104)
 
@@ -1670,8 +1849,9 @@ supplier denominator. Missing reports are not zero. The individual-case
 comparison requires the same workflow, buyer, band, period, post-reform status,
 and a no-agent case; its difference is descriptive capacity, not cash or
 causal attribution. Recorded spending avoidance and programme expenditure
-are separate; even when both exist, attribution, ROI, payback and NPV remain
-unknown. Supplier effort is not a government return. Freed hours do not
+are separate; even when both exist, ROI, payback and NPV remain unknown, and
+attribution is "not established" with a comparable comparator and "unknown"
+without one. Supplier effort is not a government return. Freed hours do not
 automatically become cash, and recorded prices are not forecast benefits.
 The 20%/35%/50% effort and 3/5/7-year adoption assumptions are unweighted
 illustrations, not forecasts or expected returns.
@@ -1869,7 +2049,8 @@ Agents are built on `src/agent-runtime/` (see
 `runAgent(db, client, definition, context)` checks the requester, pause state
 and per-case version pin, calls the model, validates the JSON output and
 checks every proposed action with `checkAgentAction` (the officer policy and
-case-limit rules; negotiation is always blocked until #56). Results are
+case-limit rules; a negotiation action passes only through the negotiation
+policy gate). Results are
 `proposed`, `held`, `blocked` or `failed`; nothing takes effect until
 `decideProposal` records an authorised human approval of the exact output
 hash and `applyProposal` re-checks pause and policy. `qualificationAttemptFromRun`

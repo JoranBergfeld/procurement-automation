@@ -4,6 +4,8 @@
 
 This is the current index to the agent-to-agent public procurement business case. The agreed output is a planning thesis, illustrative model and KPI framework, not a validated national investment case. The national rollout decision follows a controlled implementation; no positive return has yet been established.
 
+A synthetic controlled implementation has now been built and measured. Its [validation record](decisions/business-case-validation.md) concludes that the evidence supports further controlled work only. It replaces none of the illustrative inputs below, because synthetic tenders are not measurements of Estonian procurement.
+
 The [business case and KPI map](https://github.com/JoranBergfeld/procurement-automation/issues/1) remains open while its 15 decision tickets are closed. The separate [post-implementation validation issue](https://github.com/JoranBergfeld/procurement-automation/issues/14) is open and outside the map.
 
 ## Current decisions
@@ -20,6 +22,28 @@ The [business case and KPI map](https://github.com/JoranBergfeld/procurement-aut
 
 The [older evidence pack](https://github.com/JoranBergfeld/procurement-automation/blob/joranbergfeld-business-case-wayfinder-map/docs/business-case-evidence.md) is retained on its original branch for historical research context. It predates the value-model and planning decisions: its forecast price effects, "base" case and full-production claims are not the current model and must not be used as agreed benefits.
 
+## Controlled-implementation validation (synthetic)
+
+The calculation model now has two parts. The illustrative workbook is unchanged in its arithmetic. The measured part is computed from a tender campaign export by `npm run report:campaign` in `procurement-system`, and its inputs are documented in the workbook from row 101.
+
+Each input has one of four statuses:
+
+| Status | Meaning | Inputs |
+|---|---|---|
+| Observation | Read from a record, with its source and coverage | Run timestamps, bids, agent runs and guardrail records from the synthetic campaign; declared effort marked `measured`; Azure cost actuals from Cost Management (USD 4.96 for 2026-10-01 to 2026-12-05, before the campaign's own consumption appears) |
+| Labelled estimate | A declared value that is not a measurement | Declared effort marked `stubbed-estimate`; any allocation of shared Azure cost |
+| Assumption | A planning input with no supporting evidence | 20%, 35% and 50% effort changes; 3-, 5- and 7-year linear adoption; 4% real discount rate; five-year horizon; 70-hour and 160-hour transferred buyer-effort references |
+| Unresolved gap | Not available | Real buyer and supplier effort; a comparable post-reform no-agent comparator; evidenced cash savings; programme costs other than Azure consumption; national build and run costs; every class-level effect |
+
+What this does to the model:
+
+- **No illustrative input is replaced.** Synthetic declared hours are not Estonian effort measurements, and synthetic run times are not procurement durations.
+- **No class is extrapolated.** Below-threshold purchases, simple procurements, procedures above the EU threshold, framework call-offs and DPS call-offs all stay unquantified. Procedure and call-off denominators stay separate in the reports.
+- **Returns stay unknown.** Government cash payback, five-year NPV and ROI are not computed. Freed hours are capacity, supplier effort is outside the government return, and purchase-price savings are not forecast.
+- **Costs are partial.** The Azure figure is an observation of consumption in the synthetic resource groups. It is not the controlled-phase cost, which also includes labour.
+
+The conclusion and its reasons are in the [validation record](decisions/business-case-validation.md). The evidence register is the first section of the [evidence pack](business-case-evidence.md).
+
 ## Evidence and limits
 
 - Estonia reported **9,137 published procurements nationwide in 2025**, with estimated aggregate value over EUR 8 billion. Estimated tender value is not the same as realised spend or programme-eligible spend. ([Ministry of Finance announcement](https://www.fin.ee/uudised/riigihangete-maht-uletas-2025-aastal-kaheksa-miljardi-euro-piiri); [2025 statistics](https://www.fin.ee/sites/default/files/documents/2026-05/2025.a%20riigihangete%20valdkonna%20statistika%20ja%20kokkuv%C3%B5te_.pdf).)
@@ -30,11 +54,13 @@ The [older evidence pack](https://github.com/JoranBergfeld/procurement-automatio
 
 ## Still to establish
 
-Programme-specific costs, the controlled implementation budget, eligible-population coverage, post-reform outcome baselines, and a credible same-reform comparison remain to be established. The five-year NPV horizon and 4% real rate are provisional pending funder confirmation. Payback and NPV are not computable without the costs and evidenced cash flows. These are later decisions or implementation evidence, not inputs to claim as settled in this planning model.
+Programme-specific costs, the controlled implementation budget, eligible-population coverage, post-reform outcome baselines, and a credible same-reform comparison remain to be established. The synthetic controlled implementation established none of them; it observed only Azure consumption. The five-year NPV horizon and 4% real rate are provisional pending funder confirmation. Payback and NPV are not computable without the costs and evidenced cash flows. These are later decisions or implementation evidence, not inputs to claim as settled in this planning model.
 
 ## Related context
 
 - [Assumptions register](assumptions/README.md)
+- [Business case validation after the synthetic controlled implementation](decisions/business-case-validation.md)
+- [Campaign measurement and reporting](decisions/campaign-measurement-and-reporting.md)
 - [Decision map](https://github.com/JoranBergfeld/procurement-automation/issues/1)
 - [Value model decision](https://github.com/JoranBergfeld/procurement-automation/issues/7)
 - [Planning model decision](https://github.com/JoranBergfeld/procurement-automation/issues/9)
