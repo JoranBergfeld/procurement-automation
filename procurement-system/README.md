@@ -690,6 +690,11 @@ this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
   the runtime also attempts a transactional `CREATE TABLE` which must be
   rejected. The migration probe exports its ledger. The collector reads only
   successful probe-job logs whose ARM identity and image match the deployment.
+  Completed executions have no live replica, so it queries the environment's
+  Log Analytics workspace (`ContainerAppConsoleLogs`) through `az rest`. The
+  workspace disables shared-key ingestion, so the Container Apps environments
+  send logs through an Entra-authenticated diagnostic setting
+  (`azure-monitor` destination); ingestion can lag a few minutes.
   Failed, missing or stale SQL observations are explicit gaps, not successful
   isolation. The ledger detects changed migration definitions, not arbitrary
   out-of-band schema tampering.

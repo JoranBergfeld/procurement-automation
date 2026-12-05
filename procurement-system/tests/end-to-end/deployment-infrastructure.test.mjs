@@ -174,6 +174,24 @@ test("every storage job name satisfies the Container Apps job naming rule in eve
   }
 });
 
+test("container environments ship console logs to the workspace with Entra auth, not the disabled shared key", () => {
+  const environments = [];
+  (function walk(node) {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== "object") return;
+    if (node.type === "Microsoft.Resources/deployments" && node.properties?.parameters?.appLogsConfiguration) environments.push(node.properties.parameters);
+    Object.values(node).forEach(walk);
+  })(template);
+  assert.equal(environments.length, 1, "a loop declares the regional container environments");
+  const [parameters] = environments;
+  // The workspace has local (shared-key) auth disabled, which silently drops the log-analytics destination.
+  assert.deepEqual(parameters.appLogsConfiguration.value, { destination: "azure-monitor" });
+  const [setting] = parameters.diagnosticSettings.value;
+  assert.equal(setting.workspaceResourceId, "[parameters('workspaceId')]");
+  assert.equal(setting.logAnalyticsDestinationType, "Dedicated");
+  assert.deepEqual(setting.logCategoriesAndGroups, [{ categoryGroup: "allLogs" }]);
+});
+
 test("the durable store uses private Entra-only Basic SQL with a manual geo failover group", () => {
   const resources = [];
   (function walk(node) {

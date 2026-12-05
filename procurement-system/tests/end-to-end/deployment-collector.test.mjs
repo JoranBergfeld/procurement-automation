@@ -143,12 +143,20 @@ test("SQL permission evidence is collected only from successful probe jobs with 
     if (key === "containerapp job execution") return { exitCode: 0, stdout: JSON.stringify([
       { name: "probe-execution", properties: { status: "Succeeded", startTime: "2026-01-02T00:00:00Z" } },
     ]), stderr: "" };
-    if (key === "containerapp job logs") {
-      const role = args[args.indexOf("--name") + 1].endsWith("runtime") ? "runtime" : "migration";
-      return { exitCode: 0, stdout: JSON.stringify({ Log: JSON.stringify({
+    if (key === "monitor log-analytics workspace") return { exitCode: 0, stdout: JSON.stringify([{ customerId: "ws-customer" }]), stderr: "" };
+    if (args[0] === "rest") {
+      assert.equal(args[args.indexOf("--method") + 1], "post");
+      assert.equal(args[args.indexOf("--url") + 1], "https://api.loganalytics.io/v1/workspaces/ws-customer/query");
+      assert.equal(args[args.indexOf("--resource") + 1], "https://api.loganalytics.io");
+      assert.equal(args[args.indexOf("--subscription") + 1], SUB);
+      const { query } = JSON.parse(args[args.indexOf("--body") + 1]);
+      const role = /JobName == 'job-probe-(\w+)'/.exec(query)[1];
+      assert.match(query, /ContainerGroupName startswith 'probe-execution-'/);
+      assert.match(query, new RegExp(`ContainerName == 'sql-probe-${role}'`));
+      return { exitCode: 0, stdout: JSON.stringify({ tables: [{ rows: [["starting"], [JSON.stringify({
         source: "azure-sql", observed_at: "2026-01-02T00:00:01Z", database: "procurement",
         store: "whole-sqlite-checkpoint-in-one-azure-sql-row", permissions: { client_id: `c-${role}` },
-      }) }), stderr: "" };
+      })]] }] }), stderr: "" };
     }
     const result = await azure.runner(command, args);
     if (args.slice(0, 2).join(" ") === "containerapp list") {
