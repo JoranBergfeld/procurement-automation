@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { delimiter } from "node:path";
+import { fileURLToPath } from "node:url";
 import { FoundryInferenceClient, createInferenceClientFromEnv, InferenceUnavailable } from "../../src/agent-runtime/inference.ts";
 
 async function fakeFoundry(handler) {
@@ -98,4 +100,65 @@ test("missing or non-HTTPS configuration yields a client that fails closed", asy
     provider: "azure-ai-foundry", deployment: "gpt-4.1-mini", modelName: "gpt-4.1-mini", modelVersion: "2025-04-14",
     endpointHost: "synthetic.openai.azure.com",
   });
+});
+
+test("central local inference credentials select the exact CLI subscription and enforce the configured token tenant", async () => {
+  const tenantId = "11111111-1111-1111-1111-111111111111";
+  const subscription = "22222222-2222-2222-2222-222222222222";
+  const names = ["PATH", "FOUNDRY_TEST_NODE", "FOUNDRY_TEST_TENANT", "FOUNDRY_TEST_SUBSCRIPTION", "FOUNDRY_TEST_TOKEN", "AZURE_TOKEN_CREDENTIALS"];
+  const before = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  process.env.PATH = `${fileURLToPath(new URL("./fixtures", import.meta.url))}${delimiter}${process.env.PATH}`;
+  process.env.FOUNDRY_TEST_NODE = process.execPath;
+  process.env.FOUNDRY_TEST_TENANT = tenantId;
+  process.env.FOUNDRY_TEST_SUBSCRIPTION = subscription;
+  delete process.env.FOUNDRY_TEST_TOKEN;
+  process.env.AZURE_TOKEN_CREDENTIALS = "AzureCliCredential";
+  const foundry = await fakeFoundry(() => ok("{}"));
+  try {
+    const configured = createInferenceClientFromEnv({
+      FOUNDRY_OPENAI_ENDPOINT: foundry.endpoint, FOUNDRY_MODEL_DEPLOYMENT: "fake",
+      FOUNDRY_MODEL_NAME: "fake", FOUNDRY_MODEL_VERSION: "1",
+      AZURE_TENANT_ID: tenantId, FOUNDRY_AZURE_SUBSCRIPTION_ID: subscription,
+    });
+    const result = await configured.complete({ messages: [{ role: "user", content: "synthetic" }] });
+    assert.equal(result.content, "{}");
+    const expectedToken = `e30.${Buffer.from(JSON.stringify({ tid: tenantId })).toString("base64url")}.synthetic`;
+    assert.equal(foundry.requests[0].headers.authorization, `Bearer ${expectedToken}`);
+    for (const token of [
+      "synthetic-opaque-token", "e30.invalid-json.synthetic", "e30.e30.synthetic",
+      `e30.${Buffer.from(JSON.stringify({ tid: "33333333-3333-3333-3333-333333333333" })).toString("base64url")}.synthetic`,
+    ]) {
+      process.env.FOUNDRY_TEST_TOKEN = token;
+      await assert.rejects(configured.complete({ messages: [{ role: "user", content: "synthetic" }] }), InferenceUnavailable);
+      assert.equal(foundry.requests.length, 1, "a wrong or unverifiable token tenant never reaches inference");
+    }
+  } finally {
+    foundry.close();
+    for (const name of names) {
+      if (before[name] === undefined) delete process.env[name];
+      else process.env[name] = before[name];
+    }
+  }
+});
+
+test("partial, invalid or conflicting local CLI settings fail closed rather than using the default subscription", async () => {
+  const tenant = "11111111-1111-1111-1111-111111111111";
+  const subscription = "22222222-2222-2222-2222-222222222222";
+  const foundry = await fakeFoundry(() => ok("{}"));
+  const config = { FOUNDRY_OPENAI_ENDPOINT: foundry.endpoint, FOUNDRY_MODEL_DEPLOYMENT: "fake", FOUNDRY_MODEL_NAME: "fake", FOUNDRY_MODEL_VERSION: "1" };
+  try {
+    for (const local of [
+      { AZURE_TENANT_ID: tenant },
+      { FOUNDRY_AZURE_SUBSCRIPTION_ID: subscription },
+      { AZURE_TENANT_ID: tenant, FOUNDRY_AZURE_SUBSCRIPTION_ID: "" },
+      { AZURE_TENANT_ID: "invalid", FOUNDRY_AZURE_SUBSCRIPTION_ID: subscription },
+      { AZURE_TENANT_ID: tenant, FOUNDRY_AZURE_SUBSCRIPTION_ID: subscription, AZURE_CLIENT_ID: "managed-identity" },
+    ]) {
+      const inference = createInferenceClientFromEnv({ ...config, ...local });
+      await assert.rejects(inference.complete({ messages: [] }), InferenceUnavailable);
+    }
+    assert.equal(foundry.requests.length, 0);
+    const managed = createInferenceClientFromEnv({ ...config, AZURE_CLIENT_ID: "managed-identity", AZURE_TENANT_ID: tenant });
+    assert.ok(managed instanceof FoundryInferenceClient);
+  } finally { foundry.close(); }
 });

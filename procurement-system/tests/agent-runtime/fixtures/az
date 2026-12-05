@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "$FOUNDRY_TEST_NODE" "$(dirname "$0")/fake-azure-cli.mjs" "$@"

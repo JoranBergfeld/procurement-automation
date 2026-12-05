@@ -17,13 +17,64 @@ npm start
 ```
 
 Open `http://127.0.0.1:3000`, select the fictional officer, and create a
-synthetic case. A reference must end in `-SYNTHETIC`. The "agent" is a
-deterministic mock: the entered draft quantity is its initial output, not an
-AI inference. Review it, save a correction, and explicitly approve the current
-version. Edits create new versions, and a later edit requires a new approval.
+synthetic case. A reference must end in `-SYNTHETIC`. The agent is a
+model-driven Requirement Structuring agent (L3) using the shared Foundry
+inference runtime. The case creation form requests a proposal, not an applied
+draft. Review its description, quantity, notice title and uncertainties at
+`/cases/<reference>/requirements-agent`; explicitly accept the exact proposal,
+then apply it as **unapproved** requirements and notice drafts. Correct the
+requirements and explicitly approve the current version. Edits create new
+versions, and a later edit requires a new approval.
 SQLite stores the synthetic need, versions, decisions and approval attempts in
 `cases.sqlite`; set `CASE_DB` to choose another file. This is a local prototype
 schema, not the planned production ledger or migration strategy.
+
+## Requirement Structuring agent (#82, #83)
+
+Configure `FOUNDRY_OPENAI_ENDPOINT`, `FOUNDRY_MODEL_DEPLOYMENT`,
+`FOUNDRY_MODEL_NAME` and `FOUNDRY_MODEL_VERSION` centrally. For local CLI
+authentication with an explicit account scope, configure both
+`AZURE_TENANT_ID` and `FOUNDRY_AZURE_SUBSCRIPTION_ID`, and use an isolated
+`AZURE_CONFIG_DIR`. Do not set `AZURE_CLIENT_ID` for this local path.
+The Azure CLI token request passes `--subscription`; because the CLI rejects
+combining that flag with `--tenant`, the runtime additionally rejects tokens
+whose `tid` claim is missing, unreadable or different from the configured
+tenant. This claim guard is not signature verification; Foundry authenticates
+the token. Partial or conflicting local settings fail closed. The existing
+managed identity path remains selected when `AZURE_CLIENT_ID` is configured
+without a local subscription override.
+
+Inference failure, invalid output and missing notice context produce no
+applicable proposal. Policy denial holds the run with an escalation.
+Acceptance binds a named human to the exact output hash; application rechecks
+policy, pause, current authority, draft versions and publication locks.
+Acceptance does not approve requirements or publication. Existing
+requirements approval, notice editing/validation and separate human platform
+publication gates remain in place; negotiation is not an L3 action and stays
+disabled pending #56.
+
+The existing local notice validator is **only a synthetic title/context
+fixture**, shared by the agent and officer route. It records SDK target
+`1.16.0` and `sdk_executed: false`; it does not execute the eForms SDK or
+validate the complete Estonian field/rule matrix. Choose the synthetic fixture
+context explicitly for a local demonstration; missing context fails closed.
+NOTICE-001/002 acceptance remains inconclusive: their contract approvals are
+absent, and SDK-dependent acceptance evidence is unavailable.
+
+The legacy `/cases` request with a `quantity` and without `draft_mode=model`
+remains a deterministic fixture for existing scripted journeys, not model
+inference. The visible creation form uses the model path. Fake-inference
+tests exercise the real officer HTTP surface and the unchanged CASE/NOTICE
+contracts, recording contract hashes. They are local scripted evidence, not
+model-driven synthetic-user journeys or independently protected qualification
+evidence. `qualificationAttemptFromRun` feeds #92 with inconclusive outcome
+and qualitative results; neither an agent run nor human draft acceptance
+qualifies a release.
+
+`FOUNDRY_LIVE_TEST=1 npm run test:live-foundry` opts into live smoke tests.
+Use only authorised synthetic inputs and the approved sandbox scope. The L3
+smoke makes no human approval and does not apply or publish anything; it is
+inference evidence, not scenario acceptance or production qualification.
 
 ## Bilingual review centre (#101)
 
@@ -60,7 +111,7 @@ keyboard browser tests are not independent or model-driven evidence and do not
 establish contract acceptance. Chrome is needed for the browser test; it skips
 when `/usr/bin/google-chrome` is absent, or set `CHROME_PATH`. See
 [accessibility observations](docs/bilingual-accessibility.md) for scope and
-barriers. No Azure service or live X-Road is used.
+barriers. The bilingual browser tests use no Azure service or live X-Road.
 
 The staff identity can view only `CASE-002-SYNTHETIC` and cannot approve it.
 Separate fixed auditor identities can read only their assigned case through

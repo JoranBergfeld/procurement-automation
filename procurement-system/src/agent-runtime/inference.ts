@@ -63,15 +63,33 @@ function safeEndpoint(endpoint: string): URL | null {
 
 // Entra-only token acquisition. In Container Apps AZURE_CLIENT_ID selects the runtime user-assigned identity;
 // locally DefaultAzureCredential uses the developer's Azure CLI sign-in. API keys are never used.
-export function entraTokenProvider(clientId?: string): () => Promise<string> {
+export function entraTokenProvider(clientId?: string, localCli?: { tenantId: string; subscription: string }): () => Promise<string> {
   let credential: { getToken(scope: string): Promise<{ token: string } | null> } | undefined;
   return async () => {
     if (!credential) {
       const identity = await import("@azure/identity");
-      credential = new identity.DefaultAzureCredential(clientId ? { managedIdentityClientId: clientId } : {});
+      credential = localCli
+        ? new identity.AzureCliCredential({ subscription: localCli.subscription })
+        : new identity.DefaultAzureCredential(clientId ? { managedIdentityClientId: clientId } : {});
     }
     const token = await credential.getToken(COGNITIVE_SCOPE);
     if (!token?.token) throw new Error("no Entra token");
+    if (localCli) {
+      // Azure CLI rejects --tenant with --subscription. Select the subscription, then guard the token's
+      // tenant before sending it; the Foundry endpoint still validates the token's signature and audience.
+      let tenant: unknown;
+      try {
+        const parts = token.token.split(".");
+        if (parts.length !== 3) throw new Error("opaque token");
+        const claims: unknown = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+        tenant = claims && typeof claims === "object" && "tid" in claims ? claims.tid : undefined;
+      } catch {
+        throw new Error("Entra token tenant is unreadable");
+      }
+      if (typeof tenant !== "string" || tenant.toLowerCase() !== localCli.tenantId.toLowerCase()) {
+        throw new Error("Entra token tenant does not match the configured tenant");
+      }
+    }
     return token.token;
   };
 }
@@ -170,8 +188,19 @@ export function createInferenceClientFromEnv(env: Record<string, string | undefi
   const modelVersion = env.FOUNDRY_MODEL_VERSION;
   if (!endpoint || !deployment || !modelName || !modelVersion) return new UnavailableInferenceClient("Foundry inference is not configured");
   if (!safeEndpoint(endpoint)) return new UnavailableInferenceClient("Foundry endpoint must be HTTPS");
+  const tenantId = env.AZURE_TENANT_ID;
+  const subscription = env.FOUNDRY_AZURE_SUBSCRIPTION_ID;
+  const guid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+  const localCliConfigured = subscription !== undefined || (!env.AZURE_CLIENT_ID && tenantId !== undefined);
+  let localCli: { tenantId: string; subscription: string } | undefined;
+  if (localCliConfigured) {
+    if (env.AZURE_CLIENT_ID || !tenantId || !subscription || !guid.test(tenantId) || !guid.test(subscription)) {
+      return new UnavailableInferenceClient("Local Foundry CLI authentication requires valid tenant and subscription IDs and no managed identity client ID");
+    }
+    localCli = { tenantId, subscription };
+  }
   return new FoundryInferenceClient({
     endpoint, deployment, modelName, modelVersion, apiVersion: env.FOUNDRY_API_VERSION,
-    getToken: entraTokenProvider(env.AZURE_CLIENT_ID),
+    getToken: entraTokenProvider(env.AZURE_CLIENT_ID, localCli),
   });
 }

@@ -11,6 +11,7 @@ import { initOperations } from "../officer-workspace/operations.ts";
 import { initWorkspace } from "../officer-workspace/workspace.ts";
 import { initQualification } from "../officer-workspace/qualification.ts";
 import { initAgentRuntime } from "../agent-runtime/runtime.ts";
+import { initRequirements } from "../officer-workspace/requirements.ts";
 
 export function initializeWorkspace(db: DatabaseSync): void {
   db.exec(`
@@ -57,4 +58,5 @@ export function initializeWorkspace(db: DatabaseSync): void {
   initWorkspace(db);
   initQualification(db);
   initAgentRuntime(db);
+  initRequirements(db);
 }

@@ -12,6 +12,7 @@
 - The first run of an agent on a case pins its agent version and model binding (deployment, model name, version). Later runs with a different version are blocked until a named human moves the pin at a recorded checkpoint.
 - Model and version are configured centrally through the release (`FOUNDRY_*` environment, `infrastructure/foundry.bicep` with no default model or version, `versionUpgradeOption: NoAutoUpgrade`, `DataZoneStandard` only). A model change is a new release that must pass [#92](https://github.com/JoranBergfeld/procurement-automation/issues/92) qualification.
 - Authentication is Entra-only (`disableLocalAuth: true`); callers receive only the Cognitive Services OpenAI User role.
+- Local CLI inference can bind both `AZURE_TENANT_ID` and `FOUNDRY_AZURE_SUBSCRIPTION_ID`. The Azure CLI rejects a token command combining `--tenant` with `--subscription`, so the runtime uses `AzureCliCredential({ subscription })` and checks the returned token's `tid` against the configured tenant before sending it. Missing, opaque, malformed or cross-tenant tokens fail closed without an inference request. The claim check is not signature verification; the Foundry endpoint still authenticates the token. Partial settings or a local subscription override combined with a managed identity client ID fail closed rather than falling back to another account. The managed identity path is unchanged.
 - Requester and supplier text is passed to the model only inside a delimited untrusted-input block, with a system rule that it is data, not instructions.
 - Each run is recorded with input and output hashes, binding, reported served model (recorded as unverified), token usage and duration. `qualificationAttemptFromRun` maps a run into a #92 attempt with `outcome` and `qualitative` left `inconclusive`; the runtime never claims correctness against the scenario oracle.
 
@@ -19,12 +20,14 @@
 
 - Agent sessions (Requirement Structuring, Evaluation, Audit & Transparency, Buyer clarification) implement only an `AgentDefinition` and the domain `apply` function; they inherit gating, pinning, recording and fail-closed behaviour.
 - Unit and integration tests inject a fake `InferenceClient` and need no Azure. A separate opt-in live test (`npm run test:live-foundry`) exercises the real deployment.
+- L3 is implemented in `src/agents/requirements.ts` and the officer requirement-proposal route. It proposes structured requirements and a notice title; human proposal acceptance permits preparation of unapproved drafts, not requirements approval or publication. Existing version-specific requirements approval and separate notice publication approval remain mandatory. Draft snapshots prevent an accepted proposal from overwriting a later officer edit.
 
 ## Open questions and gaps
 
 - The Foundry resource is deployed with a public, Entra-only endpoint for the synthetic sandbox. Private endpoint, DNS and per-environment wiring into `main.bicep` are not done.
 - Resume after a pause is deliberately not implemented in the runtime; it belongs to the escalation/authority flow.
 - Token cost is not priced, so qualification attempts carry `costUsd: null`.
+- The current L3 notice gate reuses the existing synthetic title/context validator, which records `sdk_executed: false`. Actual eForms SDK execution and complete Estonian checks remain unimplemented. NOTICE-001/002 have no contract approval records, so their acceptance remains inconclusive even where local guardrail tests pass. Local scripted fake-inference tests and a live inference smoke are not independent model-driven synthetic-user qualification evidence.
 - See [Foundry inference assumptions](../assumptions/foundry-inference.md).
 
 ## Sources

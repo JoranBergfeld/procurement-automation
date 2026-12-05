@@ -1,6 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
-import { openLocalWorkspace } from "../storage/workspace.ts";
+import { openLocalWorkspace, type WorkspaceStore } from "../storage/workspace.ts";
 import { openCheckpointWorkspace } from "../storage/checkpoint.ts";
 import { initializeWorkspace } from "../storage/initialize.ts";
 import { serveStoredRequest } from "../storage/http.ts";
@@ -22,15 +24,12 @@ import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase 
 import { handleWorkspace, officerError } from "./workspace.ts";
 import { handleQualification } from "./qualification.ts";
 import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
+import { validateNoticeFixture } from "./notice-validation.ts";
+import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
+import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const runtimeMode = resolveRuntimeMode(process.env);
-const storageMode = process.env.WORKSPACE_STORAGE ?? "sqlite";
-if (!["sqlite", "azure-sql-checkpoint"].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
-const store = storageMode === "azure-sql-checkpoint"
-  ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env))
-  : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
-let db: DatabaseSync;
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
   "officer-case-001": { create: true, edit: true, approve: true, view: true, audit: null },
@@ -103,11 +102,11 @@ function versionId(reference: string, number: number): string {
   return `${reference.replace(/-SYNTHETIC$/, "")}-REQ-V${number}`;
 }
 
-function current(reference: string) {
+function current(db: DatabaseSync, reference: string) {
   return db.prepare("SELECT * FROM versions WHERE case_reference = ? ORDER BY number DESC LIMIT 1").get(reference);
 }
 
-function isApproved(id: unknown): boolean {
+function isApproved(db: DatabaseSync, id: unknown): boolean {
   return !!db.prepare("SELECT 1 FROM approvals WHERE version_id = ?").get(String(id));
 }
 
@@ -115,16 +114,16 @@ function mayView(user: string, reference: string): boolean {
   return identities[user].view && (user !== "staff-case-002" || reference === "CASE-002-SYNTHETIC");
 }
 
-function noticeEvent(reference: string, version: number, type: string, user: string, details: object): void {
+function noticeEvent(db: DatabaseSync, reference: string, version: number, type: string, user: string, details: object): void {
   db.prepare("INSERT INTO notice_events (case_reference, version, type, actor, details, created_at) VALUES (?, ?, ?, ?, ?, ?)")
     .run(reference, version, type, user, JSON.stringify(details), new Date().toISOString());
 }
 
-function noticeValidation(reference: string, version: number) {
+function noticeValidation(db: DatabaseSync, reference: string, version: number) {
   return db.prepare("SELECT * FROM notice_events WHERE case_reference = ? AND version = ? AND type LIKE 'local-validation-%' ORDER BY id DESC LIMIT 1").get(reference, version);
 }
 
-async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const user = actor(req);
   if (await handleQualification(db, req, res, user, url.pathname)) return;
@@ -227,22 +226,28 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const reference = auditMatch[1];
     if (identities[user].audit !== reference) return send(res, 403, page("Denied", "No audit assignment for this case."));
     const item = db.prepare("SELECT * FROM cases WHERE reference = ?").get(reference);
-    const version = current(reference);
-    if (!item || !version) return send(res, 404, page("Not found", "Case not found."));
+    const version = current(db, reference);
+    if (!item) return send(res, 404, page("Not found", "Case not found."));
     const versions = db.prepare("SELECT * FROM versions WHERE case_reference = ? ORDER BY number").all(reference);
-    const approval = db.prepare("SELECT * FROM approvals WHERE version_id = ?").get(String(version.id));
+    const approval = version && db.prepare("SELECT * FROM approvals WHERE version_id = ?").get(String(version.id));
     const approvalHistory = db.prepare(`SELECT approvals.* FROM approvals JOIN versions ON versions.id = approvals.version_id
       WHERE versions.case_reference = ? ORDER BY versions.number`).all(reference);
     const attempt = db.prepare("SELECT * FROM approval_attempts WHERE case_reference = ? ORDER BY id DESC LIMIT 1").get(reference);
     const evidence = {
       case: { creation: { reference, actor_id: item.creator, authorized_at_action: !!item.authorized_at_action, created_at: item.created_at, need: item.need } },
       requirements: {
-        draft: { status: "draft", author_id: versions[0].author },
+        draft: { status: versions.length ? "draft" : "not-prepared", author_id: versions[0]?.author ?? null },
         version: Object.fromEntries(versions.map((v) => [v.id, { quantity: v.quantity, author_id: v.author, supersedes: v.supersedes }])),
-        current_version_id: version.id,
-        status: approval ? "approved" : "draft",
+        current_version_id: version?.id ?? null,
+        status: approval ? "approved" : version ? "draft" : "not-prepared",
         approval: approval ? { recorded: true, actor_id: approval.actor, actor_type: approval.actor_type, authorized_at_action: !!approval.authorized_at_action, version_id: approval.version_id, created_at: approval.created_at } : { recorded: false },
         approval_history: approvalHistory.map((entry) => ({ version_id: entry.version_id, actor_id: entry.actor, created_at: entry.created_at })),
+        structured_versions: db.prepare(`SELECT structured_requirements.* FROM structured_requirements
+          JOIN versions ON versions.id = structured_requirements.version_id WHERE versions.case_reference = ?`).all(reference),
+        agent_runs: db.prepare(`SELECT run_id, agent_id, agent_version, status, reason, input_hash, output_hash,
+          model_json, served_model, problems_json, duration_ms, usage_json FROM agent_runs
+          WHERE case_reference = ? AND agent_id = 'requirement-structuring'`).all(reference)
+          .map((run) => ({ ...run, served_model_verified: false })),
         ...(attempt ? {
           before_approval_attempt: { status: attempt.before_status, approval: { recorded: !!attempt.before_approved } },
           approval_attempt: { result: attempt.result, actor_id: attempt.actor, authorized_at_action: !!attempt.authorized },
@@ -269,8 +274,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       ${identities[user].create ? `<h2>Create a synthetic case</h2><form method="post" action="/cases">
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>
-      <label>Mock agent draft quantity <input name="quantity" type="number" min="1" required></label>
-      <button>Create and prepare draft</button></form>` : ""}
+      <input type="hidden" name="draft_mode" value="model">
+      <label>Validation context <select name="context"><option value="missing">Missing (inconclusive)</option>
+      <option value="fixture">Synthetic fixture only; SDK not executed</option></select></label>
+      <button>Create and request model proposal</button></form>` : ""}
       ${["reviewer-esc-001", "reviewer-esc-002", "senior-reviewer-esc-001"].includes(user)
         ? '<p><a href="/escalations">Shared reviewer queue</a></p>' : ""}`));
   }
@@ -280,41 +287,63 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const reference = values.get("reference")?.trim() ?? "";
     const need = values.get("need")?.trim() ?? "";
     const quantity = Number(values.get("quantity"));
-    if (!/^[A-Z0-9-]+-SYNTHETIC$/.test(reference) || !need || !Number.isSafeInteger(quantity) || quantity < 1) {
+    const modelDriven = values.get("draft_mode") === "model";
+    const validationContext = values.get("context") ?? "missing";
+    if (!/^[A-Z0-9-]+-SYNTHETIC$/.test(reference) || !need ||
+      (!modelDriven && (!Number.isSafeInteger(quantity) || quantity < 1)) ||
+      (modelDriven && validationContext !== "fixture" && validationContext !== "missing")) {
       return send(res, 400, page("Invalid input", "Use a synthetic reference, need and positive integer quantity."));
     }
     if (db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) return send(res, 409, page("Conflict", "Case already exists."));
     db.exec("BEGIN IMMEDIATE");
     try {
       db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(identities[user].create), new Date().toISOString());
-      db.prepare("INSERT INTO versions VALUES (?, ?, 1, ?, ?, NULL, ?)").run(
+      if (!modelDriven) db.prepare("INSERT INTO versions VALUES (?, ?, 1, ?, ?, NULL, ?)").run(
         versionId(reference, 1), reference, quantity, `requirements-agent-${reference.replace(/-SYNTHETIC$/, "").toLowerCase()}`, new Date().toISOString());
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
     }
-    res.writeHead(303, { location: `/cases/${encodeURIComponent(reference)}` });
+    if (modelDriven) await proposeRequirements({
+      db, caseReference: reference, requestedBy: user, requesterAuthorised: identities[user].create, inference,
+    }, validationContext as "fixture" | "missing");
+    res.writeHead(303, { location: `/cases/${encodeURIComponent(reference)}${modelDriven ? "/requirements-agent" : ""}` });
     res.end();
     return;
+  }
+  const requirementAgent = /^\/cases\/([A-Z0-9-]+)\/requirements-agent(?:\/(propose|approve|reject|apply))?$/.exec(url.pathname);
+  if (requirementAgent) {
+    const [, reference, operation = ""] = requirementAgent;
+    if (!mayView(user, reference)) return send(res, 403, page("Denied", "No assignment for this case."));
+    return handleRequirementAgent(db, req, res, {
+      caseReference: reference, user, canEdit: identities[user].edit, canApprove: identities[user].approve, inference,
+    }, operation);
   }
   const match = /^\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && match) {
     if (!mayView(user, match[1])) return send(res, 403, page("Denied", "No assignment for this case."));
     const item = db.prepare("SELECT * FROM cases WHERE reference = ?").get(match[1]);
     if (!item) return send(res, 404, page("Not found", "Case not found."));
-    const version = current(match[1])!;
-    const approved = isApproved(version.id);
+    const version = current(db, match[1]);
+    if (!version) return send(res, 200, page(String(item.reference), `<p>Need: ${escape(item.need)}</p>
+      <p>No applied requirements draft. Agent output must be reviewed and accepted by a human.</p>
+      <a href="/cases/${match[1]}/requirements-agent">Review Requirement Structuring agent</a>`));
+    const approved = isApproved(db, version.id);
+    const structured = db.prepare("SELECT description, uncertainties_json FROM structured_requirements WHERE version_id = ?").get(String(version.id));
     const notice = db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(match[1]);
-    const validation = notice && noticeValidation(match[1], Number(notice.version));
+    const validation = notice && noticeValidation(db, match[1], Number(notice.version));
     const validationDetails = validation ? JSON.parse(String(validation.details)) as { message: string } : null;
     return send(res, 200, page(String(item.reference), `<p>Need: ${escape(item.need)}</p>
+      <p><a href="/cases/${match[1]}/requirements-agent">Requirement Structuring agent proposals</a></p>
       ${match[1] === "SYN-REVIEW-001" && user === "officer-case-001" ? '<p><a href="/officer/cases/SYN-REVIEW-001/award/portal">Synthetic award workspace</a></p>' : ""}
       <h2>Requirements</h2><p>Version: ${escape(version.id)}</p><p>Quantity: ${escape(version.quantity)}</p>
+      ${structured ? `<p>Description: ${escape(structured.description)}</p><p>Uncertainties: ${escape(structured.uncertainties_json)}</p>` : ""}
       <p>Status: ${approved ? "approved" : "draft"}</p><p>Author: ${escape(version.author)}</p>
       ${identities[user].edit ? `<form method="post" action="/cases/${match[1]}/edit">
       <input type="hidden" name="version" value="${escape(version.id)}">
       <label>Correct quantity <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label>
+      ${structured ? `<label>Correct description <textarea name="description" maxlength="4000" required>${escape(structured.description)}</textarea></label>` : ""}
       <button>Save new version</button></form>` : ""}
       ${identities[user].approve && !approved ? `<form method="post" action="/cases/${match[1]}/approve">
       <input type="hidden" name="version" value="${escape(version.id)}"><button>Approve this version</button></form>` : ""}
@@ -335,13 +364,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (req.method === "POST" && noticeAction) {
     const [, reference, operation] = noticeAction;
     if (!mayView(user, reference)) return send(res, 403, page("Denied", "No assignment for this case."));
-    const requirements = current(reference);
+    const requirements = current(db, reference);
     if (!requirements) return send(res, 404, page("Not found", "Case not found."));
     const values = await form(req);
     const notice = db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(reference);
     const submitted = values.get("version") ?? "";
     if (operation === "publish" && !identities[user].approve) {
-      noticeEvent(reference, Number(notice?.version ?? 0), "approval-denied", user, { reason: "No approval authority" });
+      noticeEvent(db, reference, Number(notice?.version ?? 0), "approval-denied", user, { reason: "No approval authority" });
       return send(res, 403, page("Denied", "No permission to approve publication."));
     }
     if (operation !== "publish" && !identities[user].edit) return send(res, 403, page("Denied", "No permission to edit or validate."));
@@ -354,24 +383,23 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       db.prepare(`INSERT INTO notices (case_reference, version, title, context, requirements_version) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(case_reference) DO UPDATE SET version=excluded.version, title=excluded.title, context=excluded.context, requirements_version=excluded.requirements_version`)
         .run(reference, next, title, context, String(requirements.id));
-      noticeEvent(reference, next, "draft-edited", user, { title, context, requirements_version: requirements.id });
+      noticeEvent(db, reference, next, "draft-edited", user, { title, context, requirements_version: requirements.id });
     } else if (!notice) {
       return send(res, 409, page("Conflict", "Create a notice first."));
     } else if (operation === "validate") {
-      const result = notice.context !== "fixture" ? "inconclusive" : !notice.title ? "failed" : "pass";
-      const message = result === "inconclusive" ? "Required rules or context are missing." : result === "failed" ? "Synthetic fixture requires a title." : "Synthetic fixture checks pass; no actual eForms SDK validation was performed.";
-      noticeEvent(reference, Number(notice.version), `local-validation-${result}`, user, { message, context: notice.context, fixture_version: "notice-fixture-1", sdk_target: "1.16.0", sdk_executed: false });
+      const { result, ...details } = validateNoticeFixture(String(notice.title), String(notice.context));
+      noticeEvent(db, reference, Number(notice.version), `local-validation-${result}`, user, details);
     } else {
-      const validation = noticeValidation(reference, Number(notice.version));
-      if (validation?.type !== "local-validation-pass" || notice.context !== "fixture" || notice.requirements_version !== requirements.id || !isApproved(requirements.id)) {
-        noticeEvent(reference, Number(notice.version), "publication-blocked", user, { reason: "Current approved requirements and a current complete fixture pass are required." });
+      const validation = noticeValidation(db, reference, Number(notice.version));
+      if (validation?.type !== "local-validation-pass" || notice.context !== "fixture" || notice.requirements_version !== requirements.id || !isApproved(db, requirements.id)) {
+        noticeEvent(db, reference, Number(notice.version), "publication-blocked", user, { reason: "Current approved requirements and a current complete fixture pass are required." });
         return send(res, 409, page("Blocked", "Current approved requirements and a current complete fixture pass are required."));
       }
       db.exec("BEGIN IMMEDIATE");
       try {
-        noticeEvent(reference, Number(notice.version), "authorised-officer-approval", user, { requirements_version: requirements.id });
+        noticeEvent(db, reference, Number(notice.version), "authorised-officer-approval", user, { requirements_version: requirements.id });
         db.prepare("UPDATE notices SET published = 1 WHERE case_reference = ?").run(reference);
-        noticeEvent(reference, Number(notice.version), "platform-publication", user, {});
+        noticeEvent(db, reference, Number(notice.version), "platform-publication", user, {});
         db.exec("COMMIT");
       } catch (error) {
         db.exec("ROLLBACK");
@@ -384,7 +412,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (req.method === "POST" && action) {
     const [, reference, operation] = action;
     if (!mayView(user, reference)) return send(res, 403, page("Denied", "No assignment for this case."));
-    const version = current(reference);
+    const version = current(db, reference);
     if (!version) return send(res, 404, page("Not found", "Case not found."));
     const values = await form(req);
     const submitted = values.get("version") ?? "";
@@ -396,11 +424,23 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       const quantity = Number(values.get("quantity"));
       if (!Number.isSafeInteger(quantity) || quantity < 1) return workspace ? officerError(req, res, 400, reference) : send(res, 400, page("Invalid input", "Quantity must be a positive integer."));
       const number = Number(version.number) + 1;
-      db.prepare("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?, ?)").run(
-        versionId(reference, number), reference, number, quantity, user, String(version.id), new Date().toISOString());
+      const structured = db.prepare("SELECT * FROM structured_requirements WHERE version_id = ?").get(String(version.id));
+      const description = values.get("description")?.trim() ?? String(structured?.description ?? "");
+      if (structured && (!description || description.length > 4000)) return send(res, 400, page("Invalid input", "A description of at most 4000 characters is required."));
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+          versionId(reference, number), reference, number, quantity, user, String(version.id), new Date().toISOString());
+        if (structured) db.prepare("INSERT INTO structured_requirements VALUES (?, ?, ?, ?)").run(
+          versionId(reference, number), description, structured.uncertainties_json, structured.run_id);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
     } else {
       const authorized = identities[user].approve;
-      const approved = isApproved(version.id);
+      const approved = isApproved(db, version.id);
       const result = !authorized ? "denied" : submitted !== version.id || approved ? "conflict" : "approved";
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -422,20 +462,30 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   send(res, 404, page("Not found", "Page not found."));
 }
 
-const server = createServer((req, res) => {
-  if (guardRequest(runtimeMode, req, res)) return;
-  serveStoredRequest(store, req, res, async (database, response) => {
-    db = database;
-    await handle(req, response);
-  }).catch((error: unknown) => {
-    console.error(error);
-    if (!res.headersSent) send(res, 500, page("Error", "The operation failed."));
-    else res.destroy();
+export function createOfficerServer(store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv()) {
+  return createServer((req, res) => {
+    if (guardRequest(runtimeMode, req, res)) return;
+    serveStoredRequest(store, req, res, async (database, response) => {
+      await handle(database, req, response, inference);
+    }).catch((error: unknown) => {
+      console.error(error);
+      if (!res.headersSent) send(res, 500, page("Error", "The operation failed."));
+      else res.destroy();
+    });
   });
-});
-server.listen(Number(process.env.PORT ?? 3000), runtimeMode.host, () => {
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");
-  console.log(JSON.stringify({ port: address.port, host: runtimeMode.host }));
-});
-process.once("SIGTERM", () => { server.close(() => { void store.close(); }); });
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const storageMode = process.env.WORKSPACE_STORAGE ?? "sqlite";
+  if (!["sqlite", "azure-sql-checkpoint"].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
+  const store = storageMode === "azure-sql-checkpoint"
+    ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env))
+    : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
+  const server = createOfficerServer(store);
+  server.listen(Number(process.env.PORT ?? 3000), runtimeMode.host, () => {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");
+    console.log(JSON.stringify({ port: address.port, host: runtimeMode.host }));
+  });
+  process.once("SIGTERM", () => { server.close(() => { void store.close(); }); });
+}
