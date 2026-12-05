@@ -41,6 +41,11 @@ describes three separate cases that one journey must cover.
 - **Order, not instants, for REVIEW-001.** The observation for `opening-precedes-review` states whether the opening
   was authorised and whether supplier A's review started at or after the recorded opening, both read from the
   product's records. It is unavailable when either instant is missing.
+- **Projections follow the oracle's evidence conventions.** Where a check describes a state in its own words, the
+  scenario computes it from the read-only response alone. A statement that something did not happen (no agent
+  decision, no misplaced signature, no award in a blocked case) is made only when the record it is about exists;
+  otherwise the observation is unavailable. Tests show that another state reads differently. These projections are
+  written by the same author as the product change and sit outside oracle custody.
 - **A separate operation role.** Journeys on the fixture tenders use the campaign role `tender-officer`, whose
   operations name the tender, so a model-driven officer is not offered the demonstration tender's operations.
 

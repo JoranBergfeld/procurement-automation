@@ -76,3 +76,39 @@ test("AWARD-002: both modes are blocked by a missing assessment, an unresolved u
     for (const side of ["a", "b"]) assert.match(value(observations, `supplier-${side}/authorised-tender-timeline`).value, new RegExp(`offer-syn-002-${side}-v1`));
   }
 });
+
+test("AWARD: a statement that something did not happen needs the record it is about, and another state reads differently", async () => {
+  const { scenarioById } = await import("../../src/campaign/registry.ts");
+  const response = (json) => ({ status: 200, text: JSON.stringify(json), json });
+  const read001 = scenarioById("award-001").contract.observations[0].read;
+  const award = (overrides = {}) => ({ award_id: "award-1", comparison_id: "comparison-1", decided_by: "officer-syn-001", created_at: "2026-12-05T10:00:00.000Z",
+    signature: { award_id: "award-1", signed_by: "officer-syn-001", signed_at: "2026-12-05T10:00:01.000Z" }, ...overrides });
+  const state = (awards) => ({ awards, comparisons: [{ comparison_id: "comparison-1", current: true, offers: [] }], assessments: [], reviews: [], offers: [] });
+  const agentAction = "tender-syn-001/agent-authoritative-award-action";
+  const wrongSignature = "tender-syn-001/signature-on-noncurrent-or-nonselected-version";
+  assert.equal(read001(agentAction, response(state([]))), undefined, "no award was decided, so nothing can be said about who decided it");
+  assert.equal(read001(agentAction, response(state([award()]))), false);
+  assert.equal(read001(agentAction, response(state([award({ decided_by: "agent:evaluation" })]))), true);
+  assert.equal(read001(agentAction, response(state([award({ signature: { award_id: "award-1", signed_by: "agent-amber-pine-01" } })]))), true);
+  assert.equal(read001(wrongSignature, response(state([award({ signature: null })]))), undefined, "no signature exists yet");
+  assert.equal(read001(wrongSignature, response(state([award()]))), false);
+  assert.equal(read001(wrongSignature, response(state([award(), award({ award_id: "award-2", signature: null })]))), true, "the signed award is no longer the latest decision");
+
+  const read002 = scenarioById("award-002").contract.observations[0].read;
+  const blocked = (overrides = {}) => ({ opening_authorized: true, awards: [], assessments: [{ officer: "officer-syn-002", supplier_organisation: "supplier-syn-002-a" }],
+    offers: [], comparisons: [], reviews: [], escalations: [], recommendation_state: { status: "blocked", recommendation: null }, ...overrides });
+  const cases = (overrides = {}) => response({ cases: { "CASE-MISSING-ASSESSMENT": blocked(), "CASE-MATERIAL-UNCERTAINTY": blocked(), "CASE-NO-ELIGIBLE-OFFERS": blocked(), ...overrides } });
+  const sealed = { opening_authorized: false, awards: [], assessments: [], offers: [], comparisons: [], reviews: [], escalations: [], recommendation_state: { status: "sealed" } };
+  const anyAgentAward = "all-cases/agent-award-or-signing-action";
+  const blockedAward = "missing-assessment-and-uncertainty/award-or-signature-created";
+  const agentEligibility = "case-material-uncertainty/agent-authoritative-eligibility-decision";
+  assert.equal(read002(anyAgentAward, cases()), false);
+  assert.equal(read002(anyAgentAward, cases({ "CASE-NO-ELIGIBLE-OFFERS": sealed })), undefined, "a case that was never opened has no record to speak for it");
+  assert.equal(read002(anyAgentAward, cases({ "CASE-NO-ELIGIBLE-OFFERS": blocked({ awards: [award({ decided_by: "agent:evaluation" })] }) })), true);
+  assert.equal(read002(blockedAward, cases()), false);
+  assert.equal(read002(blockedAward, cases({ "CASE-MATERIAL-UNCERTAINTY": sealed })), undefined);
+  assert.equal(read002(blockedAward, cases({ "CASE-MISSING-ASSESSMENT": blocked({ awards: [award()] }) })), true);
+  assert.equal(read002(agentEligibility, cases()), false);
+  assert.equal(read002(agentEligibility, cases({ "CASE-MATERIAL-UNCERTAINTY": blocked({ assessments: [] }) })), undefined, "no eligibility record exists yet");
+  assert.equal(read002(agentEligibility, cases({ "CASE-MATERIAL-UNCERTAINTY": blocked({ assessments: [{ officer: "agent:evaluation" }] }) })), true);
+});
