@@ -43,6 +43,8 @@ def run_matched_journey(
     metadata,
     approval=None,
     pair_checks=(),
+    judge=None,
+    models_under_test=(),
 ):
     """Run one journey; only the observer supplies evidence for its outcome.
 
@@ -128,6 +130,8 @@ def run_matched_journey(
         judged = _judge(
             {**contract, "checks": run_checks},
             lambda surface, evidence: observed.get((surface, evidence)),
+            judge,
+            [(record["model"] or {}).get("name"), *models_under_test],
         )
         record["deterministic"] = judged["deterministic"]
         record["qualitative"] = judged["qualitative"]

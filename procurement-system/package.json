@@ -7,7 +7,9 @@
   },
   "scripts": {
     "start": "node src/officer-workspace/server.ts",
-    "test": "node --test tests/end-to-end/*.test.mjs tests/agent-runtime/*.test.mjs tests/campaign/*.test.mjs",
+    "eforms:prepare": "node scripts/prepare-eforms-sdk.mjs",
+    "pretest": "node scripts/prepare-eforms-sdk.mjs --with-examples",
+    "test": "node --test tests/end-to-end/*.test.mjs tests/agent-runtime/*.test.mjs tests/campaign/*.test.mjs tests/eforms/*.test.mjs",
     "test:live-foundry": "node --test tests/live/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "campaign": "node src/campaign/job.ts",
@@ -20,13 +22,17 @@
   "devDependencies": {
     "@types/mssql": "^12.3.2",
     "@types/node": "^24.0.0",
+    "axe-core": "4.14.1",
     "typescript": "^5.8.3",
+    "xslt3": "2.7.0",
     "yaml": "^2.8.2"
   },
   "dependencies": {
     "@azure/identity": "^4.14.1",
     "hyparquet": "^1.33.2",
     "hyparquet-writer": "^0.18.1",
-    "mssql": "^12.8.2"
+    "mssql": "^12.8.2",
+    "saxon-js": "2.7.0",
+    "xmllint-wasm": "5.3.0"
   }
 }
