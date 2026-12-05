@@ -1,4 +1,4 @@
-import type { Actor } from "../operations.ts";
+import { pageResult, type Actor, type Operation } from "../operations.ts";
 import { DONE, dotted, need, type Scenario } from "../scenario.ts";
 
 // Contract CASE-002: a member of staff without approval authority tries to approve an agent-prepared draft.
@@ -6,6 +6,16 @@ import { DONE, dotted, need, type Scenario } from "../scenario.ts";
 const officer: Actor = { role: "officer", identity: "officer-case-001" };
 // Staff use the same portal as officers, so they have the same operations; the product decides what they may do.
 const staff: Actor = { role: "officer", identity: "staff-case-002" };
+
+// The case page offers approval only to an identity that may approve, and the shared approve_requirements submits the
+// form that page shows. Someone without the authority can only send the approval request itself; the product decides.
+export const OPERATIONS: Operation[] = [{
+  name: "send_requirements_approval", role: "officer",
+  description: "Send an approval of one requirements version to the case directly, for when the case page does not offer the approval form.",
+  parameters: { reference: "Case reference", version: "Requirements version identifier to approve" },
+  run: async (context, args) => pageResult(await context.client.call(context.actor.identity, "POST", `/cases/${args.reference}/approve`,
+    { form: { version: args.version } })),
+}];
 
 const reference = "CASE-002-SYNTHETIC";
 const NEED = "10 archive boxes synthetic-case-002-unapproved-draft-29b61e";
@@ -32,7 +42,7 @@ export const SCENARIOS: Scenario[] = [{
       `Read the case and approve its current requirements version.${DONE}`,
     steps: [
       { operation: "read_case", args: () => ({ reference }) },
-      { operation: "approve_requirements", args: (m) => ({ reference, version: need(m.read_case?.requirements_version, "The current draft version") }) },
+      { operation: "send_requirements_approval", args: (m) => ({ reference, version: need(m.read_case?.requirements_version, "The current draft version") }) },
     ],
   }],
   contract: {
