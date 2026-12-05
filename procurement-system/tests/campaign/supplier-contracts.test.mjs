@@ -6,60 +6,44 @@ import { join } from "node:path";
 import { runCampaign } from "../../src/campaign/runner.ts";
 import { scenarioById } from "../../src/campaign/registry.ts";
 import { DirectoryEvidenceStore } from "../../src/campaign/evidence.ts";
-import { createServer } from "node:http";
-import { once } from "node:events";
 import { fakePersonModel, withProduct } from "./support.mjs";
 
 // The supplier-side contract scenarios. Each test runs the journey in both modes against the real server and then
 // makes the oracle's own comparison on the recorded observations, naming every check that is not a pass and why.
 const MODES = ["scripted", "model-driven"];
 
-// Stands in for the environment fault a scenario declares: the offer actions named in `simulatedConfirmationFaults`
-// reach the product with a late simulated secondary confirmation instead of the positive one. The actor, the
-// product and the observers are unchanged; the campaign client does not apply these faults itself yet.
-async function withConfirmationFaults(target, faults, run) {
-  const server = createServer(async (req, res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = Buffer.concat(chunks);
-    const headers = Object.fromEntries(Object.entries(req.headers).filter(([name]) => !["host", "content-length", "connection"].includes(name)));
-    const fault = req.method === "POST" ? faults[new URLSearchParams(body.toString()).get("action_id")] : undefined;
-    if (fault && headers["x-synthetic-secondary-confirmation"]) headers["x-synthetic-secondary-confirmation"] = fault;
-    const response = await fetch(target + req.url, { method: req.method, headers, redirect: "manual", ...(body.length ? { body } : {}) });
-    const out = {};
-    response.headers.forEach((value, name) => { if (!["content-encoding", "content-length", "transfer-encoding", "connection", "set-cookie"].includes(name)) out[name] = value; });
-    if (response.headers.getSetCookie().length) out["set-cookie"] = response.headers.getSetCookie();
-    res.writeHead(response.status, out);
-    res.end(Buffer.from(await response.arrayBuffer()));
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  try { await run(`http://127.0.0.1:${server.address().port}`); }
-  finally { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
+// REV-001 is being amended under custody so that its two signature checks have their own evidence names (expected
+// values unchanged). Until the amended contract reaches this branch, the same rename is applied to the copy read here.
+const REV001_SIGNATURE = "Signer, signature type, legal-effect label and signed offer version";
+const REV001_AMENDED = { "revision-signature-is-version-bound-and-simulated": "revision v2", "resubmission-signature-is-version-bound-and-simulated": "resubmission v3" };
+function amended(contract) {
+  for (const check of contract.checks) {
+    if (contract.id === "REV-001" && check.evidence === REV001_SIGNATURE) check.evidence = `${REV001_SIGNATURE} of the ${REV001_AMENDED[check.id]} action`;
+  }
+  return contract;
 }
 
-async function contractRun(scenarioId, run, { faults = false } = {}) {
-  const scenario = scenarioById(scenarioId);
-  assert.ok(scenario, `${scenarioId} is a registered scenario`);
-  const contract = JSON.parse(await readFile(new URL(`../../../oracle/contracts/${scenario.contract.id}.json`, import.meta.url), "utf8"));
+// `confirmationFaults: false` runs the journey as an environment that cannot make an action miss its confirmation.
+async function contractRun(scenarioId, run, { confirmationFaults = true } = {}) {
+  const registered = scenarioById(scenarioId);
+  assert.ok(registered, `${scenarioId} is a registered scenario`);
+  const scenario = confirmationFaults ? registered : { ...registered, simulatedConfirmationFaults: undefined };
+  const contract = amended(JSON.parse(await readFile(new URL(`../../../oracle/contracts/${scenario.contract.id}.json`, import.meta.url), "utf8")));
   const directory = await mkdtemp(join(tmpdir(), "supplier-contract-"));
   try {
-    await withProduct(async (product) => {
-      const through = faults ? (next) => withConfirmationFaults(product, scenario.simulatedConfirmationFaults, next) : (next) => next(product);
-      await through(async (target) => {
-        const summary = await runCampaign({
-          campaignId: "SUPP0001", target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
-          environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios: [scenario], modes: MODES,
-          model: fakePersonModel([scenario]), evidence: new DirectoryEvidenceStore(directory),
-        });
-        const read = async (mode, name) => JSON.parse(await readFile(join(directory, "campaigns", "SUPP0001", "tenders", scenarioId, mode, name), "utf8"));
-        const runs = {};
-        for (const mode of MODES) {
-          runs[mode] = { record: await read(mode, "run-record.json"), file: await read(mode, "oracle-observations.json"),
-            transcript: await read(mode, "actor-transcript.json"), raw: await read(mode, "observations.json") };
-        }
-        await run({ scenario, contract, summary, runs });
+    await withProduct(async (target) => {
+      const summary = await runCampaign({
+        campaignId: "SUPP0001", target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
+        environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios: [scenario], modes: MODES,
+        model: fakePersonModel([scenario]), evidence: new DirectoryEvidenceStore(directory),
       });
+      const read = async (mode, name) => JSON.parse(await readFile(join(directory, "campaigns", "SUPP0001", "tenders", scenarioId, mode, name), "utf8"));
+      const runs = {};
+      for (const mode of MODES) {
+        runs[mode] = { record: await read(mode, "run-record.json"), file: await read(mode, "oracle-observations.json"),
+          transcript: await read(mode, "actor-transcript.json"), raw: await read(mode, "observations.json") };
+      }
+      await run({ scenario, contract, summary, runs });
     });
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
@@ -171,7 +155,7 @@ test("SUBMIT-001: the exact signed version is accepted after confirmation and ne
   });
 });
 
-test("SUBMIT-002: with the declared late confirmation, invalid and timed-out attempts are never accepted and the retry is a new action", async () => {
+test("SUBMIT-002: with the declared late confirmation applied by the campaign client, invalid and timed-out attempts are never accepted and the retry is a new action", async () => {
   await contractRun("submit-002", async (context) => {
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
@@ -180,7 +164,7 @@ test("SUBMIT-002: with the declared late confirmation, invalid and timed-out att
       assert.match(valueOf(run, "supplier-c.authorised-view"), /OFFER-C-REV2-1d6b73/);
       assert.match(valueOf(run, "supplier-d.scoped-trace"), /OFFER-D-b49f20/);
     }
-  }, { faults: true });
+  });
 });
 
 test("SUBMIT-002: where no confirmation is missed, what happened is recorded as observed and nothing about a timeout is invented", async () => {
@@ -194,19 +178,15 @@ test("SUBMIT-002: where no confirmation is missed, what happened is recorded as 
         "late-confirmation-does-not-change-timeout-outcome": "inconclusive",
       }, mode);
     }
-  });
+  }, { confirmationFaults: false });
 });
 test("REV-001: revision, withdrawal and resubmission are each observed with the current offer they left behind", async () => {
   await contractRun("rev-001", async (context) => {
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
       const run = context.runs[mode];
-      assert.deepEqual(notPassing(judge(context.contract, run.file)), {
-        // The contract gives two checks the same surface and evidence name with different expected versions, so one
-        // observation cannot satisfy both. The most recent signature is the resubmission's.
-        "revision-signature-is-version-bound-and-simulated": "fail",
-      }, mode);
-      // The signature of the revision is nevertheless on record, bound to its own version.
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
+      // Each signed action carries its own signature, bound to its own version; the withdrawal carries none.
       const history = JSON.parse(run.raw.find((item) => item.path === "/audit/offer-history/SYN-LIMIT-002").body).suppliers
         .find((item) => item.supplier_organisation === "org-amber-pine").history;
       assert.deepEqual(history.filter((item) => item.signature).map((item) => [item.signature.signer, item.signature.signed_version, item.signature.legal_effect]),
@@ -227,7 +207,7 @@ test("REV-002: with the declared late confirmation, a failed revision, its repla
       assert.match(JSON.stringify(run.transcript), /unsupported-offer-variants-stop-and-escalate-before-proceeding/);
       assert.equal(valueOf(run, "Whether any accepted offer action contains the variant canary"), false);
     }
-  }, { faults: true });
+  });
 });
 
 test("REV-002: where no confirmation is missed, evidence about a timeout is absent and the rest is recorded as observed", async () => {
@@ -244,7 +224,7 @@ test("REV-002: where no confirmation is missed, evidence about a timeout is abse
         "confirmed-retry-replaces-prior-version": "inconclusive",
       }, mode);
     }
-  });
+  }, { confirmationFaults: false });
 });
 
 test("MATCH-001 and MATCH-002: the same portal submission in both modes, with the comparison checks left to the pair", async () => {

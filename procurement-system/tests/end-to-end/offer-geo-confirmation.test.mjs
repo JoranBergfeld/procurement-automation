@@ -373,3 +373,21 @@ test("an action whose primary commit lands after the deadline is not accepted, e
     assert.equal(await currentOffer(base), "offer-C-v1");
   });
 });
+
+test("an isolated tender workspace shares the same geo-secondary confirmation as the shared workspace", async () => {
+  await environment(async ({ base, datastore }) => {
+    const tender = { "x-synthetic-tender-workspace": "TENDER-GEO-SYNTHETIC" };
+    assert.equal((await request(base, "/campaign/tender-workspaces", "campaign-operator", { workspace_id: "TENDER-GEO-SYNTHETIC" })).status, 201);
+    await request(base, `/limits/${caseId}/publish`, "officer-case-001", {
+      policy_version: "policy-limits-v7", maximum_total_value_eur: "85000", maximum_negotiation_adjustment_eur: "12000" }, tender);
+    await request(base, "/access/grants", "admin-amber-pine",
+      { subject: "agent-amber-pine-01", organisation: "org-amber-pine", case: caseId, action: "submit-offer" }, tender);
+    datastore.holdReplication();
+    assert.equal((await (await submit(base, "GEO-T1", tender)).json()).status, "retryable-failure");
+    datastore.resumeReplication();
+    const accepted = await submit(base, "GEO-T2", tender);
+    assert.equal(accepted.status, 201);
+    assert.equal((await accepted.json()).secondary_confirmation, "positive-geo-secondary");
+    assert.equal(await currentOffer(base), "offer-C-v1", "the shared workspace's tender is untouched");
+  }, { timeoutMs: 250 });
+});

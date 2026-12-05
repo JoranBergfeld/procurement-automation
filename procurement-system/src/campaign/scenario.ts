@@ -6,7 +6,12 @@ import type { Actor, Operation } from "./operations.ts";
 export type Memory = Record<string, any>;
 
 /** One scripted action. `args` may use the results of earlier operations in the same stage, keyed by operation name. */
-export type ScriptedStep = { operation: string; args: (memory: Memory) => Record<string, string> };
+export type ScriptedStep = {
+  operation: string;
+  args: (memory: Memory) => Record<string, string>;
+  /** Skips the step when it returns false, for a fallback that depends on how the product answered. */
+  when?: (memory: Memory) => boolean;
+};
 
 export type Stage = {
   id: string;
@@ -37,6 +42,13 @@ export type ContractObservation = {
   read?: (evidence: string, response: PortalObservation) => unknown;
 };
 
+/**
+ * Where a campaign runs: an ephemeral product on the CI runner with the labelled local simulation, or a deployed
+ * environment. Every profile records what was actually observed; which contracts are judged in which profile is
+ * decided on the oracle side, never by leaving an observation out here.
+ */
+export type CampaignProfile = "ci-local" | "deployed";
+
 export type ContractBinding = {
   /** The contract in oracle/contracts this scenario's journey is bound to, for example CASE-001. */
   id: string;
@@ -62,6 +74,13 @@ export type Scenario = {
   title: string;
   intent: string;
   stages: Stage[];
+  /** Profiles the scenario is valid in. Default: both. Leave out "deployed" when the journey needs the local simulation. */
+  profiles?: CampaignProfile[];
+  /**
+   * Local simulation only: offer actions, by action identifier, whose simulated secondary confirmation is late or
+   * missing while the others are confirmed. The actor never chooses this, and a deployed environment ignores it.
+   */
+  simulatedConfirmationFaults?: Record<string, "late" | "missing">;
   /** Present when the scenario performs the journey of one approved oracle contract. */
   contract?: ContractBinding;
   /** Present when the scenario is a whole synthetic tender that feeds the KPI export. */
@@ -81,6 +100,15 @@ export function need<T>(value: T | undefined | null, what: string): T {
 
 /** The closing sentence of every goal, so a model-driven actor can stop or say that it is stuck. */
 export const DONE = " Say when you have finished, or report that you are blocked if the system does not let you continue.";
+
+/**
+ * The uniform rule for a blocking scope (and any other "one or several" evidence): exactly one item is reported as
+ * that item, several as a list, none as unavailable.
+ */
+export function oneOrList<T>(items: T[] | undefined | null): T | T[] | undefined {
+  if (!items || items.length === 0) return undefined;
+  return items.length === 1 ? items[0] : items;
+}
 
 /** Reads a dotted evidence name out of a JSON response, as the audit-export contracts name their evidence. */
 export function dotted(evidence: string, response: PortalObservation): unknown {

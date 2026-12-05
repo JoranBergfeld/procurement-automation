@@ -10,12 +10,12 @@ import { DirectoryEvidenceStore } from "../../src/campaign/evidence.ts";
 import { ModelUnavailable } from "../../src/campaign/actors.ts";
 import { fakePersonModel, fakeProductInference, withProduct } from "./support.mjs";
 
-async function campaign(run, { scenarios = [scenarioById("open-two-suppliers")], modes = ["scripted"], model = null, inference, maxTurns } = {}) {
+async function campaign(run, { scenarios = [scenarioById("open-two-suppliers")], modes = ["scripted"], model = null, inference, maxTurns, profile = "ci-local" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "campaign-evidence-"));
   try {
     await withProduct(async (target, fake) => {
       const summary = await runCampaign({
-        campaignId: "TEST0001", target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
+        campaignId: "TEST0001", profile, target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
         environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios, modes, model, maxTurns,
         evidence: new DirectoryEvidenceStore(directory),
       });

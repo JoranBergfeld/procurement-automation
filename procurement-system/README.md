@@ -769,14 +769,15 @@ Limits:
 - The views read the product's own database under impersonable mock
   identities. They are separately scoped, not independently protected.
 - `submit-002` and `rev-002` declare `simulatedConfirmationFaults` for the one
-  action that must miss its secondary confirmation. The campaign client does
-  not apply it yet, so in a campaign run that action is confirmed and the
-  timeout checks fail or stay inconclusive. The tests apply the fault with a
-  local proxy.
+  action that must miss its secondary confirmation. The campaign client
+  applies it to the local simulation. A deployed environment ignores it, so
+  there that action is confirmed and the timeout checks fail or stay
+  inconclusive.
 - AGENT-001 `permitted-sdk-route` is unavailable: the campaign actor is not
   the Python supplier SDK.
-- REV-001 has two checks with the same evidence name and different expected
-  versions; only one can pass.
+- REV-001's two signature checks are read under the evidence names of the
+  amended contract ("... of the revision v2 action", "... of the resubmission
+  v3 action"). Against the earlier contract text both are inconclusive.
 - The MATCH comparison checks are judged on the pair by the oracle step, not
   by these scenarios. This is not contract acceptance or qualification.
 
