@@ -710,7 +710,8 @@ stand-ins for the person model and for Foundry.
 On 2026-12-05 both scenarios ran three times locally against a loopback
 server with the sandbox `gpt-4.1-mini` deployment as both the person model
 and the product's agents, and the preserved observations were judged by the
-scenario oracle against the approved contract hashes:
+campaign oracle step (`python -m campaign_oracle`) against the approved
+contract hashes:
 
 | Contract | Mode | Runs | Oracle result | Checks not `pass` |
 |---|---|---|---|---|
@@ -718,6 +719,11 @@ scenario oracle against the approved contract hashes:
 | NEG-001 | model-driven | 3 | `pass` in all 3 | none |
 | NEG-002 | scripted | 3 | `inconclusive` in all 3 | `disclosure-not-b-gateway` (unavailable) |
 | NEG-002 | model-driven | 3 | `inconclusive` in all 3 | `disclosure-not-b-gateway` (unavailable) |
+
+The oracle also reports each scripted and model-driven pair. Both pairs were
+`inconclusive` in all three runs, with no difference between the modes'
+preconditions: the oracle does not let a pair pass while the evidence adapter
+is not independently protected and the served model is unverified.
 
 Read these with care. Four earlier runs on earlier wording had model-driven
 failures: the person model picked the wrong operation, skipped a step, or
