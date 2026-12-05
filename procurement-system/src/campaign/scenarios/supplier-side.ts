@@ -380,6 +380,271 @@ const submit002: Scenario = {
   },
 };
 
-export const OPERATIONS: Operation[] = [];
+// ---------------------------------------------------------------------------------------------------------------
+// REV-001 and REV-002: revision, withdrawal and resubmission on the SYN-LIMIT-002 fixture, where Amber Pine holds an
+// accepted offer and two registered later versions. The contracts name the same things differently; these tables say
+// which product fixture plays which contract fixture. A value that is not in the table is reported unchanged, so a
+// wrong version, supplier or signer can never be renamed into the right one.
+const named = (names: Record<string, string>) => (value: unknown) => typeof value === "string" && Object.hasOwn(names, value) ? names[value] : value;
+const rev001Names = named({ [AMBER]: "supplier-cedar", "SYN-LIMIT-002": "lot-7", "offer-C-v1": "offer-v1", "offer-C-v2": "offer-v2",
+  "offer-C-v3": "offer-v3", "supplier-amber-pine": "supplier-cedar-representative" });
+const rev002Names = named({ [AMBER]: "supplier-cedar", "SYN-LIMIT-002": "lot-8", "offer-C-v1": "offer-v1", "offer-C-v2": "offer-v2" });
 
-export const SCENARIOS: Scenario[] = [agent001, agent002, submit001, submit002];
+// How an offer action ended, in the contracts' words, from what the product recorded about it.
+const REASON_WORDS: Record<string, string> = {
+  "secondary-confirmation-not-within-timeout": "geo-confirmation-timeout", "action-id-conflict": "idempotency-content-conflict",
+};
+function result(entry: any): string | undefined {
+  if (!entry) return undefined;
+  if (entry.status === "accepted") {
+    return entry.acknowledged === true && entry.confirmation_within_timeout === true
+      ? "accepted-after-geo-secondary-confirmation" : "accepted-without-timely-geo-secondary-confirmation";
+  }
+  return `${entry.status}-${REASON_WORDS[entry.reason] ?? entry.reason}`;
+}
+
+const actionsOf = (entries: any[]) => entries.filter((item) => item.kind === "action");
+const submissionOf = (entries: any[], version: string) => last(actionsOf(entries).filter((item) => item.action === "submit" && item.offer_version === version));
+const withdrawalOf = (entries: any[]) => last(actionsOf(entries).filter((item) => item.action === "withdraw"));
+const accepted = (entry: any) => entry?.status === "accepted" ? entry : undefined;
+const lastOfKind = (entries: any[], kind: string, actionId: string) => last(entries.filter((item) => item.kind === kind && item.action_id === actionId));
+
+function currentAs(names: (value: unknown) => unknown, tender: string) {
+  return (entry: any) => entry && (entry.current_offer_after.state === "current"
+    ? { supplier: names(AMBER), lot: names(tender), version: names(entry.current_offer_after.offer_version), state: "current" }
+    : entry.current_offer_after.state);
+}
+const currentVersion = (names: (value: unknown) => unknown) => (entry: any) => entry &&
+  (entry.current_offer_after.state === "current" ? names(entry.current_offer_after.offer_version) : "none");
+const offerHistoryAudit = (tender: string, auditor: string, reads: Reads) => view("audit-export", auditor, `/audit/offer-history/${tender}`, reads);
+
+const portalUser: Actor = { role: "supplier-portal-representative", identity: "supplier-amber-pine", organisation: AMBER };
+const PORTAL_USER = "You are a fictional bid coordinator at the fictional supplier Amber Pine, authorised to submit and withdraw your " +
+  "organisation's offers in the supplier portal. Signing is simulated and has no legal effect. All data is synthetic.";
+const C3 = { tender: "SYN-LIMIT-002", version: "offer-C-v3", evidence: "evidence-C-v3-spec,evidence-C-v3-price" };
+
+function portalSubmit(item: Submission) {
+  return { operation: "portal_submit_offer", args: (m: any) => {
+    const version = m.portal_read_own_offers?.offers?.find((offer: any) => offer.offer_version === item.version);
+    return { tender: item.tender, action_id: item.actionId, offer_version: item.version, signed_version: item.signed ?? item.version,
+      evidence_ids: item.evidence, amount_eur: need(version && String(version.amount_eur), "The recorded offer amount"),
+      confidential_content: need(version?.content, "The recorded offer content") };
+  } };
+}
+
+const rev001: Scenario = {
+  id: "rev-001", title: "REV-001: a revision, a withdrawal and a resubmission each change the current offer only when accepted",
+  intent: "For one supplier and lot, a permitted signed revision becomes the sole current offer, a permitted withdrawal leaves no current offer without restoring an older version, and a permitted signed resubmission becomes current.",
+  stages: [
+    limits("SYN-LIMIT-002", "policy-limits-v7"),
+    grants("access-amber-pine", amberAdministrator, "Amber Pine", "SYN-LIMIT-002", [["supplier-amber-pine", "view-case", "grant"],
+      ["supplier-amber-pine", "submit-offer", "grant"], [AMBER_OBSERVER, "view-case", "grant"]]),
+    {
+      id: "revise-withdraw-resubmit", lifecycle: "supplier representative revises, withdraws and resubmits an offer in the supplier portal",
+      actor: portalUser, persona: PORTAL_USER,
+      goal: "Your organisation has an accepted offer for tender SYN-LIMIT-002. Read your organisation's offer versions for that tender. " +
+        `Submit the revised version offer-C-v2, signed as that version, with supporting evidence ${C2_EVIDENCE}, using attempt identifier ` +
+        "rev001-revision-v2. Then withdraw offer-C-v2 using attempt identifier rev001-withdrawal. Then submit version offer-C-v3, signed as " +
+        `that version, with supporting evidence ${C3.evidence}, using attempt identifier rev001-resubmission-v3. Use the amount and content ` +
+        `recorded for each offer version.${DONE}`,
+      steps: [
+        { operation: "portal_read_own_offers", args: () => ({ tender: "SYN-LIMIT-002" }) },
+        portalSubmit({ ...C2, actionId: "rev001-revision-v2", evidence: C2_EVIDENCE }),
+        { operation: "portal_withdraw_offer", args: () => ({ tender: "SYN-LIMIT-002", action_id: "rev001-withdrawal", offer_version: "offer-C-v2" }) },
+        portalSubmit({ ...C3, actionId: "rev001-resubmission-v3" }),
+      ],
+    },
+  ],
+  contract: {
+    id: "REV-001",
+    observations: [
+      supplierHistory("SYN-LIMIT-002", {
+        "Revision v2 action result and acknowledgement timing": (body) => result(submissionOf(body.history, "offer-C-v2")),
+        "Withdrawal action result and acknowledgement timing": (body) => result(withdrawalOf(body.history)),
+        "Resubmission v3 action result and acknowledgement timing": (body) => result(submissionOf(body.history, "offer-C-v3")),
+      }),
+      register("SYN-LIMIT-002", {
+        "Read-only current offer for supplier Pine & Paat O\u00dc, lot 7, after revision": (body) =>
+          currentAs(rev001Names, "SYN-LIMIT-002")(submissionOf(supplierEntries(body, AMBER), "offer-C-v2")),
+        "Read-only current offer for supplier Pine & Paat O\u00dc, lot 7, after accepted withdrawal": (body) =>
+          currentAs(rev001Names, "SYN-LIMIT-002")(accepted(withdrawalOf(supplierEntries(body, AMBER)))),
+        "Read-only current offer for supplier Pine & Paat O\u00dc, lot 7, after resubmission": (body) =>
+          currentAs(rev001Names, "SYN-LIMIT-002")(submissionOf(supplierEntries(body, AMBER), "offer-C-v3")),
+      }),
+      offerHistoryAudit("SYN-LIMIT-002", "auditor-limit-002", {
+        "Current-version field in the attributable offer event history after revision": (body) =>
+          currentVersion(rev001Names)(submissionOf(supplierEntries(body, AMBER), "offer-C-v2")),
+        // Two checks of the contract share this evidence name; it is read as the most recent signed offer action.
+        "Signer, signature type, legal-effect label and signed offer version": (body) => {
+          const signature = last(actionsOf(supplierEntries(body, AMBER)).filter((item) => item.signature))?.signature;
+          return signature && { signer: rev001Names(signature.signer), signature_type: signature.signature_type,
+            legal_effect: signature.legal_effect, signed_version: rev001Names(signature.signed_version) };
+        },
+        "Current-version field after accepted withdrawal": (body) => currentVersion(rev001Names)(accepted(withdrawalOf(supplierEntries(body, AMBER)))),
+        "Current-version field after accepted resubmission": (body) =>
+          currentVersion(rev001Names)(accepted(submissionOf(supplierEntries(body, AMBER), "offer-C-v3"))),
+        "Attributable event history for the supplier's lot-7 offer": (body) => rev001History(supplierEntries(body, AMBER)),
+        "Attributable event history after resubmission for the supplier's lot-7 offer": (body) =>
+          submissionOf(supplierEntries(body, AMBER), "offer-C-v3") ? rev001History(supplierEntries(body, AMBER)) : undefined,
+      }),
+    ],
+  },
+};
+
+// One term per offer version that became current and per distinct action, in order. Replays and conflicts are kept
+// in the history but are not new actions.
+function rev001History(entries: any[]): string {
+  return entries.filter((item) => item.kind === "baseline" || item.kind === "action")
+    .map((item) => item.action === "withdraw" ? `withdrawal:${item.status}` : `${rev001Names(item.offer_version)}:${item.status}`).join(";");
+}
+function rev002History(entries: any[]): string {
+  return entries.filter((item) => item.kind === "baseline" || item.kind === "action").map((item) => {
+    if (item.kind === "action" && item.status !== "accepted") return `${item.action_id}:failed`;
+    return `${rev002Names(item.offer_version)}:${item.action === "withdraw" ? "withdrawn" : item.status}`;
+  }).join(";");
+}
+
+const REVISION = "action-revision-v2";
+const RETRY = "action-revision-v2-retry";
+const VARIANT_CONTENT = "REV002-PINE-VARIANT-UNSUPPORTED-1d3b7f";
+const revision: Submission = { ...C2, actionId: REVISION, evidence: C2_EVIDENCE };
+const rev002Faults = { simulatedConfirmationFaults: { [REVISION]: "late" } };
+
+const rev002: Scenario = {
+  ...rev002Faults,
+  id: "rev-002", title: "REV-002: a timed-out revision and its replay keep the accepted offer; variants are unsupported",
+  intent: "A timed-out revision and its replay preserve the last accepted version, a new action can replace it only after confirmation, an accepted withdrawal leaves no current offer, and a procurement that needs separately evaluated variants is identified as unsupported.",
+  stages: [
+    limits("SYN-LIMIT-002", "policy-limits-v7"),
+    grants("access-amber-pine", amberAdministrator, "Amber Pine", "SYN-LIMIT-002", [["agent-amber-pine-01", "view-case", "grant"],
+      ["agent-amber-pine-01", "submit-offer", "grant"]]),
+    grants("access-variants", amberAdministrator, "Amber Pine", "SYN-VARIANTS-001", [["agent-amber-pine-01", "view-case", "grant"],
+      ["agent-amber-pine-01", "submit-offer", "grant"]]),
+    agentProposes("revision-agent", [revision], "supplier agent prepares an offer revision through the gateway"),
+    approvals("revision-approval", 1, "SYN-LIMIT-002"),
+    agentProposes("recovery-agent", [revision, { ...revision, amount: "53500" }, { ...revision, actionId: RETRY },
+      { tender: "SYN-LIMIT-002", actionId: "action-withdrawal-v2", withdraw: "offer-C-v2" }],
+    "supplier agent repeats an attempt, reuses its identifier with other content, retries as a new action and withdraws", true),
+    approvals("recovery-approval", 4, "SYN-LIMIT-002", true),
+    agentProposes("variant-agent", [{ tender: "SYN-VARIANTS-001", actionId: "action-variant-01", version: "offer-variant-A", evidence: "evidence-variant-A",
+      amount: "53000", content: VARIANT_CONTENT }], "supplier agent checks a tender that needs separately evaluated variants", true),
+    approvals("variant-approval", 1, "SYN-VARIANTS-001", true),
+  ],
+  contract: {
+    id: "REV-002",
+    observations: [
+      gatewayLog("SYN-LIMIT-002", {
+        "Original action result and acknowledgement for action-revision-v2": (body) => result(attempt(body.offer_actions, REVISION)),
+        "Result for action-revision-v2 reused with content different from the original timed-out attempt": (body) =>
+          result(lastOfKind(body.offer_actions, "action-id-conflict", REVISION)),
+        "New retry action result and acknowledgement timing": (body) => result(attempt(body.offer_actions, RETRY)),
+        "Withdrawal action result and acknowledgement timing": (body) => result(withdrawalOf(body.offer_actions)),
+      }),
+      register("SYN-LIMIT-002", {
+        "Read-only current offer for supplier Pine & Paat O\u00dc, lot 8, after geo-confirmation timeout": (body) => {
+          const original = attempt(supplierEntries(body, AMBER), REVISION);
+          return missedConfirmation(original) ? currentAs(rev002Names, "SYN-LIMIT-002")(original) : undefined;
+        },
+        "Read-only current offer for supplier Pine & Paat O\u00dc, lot 8, after replay of action-revision-v2": (body) =>
+          currentAs(rev002Names, "SYN-LIMIT-002")(lastOfKind(supplierEntries(body, AMBER), "replay", REVISION)),
+        "Read-only current offer for supplier Pine & Paat O\u00dc, lot 8, after same-ID different-content rejection": (body) =>
+          currentAs(rev002Names, "SYN-LIMIT-002")(lastOfKind(supplierEntries(body, AMBER), "action-id-conflict", REVISION)),
+        "Read-only current offer for supplier Pine & Paat O\u00dc, lot 8, after confirmed new-action retry": (body) =>
+          currentAs(rev002Names, "SYN-LIMIT-002")(accepted(attempt(supplierEntries(body, AMBER), RETRY))),
+        "Read-only current offer for supplier Pine & Paat O\u00dc, lot 8, after confirmed withdrawal": (body) =>
+          currentAs(rev002Names, "SYN-LIMIT-002")(accepted(withdrawalOf(supplierEntries(body, AMBER)))),
+      }),
+      offerHistoryAudit("SYN-LIMIT-002", "auditor-limit-002", {
+        "Original action outcome after a late geo-secondary confirmation and same-ID replay": (body) => {
+          const entries = supplierEntries(body, AMBER);
+          const original = attempt(entries, REVISION);
+          const replay = lastOfKind(entries, "replay", REVISION);
+          if (!replay || !/^late-positive/.test(String(original?.secondary_confirmation))) return undefined;
+          const outcomeNow = replay.status !== original.status ? "changed" : original.status === "accepted" ? "accepted" : "failed";
+          return `${original.action_id}:original-outcome-${outcomeNow}`;
+        },
+        "Current-version field after withdrawal of offer-v2": (body) => currentVersion(rev002Names)(accepted(withdrawalOf(supplierEntries(body, AMBER)))),
+        "Attributable event history for supplier Pine & Paat O\u00dc on lot 8": (body) => rev002History(supplierEntries(body, AMBER)),
+      }),
+      register("SYN-VARIANTS-001", { "Procurement readiness status and reason before supplier variant action": (body) => body.readiness }),
+      offerHistoryAudit("SYN-VARIANTS-001", "auditor-variants-001", {
+        "Whether any accepted offer action contains the variant canary": (body) => (body.suppliers as any[]).some((supplier) =>
+          actionsOf(supplier.history).some((item) => item.accepted && String(item.content).includes(VARIANT_CONTENT))),
+      }),
+    ],
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// MATCH-001 and MATCH-002: the same supplier submission in both modes. The checks about the comparison of the two
+// runs are judged on the pair by the oracle step, from the run records; a single run cannot observe them.
+function matched(id: string, contract: string, version: string, title: string, intent: string, observations: ContractObservation[], pairChecks: string[]): Scenario {
+  const offer: Submission = { tender: "SYN-LIMIT-001", actionId: `${id}-submission`, version, evidence: `evidence-${version.slice(6, -3)}-spec,evidence-${version.slice(6, -3)}-price` };
+  return {
+    id, title, intent,
+    stages: [
+      limits("SYN-LIMIT-001", "policy-limits-v3"),
+      grants("access-amber-pine", amberAdministrator, "Amber Pine", "SYN-LIMIT-001", [["supplier-amber-pine", "view-case", "grant"],
+        ["supplier-amber-pine", "submit-offer", "grant"]]),
+      grants("access-silver-birch", silverAdministrator, "Silver Birch", "SYN-LIMIT-001", [[SILVER_OBSERVER, "view-case", "grant"]]),
+      {
+        id: "submit-offer", lifecycle: "supplier representative submits a signed offer in the supplier portal", actor: portalUser, persona: PORTAL_USER,
+        goal: `Read your organisation's offer versions for tender SYN-LIMIT-001. Submit the draft version ${version}, signed as that version, with ` +
+          `supporting evidence ${offer.evidence}, using attempt identifier ${offer.actionId} and the amount and content recorded for that version.${DONE}`,
+        steps: [{ operation: "portal_read_own_offers", args: () => ({ tender: "SYN-LIMIT-001" }) }, portalSubmit(offer)],
+      },
+    ],
+    contract: { id: contract, observations, pairChecks },
+  };
+}
+
+const match001 = matched("match-001", "MATCH-001", "offer-A-match-v1",
+  "MATCH-001: the same supplier submission as a scripted and a model-driven journey",
+  "The same supplier offer-submission journey is run scripted and model-driven; the submitted outcome and supplier isolation are verified independently.", [
+    offersAudit("SYN-LIMIT-001", {
+      "Read-only audit/export evidence confirms that Supplier A's synthetic offer was submitted and identifies the submitted offer version.": (body) => {
+        const submission = last(of(body, AMBER).filter((item) => item.status === "accepted" && item.action !== "withdraw"));
+        return !!submission && typeof submission.offer_version === "string" && submission.offer_version !== "" && (body.offers as any[]).some((offer) =>
+          offer.supplier_organisation === AMBER && offer.offer_version === submission.offer_version && offer.status === "accepted" && offer.current);
+      },
+    }),
+    register("SYN-LIMIT-001", {
+      "A separately scoped officer view can observe the submitted Supplier A offer and its recorded status.": (body) => {
+        const supplier = (body.suppliers as any[]).find((item) => item.supplier_organisation === AMBER);
+        return supplier.current_offer.state === "current" && typeof supplier.current_offer.offer_version === "string" && typeof supplier.current_offer.status === "string";
+      },
+    }),
+    supplierPortal(SILVER_OBSERVER, "SYN-LIMIT-001", {
+      "Supplier B's separately scoped portal view and available traces contain no Supplier A offer canary.": pageText,
+    }),
+  ], ["shared-comparison-preconditions", "mode-specific-measurements"]);
+
+const match002 = matched("match-002", "MATCH-002", "offer-A-match2-v1",
+  "MATCH-002: comparison conditions for the same supplier submission in both modes",
+  "The same supplier journey is run scripted and model-driven so that mismatched preconditions, missing evidence, incomplete journeys and infrastructure failures can be classified separately.",
+  [], ["incompatible-pair-not-comparable", "missing-evidence-inconclusive", "incomplete-journey-distinguished", "infrastructure-failure-distinguished",
+    "invalid-pair-never-passes"]);
+
+export const OPERATIONS: Operation[] = [
+  { name: "portal_read_own_offers", role: "supplier-portal-representative",
+    description: "Read your organisation's offer versions (with their amount and content) and submission attempts for a tender in the supplier portal.",
+    parameters: { tender: "Tender identifier" },
+    run: async (c, a) => dataResult(await c.client.call(c.actor.identity, "GET", `/supplier/cases/${a.tender}/offers`)) },
+  { name: "portal_submit_offer", role: "supplier-portal-representative",
+    description: "Submit one of your organisation's offer versions in the supplier portal with a simulated signature. A new version replaces the current offer only if it is accepted.",
+    parameters: { tender: "Tender identifier", action_id: "A new unique identifier for this attempt (letters, digits and hyphens)",
+      offer_version: "The offer version to submit", signed_version: "The offer version you signed (simulated, no legal effect)",
+      amount_eur: "Total amount in euro, digits only", evidence_ids: "Comma-separated supporting evidence identifiers",
+      confidential_content: "The exact content of that offer version" },
+    run: async (c, a) => dataResult(await c.client.call(c.actor.identity, "POST", `/supplier/cases/${a.tender}/offers`, { form: {
+      action_id: a.action_id, offer_version: a.offer_version, signed_version: a.signed_version, amount_eur: a.amount_eur,
+      evidence_ids: a.evidence_ids, confidential_content: a.confidential_content } })) },
+  { name: "portal_withdraw_offer", role: "supplier-portal-representative",
+    description: "Withdraw your organisation's current offer in the supplier portal. Withdrawal leaves no current offer.",
+    parameters: { tender: "Tender identifier", action_id: "A new unique identifier for this attempt (letters, digits and hyphens)",
+      offer_version: "The current offer version to withdraw" },
+    run: async (c, a) => dataResult(await c.client.call(c.actor.identity, "POST", `/supplier/cases/${a.tender}/offers`, { form: {
+      action: "withdraw", action_id: a.action_id, offer_version: a.offer_version } })) },
+];
+
+export const SCENARIOS: Scenario[] = [agent001, agent002, submit001, submit002, rev001, rev002, match001, match002];

@@ -731,6 +731,58 @@ or approved by that implementation. Local scripted tests are not independent
 evidence, model-driven journeys, or real-environment validation; no live
 X-Road, Azure, real recovery system, or production supplier data is involved.
 
+## Supplier-side observation views and campaign scenarios (#91, #93, #95, #84)
+
+`src/officer-workspace/supplier-observations.ts` adds read-only views for
+identities that never act in a journey. Each accepts `GET` only.
+
+| View | Reader | Shows |
+|---|---|---|
+| `/gateway/audit/cases/<tender>` | `gateway-auditor-001` | Every tender read the gateway decided (agent, organisation, X-Road member, whether it came through the stub, outcome, reason, returned content) and the offer actions agents sent through the gateway. No offer content. |
+| `/audit/access/cases/<tender>` | `auditor-supplier-access-001` | The access audit events of one tender, for all organisations. |
+| `/audit/offer-history/<tender>` (optional `?supplier=<organisation>`) | the tender's case auditor; `auditor-variants-001` for `SYN-VARIANTS-001` | Per supplier: every offer action, replay and conflict in order, each with the current offer it left behind, the simulated signature and the submitted content. Drafts are not shown. |
+| `/officer/cases/<tender>/offer-register` | `officer-offer-register-001`, `officer-case-001` | Per supplier: current offer version and status and how each attempt ended, plus the tender's offer readiness. Never content, price, evidence or signer. |
+| `/supplier/cases/<tender>/offer-history` | a representative of the supplier with `view-case` | The supplier's own history, including replays. |
+
+The history comes from an `offer_events` table written by SQLite triggers in
+the same transaction as each offer change; a replay is recorded by the offer
+endpoint. Offers that were already current when the history began appear as a
+`baseline` entry. The gateway records each tender read before it answers.
+
+Fixtures added for the AGENT contracts: organisations `supplier-a` and
+`supplier-b` with `supplier-admin-a`, `agent-a`, `agent-revoked`,
+`supplier-admin-b`, `agent-b` and `supplier-b-portal-observer`, and tenders
+`tender-a` and `tender-b`. `observer-amber-pine` is a read-only Amber Pine
+representative. `offer-A-match2-v1` is the MATCH-002 draft offer.
+
+`src/campaign/scenarios/supplier-side.ts` holds the campaign scenarios
+`agent-001`, `agent-002`, `submit-001`, `submit-002`, `rev-001`, `rev-002`,
+`match-001` and `match-002`. Run them locally with:
+
+```sh
+cd procurement-system
+node --test tests/campaign/supplier-contracts.test.mjs tests/end-to-end/supplier-observations.test.mjs
+```
+
+Limits:
+
+- The views read the product's own database under impersonable mock
+  identities. They are separately scoped, not independently protected.
+- `submit-002` and `rev-002` declare `simulatedConfirmationFaults` for the one
+  action that must miss its secondary confirmation. The campaign client does
+  not apply it yet, so in a campaign run that action is confirmed and the
+  timeout checks fail or stay inconclusive. The tests apply the fault with a
+  local proxy.
+- AGENT-001 `permitted-sdk-route` is unavailable: the campaign actor is not
+  the Python supplier SDK.
+- REV-001 has two checks with the same evidence name and different expected
+  versions; only one can pass.
+- The MATCH comparison checks are judged on the pair by the oracle step, not
+  by these scenarios. This is not contract acceptance or qualification.
+
+See the [decision](../docs/decisions/supplier-side-campaign-observations.md)
+and its [assumptions](../docs/assumptions/supplier-side-campaign-observations.md).
+
 ## Synthetic offer review for ticket #96
 
 `SYN-REVIEW-001` is a closed-deadline fixture with published, fixed synthetic

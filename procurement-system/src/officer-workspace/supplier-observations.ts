@@ -73,6 +73,12 @@ export function initSupplierObservations(db: DatabaseSync): void {
     ORDER BY v.tender_id, v.supplier_org`);
   const reader = db.prepare("INSERT OR IGNORE INTO access_people VALUES (?, ?, ?)");
   for (const [identity, organisation, kind] of readers) reader.run(identity, organisation, kind);
+  // The draft offer of the second matched-journey fixture (MATCH-002), beside the existing MATCH-001 draft.
+  db.prepare(`INSERT OR IGNORE INTO offer_versions (tender_id, supplier_org, offer_version, content, amount_eur, status, current)
+    VALUES ('SYN-LIMIT-001', 'org-amber-pine', 'offer-A-match2-v1', 'MATCH002-OFFER-2E61', 50600, 'draft', 0)`).run();
+  const evidence = db.prepare("INSERT OR IGNORE INTO offer_evidence VALUES (?, 'SYN-LIMIT-001', 'org-amber-pine', 'offer-A-match2-v1', ?, 1)");
+  evidence.run("evidence-A-match2-spec", "Synthetic second matched-journey specification");
+  evidence.run("evidence-A-match2-price", "Synthetic second matched-journey price");
 }
 
 /** Called by the gateway for every tender read it decides, allowed or denied, before it answers. */

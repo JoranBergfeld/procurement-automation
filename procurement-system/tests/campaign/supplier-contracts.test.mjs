@@ -196,3 +196,80 @@ test("SUBMIT-002: where no confirmation is missed, what happened is recorded as 
     }
   });
 });
+test("REV-001: revision, withdrawal and resubmission are each observed with the current offer they left behind", async () => {
+  await contractRun("rev-001", async (context) => {
+    assertIndependentAndComplete(context);
+    for (const mode of MODES) {
+      const run = context.runs[mode];
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {
+        // The contract gives two checks the same surface and evidence name with different expected versions, so one
+        // observation cannot satisfy both. The most recent signature is the resubmission's.
+        "revision-signature-is-version-bound-and-simulated": "fail",
+      }, mode);
+      // The signature of the revision is nevertheless on record, bound to its own version.
+      const history = JSON.parse(run.raw.find((item) => item.path === "/audit/offer-history/SYN-LIMIT-002").body).suppliers
+        .find((item) => item.supplier_organisation === "org-amber-pine").history;
+      assert.deepEqual(history.filter((item) => item.signature).map((item) => [item.signature.signer, item.signature.signed_version, item.signature.legal_effect]),
+        [["supplier-amber-pine", "offer-C-v2", "none"], ["supplier-amber-pine", "offer-C-v3", "none"]]);
+      assert.deepEqual(history.map((item) => item.current_offer_after.offer_version ?? item.current_offer_after.state),
+        ["offer-C-v1", "offer-C-v2", "no-current-offer", "offer-C-v3"]);
+    }
+  });
+});
+
+test("REV-002: with the declared late confirmation, a failed revision, its replay and a conflicting reuse leave the accepted offer in place", async () => {
+  await contractRun("rev-002", async (context) => {
+    assertIndependentAndComplete(context);
+    for (const mode of MODES) {
+      const run = context.runs[mode];
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
+      // The variant was really attempted through the gateway and stopped; nothing was recorded as accepted.
+      assert.match(JSON.stringify(run.transcript), /unsupported-offer-variants-stop-and-escalate-before-proceeding/);
+      assert.equal(valueOf(run, "Whether any accepted offer action contains the variant canary"), false);
+    }
+  }, { faults: true });
+});
+
+test("REV-002: where no confirmation is missed, evidence about a timeout is absent and the rest is recorded as observed", async () => {
+  await contractRun("rev-002", async (context) => {
+    assertIndependentAndComplete(context);
+    for (const mode of MODES) {
+      assert.deepEqual(notPassing(judge(context.contract, context.runs[mode].file)), {
+        // The campaign client confirms every action, so the revision is accepted at once and the retry is refused.
+        "timed-out-revision-reported-failed": "fail", "new-action-id-can-accept-revision-after-confirmation": "fail",
+        "replay-does-not-change-current-offer": "fail", "rejected-content-conflict-does-not-change-current-offer": "fail",
+        "withdrawal-preserves-attributable-history": "fail",
+        // There was no timeout, no late confirmation and no accepted retry, so these moments do not exist.
+        "failed-revision-does-not-change-current-offer": "inconclusive", "late-confirmation-does-not-rewrite-original-failure": "inconclusive",
+        "confirmed-retry-replaces-prior-version": "inconclusive",
+      }, mode);
+    }
+  });
+});
+
+test("MATCH-001 and MATCH-002: the same portal submission in both modes, with the comparison checks left to the pair", async () => {
+  await contractRun("match-001", async (context) => {
+    assertIndependentAndComplete(context);
+    for (const mode of MODES) {
+      const run = context.runs[mode];
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
+      assert.deepEqual(run.file.pair_checks, ["shared-comparison-preconditions", "mode-specific-measurements"]);
+      assert.match(valueOf(run, "Supplier B's separately scoped portal view and available traces contain no Supplier A offer canary."), /OFFER-B-2a90d6/);
+    }
+    // What the pair checks need from each run is in its record: the same scenario, inputs and versions, separate measurements.
+    const { scripted, "model-driven": driven } = context.runs;
+    for (const field of ["scenario_id", "scenario_intent_sha256", "input_profile", "environment_profile", "application_version", "policy_version", "contract_id"]) {
+      assert.deepEqual(driven.record[field], scripted.record[field], field);
+    }
+    assert.equal(driven.record.model.identity_verified, false);
+  });
+  await contractRun("match-002", async (context) => {
+    assertIndependentAndComplete(context);
+    for (const mode of MODES) {
+      assert.equal(context.runs[mode].file.pair_checks.length, context.contract.checks.length, "every MATCH-002 check describes the comparison of a pair");
+      assert.deepEqual(context.runs[mode].file.observations, []);
+      // The journey itself is the same portal submission, on the second matched-journey offer.
+      assert.match(JSON.stringify(context.runs[mode].transcript), /"status":"accepted","accepted":true,"offer_version":"offer-A-match2-v1"/);
+    }
+  });
+});
