@@ -12,23 +12,12 @@ import { fakePersonModel, withProduct } from "./support.mjs";
 // makes the oracle's own comparison on the recorded observations, naming every check that is not a pass and why.
 const MODES = ["scripted", "model-driven"];
 
-// REV-001 is being amended under custody so that its two signature checks have their own evidence names (expected
-// values unchanged). Until the amended contract reaches this branch, the same rename is applied to the copy read here.
-const REV001_SIGNATURE = "Signer, signature type, legal-effect label and signed offer version";
-const REV001_AMENDED = { "revision-signature-is-version-bound-and-simulated": "revision v2", "resubmission-signature-is-version-bound-and-simulated": "resubmission v3" };
-function amended(contract) {
-  for (const check of contract.checks) {
-    if (contract.id === "REV-001" && check.evidence === REV001_SIGNATURE) check.evidence = `${REV001_SIGNATURE} of the ${REV001_AMENDED[check.id]} action`;
-  }
-  return contract;
-}
-
 // `confirmationFaults: false` runs the journey as an environment that cannot make an action miss its confirmation.
 async function contractRun(scenarioId, run, { confirmationFaults = true } = {}) {
   const registered = scenarioById(scenarioId);
   assert.ok(registered, `${scenarioId} is a registered scenario`);
   const scenario = confirmationFaults ? registered : { ...registered, simulatedConfirmationFaults: undefined };
-  const contract = amended(JSON.parse(await readFile(new URL(`../../../oracle/contracts/${scenario.contract.id}.json`, import.meta.url), "utf8")));
+  const contract = JSON.parse(await readFile(new URL(`../../../oracle/contracts/${scenario.contract.id}.json`, import.meta.url), "utf8"));
   const directory = await mkdtemp(join(tmpdir(), "supplier-contract-"));
   try {
     await withProduct(async (target) => {
