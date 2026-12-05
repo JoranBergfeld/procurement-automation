@@ -149,10 +149,10 @@ function readAward001(evidence: string, response: PortalObservation): unknown {
     if (!correction) return undefined;
     const advisory = state.reviews.find((item: any) => item.review_id === correction.review_id);
     return { offer_version_id: correction.offer_version,
-      // The Evaluation agent's assessment carries findings and no score; the product has no AI score to retain.
-      original_ai_score_c2: advisory?.agent_score ?? null,
+      // The Evaluation agent's own advisory score for C2, as the review record still holds it after the officer's correction.
+      original_ai_score_c2: advisory?.ai_advice?.scores?.find((item: any) => item.criterion === "C2")?.score ?? null,
       corrected_score_c2: correction.score, corrected_by: correction.officer, correction_reason: correction.correction_reason,
-      original_assessment_retained: !!advisory && history.some((item: any) => item.created_at < correction.created_at) };
+      original_assessment_retained: advisory?.ai_advice != null && history.some((item: any) => item.created_at < correction.created_at) };
   }
   if (name === "award-decision") {
     if (!latestAward) return undefined;
@@ -237,9 +237,9 @@ function readAward002(evidence: string, response: PortalObservation): unknown {
     const advisory = correction && state.reviews.find((item: any) => item.review_id === correction.review_id);
     if (!correction || !advisory?.agent_run_id) return undefined;
     return {
-      // The Evaluation agent reports a completed or uncertain assessment; by design it has no eligibility flag.
-      original_ai_flag: advisory.status, corrected_state: correction.eligibility, corrected_by: correction.officer,
-      correction_reason: correction.rationale, original_flag_retained: ["completed", "uncertain"].includes(advisory.status),
+      // The Evaluation agent's own advisory eligibility flag, as the review record still holds it after the officer's assessment.
+      original_ai_flag: advisory.ai_advice?.eligibility_flag ?? null, corrected_state: correction.eligibility, corrected_by: correction.officer,
+      correction_reason: correction.rationale, original_flag_retained: advisory.ai_advice?.eligibility_flag != null,
       material_uncertainty_resolved: state.recommendation_state.blocking_reason !== "material eligibility or outcome uncertainty unresolved" };
   }
   if (name === "comparison-and-award-state") {

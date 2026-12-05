@@ -35,9 +35,10 @@ describes three separate cases that one journey must cover.
   per-offer review and eligibility state, a recommendation state with its blocking reason, rubric results per
   comparison, the deciding officer's role, one export for the AWARD-002 cases, and a supplier's own offers across
   tenders. The blocking reasons use the contracts' wording.
-- **No scripted clock, no AI score or flag, no simulated gateway submission.** The product keeps recording real time,
-  the Evaluation agent keeps proposing findings only, and fixture offers are not presented as gateway submissions.
-  Checks that need those are reported as failing or unavailable (see below).
+- **No scripted clock.** The product keeps recording real time.
+- **Advisory AI score and flag (decided 2026-12-06 by the coordinating session under delegation).** The Evaluation
+  agent now proposes an advisory eligibility flag and an advisory C2 score; see
+  [Foundry agent runtime](foundry-agent-runtime.md). The AWARD observations read them from the review record.
 - **Order, not instants, for REVIEW-001.** The observation for `opening-precedes-review` states whether the opening
   was authorised and whether supplier A's review started at or after the recorded opening, both read from the
   product's records. It is unavailable when either instant is missing.
@@ -72,9 +73,11 @@ Local oracle result on recorded observations (fake Foundry, fake person model, b
   amended on another branch under the owner's delegation (custody rule) to expect `opening_authorized` and
   `review_started_at_or_after_opening`; see `docs/decisions/oracle-dispute-review-and-ai-judge.md`. The owner has
   not yet ratified that amendment.
-- **AWARD-001 original AI score and AWARD-002 AI eligibility flag (product gap or contract dispute).** The contracts
-  assume the Evaluation agent emits a C2 score and an "ineligible" flag. The agent is instructed not to decide
-  eligibility and proposes no score. The owner decides whether the agent should propose advisory scores and flags.
+- **AWARD-001 original AI score and AWARD-002 AI eligibility flag (resolved by decision).** The agent now proposes
+  both as advice. With a real model their values are the model's own, so these two checks pass only when the model
+  proposes a C2 score of 4 for supplier B (AWARD-001) and flags supplier B ineligible (AWARD-002). With the shared
+  fake Foundry, which always answers "eligible" and 4, the AWARD-002 flag check fails; the test uses a fake that
+  flags the conflicting offer.
 - **AWARD-002 escalation wording (contract dispute).** AWARD-002 expects the role `authorised-procurement-reviewer`,
   the action `human review` and `append_only: true`. ESC-001, LIMIT-002 and OPS-001 expect `procurement-reviewer` from
   the same shared queue, whose export states `review-escalation` and makes no append-only statement.

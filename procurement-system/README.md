@@ -133,9 +133,13 @@ officer can perform the existing manual fallback. **Scripted review (no
 inference)** remains available for deterministic scenario tests; it is not an
 AI agent.
 
-Evaluation implements two bounded tasks on the same `evaluation@1.0.0`
+Evaluation implements two bounded tasks on the same `evaluation@1.1.0`
 runtime/version pin: supplier-isolated current-offer assessment, and internal
-comparison rationale over human-assessed eligible offers. The supported
+comparison rationale over human-assessed eligible offers. An assessment also
+carries an advisory eligibility flag for rubric criterion C1 and an advisory
+0 to 5 score for C2. Both are kept verbatim as the agent's original output
+(`ai_advice` in the review history), shown apart from the officer's own
+assessment, and never exclude a supplier or set a score. The supported
 criteria are the existing synthetic specification/price fixture, not an
 arbitrary legal rubric. Offer findings cite only that offer's evidence IDs.
 Comparison input contains published criteria, human scores, rationales and

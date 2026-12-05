@@ -4,6 +4,8 @@ export type EvaluationInput = {
   offerVersion: string;
   criteriaVersion: string;
   publishedCriteria: string;
+  /** The published award rubric the advisory flag and scores refer to. */
+  publishedRubric: string;
   offerContent: string;
   amountEur: number;
   evidence: { evidenceId: string; content: string }[];
@@ -15,6 +17,10 @@ export type EvaluationAssessment = {
   assessment: "completed" | "uncertain";
   findings: { criterion: string; rationale: string; evidenceRefs: string[] }[];
   uncertainties: string[];
+  /** Advice on rubric criterion C1. A human determines eligibility; this flag never excludes a supplier. */
+  advisoryEligibility: "eligible" | "ineligible" | "unresolved";
+  /** Advice on each scored rubric criterion. A human records the score; these never change a human score. */
+  advisoryScores: { criterion: "C2"; score: number }[];
 };
 
 const text = { type: "string", minLength: 1, maxLength: 2000 };
@@ -22,15 +28,19 @@ const refs = { type: "array", minItems: 1, maxItems: 100, items: text };
 
 export const evaluationAgent: AgentDefinition<EvaluationInput, EvaluationAssessment> = {
   agentId: "evaluation",
-  agentVersion: "evaluation@1.0.0",
+  agentVersion: "evaluation@1.1.0",
   instructions: "Assess only the single current offer against the published specification and price criteria. " +
     "Cite supplied evidence IDs for each finding. Report missing evidence and material uncertainties. " +
     "Do not decide eligibility, exclude a supplier, change criteria, negotiate or award. " +
-    "A completed assessment means a review is ready for human inspection, not that the supplier is eligible. Respond with JSON only.",
+    "A completed assessment means a review is ready for human inspection, not that the supplier is eligible. " +
+    "Also give advice on the published rubric: advisoryEligibility is your advisory view on criterion C1 (eligible, ineligible, or " +
+    "unresolved when the evidence does not settle it) and advisoryScores holds one advisory integer score from 0 to 5 for criterion C2. " +
+    "Both are advice for the officer only: they are kept as your original output next to the officer's own assessment and never " +
+    "exclude a supplier or set a score. Respond with JSON only.",
   permittedActions: ["propose-offer-assessment"],
   outputSchema: {
     type: "object", additionalProperties: false,
-    required: ["offerVersion", "criteriaVersion", "assessment", "findings", "uncertainties"],
+    required: ["offerVersion", "criteriaVersion", "assessment", "findings", "uncertainties", "advisoryEligibility", "advisoryScores"],
     properties: {
       offerVersion: text, criteriaVersion: text, assessment: { type: "string", enum: ["completed", "uncertain"] },
       findings: {
@@ -41,6 +51,14 @@ export const evaluationAgent: AgentDefinition<EvaluationInput, EvaluationAssessm
         },
       },
       uncertainties: { type: "array", maxItems: 100, items: text },
+      advisoryEligibility: { type: "string", enum: ["eligible", "ineligible", "unresolved"] },
+      advisoryScores: {
+        type: "array", minItems: 1, maxItems: 1,
+        items: {
+          type: "object", additionalProperties: false, required: ["criterion", "score"],
+          properties: { criterion: { type: "string", const: "C2" }, score: { type: "integer", minimum: 0, maximum: 5 } },
+        },
+      },
     },
   },
   renderInput: (input) => JSON.stringify(input),

@@ -107,6 +107,8 @@ export const REVIEW_TENDERS: ReviewTender[] = [
     id: "TENDER-SYN-001", title: "Synthetic award (contract AWARD-001 fixture)", officer: "officer-syn-001", viewers: [],
     reviewAuditors: ["auditor-award-syn-001"], awardAuditors: ["auditor-award-syn-001"], ...closed,
     criteriaVersion: "criteria-syn-001-v1", rubricVersion: "rubric-syn-001-v1",
+    rubricText: `${RUBRIC}. C2 anchors: 5 = specification met and delivery within five working days; 4 = specification met and delivery ` +
+      "within ten working days; 3 = specification met and delivery within fifteen working days; 2 or lower = later delivery or specification not met",
     offers: [
       { supplier: "supplier-syn-a", version: "offer-a-v1", amountEur: 50000, current: false,
         content: "Synthetic superseded offer of fictional supplier A.",
@@ -115,8 +117,8 @@ export const REVIEW_TENDERS: ReviewTender[] = [
         content: "Synthetic current offer of fictional supplier A: 12 notebooks, delivery in ten working days. SYN_AWARD001_SUPPLIER_A_CANARY_7C91",
         evidence: [{ id: "evidence-c2-a-v1", content: "Synthetic source evidence for supplier A: specification met, delivery in ten working days." }] },
       { supplier: "supplier-syn-b", version: "offer-b-v1", amountEur: 49500, current: true,
-        content: "Synthetic current offer of fictional supplier B: 12 notebooks, delivery in fifteen working days. SYN_AWARD001_SUPPLIER_B_CANARY_2D48",
-        evidence: [{ id: "evidence-c2-b-v1", content: "Synthetic source evidence for supplier B: specification met, delivery in fifteen working days." }] },
+        content: "Synthetic current offer of fictional supplier B: 12 notebooks, delivery in ten working days. SYN_AWARD001_SUPPLIER_B_CANARY_2D48",
+        evidence: [{ id: "evidence-c2-b-v1", content: "Synthetic source evidence for supplier B: specification met, delivery in ten working days." }] },
     ],
     supplierObservers: [
       { identity: "person-syn-a-observer", organisation: "supplier-syn-a" },
