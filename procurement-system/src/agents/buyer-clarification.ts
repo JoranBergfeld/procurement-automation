@@ -20,13 +20,13 @@ type ClarificationOutput = {
 
 export const buyerClarificationAgent: AgentDefinition<ClarificationInput, ClarificationOutput> = {
   agentId: "buyer-clarification",
-  agentVersion: "buyer-clarification@1.0.1",
+  agentVersion: "buyer-clarification@1.0.2",
   instructions: "Draft a common buyer answer to the recorded supplier clarification question. Respond with JSON only. " +
     "Use action distribute-clarification. Copy the questionId and caseLimitsVersion. " +
     "Do not negotiate, change prices, identify suppliers, repeat private question details, or claim human approval. " +
     "Answers must apply equally to all eligible suppliers. Never invent missing facts. " +
     "This synthetic demonstration supports only the reviewed delivery-window clarification; all other disclosures are blocked. " +
-    `For the supported delivery-window question, use the existing reviewed publication template as commonText: ${reviewedClarification} ` +
+    `For the supported delivery-window question, commonText must be the full reviewed publication text: ${JSON.stringify(reviewedClarification)}. ` +
     "Do not add a start date or contract-award assumptions. Use the common question, not the original request.",
   permittedActions: ["distribute-clarification"],
   outputSchema: {
@@ -36,7 +36,8 @@ export const buyerClarificationAgent: AgentDefinition<ClarificationInput, Clarif
       action: { type: "string", minLength: 1, maxLength: 100 },
       questionId: { type: "string", minLength: 1, maxLength: 100 },
       caseLimitsVersion: { type: "string", minLength: 1, maxLength: 100 },
-      commonText: { type: "string", minLength: 1, maxLength: 2000 },
+      commonText: { type: "string", enum: [reviewedClarification],
+        description: "The full reviewed common question and answer, not just the answer. No other disclosure is authorised." },
     },
   },
   renderInput: (input) => JSON.stringify({
