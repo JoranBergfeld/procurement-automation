@@ -7,6 +7,7 @@ param imageReference string
 param registryLoginServer string
 param primaryServer string
 param secondaryServer string
+param geoPartners string
 param database string
 param runtimeIdentityId string
 param runtimeClientId string
@@ -47,6 +48,7 @@ module jobs 'br/public:avm/res/app/job:0.7.2' = [for configuration in configurat
         { name: 'AZURE_SQL_SERVER', value: primaryServer }
         { name: 'AZURE_SQL_DATABASE', value: database }
         { name: 'AZURE_SQL_SECONDARY_SERVER', value: secondaryServer }
+        { name: 'AZURE_SQL_GEO_PARTNERS', value: geoPartners }
         { name: 'AZURE_CLIENT_ID', value: configuration.client }
         { name: 'RUNTIME_CLIENT_ID', value: runtimeClientId }
         { name: 'MIGRATION_CLIENT_ID', value: migrationClientId }
