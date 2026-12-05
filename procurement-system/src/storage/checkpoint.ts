@@ -11,7 +11,10 @@ export interface CheckpointRepository {
   close(): Promise<void>;
 }
 
-export async function openCheckpointWorkspace(repository: CheckpointRepository): Promise<WorkspaceStore> {
+export async function openCheckpointWorkspace(
+  repository: CheckpointRepository,
+  initialize: (db: DatabaseSync) => void = () => {},
+): Promise<WorkspaceStore> {
   const directory = await mkdtemp(join(tmpdir(), "procurement-workspace-"));
   const path = join(directory, "workspace.sqlite");
   let pending: Promise<unknown> = Promise.resolve();
@@ -27,6 +30,8 @@ export async function openCheckpointWorkspace(repository: CheckpointRepository):
         let output: T;
         try {
           db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = DELETE;");
+          // Checkpoints seeded by earlier releases lack newer tables; initialization is idempotent.
+          initialize(db);
           output = await operation(db);
         } finally {
           db.close();

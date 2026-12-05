@@ -151,3 +151,45 @@ test("concurrent writers reject a stale checkpoint and restart from the committe
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("a checkpoint seeded before newer workspace tables existed still serves the private journey", async () => {
+  const { createOfficerServer } = await import("../../src/officer-workspace/server.ts");
+  const { once } = await import("node:events");
+  const directory = await mkdtemp(join(tmpdir(), "procurement-checkpoint-"));
+  const path = join(directory, "seed.sqlite");
+  const db = new DatabaseSync(path);
+  initializeWorkspace(db);
+  // Model a checkpoint bootstrapped by an earlier release, before the agent runtime and requirement tables.
+  db.exec(`DROP TABLE agent_pauses; DROP TABLE agent_pin_changes; DROP TABLE agent_version_pins;
+    DROP TABLE agent_run_applications; DROP TABLE agent_run_decisions; DROP TABLE agent_runs;
+    DROP TABLE structured_requirements; DROP TABLE requirement_proposal_inputs;`);
+  db.close();
+  let state = { version: 1, bytes: await readFile(path) };
+  const store = await openCheckpointWorkspace({
+    async load() { return { ...state }; },
+    async compareExchange(expected, bytes) {
+      if (state.version !== expected) throw new Error("Checkpoint conflict");
+      state = { version: state.version + 1, bytes };
+    },
+    async close() {},
+  }, initializeWorkspace);
+  const server = createOfficerServer(store);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { cookie: "mock_session=officer-case-001" };
+  try {
+    const created = await fetch(`${base}/cases`, {
+      method: "POST", redirect: "manual",
+      headers: { ...headers, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ reference: "JOURNEY-1-SYNTHETIC", need: "Synthetic recovery journey", quantity: "1" }),
+    });
+    assert.equal(created.status, 303);
+    assert.equal((await fetch(`${base}/cases/JOURNEY-1-SYNTHETIC`, { headers })).status, 200);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
