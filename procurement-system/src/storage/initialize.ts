@@ -3,6 +3,7 @@ import { initAccess } from "../officer-workspace/access.ts";
 import { initEscalations } from "../officer-workspace/escalation.ts";
 import { initLimits } from "../officer-workspace/limits.ts";
 import { initOffers } from "../officer-workspace/offers.ts";
+import { initSupplierObservations } from "../officer-workspace/supplier-observations.ts";
 import { initReviews } from "../officer-workspace/reviews.ts";
 import { initAward } from "../officer-workspace/award.ts";
 import { initClarifications } from "../officer-workspace/clarifications.ts";
@@ -51,6 +52,7 @@ export function initializeWorkspace(db: DatabaseSync): void {
   initEscalations(db);
   initLimits(db);
   initOffers(db);
+  initSupplierObservations(db);
   initReviews(db);
   initAward(db);
   initClarifications(db);

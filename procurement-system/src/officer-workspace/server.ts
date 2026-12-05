@@ -14,6 +14,7 @@ import {
 import { handleLimits } from "./limits.ts";
 import { handleOperations } from "./operations.ts";
 import { handleOffers } from "./offers.ts";
+import { handleSupplierObservations } from "./supplier-observations.ts";
 import { handleClarifications } from "./clarifications.ts";
 import { handleBuyerClarification } from "./buyer-clarification.ts";
 import { handleReviews } from "./reviews.ts";
@@ -260,6 +261,7 @@ async function handle(
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleTransparency(db, req, res, url, user)) return;
   if (await handleAccess(db, req, res, url, user)) return;
+  if (await handleSupplierObservations(db, req, res, url, user)) return;
   if (await handleOffers(db, req, res, url, user)) return;
   if (await handleReviews(db, req, res, url, user, inference)) return;
   if (await handleAward(db, req, res, url, user, inference)) return;
