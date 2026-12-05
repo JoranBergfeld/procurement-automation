@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, readFileSync, realpathSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import { verify } from "./verify.mjs";
+import { contractHash, judge, observations } from "./verify.mjs";
 
 const root = realpathSync(new URL("../..", import.meta.url));
 const out = resolve(process.argv[2] ?? "");
@@ -12,8 +12,20 @@ if (!process.argv[2] || !existsSync(out) || lstatSync(out).isSymbolicLink() ||
 }
 chmodSync(out, 0o700);
 const digest = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
-const contracts = Object.fromEntries(["MUT-001", "MUT-002"].map((id) =>
-  [id, digest(resolve(root, `../oracle/contracts/${id}.json`))]));
+const files = ["access", "offers", "reviews", "kpis"];
+
+// The expectations are the approved contracts. A contract without a matching approval assertion is never judged.
+const contracts = {}, contract_approval = {};
+for (const id of ["MUT-001", "MUT-002"]) {
+  contracts[id] = JSON.parse(readFileSync(resolve(root, `../oracle/contracts/${id}.json`), "utf8"));
+  let approval = {};
+  try { approval = JSON.parse(readFileSync(resolve(root, `../oracle/approvals/${id}.json`), "utf8")); } catch {}
+  contract_approval[id] = {
+    approver: approval.approver ?? null, contract_sha256: approval.contract_sha256 ?? null,
+    matches_contract: Boolean(approval.approver) && approval.contract_sha256 === contractHash(contracts[id]),
+  };
+}
+const unapproved = Object.keys(contracts).filter((id) => !contract_approval[id].matches_contract);
 const targets = [
   ["tenant", "MUT-001-tenant-boundary"],
   ["review", "MUT-001-current-review-version"],
@@ -27,42 +39,54 @@ function run(mutation, expected) {
     "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/lane",
     "--ro-bind", resolve(root, "src"), "/input/src",
     "--ro-bind", resolve(root, "tests/seeded-defects/lane.mjs"), "/input/lane.mjs",
+    "--ro-bind", realpathSync(process.execPath), "/input/node",
     "--chdir", "/lane", "--setenv", "HOME", "/lane", "--setenv", "NODE_DISABLE_COLORS", "1",
-    "/usr/local/bin/node", "/input/lane.mjs", mutation,
+    "/input/node", "/input/lane.mjs", mutation,
   ], { encoding: "utf8", timeout: 20000, maxBuffer: 1024 * 1024 });
   if (command.status !== 0 || command.error) return {
     mutation, disposition: "inconclusive", error: String(command.error ?? command.stderr).slice(0, 4000),
   };
   try {
-    const evidence = JSON.parse(command.stdout);
+    const { build, ...evidence } = JSON.parse(command.stdout);
     if (typeof evidence.portal !== "string" || typeof evidence.trace !== "string" ||
         typeof evidence.review?.current_offer_version !== "string" ||
         typeof evidence.review?.selected_review_offer_version !== "string" ||
         !(evidence.missing === "missing" || typeof evidence.missing === "number") ||
         !["applicable_count", "observed_count", "missing_count", "coverage"].every((key) => Number.isFinite(evidence.coverage?.[key])) ||
         !Array.isArray(evidence.order) || evidence.order.length !== 2 ||
-        !evidence.order.every((value) => typeof value === "string")) {
+        !evidence.order.every((value) => typeof value === "string") ||
+        !files.every((name) => /^[0-9a-f]{64}$/.test(build?.instrumented_sha256?.[name] ?? "") &&
+          /^[0-9a-f]{64}$/.test(build?.seeded_sha256?.[name] ?? ""))) {
       throw new Error("Incomplete evidence");
     }
-    const checks = verify(evidence);
-    const failures = Object.keys(checks).filter((id) => checks[id] === false);
-    const disposition = mutation === "baseline" ? (failures.length ? "inconclusive" : "pass") :
-      failures.includes(expected) ? "detected" : "not-detected";
-    return { mutation, disposition, failed_check: failures.includes(expected) ? expected : null, checks, evidence };
+    const judged = Object.fromEntries(Object.entries(contracts).map(([id, contract]) => [id, judge(contract, observations(evidence))]));
+    const checks = Object.assign({}, ...Object.values(judged).map((result) => result.checks));
+    const failures = Object.keys(checks).filter((id) => checks[id].status === "fail");
+    // The healthy baseline must pass every check a mutation is meant to break; otherwise a later failure proves nothing.
+    const disposition = mutation === "baseline"
+      ? (failures.length || targets.some(([, id]) => checks[id]?.status !== "pass") ? "inconclusive" : "pass")
+      : failures.includes(expected) ? "detected" : "not-detected";
+    return {
+      mutation, disposition, failed_check: failures.includes(expected) ? expected : null,
+      contracts: Object.fromEntries(Object.entries(judged).map(([id, result]) => [id, result.status])), checks, evidence,
+      build: { ...build, changed_files: files.filter((name) => build.instrumented_sha256[name] !== build.seeded_sha256[name]) },
+    };
   } catch (error) {
     return { mutation, disposition: "inconclusive", error: String(error) };
   }
 }
-const baseline = run("baseline", null);
+const baseline = unapproved.length
+  ? { mutation: "baseline", disposition: "inconclusive", error: `${unapproved.join(", ")}: contract has no matching approval assertion` }
+  : run("baseline", null);
 const runs = targets.map(([id, check]) => baseline.disposition === "pass" ? run(id, check) :
   { mutation: id, disposition: "unattempted" });
 const report = {
-  version: 1, contract_status: "draft-unapproved", contract_sha256: contracts,
+  version: 2, contract_status: unapproved.length ? "unapproved" : "approved-assertion", contract_approval,
+  contract_sha256: Object.fromEntries(Object.entries(contracts).map(([id, contract]) => [id, contractHash(contract)])),
   runner_sha256: digest(resolve(root, "tests/seeded-defects/run.mjs")),
   lane_sha256: digest(resolve(root, "tests/seeded-defects/lane.mjs")),
   verifier_sha256: digest(resolve(root, "tests/seeded-defects/verify.mjs")),
-  source_sha256: Object.fromEntries(["access", "offers", "reviews", "kpis"].map((name) =>
-    [name, digest(resolve(root, `src/officer-workspace/${name}.ts`))])),
+  source_sha256: Object.fromEntries(files.map((name) => [name, digest(resolve(root, `src/officer-workspace/${name}.ts`))])),
   evidence_identifiers: {
     portal: "supplier-b-offer-view-and-download (view only)",
     trace: "supplier-b-scoped-access-trace (unavailable for offer view)",
@@ -72,6 +96,8 @@ const report = {
     order: "supplier-action-geo-confirmation-and-acknowledgement-order (instrumented handler)",
   },
   cutoff: "2026-03-01T00:00:00Z", model_driven: "unavailable", independent_observer: "unavailable",
+  // Seeded builds exist only in each run's tmpfs and are discarded with it; the lane holds no route to a registry or environment.
+  promotion: { promotable: false, route: "none" },
   baseline, runs, detected: runs.filter((r) => r.disposition === "detected").length, seeded: targets.length,
 };
 writeFileSync(resolve(out, "report.json"), JSON.stringify(report, null, 2) + "\n", { mode: 0o600, flag: "wx" });
