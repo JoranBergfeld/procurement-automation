@@ -102,6 +102,16 @@ from the bound requirements version and the remaining notice fields from the
 versioned synthetic context. Only subtype 16 is supported; the
 `simple-unresolved` context shows the missing-rules path.
 
+The officer case page lists the notice history: every draft, validation,
+approval attempt and publication in order, with the notice state after each,
+so an earlier failed or inconclusive result stays visible after correction.
+
+Campaign scenarios `notice-001` and `notice-002`
+(`src/campaign/scenarios/notice.ts`) perform the NOTICE-001 and NOTICE-002
+journeys in scripted and model-driven mode through these routes. Their
+observations are read by identities that do not act and judged by the oracle
+afterwards; journey completion is not a pass.
+
 `tests/eforms/sdk-conformance.test.mjs` compares the engine with the
 validation reports the SDK publishes for its own subtype-16 example notices.
 The image builds the rules in a build stage; see the Dockerfile.
