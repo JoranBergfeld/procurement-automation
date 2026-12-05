@@ -21,7 +21,8 @@
       "description": "Deployed synthetic environment with a real geo-secondary fence.",
       "not_judged": {
         "SUBMIT-001": "fixture precondition (controlled confirmation stub) absent in this profile",
-        "SUBMIT-002": "fixture precondition (controlled confirmation stub) absent in this profile"
+        "SUBMIT-002": "fixture precondition (controlled confirmation stub) absent in this profile",
+        "DEPLOY-002": "fixture precondition (controlled simulated clock and the prescribed exercise record) absent in this profile; a real drill is reported as measured evidence and is not judged against this contract"
       }
     },
     "deployed-single-region": {
@@ -32,7 +33,8 @@
         "GEO-001": "fixture precondition (two-region environment) absent in this profile",
         "GEO-002": "fixture precondition (two-region environment) absent in this profile",
         "REV-001": "expects acknowledgement after geo-secondary confirmation; this environment has no geo-secondary",
-        "REV-002": "expects acknowledgement after geo-secondary confirmation; this environment has no geo-secondary"
+        "REV-002": "expects acknowledgement after geo-secondary confirmation; this environment has no geo-secondary",
+        "DEPLOY-002": "fixture precondition (controlled simulated clock and the prescribed exercise record) absent in this profile; a real drill is reported as measured evidence and is not judged against this contract"
       }
     }
   }
