@@ -44,13 +44,20 @@ The expectations are the approved contracts. `verify.mjs` maps the lane's observ
 
 ## Observations for the scenario oracle
 
-Next to `report.json` the launcher writes the same observations in the campaign's `campaign-oracle-observations/v1` shape, so one oracle step can judge them with the campaign's:
+Next to `report.json` the launcher keeps the same observations in the layout the oracle's campaign step reads, so `python -m oracle.campaign` judges them the way it judges the campaign:
 
-* `campaign/mut-001/scripted/` and `campaign/mut-002/scripted/`: `oracle-observations.json` and `run-record.json` from the healthy baseline, keyed by each contract check's own surface and evidence name. The scoped access trace is recorded as unavailable with its reason.
-* `campaign/mut-00x/model-driven/`: every observation unavailable and the run `incomplete`. The lane has no network by design, so no model-driven actor can run in it.
-* `seeded/<mutation>/mut-00x/scripted/seeded-oracle-observations.json`: what was observed on each seeded build, with `seeded_mutation` set. These files have another name on purpose: they describe a deliberately faulty build, not the product.
+* `campaigns/SEEDEDLANE/tenders/mut-001/scripted/` and `…/mut-002/scripted/`: `oracle-observations.json` and `run-record.json` from the healthy baseline, keyed by each contract check's own surface and evidence name. Each observation declares whether it is a product field or a projection; the missing-case value and the coverage summary are projections worked out from the per-case values the calculator returned. The scoped access trace is recorded as unavailable with its reason.
+* `campaigns/SEEDEDLANE/tenders/mut-00x/model-driven/`: every observation unavailable and the run `incomplete`. The lane has no network by design, so no model-driven actor can run in it.
+* `seeded/<mutation>/mut-00x/scripted/seeded-oracle-observations.json`: what was observed on each seeded build, with `seeded_mutation` set. These sit outside the campaign tree and have another file name on purpose: they describe a deliberately faulty build, not the product.
 
-When isolation is unavailable, every observation is unavailable and the scripted run is recorded as `infrastructure-failure`. The lane's actor and observer share one process; the files say so in `source.identity`.
+```sh
+python -m oracle.campaign --evidence-dir procurement-system/.seeded-evidence-local --campaign SEEDEDLANE \
+  --out visible-results.json --report oracle-campaign-report.json     # from the repository root
+```
+
+Judged this way in a Linux container on 2026-12-06: MUT-002 `pass` in scripted mode (all three checks pass); MUT-001 `inconclusive` in scripted mode (`MUT-001-tenant-boundary` and `MUT-001-current-review-version` pass, `MUT-001-tenant-trace` has no observation); both `incomplete` in model-driven mode. The pipeline runs the same step and puts the verdicts in the job summary.
+
+When isolation is unavailable, every observation is unavailable and the scripted run is recorded as `infrastructure-failure`. The lane's actor and observer share one process; the files say so in `source.identity`. Set `CAMPAIGN_ID` to use another campaign name.
 ## What is exercised and what remains open
 
 * The supplier portal handler reads synthetic offers with an actual cross-tenant query mutation. The scoped access export does not record offer views, so `MUT-001-tenant-trace` is inconclusive and MUT-001 as a whole is `inconclusive` on the healthy baseline. The portal has no tested download surface here.

@@ -395,8 +395,8 @@ export async function runJourneys({
         context.simulated_and_invalid_label_shown = context.pages.some((page) => page.path === definition.home && page.shows_simulated_and_invalid_label);
       }
     } finally {
-      await browser?.close();
-      await portal.stop();
+      // The portal is stopped even if the browser cannot be closed cleanly; a server left running would keep the process alive.
+      try { await browser?.close(); } finally { await portal.stop(); }
     }
   }
   evidence.finished_at = now();

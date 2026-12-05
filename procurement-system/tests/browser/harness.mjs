@@ -37,17 +37,24 @@ export async function startPortal(root) {
   };
 }
 
+let launches = 0;
+
 export async function openBrowser(executable, root) {
-  const dir = resolve(root, `.browser-check-${process.pid}`);
+  // One throwaway profile per launch, so a profile that could not be removed never blocks the next browser.
+  const dir = resolve(root, `.browser-check-${process.pid}-${++launches}`);
   mkdirSync(dir);
   const browser = spawn(executable, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
     "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "about:blank"],
-  { cwd: root, env: { ...process.env, TMPDIR: `/proc/self/cwd/.browser-check-${process.pid}` }, stdio: "ignore" });
+  { cwd: root, env: { ...process.env, TMPDIR: dir }, stdio: "ignore" });
   let socket;
   const close = async () => {
     socket?.close();
     if (browser.exitCode === null && browser.signalCode === null) { browser.kill(); await once(browser, "exit"); }
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    // The browser's helper processes can hold profile files for a while after it exits. A profile that cannot be
+    // removed is left behind (it is ignored by git) with a warning; it must never fail or hang a journey.
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 }); } catch (error) {
+      process.emitWarning(`Browser profile ${dir} could not be removed: ${error.code ?? error.message}`);
+    }
   };
   try {
     const portFile = resolve(dir, "DevToolsActivePort");
