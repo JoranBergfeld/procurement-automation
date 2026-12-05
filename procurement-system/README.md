@@ -83,8 +83,9 @@ The model selects summary facts and potential anomalies from the case's
 `{entryId, field, value}` citation checked against the stored evidence.
 Free-form conclusions are intentionally unsupported because an existing
 reference alone cannot establish that model prose is true. Supported anomaly
-signals are a recorded policy block, a failed agent run, and unverified served
-model identity; none establishes wrongdoing or agent qualification. Integrity
+signals are a recorded policy block and a failed agent run. Served-model
+verification is not persisted in `agent_runs`, so it cannot be cited; citing
+any field that is not stored fails closed. No signal establishes wrongdoing or agent qualification. Integrity
 and completeness stay `unknown`; this is not a complete audit projection.
 
 An officer records `decision=approved` or `rejected` and the exact
@@ -103,6 +104,9 @@ For #92, feed the resulting run ID and independently supplied scenario
 metadata to `qualificationAttemptFromRun`; outcomes remain inconclusive,
 not model-asserted qualification. TRANS-001/002 remain unapproved drafts;
 local tests do not establish contract acceptance or independent assurance.
+`FOUNDRY_LIVE_TEST=1 npm run test:live-foundry` also runs an opt-in live audit
+probe on a synthetic case; it checks citations and that publication without
+approval is refused.
 
 ## Synthetic organisation access (#85)
 
