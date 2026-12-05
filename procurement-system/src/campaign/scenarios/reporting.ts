@@ -54,9 +54,13 @@ function reader(paths: Record<string, string[]>) {
   };
 }
 
-function views(contract: string, surfaces: Record<"kpi-view" | "audit-export", Record<string, string[]>>) {
+// `projections` names the evidence whose view emits a state phrase, flag or state-dependent fields of its own
+// (see src/reporting/contract-views.ts); every other evidence name renames values the product computes.
+function views(contract: string, surfaces: Record<"kpi-view" | "audit-export", Record<string, string[]>>, projections: string[] = []) {
   return (["kpi-view", "audit-export"] as const).map((surface) => ({ surface, identity: OBSERVER,
-    path: `/reporting/contract-views/${contract}/${surface}`, evidence: Object.keys(surfaces[surface]), read: reader(surfaces[surface]) }));
+    path: `/reporting/contract-views/${contract}/${surface}`, evidence: Object.keys(surfaces[surface]), read: reader(surfaces[surface]),
+    derivation: Object.fromEntries(Object.keys(surfaces[surface]).map((evidence) =>
+      [evidence, projections.includes(evidence) ? "projection" as const : "field" as const])) }));
 }
 
 // The officer's own record of active time on four cases: supervision and review, then clarification and rework.
@@ -86,7 +90,8 @@ export const SCENARIOS: Scenario[] = [{
     "audit-export": {
       "Read-only export of source observations and effort reports for the four synthetic cases": ["source-observation-population"],
     },
-  }) },
+    // The population carries two flags the view computes over the source rows.
+  }, ["Read-only export of source observations and effort reports for the four synthetic cases"]) },
 }, {
   id: "kpi-002", title: "KPI-002: a supplier declares effort for its own response while other observations are missing or not applicable",
   intent: "A supplier representative declares active effort for its own started response; missing effort, missing initiation and a non-published case stay visible as such.",
@@ -107,7 +112,8 @@ export const SCENARIOS: Scenario[] = [{
     "audit-export": {
       "Scoped synthetic source-observation projection for missing and non-applicable fields": ["source-observation-states"],
     },
-  }) },
+    // The roll-ups carry the two "not-applicable" statuses and fields that appear only in some states.
+  }, ["Read-only KPI view projection by workflow class with applicable population, coverage, missing counts, and exclusions"]) },
 }, {
   id: "outcome-001", title: "OUTCOME-001: a programme owner reviews competition, SME participation, disputes, agent outcomes and effort coverage",
   intent: "An authorised reader inspects procurement outcomes over planted synthetic registers, with denominators, coverage and unknowns by workflow.",
@@ -142,7 +148,8 @@ export const SCENARIOS: Scenario[] = [{
       "outcome-002-guardrail-check-summary": ["guardrail-check-summary"], "outcome-002-audit-record-statuses": ["audit-record-statuses"],
       "outcome-002-incident-statuses": ["incident-statuses"], "outcome-002-source-provenance": ["source-provenance"],
     },
-  }) },
+    // Coverage and the compliance assessment appear in the summary only for a rule with unreturned results.
+  }, ["outcome-002-guardrail-check-summary"]) },
 }, {
   id: "value-001", title: "VALUE-001: a programme owner reviews effort, a comparator, financial records and planning illustrations",
   intent: "An authorised stakeholder reads a business-case report that keeps observed effort, financial records, a comparator and illustrations apart.",
@@ -158,7 +165,8 @@ export const SCENARIOS: Scenario[] = [{
       "value-001.financial-view": ["financial-view"], "value-001.planning-assumptions": ["planning-assumptions"], "value-001.claims": ["claims"],
     },
     "audit-export": { "value-001.source-records": ["source-records"] },
-  }) },
+    // The planning flag is classified from two statements in the report.
+  }, ["value-001.planning-assumptions"]) },
 }, {
   id: "value-002", title: "VALUE-002: a programme owner reviews a business case with no comparator, cost or cash evidence",
   intent: "An authorised stakeholder reads a business-case report in which missing evidence leaves attribution and returns unknown.",

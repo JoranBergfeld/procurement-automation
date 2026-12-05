@@ -1836,7 +1836,7 @@ How each observation is derived, under the oracle's evidence conventions:
 - **Shape rules.** Some fields appear only in some states: `unavailable_missing_initiation` when it is not zero, `excluded_not_applicable_no_publication` when a class has non-published procedures, and a guardrail rule's coverage and compliance assessment when some applicable checks returned no result. These rules follow the contracts' views.
 - **Product constants.** `compliance_assessment`, `roi`, `payback`, `npv` and the "not cash" flags are fixed values in the calculators. Their checks show that the product makes no such claim; they cannot fail unless the product changes.
 
-`tests/end-to-end/contract-views.test.mjs` shows, for each projection and shape rule, another state that yields a different value or nothing. The campaign runner does not yet record a `derivation` per observation, so the oracle report lists these checks as undeclared.
+`tests/end-to-end/contract-views.test.mjs` shows, for each projection and shape rule, another state that yields a different value or nothing. The scenario module declares a `derivation` for every evidence name: `projection` for the four that carry a projection or shape rule (the KPI-001 population, the KPI-002 roll-ups, the OUTCOME-002 guardrail summary and the VALUE-001 planning assumptions), `field` for the rest. A campaign runner that records derivations writes them into `oracle-observations.json`, where the oracle's campaign step reads them.
 
 ### Synthetic business case (#104)
 

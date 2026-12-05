@@ -45,7 +45,10 @@ test("the reporting contracts' journeys run in both modes and every check is obs
         const file = await read(`tenders/${id}/${mode}/oracle-observations.json`);
         const wanted = [...new Set(contract.checks.map((check) => `${check.surface}|${check.evidence}`))].sort();
         assert.deepEqual(file.observations.map((item) => `${item.surface}|${item.evidence}`).sort(), wanted, id);
+        const declared = Object.assign({}, ...scenarioById(id).contract.observations.map((item) => item.derivation));
         for (const item of file.observations) {
+          // A runner that records derivations writes exactly what the scenario declared.
+          if ("derivation" in item) assert.equal(item.derivation, declared[item.evidence], `${id}/${mode}: ${item.evidence}`);
           assert.equal(item.available, true, `${id}/${mode}: ${item.evidence}`);
           assert.equal(item.source.identity, "assurance-owner");
           assert.equal(record.stages.some((stage) => stage.actor.identity === item.source.identity), false);
@@ -106,6 +109,22 @@ test("effort declared during a tender run reaches the campaign KPI report from t
     assert.deepEqual([workflow.fullFlow.observed, workflow.publicationToSignature.observed], [1, 1]);
     assert.deepEqual(compareWithRecompute(report.datasets, recomputeCampaignKpis(manifestPath, report.asOf)).differences, []);
   }, { modes: ["scripted"] });
+});
+
+test("every reporting observation declares how it is derived, and the projections are the ones the views compute themselves", () => {
+  const projections = [];
+  for (const id of IDS) for (const observation of scenarioById(id).contract.observations) {
+    assert.deepEqual(Object.keys(observation.derivation).sort(), [...observation.evidence].sort(), id);
+    for (const [evidence, derivation] of Object.entries(observation.derivation)) {
+      assert.ok(["field", "projection"].includes(derivation), evidence);
+      if (derivation === "projection") projections.push(evidence);
+    }
+  }
+  assert.deepEqual(projections.sort(), [
+    "Read-only KPI view projection by workflow class with applicable population, coverage, missing counts, and exclusions",
+    "Read-only export of source observations and effort reports for the four synthetic cases",
+    "outcome-002-guardrail-check-summary", "value-001.planning-assumptions",
+  ]);
 });
 
 function sorted(value) {

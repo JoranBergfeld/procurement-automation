@@ -45,14 +45,13 @@ The existing reports used closed fictional fixtures and stated that a future ada
 - Campaign figures have no oracle contract. They are checked by a separately written SQL recompute, which is not independent evidence. See [Fabric KPI reporting](fabric-kpi-reporting.md).
 - The reports measure the synthetic system's behaviour. They are not measurements of Estonian procurement.
 - Judged by the oracle's campaign step (`python -m oracle.campaign`, profile `ci-local`) on 2026-12-06, in both modes: all six contracts pass (KPI-001 3 of 3 checks, KPI-002 6 of 6, OUTCOME-001 6 of 6, OUTCOME-002 6 of 6, VALUE-001 7 of 7, VALUE-002 7 of 7). An earlier run failed the two KPI roll-up checks only because the oracle compared `78` and `78.0` as text; the oracle now compares numbers by value.
-- The campaign runner does not record a `derivation` for each observation, so the oracle report lists these checks as undeclared. The derivations are listed in `procurement-system/README.md`.
+- The scenario module declares each observation's derivation. Four evidence items are declared as projections: the KPI-001 population, the KPI-002 roll-ups, the OUTCOME-002 guardrail summary and the VALUE-001 planning assumptions. The rest are fields.
 - A local oracle run is a cross-check on unprotected evidence. It is not acceptance of a ticket.
 
 ## Open questions
 
 - The deployed campaign's export has not been processed yet. Owner: coordinator session; trigger: the campaign export exists.
 - Contract acceptance for KPI-001/002, OUTCOME-001/002 and VALUE-001/002 needs journeys run in the deployed environment with real models and independently protected evidence. The local runs used a stand-in for the model-driven actor.
-- Whether the campaign runner records a `derivation` per observation, so the oracle report can list projections. Owner: campaign session.
 - See the [campaign measurement assumptions](../assumptions/campaign-measurement.md).
 
 ## Sources
