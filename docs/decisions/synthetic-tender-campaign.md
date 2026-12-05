@@ -70,6 +70,14 @@ once per workspace.
 12. **Declared effort is posted as a labelled stubbed estimate** where the environment has the effort endpoint,
     by the officer for the buyer and by each supplier's own representative. Where it does not, the manifest says
     `not-reported`. Effort is never derived from elapsed time.
+13. **Observations carry the derivation their author declared.** The oracle's campaign report lists, per run,
+    which checks rest on a product field, which on a state projection, and which declared nothing. A scenario
+    declares `field` or `projection` on an observation, for all its evidence names or per evidence name, and the
+    runner copies it into `oracle-observations.json`. The runner records `field` on its own only for a plain path
+    into the response, which it performs itself. It never classifies a custom `read`: an undeclared one stays
+    undeclared. The declaration is the author's statement and is not verified, and it changes no verdict.
+    Alternative rejected: defaulting every undeclared observation to `field`, which would present projections as
+    product values.
 
 ## Consequences
 

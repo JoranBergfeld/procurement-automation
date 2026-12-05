@@ -193,7 +193,7 @@ For every run the runner writes, under
     "scenario_id": "case-001", "mode": "scripted", "pair_checks": [],
     "observations": [
       { "surface": "audit-export", "evidence": "requirements.status",
-        "available": true, "value": "approved",
+        "derivation": "field", "available": true, "value": "approved",
         "source": { "identity": "auditor-case-001", "path": "/audit/cases/CASE-001-SYNTHETIC",
                     "http_status": 200, "response_sha256": "…" } },
       { "surface": "officer-portal", "evidence": "…", "available": false,
