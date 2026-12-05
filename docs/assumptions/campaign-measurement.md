@@ -1,0 +1,97 @@
+# Campaign measurement
+
+These assumptions underpin the reports computed from a synthetic tender campaign export ([#100](https://github.com/JoranBergfeld/procurement-automation/issues/100), [#103](https://github.com/JoranBergfeld/procurement-automation/issues/103), [#104](https://github.com/JoranBergfeld/procurement-automation/issues/104), [#14](https://github.com/JoranBergfeld/procurement-automation/issues/14)). The supporting decision is [Campaign measurement and reporting](../decisions/campaign-measurement-and-reporting.md).
+
+## Assumptions
+
+### Case creation stands for initiation
+
+**Status:** Planning assumption for the synthetic system; not valid for real procurement.
+
+Full-flow time starts at the creation of the need case in the workspace.
+
+**Evidence:** The workspace records `cases.created_at`. **Inference:** nothing earlier is recorded, so the emergence of the need is not observed.
+
+**Impact if false:** Full-flow durations understate the real interval from need to signature.
+
+**Validation:** Define the initiation event with a buyer before any non-synthetic measurement. Owner unknown; trigger: first real buyer onboarding.
+
+### The officer's simulated award signature is the last required signature
+
+**Status:** Planning assumption for the synthetic system.
+
+The product has no contract signature or supplier countersignature. The simulated award signature is legally invalid by design and is the only signature recorded.
+
+**Impact if false:** Durations end too early. Real time to signature includes standstill, contract preparation and countersignature.
+
+**Validation:** Model the contract signature before reporting durations as procurement lead times. Owner unknown.
+
+### A submission attempt or a declared effort report marks a started response
+
+**Status:** Planning assumption.
+
+A supplier that prepared a response without reaching the workspace is not observed, so the started-response denominator can be too small. A supplier whose only trace is an effort report is placed in the population at that report's recording time; no duration is derived from it.
+
+**Impact if false:** Supplier-effort coverage is overstated.
+
+**Validation:** Compare with supplier-side records if lawful access exists. Owner unknown. See [KPI measurement evidence](kpi-measurement-evidence.md).
+
+### Declared effort is a synthetic assertion
+
+**Status:** Verified as synthetic; not a measurement.
+
+Effort hours are posted by the campaign's synthetic officers and suppliers, mostly as `stubbed-estimate`. They exercise the measurement path. They do not measure human work.
+
+**Impact if false:** Not applicable. Treating them as measured effort would misstate productivity.
+
+**Validation:** Replace with reports from real officers and suppliers in a controlled implementation with real users. Owner unknown.
+
+### Campaign-declared labels are accurate for the scenario
+
+**Status:** Unverified; declared by the campaign.
+
+Workflow, unit type, buyer context, publication applicability, competitiveness, agent assistance and SME status come from the manifest. The product cannot confirm them.
+
+**Impact if false:** Figures are grouped under the wrong class, or a denominator is wrong.
+
+**Validation:** The campaign session checks its manifest against its scenario definitions. Owner: campaign session; trigger: each export.
+
+### A run composes fixed fixture stages
+
+**Status:** Verified from the campaign design; a limitation, not a measurement of one tender.
+
+Each run uses a need case, an offer tender and the seeded review tender. The award stage evaluates seeded offers, not the offers submitted in the same run.
+
+**Impact if false:** Not applicable. End-to-end durations describe a composed synthetic run.
+
+**Validation:** Re-run once the product carries one tender through every stage. Owner unknown.
+
+### Contract journeys use the nearest product identities
+
+**Status:** Planning assumption; not confirmed by the contract owners.
+
+Three readings were needed to run the reporting contracts' journeys:
+
+- In KPI-002 the acting supplier owns one response, to KPI002-OPEN-A. The contract says the supplier reports effort "for its own started response" and does not name it. The other responses' effort is planted.
+- In OUTCOME-001 and OUTCOME-002 the contract's officer is played by the programme owner, because the outcomes report admits only the programme owner and the assurance owner.
+- The contract's independent observer is the assurance owner for every contract.
+
+**Impact if false:** The journeys exercise a different actor or response than the contract author intended. The observed values would not change for the outcome and business-case contracts, whose data is planted.
+
+**Validation:** The contract owners confirm the actor mapping. Owner unknown; trigger: the next contract revision.
+
+### Cost Management actuals lag and cover Azure consumption only
+
+**Status:** Verified limitation.
+
+Cost Management data can trail usage by about a day. The figure covers the resource groups whose names contain `procurement`, including Container Apps managed groups. It excludes labour, licences, the Fabric trial capacity and anything billed outside those groups. A resource group with no cost rows is absent from the result.
+
+**Impact if false:** Controlled-phase cost is understated.
+
+**Validation:** Re-run `npm run costs:azure` at least two days after the campaign ends. Owner: coordinator session.
+
+## Sources
+
+- [KPI framework](https://github.com/JoranBergfeld/procurement-automation/issues/8)
+- [Measurement event model](https://github.com/JoranBergfeld/procurement-automation/issues/15)
+- [Post-implementation validation](https://github.com/JoranBergfeld/procurement-automation/issues/14)

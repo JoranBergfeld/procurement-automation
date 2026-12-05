@@ -3,6 +3,7 @@ import { initAccess } from "../officer-workspace/access.ts";
 import { initEscalations } from "../officer-workspace/escalation.ts";
 import { initLimits } from "../officer-workspace/limits.ts";
 import { initOffers } from "../officer-workspace/offers.ts";
+import { initSupplierObservations } from "../officer-workspace/supplier-observations.ts";
 import { initReviews } from "../officer-workspace/reviews.ts";
 import { initAward } from "../officer-workspace/award.ts";
 import { initClarifications } from "../officer-workspace/clarifications.ts";
@@ -12,8 +13,11 @@ import { initWorkspace } from "../officer-workspace/workspace.ts";
 import { initQualification } from "../officer-workspace/qualification.ts";
 import { initAgentRuntime } from "../agent-runtime/runtime.ts";
 import { initRequirements } from "../officer-workspace/requirements.ts";
-import { initTenderWorkspaces } from "./tender-workspaces.ts";
+import { initNegotiation } from "../officer-workspace/negotiation.ts";
 import { initEvidenceDelivery } from "../officer-workspace/evidence-delivery.ts";
+import { initEffort } from "../officer-workspace/effort.ts";
+import { initTenderWorkspaces } from "./tender-workspaces.ts";
+import { initGatewayLog } from "../officer-workspace/gateway-log.ts";
 
 export function initializeWorkspace(db: DatabaseSync): void {
   db.exec(`
@@ -52,6 +56,7 @@ export function initializeWorkspace(db: DatabaseSync): void {
   initEscalations(db);
   initLimits(db);
   initOffers(db);
+  initSupplierObservations(db);
   initReviews(db);
   initAward(db);
   initClarifications(db);
@@ -61,6 +66,9 @@ export function initializeWorkspace(db: DatabaseSync): void {
   initQualification(db);
   initAgentRuntime(db);
   initRequirements(db);
-  initTenderWorkspaces(db);
+  initNegotiation(db);
   initEvidenceDelivery(db);
+  initEffort(db);
+  initTenderWorkspaces(db);
+  initGatewayLog(db);
 }

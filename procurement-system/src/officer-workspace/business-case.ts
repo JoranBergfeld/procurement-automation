@@ -87,7 +87,7 @@ export function calculateBusinessCase(data: Evidence) {
       classification: "descriptive capacity, not cash", attribution: comparable ? "not established" : "unknown" },
     finance: { currency: "EUR", evidencedGovernmentSpendingAvoided: data.cash?.euros ?? "unknown",
       incrementalProgrammeCost: data.cost?.euros ?? "unknown", supplierEffortInGovernmentReturn: false,
-      freedHoursAutomaticallyCash: false, agentAttribution: "unknown", roi: "unknown", payback: "unknown", npv: "unknown" },
+      freedHoursAutomaticallyCash: false, agentAttribution: comparable ? "not established" : "unknown", roi: "unknown", payback: "unknown", npv: "unknown" },
     priceAnalysis: { currency: "EUR", recordedPrices: data.prices.map((p) => p.euros),
       comparableQuantityAndQuality: "unknown", forecastPurchasePriceSavingsAsBenefit: false, attributablePriceSaving: "unknown" },
     planning: { effortPercentages: [20, 35, 50], adoptionYears: [3, 5, 7],

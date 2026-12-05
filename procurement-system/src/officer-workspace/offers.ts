@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
+import { recordOfferReplay } from "./supplier-observations.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
+import { REVIEW_TENDERS, reviewTender } from "./review-tenders.ts";
 import { deferUntilSecondaryConfirmation, releaseAfterSecondaryConfirmation } from "../storage/http.ts";
 import type { SecondaryConfirmation } from "../storage/workspace.ts";
 
@@ -283,7 +285,17 @@ export async function handleOffers(
     return true;
   }
   settleExpiredOfferActions(db);
-  const supplierPath = /^\/supplier\/cases\/(SYN-LIMIT-00[12]|SYN-REVIEW-001)\/offers$/.exec(url.pathname);
+  // A representative's own offers across every review tender they are assigned to, never another supplier's.
+  if (req.method === "GET" && url.pathname === "/supplier/tenders/offers") {
+    const person = supplierIdentity(db, user);
+    if (person?.kind !== "representative") { json(res, 403, { status: "denied" }); return true; }
+    json(res, 200, { supplier_organisation: person.organisation, tenders: REVIEW_TENDERS
+      .filter((tender) => authorization(db, user, tender.id, "view-case") === "allowed")
+      .map((tender) => supplierEvidence(db, tender.id, person.organisation)) });
+    return true;
+  }
+  const anySupplierPath = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
+  const supplierPath = anySupplierPath && (/^SYN-LIMIT-00[12]$/.test(anySupplierPath[1]) || reviewTender(anySupplierPath[1])) ? anySupplierPath : null;
   if (req.method === "GET" && supplierPath) {
     const caseId = supplierPath[1];
     const person = supplierIdentity(db, user);
@@ -312,7 +324,8 @@ export async function handleOffers(
     return true;
   }
 
-  const gatewayPath = /^\/gateway\/(?:v1\/)?cases\/(SYN-LIMIT-00[12]|SYN-VARIANTS-001|SYN-REVIEW-001)\/offers$/.exec(url.pathname);
+  const anyGatewayPath = /^\/gateway\/(?:v1\/)?cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
+  const gatewayPath = anyGatewayPath && (/^(SYN-LIMIT-00[12]|SYN-VARIANTS-001)$/.test(anyGatewayPath[1]) || reviewTender(anyGatewayPath[1])) ? anyGatewayPath : null;
   if (!gatewayPath && !(supplierPath && req.method === "POST")) return false;
   const caseId = (gatewayPath ?? supplierPath)![1];
   const memberHeader = req.headers["x-mock-xroad-token"];
@@ -511,6 +524,7 @@ export function recordOfferAction(
     ...(action === "withdraw" ? { action } : {}) }));
   const previous = db.prepare("SELECT * FROM offer_submissions WHERE action_id = ?").get(actionId) as Row | undefined;
   if (previous) {
+    if (previous.tender_id === caseId && previous.supplier_org === member && previous.request_hash === requestHash) recordOfferReplay(db, previous, user);
     if (previous.tender_id !== caseId || previous.supplier_org !== member || previous.request_hash !== requestHash) {
       db.prepare(`INSERT INTO offer_action_conflicts (action_id, tender_id, supplier_org, actor_id, reason, created_at)
         VALUES (?, ?, ?, ?, 'action-id-conflict', ?)`).run(actionId, caseId, member, user, new Date().toISOString());
