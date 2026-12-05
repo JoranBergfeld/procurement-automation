@@ -16,6 +16,8 @@ export interface ToolChatModel {
 }
 
 export class ModelUnavailable extends Error {}
+/** The provider's content filter refused the actor's task. That is neither a product finding nor an outage. */
+export class ModelRefused extends Error {}
 
 // Content-free: what was done and how the product answered, never the request or response content.
 export type ActionRecord = { at: string; operation: string; arguments_sha256: string; http_status: number | null };
@@ -103,6 +105,11 @@ export async function runModelStage(
     turns: for (let turn = 0; turn < maxTurns; turn++) {
       let reply: ChatReply;
       try { reply = await model.complete(messages, tools); } catch (error) {
+        if (error instanceof ModelRefused) {
+          outcome.status = "incomplete";
+          outcome.reason = "The model provider's content filter refused this actor's task, so the model did not perform this stage";
+          break;
+        }
         if (!(error instanceof ModelUnavailable)) throw error;
         outcome.status = "infrastructure-failure";
         outcome.reason = `Model endpoint failed: ${error.message}`;

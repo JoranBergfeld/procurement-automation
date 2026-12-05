@@ -140,24 +140,6 @@ function noticeValidation(db: DatabaseSync, reference: string, version: number) 
   return db.prepare("SELECT * FROM notice_events WHERE case_reference = ? AND version = ? AND type LIKE 'local-validation-%' ORDER BY id DESC LIMIT 1").get(reference, version);
 }
 
-function contextOptions(selected: unknown): string {
-  return `<option value="missing"${selected === "missing" || !Object.hasOwn(noticeContexts, String(selected)) ? " selected" : ""}>Missing (inconclusive)</option>
-    ${Object.entries(noticeContexts).map(([id, context]) => `<option value="${escape(id)}"${selected === id ? " selected" : ""}>${escape(context.label)}</option>`).join("")}`;
-}
-
-function renderValidation(details: Partial<NoticeValidation>): string {
-  const list = (items: readonly string[] | undefined) => (items ?? []).map((item) => `<li>${escape(item)}</li>`).join("");
-  return `<p>${escape(details.message ?? "")}</p>
-    ${details.failures?.length ? `<h3>Failed required checks</h3><ul>${list(details.failures)}</ul>` : ""}
-    ${details.missing?.length ? `<h3>Missing rules or context</h3><ul>${list(details.missing)}</ul>` : ""}
-    ${details.sdk ? `<p>eForms SDK ${escape(details.sdk.version)} (SHA-256 ${escape(details.sdk.sha256)}), notice subtype ${escape(details.sdk.notice_subtype)}:
-      schema ${details.sdk.xsd.valid ? "valid" : "invalid"}; ${escape(details.sdk.schematron.fired_rules)} rule contexts evaluated,
-      ${escape(details.sdk.schematron.error_count)} errors, ${escape(details.sdk.schematron.warning_count)} warnings.
-      Generated notice SHA-256 ${escape(details.notice_sha256)}.</p>` : details.validator_version ? "<p>The eForms SDK was not executed for this result.</p>" : ""}
-    ${details.estonian_checks?.length ? `<h3>Estonian procedure checks (hand-encoded, not legally reviewed)</h3><ul>${list(details.estonian_checks
-      .map((check) => `${check.id} (${check.source}): ${check.status}. ${check.detail}`))}</ul>` : ""}`;
-}
-
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
   res.end(JSON.stringify(body));
@@ -200,6 +182,24 @@ async function handleTenderWorkspaces(
   const status = await createTenderWorkspace(db, id, user!, initializeWorkspace);
   sendJson(res, status === "created" ? 201 : status === "invalid" ? 400 : 409, { status, workspace_id: id });
   return true;
+}
+
+function contextOptions(selected: unknown): string {
+  return `<option value="missing"${selected === "missing" || !Object.hasOwn(noticeContexts, String(selected)) ? " selected" : ""}>Missing (inconclusive)</option>
+    ${Object.entries(noticeContexts).map(([id, context]) => `<option value="${escape(id)}"${selected === id ? " selected" : ""}>${escape(context.label)}</option>`).join("")}`;
+}
+
+function renderValidation(details: Partial<NoticeValidation>): string {
+  const list = (items: readonly string[] | undefined) => (items ?? []).map((item) => `<li>${escape(item)}</li>`).join("");
+  return `<p>${escape(details.message ?? "")}</p>
+    ${details.failures?.length ? `<h3>Failed required checks</h3><ul>${list(details.failures)}</ul>` : ""}
+    ${details.missing?.length ? `<h3>Missing rules or context</h3><ul>${list(details.missing)}</ul>` : ""}
+    ${details.sdk ? `<p>eForms SDK ${escape(details.sdk.version)} (SHA-256 ${escape(details.sdk.sha256)}), notice subtype ${escape(details.sdk.notice_subtype)}:
+      schema ${details.sdk.xsd.valid ? "valid" : "invalid"}; ${escape(details.sdk.schematron.fired_rules)} rule contexts evaluated,
+      ${escape(details.sdk.schematron.error_count)} errors, ${escape(details.sdk.schematron.warning_count)} warnings.
+      Generated notice SHA-256 ${escape(details.notice_sha256)}.</p>` : details.validator_version ? "<p>The eForms SDK was not executed for this result.</p>" : ""}
+    ${details.estonian_checks?.length ? `<h3>Estonian procedure checks (hand-encoded, not legally reviewed)</h3><ul>${list(details.estonian_checks
+      .map((check) => `${check.id} (${check.source}): ${check.status}. ${check.detail}`))}</ul>` : ""}`;
 }
 
 async function handle(

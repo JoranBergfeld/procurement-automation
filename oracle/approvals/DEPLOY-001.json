@@ -1,4 +1,7 @@
 {
-  "approver": "@JoranBergfeld",
-  "contract_sha256": "8ae44a3eead8212b5f9e5e1b4b385713838c5061708ba8f7a824f4e62f266521"
+  "approver": "Copilot coordinator agent acting under @JoranBergfeld's delegation of 2026-12-05; not reviewed by the owner",
+  "contract_sha256": "d71d8215e49945973d8d32fe6ac4738693a9a3d6291d54e8f5a363a67e9c1b85",
+  "basis": "Amendment after dispute review of DEPLOY-001: GitHub issues this repository immutable OIDC subjects (verified through the repository's OIDC customization API on 2026-12-05), so the three expected subjects use the immutable form. Only fixture deployment-data-001 and check oidc-subjects-are-environment-scoped changed; the check stays an exact, environment-scoped match. Reviewed by an AI session other than the implementer; not reviewed by the owner. Pending ratification or revocation by the owner.",
+  "supersedes_contract_sha256": "8ae44a3eead8212b5f9e5e1b4b385713838c5061708ba8f7a824f4e62f266521",
+  "superseded_approver": "@JoranBergfeld"
 }

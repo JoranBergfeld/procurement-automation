@@ -61,3 +61,24 @@ qualification remain gaps. #92 consumes shared runtime run records via
 - [#57 specification](https://github.com/JoranBergfeld/procurement-automation/issues/57)
 - [Azure primary region and data boundary](azure-region-and-data-boundary.md)
 - [#92 qualify an agent release](https://github.com/JoranBergfeld/procurement-automation/issues/92)
+
+## Deployed environments (2026-12-06)
+
+**Status:** Synthetic implementation decision under delegated authority; configured in the template and granted
+in Azure, not yet observed in a promoted release.
+
+- The environment template (`infrastructure/main.bicep`) now gives the application the central `FOUNDRY_*`
+  settings, with the account, deployment, model name and fixed version as parameters whose defaults name the
+  sandbox deployment (`gpt-4.1-mini`, `2025-04-14`). The application calls inference as its runtime managed
+  identity. There is no key.
+- Inference access is a separate one-off deployment, `infrastructure/foundry-access.bicep`, on the Foundry
+  account's resource group. It grants `Cognitive Services OpenAI User` to three identities per environment: the
+  runtime identity (government agents), the journey identity (model-driven synthetic actors of the campaign's
+  private job) and the release identity (the campaign's `ci-local` profile and the oracle's judge on the CI
+  runner). It was deployed on 2026-12-06 for test, qualification and prod-sim. Keeping it separate means the
+  promotion identities need no new permission and an environment without the grant fails closed.
+- The model-driven synthetic actors use the same deployment as the product's agents. That is a sandbox
+  convenience, recorded as an assumption in
+  [the campaign assumptions](../assumptions/synthetic-tender-campaign.md).
+- Still open: private networking for the Foundry account, and observing a promoted application actually obtain
+  a token and a completion with its managed identity.
