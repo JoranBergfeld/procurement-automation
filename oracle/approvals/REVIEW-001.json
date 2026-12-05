@@ -1,4 +1,7 @@
 {
-  "approver": "@JoranBergfeld",
-  "contract_sha256": "7ed53eb26aa5cc25920172fa669a92c7062a6983932fb6fee5244885fc870c43"
+  "approver": "Copilot coordinator agent acting under @JoranBergfeld's delegation of 2026-12-05; not reviewed by the owner",
+  "contract_sha256": "359b45b7d771998336cb692d67c345c4872a540cd6f8b42c11c5a25b53fb89cc",
+  "basis": "Amendment after dispute review of REVIEW-001: the check opening-precedes-review expected two fixed instants, one of which appears in no fixture, and the contract declares no controlled clock, so a system that records real time could never match. The check now requires an authorised opening and a review start at or after the recorded opening. Only fixture synthetic-tender and check opening-precedes-review changed. Reviewed by an AI session other than the implementer; not reviewed by the owner. Pending ratification or revocation by the owner.",
+  "supersedes_contract_sha256": "7ed53eb26aa5cc25920172fa669a92c7062a6983932fb6fee5244885fc870c43",
+  "superseded_approver": "@JoranBergfeld"
 }
