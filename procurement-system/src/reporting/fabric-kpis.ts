@@ -29,6 +29,10 @@ export const fabricSchemas: Record<string, Record<string, ColumnType>> = {
     dataset: "string", as_of: "string", calculation_version: "string", scope: "string", source_digest: "string",
     source_observation_count: "double",
   },
+  kpi_reconciliation: {
+    seq: "double", dataset: "string", as_of: "string", calculation_version: "string", contract: "string", check_id: "string",
+    kind: "string", passed: "bool", source_digest: "string",
+  },
 };
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -282,7 +286,7 @@ export function reconcileFabricKpis(contract: { id: string; checks: Check[] }, t
 export type FabricPort = {
   uploadFile(path: string, text: string): Promise<void>;
   loadTable(table: string, path: string): Promise<void>;
-  readTable(table: string, dataset: string): Promise<Row[]>;
+  readTable(table: string, dataset: string): Promise<Record<string, unknown>[]>;
 };
 
 const csvCell = (v: Row[string]) => {
@@ -321,7 +325,7 @@ export function parseCsv(table: string, text: string): Row[] {
 
 // Fabric is rebuilt deterministically from the append-only source log on every publish.
 export async function publishFabricKpis(port: FabricPort, datasets: ReturnType<typeof buildFabricKpiDataset>[]) {
-  for (const table of Object.keys(fabricSchemas)) {
+  for (const table of ["source_observations", "unit_metrics", "workflow_rollups", "kpi_manifest"]) {
     const rows = datasets.flatMap((d) => (d.tables as Record<string, Row[]>)[table]);
     const path = `Files/kpi-export/${table}.csv`;
     await port.uploadFile(path, toCsv(table, rows));
@@ -329,8 +333,28 @@ export async function publishFabricKpis(port: FabricPort, datasets: ReturnType<t
   }
 }
 
+export function coerceRow(table: string, row: Record<string, unknown>): Row {
+  const schema = fabricSchemas[table];
+  return Object.fromEntries(Object.keys(schema).map((c) => {
+    const v = row[c];
+    if (v === null || v === undefined || v === "") return [c, null];
+    if (schema[c] === "double") {
+      const n = Number(v);
+      if (!Number.isFinite(n)) throw new Error(`Non-numeric ${table}.${c} read back from Fabric`);
+      return [c, n];
+    }
+    if (schema[c] === "bool") {
+      const text = String(v).toLowerCase();
+      if (!["true", "false", "1", "0"].includes(text)) throw new Error(`Non-boolean ${table}.${c} read back from Fabric`);
+      return [c, text === "true" || text === "1"];
+    }
+    return [c, v instanceof Date ? v.toISOString() : String(v)];
+  }));
+}
+
 export async function readFabricTables(port: FabricPort, dataset: string): Promise<FabricTables> {
-  const read = async (table: string) => (await port.readTable(table, dataset)).sort((a, b) => (a.seq as number) - (b.seq as number));
+  const read = async (table: string) => (await port.readTable(table, dataset)).map((r) => coerceRow(table, r))
+    .sort((a, b) => (a.seq as number) - (b.seq as number));
   return { source_observations: await read("source_observations"), unit_metrics: await read("unit_metrics"),
     workflow_rollups: await read("workflow_rollups") };
 }

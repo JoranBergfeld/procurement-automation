@@ -1,0 +1,233 @@
+// Recreates the synthetic procurement KPI reporting estate in Microsoft Fabric from code.
+//   node scripts/fabric-kpis.mjs apply    create or update workspace, lakehouse, tables, model and report, then reconcile
+//   node scripts/fabric-kpis.mjs destroy  delete the workspace and everything in it
+// Authenticates with the Azure CLI's Entra session; tokens are never printed or written.
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import sql from "mssql";
+import { syntheticKpiEvidence } from "../src/officer-workspace/kpis.ts";
+import { buildFabricKpiDataset, fabricSchemas, publishFabricKpis, readFabricTables, reconcileFabricKpis } from "../src/reporting/fabric-kpis.ts";
+import { publishReconciliation, reportDefinition, semanticModelDefinition } from "../src/reporting/fabric-dashboard.ts";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const env = (name, fallback) => process.env[name] || fallback;
+const config = {
+  tenant: env("FABRIC_TENANT_ID", "24eab5ed-cc38-4964-b9d4-e6c478353360"),
+  workspace: env("FABRIC_WORKSPACE_NAME", "procurement-kpis-synthetic"),
+  lakehouse: env("FABRIC_LAKEHOUSE_NAME", "procurement_kpis"),
+  model: env("FABRIC_SEMANTIC_MODEL_NAME", "Procurement KPIs (synthetic)"),
+  report: env("FABRIC_REPORT_NAME", "Procurement KPIs (synthetic)"),
+  capacityId: env("FABRIC_CAPACITY_ID"),
+  azureCapacity: env("FABRIC_AZURE_CAPACITY_RESOURCE_ID"),
+  azureSubscription: env("FABRIC_AZURE_SUBSCRIPTION_ID", "fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77"),
+  admins: env("FABRIC_WORKSPACE_ADMIN_OBJECT_IDS", "").split(",").map((s) => s.trim()).filter(Boolean),
+  asOf: env("FABRIC_KPI_AS_OF", "2026-03-01T00:00:00Z"),
+  evidence: env("FABRIC_EVIDENCE_PATH", resolve(process.cwd(), "fabric-kpi-evidence.json")),
+};
+const FABRIC = "https://api.fabric.microsoft.com/v1";
+const log = (message) => console.log(`[fabric-kpis] ${message}`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const az = (args) => execFileSync(process.platform === "win32" ? "az.cmd" : "az", args,
+  { encoding: "utf8", shell: process.platform === "win32", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const tokens = new Map();
+function token(resource) {
+  if (!tokens.has(resource)) tokens.set(resource, az(["account", "get-access-token", "--tenant", config.tenant, "--resource", resource, "--query", "accessToken", "-o", "tsv"]));
+  return tokens.get(resource);
+}
+function assertTenant() {
+  const tenant = az(["account", "show", "--query", "tenantId", "-o", "tsv"]);
+  if (tenant !== config.tenant) throw new Error(`Azure CLI is signed in to tenant ${tenant}, expected ${config.tenant}`);
+}
+
+async function call(method, url, body, resource = "https://api.fabric.microsoft.com", headers = {}) {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, { method, headers: { Authorization: `Bearer ${token(resource)}`,
+      ...(body !== undefined && typeof body !== "string" ? { "Content-Type": "application/json" } : {}), ...headers },
+      body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body) });
+    if (res.status === 429 && attempt < 8) { await sleep(1000 * Number(res.headers.get("retry-after") ?? 5)); continue; }
+    if (!res.ok) throw new Error(`${method} ${url.split("?")[0]} failed: ${res.status} ${(await res.text()).slice(0, 500)}`);
+    return res;
+  }
+}
+const json = async (res) => { const text = await res.text(); return text ? JSON.parse(text) : null; };
+
+// Fabric long-running operations: 202 + Location, poll until Succeeded, then fetch /result when one exists.
+async function lro(method, url, body) {
+  const res = await call(method, url, body);
+  if (res.status !== 202) return json(res);
+  const location = res.headers.get("location");
+  if (!location) return null;
+  for (;;) {
+    await sleep(1000 * Number(res.headers.get("retry-after") ?? 3));
+    const state = await json(await call("GET", location));
+    if (state?.status === "Succeeded") {
+      try { return await json(await call("GET", `${location}/result`)); } catch { return state; }
+    }
+    if (state?.status === "Failed" || state?.status === "Undefined") throw new Error(`${method} ${url} failed: ${JSON.stringify(state.error ?? state)}`);
+  }
+}
+const list = async (url) => {
+  const items = [];
+  for (let next = url; next;) { const page = await json(await call("GET", next)); items.push(...(page.value ?? [])); next = page.continuationUri; }
+  return items;
+};
+
+async function findWorkspace() {
+  return (await list(`${FABRIC}/workspaces`)).find((w) => w.displayName === config.workspace);
+}
+
+async function resolveCapacity() {
+  const capacities = (await list(`${FABRIC}/capacities`)).filter((c) => c.state === "Active");
+  const chosen = config.capacityId ? capacities.find((c) => c.id === config.capacityId)
+    : capacities.find((c) => /^FT/i.test(c.sku)) ?? (capacities.length === 1 ? capacities[0] : undefined);
+  if (!chosen) throw new Error(`No active Fabric capacity ${config.capacityId ?? "(trial or single)"} is visible to this identity; ` +
+    `found ${capacities.map((c) => `${c.displayName}:${c.sku}`).join(", ") || "none"}. Set FABRIC_CAPACITY_ID or activate the trial.`);
+  return chosen;
+}
+
+async function ensureWorkspace(capacity) {
+  let ws = await findWorkspace();
+  if (!ws) {
+    ws = await json(await call("POST", `${FABRIC}/workspaces`, { displayName: config.workspace,
+      description: "Synthetic procurement KPI analytics, rebuilt from code. Not an authoritative store.", capacityId: capacity.id }));
+    log(`created workspace ${ws.id}`);
+  } else if (ws.capacityId !== capacity.id) {
+    await call("POST", `${FABRIC}/workspaces/${ws.id}/assignToCapacity`, { capacityId: capacity.id });
+    log(`assigned workspace ${ws.id} to capacity ${capacity.displayName}`);
+  } else log(`workspace ${ws.id} exists`);
+  const assigned = await list(`${FABRIC}/workspaces/${ws.id}/roleAssignments`);
+  for (const id of config.admins) {
+    if (assigned.some((a) => a.principal?.id === id)) continue;
+    await call("POST", `${FABRIC}/workspaces/${ws.id}/roleAssignments`, { principal: { id, type: "User" }, role: "Admin" });
+    log(`granted Admin to principal ${id}`);
+  }
+  return ws;
+}
+
+async function ensureItem(ws, type, displayName, definition) {
+  const path = { Lakehouse: "lakehouses", SemanticModel: "semanticModels", Report: "reports" }[type];
+  const existing = (await list(`${FABRIC}/workspaces/${ws.id}/${path}`)).find((i) => i.displayName === displayName);
+  if (existing && definition) {
+    await lro("POST", `${FABRIC}/workspaces/${ws.id}/items/${existing.id}/updateDefinition`, { definition });
+    log(`updated ${type} ${existing.id}`);
+    return existing;
+  }
+  if (existing) { log(`${type} ${existing.id} exists`); return existing; }
+  await lro("POST", `${FABRIC}/workspaces/${ws.id}/${path}`, { displayName, ...(definition ? { definition } : {}) });
+  const created = (await list(`${FABRIC}/workspaces/${ws.id}/${path}`)).find((i) => i.displayName === displayName);
+  log(`created ${type} ${created.id}`);
+  return created;
+}
+
+async function sqlEndpoint(ws, lakehouse) {
+  for (let i = 0; i < 60; i++) {
+    const props = (await json(await call("GET", `${FABRIC}/workspaces/${ws.id}/lakehouses/${lakehouse.id}`))).properties?.sqlEndpointProperties;
+    if (props?.provisioningStatus === "Success" && props.connectionString) return props;
+    await sleep(5000);
+  }
+  throw new Error("The lakehouse SQL analytics endpoint did not finish provisioning");
+}
+
+const definition = (parts) => ({ parts: parts.map((p) => ({ path: p.path, payload: Buffer.from(p.payload).toString("base64"), payloadType: "InlineBase64" })) });
+
+function onelakePort(ws, lakehouse, query, refresh) {
+  const base = `https://onelake.dfs.fabric.microsoft.com/${ws.id}/${lakehouse.id}`;
+  const storage = "https://storage.azure.com";
+  return {
+    async uploadFile(path, text) {
+      const data = Buffer.from(text, "utf8");
+      await call("PUT", `${base}/${path}?resource=file&overwrite=true`, undefined, storage, { "Content-Length": "0" });
+      await call("PATCH", `${base}/${path}?action=append&position=0`, data, storage, { "Content-Type": "application/octet-stream" });
+      await call("PATCH", `${base}/${path}?action=flush&position=${data.length}`, undefined, storage, { "Content-Length": "0" });
+    },
+    async loadTable(table, path) {
+      await lro("POST", `${FABRIC}/workspaces/${ws.id}/lakehouses/${lakehouse.id}/tables/${table}/load`, { relativePath: path,
+        pathType: "File", mode: "Overwrite", recursive: false, formatOptions: { format: "Csv", header: true, delimiter: "," } });
+      log(`loaded table ${table}`);
+    },
+    async readTable(table, dataset) {
+      await refresh();
+      return query(`SELECT * FROM dbo.[${table}] WHERE dataset = @dataset`, { dataset });
+    },
+  };
+}
+
+async function apply() {
+  assertTenant();
+  let resumed = false;
+  try {
+    if (config.azureCapacity) {
+      az(["resource", "invoke-action", "--action", "resume", "--ids", config.azureCapacity, "--subscription", config.azureSubscription]);
+      resumed = true;
+      log("resumed Azure Fabric capacity");
+    }
+    const capacity = await resolveCapacity();
+    log(`using capacity ${capacity.displayName} (${capacity.sku}, ${capacity.region})`);
+    const ws = await ensureWorkspace(capacity);
+    const lakehouse = await ensureItem(ws, "Lakehouse", config.lakehouse);
+    const endpoint = await sqlEndpoint(ws, lakehouse);
+    const pool = await new sql.ConnectionPool({ server: endpoint.connectionString, database: config.lakehouse, port: 1433,
+      authentication: { type: "azure-active-directory-access-token", options: { token: token("https://database.windows.net") } },
+      options: { encrypt: true }, requestTimeout: 120000 }).connect();
+    try {
+      const query = async (text, params = {}) => {
+        const request = pool.request();
+        for (const [k, v] of Object.entries(params)) request.input(k, v);
+        return (await request.query(text)).recordset;
+      };
+      const refresh = async () => {
+        await lro("POST", `${FABRIC}/workspaces/${ws.id}/sqlEndpoints/${endpoint.id}/refreshMetadata`, {});
+      };
+      const port = onelakePort(ws, lakehouse, query, refresh);
+      const datasets = ["KPI-001", "KPI-002"].map((id) => buildFabricKpiDataset(id, syntheticKpiEvidence(id), config.asOf));
+      await publishFabricKpis(port, datasets);
+      const contracts = { "KPI-001": "kpi-001", "KPI-002": "kpi-002" };
+      const results = [];
+      for (const d of datasets) {
+        const contract = JSON.parse(readFileSync(resolve(root, "..", "oracle", "contracts", `${contracts[d.manifest.dataset]}.json`), "utf8"));
+        results.push(reconcileFabricKpis(contract, await readFabricTables(port, d.manifest.dataset), d.manifest));
+      }
+      await publishReconciliation(port, results);
+      await refresh();
+      const columns = await query("SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'dbo'");
+      const observed = {};
+      for (const c of columns) (observed[c.TABLE_NAME] ??= {})[c.COLUMN_NAME] = c.DATA_TYPE;
+      const model = await ensureItem(ws, "SemanticModel", config.model,
+        definition(semanticModelDefinition({ sqlEndpoint: endpoint.connectionString, database: config.lakehouse }, observed).parts));
+      await call("POST", `https://api.powerbi.com/v1.0/myorg/groups/${ws.id}/datasets/${model.id}/refreshes`, { type: "full" },
+        "https://analysis.windows.net/powerbi/api");
+      const report = await ensureItem(ws, "Report", config.report, definition(reportDefinition(model.id).parts));
+      const evidence = { generated_at: new Date().toISOString(), synthetic: true, tenant: config.tenant,
+        capacity: { id: capacity.id, sku: capacity.sku, region: capacity.region },
+        workspace: { id: ws.id, name: config.workspace }, lakehouse: { id: lakehouse.id, sql_endpoint_id: endpoint.id },
+        semantic_model: { id: model.id }, report: { id: report.id, url: `https://app.fabric.microsoft.com/groups/${ws.id}/reports/${report.id}` },
+        observed_column_types: Object.fromEntries(Object.keys(fabricSchemas).map((t) => [t, observed[t]])),
+        reconciliation: results, passed: results.every((r) => r.passed) };
+      writeFileSync(config.evidence, JSON.stringify(evidence, null, 2) + "\n");
+      for (const r of results) log(`${r.contract}: ${r.checks.filter((c) => c.passed).length}/${r.checks.length} checks passed`);
+      log(`evidence written to ${config.evidence}`);
+      if (!evidence.passed) process.exitCode = 1;
+    } finally { await pool.close(); }
+  } finally {
+    if (resumed) {
+      az(["resource", "invoke-action", "--action", "suspend", "--ids", config.azureCapacity, "--subscription", config.azureSubscription]);
+      log("suspended Azure Fabric capacity");
+    }
+  }
+}
+
+async function destroy() {
+  assertTenant();
+  const ws = await findWorkspace();
+  if (!ws) { log(`workspace ${config.workspace} does not exist`); return; }
+  await call("DELETE", `${FABRIC}/workspaces/${ws.id}`);
+  log(`deleted workspace ${ws.id} and its items`);
+}
+
+const command = process.argv[2];
+if (command === "apply") await apply();
+else if (command === "destroy") await destroy();
+else { console.error("usage: node scripts/fabric-kpis.mjs apply|destroy"); process.exitCode = 2; }

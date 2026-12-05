@@ -59,6 +59,18 @@ test("KPIs published to Fabric and read back reconcile against the contract and 
   assert.equal(unit.status, "missing");
 });
 
+test("Fabric columns inferred as text are read back with the declared types", async () => {
+  const fabric = fakeFabric();
+  const dataset = buildFabricKpiDataset("KPI-002", syntheticKpiEvidence("KPI-002"), asOf);
+  await publishFabricKpis(fabric, [dataset]);
+  const asText = { ...fabric, async readTable(table, name) {
+    return (await fabric.readTable(table, name)).map((r) => Object.fromEntries(Object.entries(r)
+      .map(([k, v]) => [k, v === null ? null : typeof v === "boolean" ? (v ? "True" : "False") : String(v)])));
+  } };
+  const result = reconcileFabricKpis(contract("kpi-002"), await readFabricTables(asText, "KPI-002"), dataset.manifest);
+  assert.deepEqual(result.checks.filter((c) => !c.passed), []);
+});
+
 test("reconciliation fails when Fabric figures drift from the contract or the source events", async () => {
   const fabric = fakeFabric();
   const [kpi1, kpi2] = ["KPI-001", "KPI-002"].map((s) => buildFabricKpiDataset(s, syntheticKpiEvidence(s), asOf));

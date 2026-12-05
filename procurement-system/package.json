@@ -9,7 +9,9 @@
     "typecheck": "tsc --noEmit",
     "deploy:promote": "node scripts/promote.mjs",
     "deploy:collect": "node scripts/collect-deployment-evidence.mjs",
-    "deploy:recovery": "node scripts/recovery-exercise.mjs"
+    "deploy:recovery": "node scripts/recovery-exercise.mjs",
+    "fabric:apply": "node scripts/fabric-kpis.mjs apply",
+    "fabric:destroy": "node scripts/fabric-kpis.mjs destroy"
   },
   "devDependencies": {
     "@types/mssql": "^12.3.2",
