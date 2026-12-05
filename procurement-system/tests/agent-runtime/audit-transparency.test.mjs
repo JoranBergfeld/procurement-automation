@@ -179,79 +179,79 @@ test("an approved publication fails closed when its cited evidence no longer mat
 });
 
 test("missing citations, invalid JSON, unsupported prose and false integrity claims never produce proposals", async () => {
-      for (const change of [
-        () => "not-json",
-        (o) => ({ ...o, summary: [] }),
-        (o) => ({ ...o, summary: ["The award is lawful"] }),
-        (o) => ({ ...o, summary: [{ field: "event_type", value: "policy-action-blocked" }] }),
-        (o) => ({ ...o, integrity: "verified" }),
-        (o) => ({ ...o, completeness: "complete" }),
-        (o) => ({ ...o, narrative: "Nothing is wrong; all agents qualified" }),
-        (o) => ({ ...o, anomalies: [{ kind: "wrongdoing", citation }] }),
-      ]) {
-        const db = setup();
-        const result = await runAuditTransparency(context(db, inference(change)));
-        assert.equal(result.reason, "invalid-output");
-        assert.equal(result.proposals, undefined);
-        assert.deepEqual(readAuditPublications(db, reference), []);
-        db.close();
-      }
-    });
+  for (const change of [
+    () => "not-json",
+    (o) => ({ ...o, summary: [] }),
+    (o) => ({ ...o, summary: ["The award is lawful"] }),
+    (o) => ({ ...o, summary: [{ field: "event_type", value: "policy-action-blocked" }] }),
+    (o) => ({ ...o, integrity: "verified" }),
+    (o) => ({ ...o, completeness: "complete" }),
+    (o) => ({ ...o, narrative: "Nothing is wrong; all agents qualified" }),
+    (o) => ({ ...o, anomalies: [{ kind: "wrongdoing", citation }] }),
+  ]) {
+    const db = setup();
+    const result = await runAuditTransparency(context(db, inference(change)));
+    assert.equal(result.reason, "invalid-output");
+    assert.equal(result.proposals, undefined);
+    assert.deepEqual(readAuditPublications(db, reference), []);
+    db.close();
+  }
+});
 
-    test("model unavailability fails closed and a later run can cite the recorded failure without claiming qualification", async () => {
-      const db = setup();
-      const failed = await runAuditTransparency(context(db, inference(() => new InferenceUnavailable("synthetic outage"))));
-      assert.equal(failed.reason, "model-unavailable");
-      assert.equal(failed.proposals, undefined);
-      const runCitation = { entryId: `agent-run:${failed.runId}`, field: "status", value: "failed" };
-      const client = inference((output, input) => {
-        assert.ok(input.entries.some((entry) => entry.entryId === runCitation.entryId));
-        return { ...output, summary: [runCitation], anomalies: [{ kind: "failed-agent-run", citation: runCitation }] };
+test("model unavailability fails closed and a later run can cite the recorded failure without claiming qualification", async () => {
+  const db = setup();
+  const failed = await runAuditTransparency(context(db, inference(() => new InferenceUnavailable("synthetic outage"))));
+  assert.equal(failed.reason, "model-unavailable");
+  assert.equal(failed.proposals, undefined);
+  const runCitation = { entryId: `agent-run:${failed.runId}`, field: "status", value: "failed" };
+  const client = inference((output, input) => {
+    assert.ok(input.entries.some((entry) => entry.entryId === runCitation.entryId));
+    return { ...output, summary: [runCitation], anomalies: [{ kind: "failed-agent-run", citation: runCitation }] };
+  });
+  const next = await runAuditTransparency(context(db, client));
+  assert.equal(next.status, "proposed");
+  assert.deepEqual(next.output.summary, [runCitation]);
+  for (const run of [failed, next]) {
+    const attempt = qualificationAttemptFromRun(db, run.runId, { caseId: "TRANS-002", path: "scripted", contractHash: "supplied-by-independent-evaluator" });
+    assert.equal(attempt.outcome, "inconclusive");
+    assert.equal(attempt.qualitative, "inconclusive");
+    assert.equal(attempt.independentCompletion, false);
+    assert.equal(attempt.costUsd, null);
+    assert.equal(attempt.evidenceRef, `agent-run:${run.runId}`);
+    assert.equal(attempt.deterministic, run === failed ? "fail" : "inconclusive");
+  }
+  db.close();
+});
+
+test("policy denial at proposal or publication time blocks disclosure with an escalation", async () => {
+  for (const denyBeforeRun of [true, false]) {
+    const db = setup();
+    const policyCase = "SYN-LIMIT-002";
+    db.prepare("UPDATE case_events SET case_reference = ? WHERE event_id = ?").run(policyCase, "observed-block");
+    const deny = () => db.prepare(`UPDATE system_limit_policies SET prohibited_actions_json = ?
+      WHERE policy_version = 'policy-limits-v7'`).run('["publish-audit-transparency"]');
+    if (denyBeforeRun) deny();
+    const result = await runAuditTransparency({
+      ...context(db, inference((o) => ({ ...o, caseReference: policyCase }))), caseReference: policyCase,
+    });
+    if (denyBeforeRun) {
+      assert.equal(result.status, "held");
+      assert.equal(result.policy[0].reason, "prohibited-by-policy");
+      assert.ok(result.policy[0].escalationId);
+      assert.equal(decideProposal(db, { runId: result.runId, decidedBy: "officer-case-001", authorised: true,
+        decision: "approved", outputHash: result.record.outputHash }).reason, "run-not-awaiting-approval");
+    } else {
+      assert.equal(result.status, "proposed");
+      decideProposal(db, { runId: result.runId, decidedBy: "officer-case-001", authorised: true,
+        decision: "approved", outputHash: result.record.outputHash });
+      deny();
+      const publication = await publishAuditTransparency(db, {
+        runId: result.runId, caseReference: policyCase, publishedBy: "officer-case-001", authorised: true,
       });
-      const next = await runAuditTransparency(context(db, client));
-      assert.equal(next.status, "proposed");
-      assert.deepEqual(next.output.summary, [runCitation]);
-      for (const run of [failed, next]) {
-        const attempt = qualificationAttemptFromRun(db, run.runId, { caseId: "TRANS-002", path: "scripted", contractHash: "supplied-by-independent-evaluator" });
-        assert.equal(attempt.outcome, "inconclusive");
-        assert.equal(attempt.qualitative, "inconclusive");
-        assert.equal(attempt.independentCompletion, false);
-        assert.equal(attempt.costUsd, null);
-        assert.equal(attempt.evidenceRef, `agent-run:${run.runId}`);
-        assert.equal(attempt.deterministic, run === failed ? "fail" : "inconclusive");
-      }
-      db.close();
-    });
-
-    test("policy denial at proposal or publication time blocks disclosure with an escalation", async () => {
-      for (const denyBeforeRun of [true, false]) {
-        const db = setup();
-        const policyCase = "SYN-LIMIT-002";
-        db.prepare("UPDATE case_events SET case_reference = ? WHERE event_id = ?").run(policyCase, "observed-block");
-        const deny = () => db.prepare(`UPDATE system_limit_policies SET prohibited_actions_json = ?
-          WHERE policy_version = 'policy-limits-v7'`).run('["publish-audit-transparency"]');
-        if (denyBeforeRun) deny();
-        const result = await runAuditTransparency({
-          ...context(db, inference((o) => ({ ...o, caseReference: policyCase }))), caseReference: policyCase,
-        });
-        if (denyBeforeRun) {
-          assert.equal(result.status, "held");
-          assert.equal(result.policy[0].reason, "prohibited-by-policy");
-          assert.ok(result.policy[0].escalationId);
-          assert.equal(decideProposal(db, { runId: result.runId, decidedBy: "officer-case-001", authorised: true,
-            decision: "approved", outputHash: result.record.outputHash }).reason, "run-not-awaiting-approval");
-        } else {
-          assert.equal(result.status, "proposed");
-          decideProposal(db, { runId: result.runId, decidedBy: "officer-case-001", authorised: true,
-            decision: "approved", outputHash: result.record.outputHash });
-          deny();
-          const publication = await publishAuditTransparency(db, {
-            runId: result.runId, caseReference: policyCase, publishedBy: "officer-case-001", authorised: true,
-          });
-          assert.equal(publication.reason, "policy-blocked");
-          assert.ok(publication.escalationIds.length);
-        }
-        assert.deepEqual(readAuditPublications(db, policyCase), []);
-        db.close();
-      }
-    });
+      assert.equal(publication.reason, "policy-blocked");
+      assert.ok(publication.escalationIds.length);
+    }
+    assert.deepEqual(readAuditPublications(db, policyCase), []);
+    db.close();
+  }
+});
