@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { runCampaign } from "../../src/campaign/runner.ts";
 import { TENDER_SCENARIOS as SCENARIOS, scenarioById } from "../../src/campaign/registry.ts";
 import { DirectoryEvidenceStore } from "../../src/campaign/evidence.ts";
-import { ModelUnavailable } from "../../src/campaign/actors.ts";
+import { ModelRefused, ModelUnavailable } from "../../src/campaign/actors.ts";
 import { fakePersonModel, fakeProductInference, withProduct } from "./support.mjs";
 
 async function campaign(run, { scenarios = [scenarioById("open-two-suppliers")], modes = ["scripted"], model = null, inference, maxTurns, profile = "ci-local" } = {}) {
@@ -61,6 +61,9 @@ test("a scripted tender runs from need to simulated signature and its evidence i
     const unit = manifest.units[0];
     assert.deepEqual(unit.fixtures, { needCase: "CASE-001-SYNTHETIC", limitsTender: "SYN-LIMIT-001", reviewTender: "SYN-REVIEW-001" });
     assert.equal(unit.mode, "scripted");
+    // This product build has no effort endpoint: the campaign says so instead of failing or inventing a report.
+    assert.match(unit.effort.buyer, /^not-reported \(HTTP \d+\)$/);
+    assert.match(unit.effort["org-amber-pine"], /^not-reported/);
     const image = new DatabaseSync(join(directory, ...unit.image.split("/")), { readOnly: true });
     try {
       assert.equal(image.prepare("SELECT COUNT(*) AS n FROM award_signatures").get().n, 1);
@@ -128,6 +131,14 @@ test("model-driven runs that stop are classified apart: not configured, blocked,
     assert.equal(record.stages[0].status, "incomplete");
     assert.match(record.stages[0].reason, /3 turns/);
   }, { modes: ["model-driven"], model: wandering, maxTurns: 3 });
+
+  const refused = fakePersonModel([scenario], { onRequest: () => { throw new ModelRefused("content filter"); } });
+  await campaign(async ({ summary, read }) => {
+    const record = await read("tenders/open-two-suppliers/model-driven/run-record.json");
+    assert.equal(record.stages[0].status, "incomplete");
+    assert.match(record.stages[0].reason, /content filter refused/);
+    assert.equal(runOf(summary, "open-two-suppliers", "model-driven").status, "incomplete", "a provider refusal is not an infrastructure failure");
+  }, { modes: ["model-driven"], model: refused });
 
   const failing = fakePersonModel([scenario], { onRequest: () => { throw new ModelUnavailable("HTTP 429"); } });
   await campaign(async ({ summary }) => {

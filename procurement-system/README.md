@@ -653,6 +653,137 @@ acceptance:
   exercised a deployed environment, and the provider's model identity is
   unverified.
 
+## Synthetic tender campaign for ticket #84
+
+The campaign (`src/campaign/`) runs synthetic tenders and oracle-contract
+journeys end to end through the product's real routes, once with scripted
+actors and once with model-driven actors, and preserves the evidence outside
+the environment. It records what happened; the oracle judges it afterwards.
+A completed journey, a zero exit code or a green workflow is not a pass.
+See [the decision](../docs/decisions/synthetic-tender-campaign.md),
+[the evidence store decision](../docs/decisions/campaign-evidence-store.md)
+and [the assumptions](../docs/assumptions/synthetic-tender-campaign.md).
+
+**What runs.** Six varied tenders (`src/campaign/scenarios/tenders.ts`) and
+the contract scenarios in the same folder (`case.ts` is CASE-001, the worked
+example). Each tender goes from need through agent-structured requirements,
+officer correction and approval, notice checks and platform publication,
+case limits, supplier access grants, a supplier agent through the gateway
+and X-Road stub, clarification, offer submission approved by a supplier
+representative, opening, agent-assisted review, human assessment,
+comparison, human award, simulated signature, the supplier's record and an
+audit summary. The tenders vary the policy fixture, the number of
+participating suppliers and the risk path: missing evidence, revision,
+withdrawal and resubmission, case limits above the system limit, a blocked
+negotiation request, a hostile supplier question, cross-supplier access
+attempts, a revoked agent, a signature-version mismatch, an unsupported
+variants procedure and a late offer.
+
+**Tender workspaces.** Every run gets its own freshly seeded workspace in the
+application, selected with the `x-synthetic-tender-workspace` header.
+`campaign-operator` creates one with `POST /campaign/tender-workspaces`
+(`workspace_id` such as `TENDER-C1-T01-S-SYNTHETIC`), lists them with
+`GET` and releases one with `POST .../<id>/release`.
+`campaign-evidence-collector` exports one as a SQLite image with
+`GET /campaign/tender-workspaces/<id>/export`. Images live inside the shared
+workspace and its Azure SQL checkpoint. At most 40 exist at a time. They
+isolate synthetic runs from each other; they are not a security boundary.
+
+**Run it locally** (Node 24, from `procurement-system`). Start the product
+with the `FOUNDRY_*` settings above if the product's agents should use the
+real model, then:
+
+```sh
+CAMPAIGN_TARGET_URL=http://127.0.0.1:3000 CAMPAIGN_EVIDENCE_DIR=<dir-outside-the-checkout> \
+CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION=positive CAMPAIGN_SCENARIOS=open-two-suppliers,case-001 \
+npm run campaign
+```
+
+| Setting | Meaning |
+|---|---|
+| `CAMPAIGN_TARGET_URL` | The product to act on. Required. |
+| `CAMPAIGN_EVIDENCE_DIR` or `CAMPAIGN_EVIDENCE_REGISTRY` | Where evidence goes. One is required; without it the job refuses to run. |
+| `CAMPAIGN_PROFILE` | `ci-local`, `deployed` or `developer-local` (default). Recorded in every result. |
+| `CAMPAIGN_SCENARIOS` | `all`, `tenders`, `contracts` or a comma-separated list of scenario ids. |
+| `CAMPAIGN_MODES` | `scripted,model-driven` (default) or one of them. |
+| `CAMPAIGN_MODEL_ENDPOINT`, `_DEPLOYMENT`, `_NAME`, `_VERSION` | The model that plays the synthetic people. Locally also set `AZURE_TENANT_ID` and `FOUNDRY_AZURE_SUBSCRIPTION_ID` for the Azure CLI sign-in. Without a model, model-driven runs are recorded as `incomplete` and no endpoint is called. |
+| `CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION` | Local simulation only (`positive`). Refused in the `deployed` profile. |
+| `CAMPAIGN_MAX_TURNS` | Model turns per stage, default 24. |
+| `SYNTHETIC_ACCESS_KEY`, `EXPECTED_RELEASE_IMAGE` | For a private deployment: the access key and the release the job expects to find. |
+
+The job prints one content-free JSON line. `npm run campaign` exits 0 when
+the campaign ran and its evidence is preserved, and 1 on an infrastructure
+failure.
+
+**Evidence.** Under `campaigns/<campaign>/`: `summary.json`,
+`campaign-manifest.json` and, per run in
+`tenders/<scenario>/<mode>/`, `run-record.json` (content-free),
+`oracle-observations.json` (for contract scenarios), `observations.json`,
+`actor-transcript.json`, `requests.json` and `workspace.sqlite`.
+`campaign-manifest.json` is the input of the KPI reports: one unit per tender
+run with its `image`, `imageSha256`, `mode`, `fixtures`
+(`needCase`, `limitsTender`, `reviewTender`) and declared labels. Every
+tender appears once per mode; the two are one tender run twice. Labels such
+as `workflow` are campaign-declared, not product state.
+
+**Judging.** From the repository root, with `oracle/requirements.txt`
+installed:
+
+```sh
+PYTHONPATH=procurement-system python -m campaign_oracle --evidence-dir <dir> --output-dir <dir>
+PYTHONPATH=procurement-system python -m unittest discover -s procurement-system/tests/campaign_oracle
+```
+
+It replays each contract run into `oracle.run_matched_journey` and
+`oracle.compare_runs` against the approved contract and writes
+`campaign-oracle-result.json` and `visible-results.json`, both
+content-free. It exits 1 when a check fails and 2 when no evidence was
+found. Tenders without a bound contract are listed as unjudged with their
+lifecycle facts.
+
+**In Azure.** The environment template deploys a manual job
+`job-procurement-<tst|qual|psim>-pri-tenders` that runs the campaign in the
+`deployed` profile as the journey identity against the internal app and
+pushes one evidence artifact to the evidence registry. Two one-off
+deployments belong to it and were made on 2026-12-06:
+
+```sh
+az deployment group create --subscription <id> --resource-group rg-procurement-evidence-synthetic \
+  --template-file infrastructure/evidence-registry.bicep
+az deployment group create --subscription <id> --resource-group rg-procurement-foundry-synthetic \
+  --template-file infrastructure/foundry-access.bicep
+```
+
+**Workflow.** `.github/workflows/synthetic-campaign.yml` ("Synthetic tender
+campaign") is manual. Inputs: `environment` (`prod-sim`, `qualification` or
+`test`) and `profiles` (`both`, `ci-local` or `deployed`). The
+`ci-local` job starts an ephemeral product on the runner and runs the
+contract scenarios with the real model. The `deployed` job starts the
+environment's private job, waits, and pulls the evidence artifact tagged with
+the job execution. Both judge the evidence with the oracle at the dispatched
+commit, using `oracle.campaign` when that commit has it. `publish` writes
+the attested artifact `campaign-result-<attempt>` with `campaign-result.json`
+and `visible-results.json`, listing the profiles separately. Evidence files
+never become workflow artifacts.
+
+**Limits.**
+
+- No browser is used. Actors call the portal routes and the gateway, and
+  every record says so. The Playwright harness above remains the browser path.
+- The campaign's supplier agent is a Node gateway client. The Python SDK and
+  the Agent Framework reference agent are not exercised by it.
+- A tender is composed from fixture slices. The award runs on the review
+  fixture's seeded offers, not on the offers submitted earlier in the same
+  tender. Lots are unsupported.
+- Observers are mock read-only identities of the same application, so the
+  product-side oracle step reports matched pairs as `inconclusive` at best.
+- The deployed job and the workflow have not run. Local runs used the sandbox
+  `gpt-4.1-mini` deployment; one repetition per mode; no statistical claim.
+- The evidence registry is tamper-evident and append-only by role, not a
+  write-once lock, and has no retention rule.
+
+Scenario authors: see `src/campaign/CONTRIBUTING.md`.
+
 ## Synthetic supplier offer submission for ticket #93
 
 The local supplier gateway supports `POST /gateway/v1/cases/<tender>/offers`

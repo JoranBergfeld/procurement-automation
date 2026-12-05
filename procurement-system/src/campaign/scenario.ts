@@ -64,6 +64,11 @@ export type TenderBinding = {
     workflow: string; unit: "procedure"; buyerContext: string; publicationApplicable: boolean;
     competitive: boolean; agentAssisted: boolean; participatingSuppliers: number; lots: "un-lotted";
     riskPaths: string[];
+    /**
+     * Hours the synthetic personas declare for this tender, posted as labelled stubbed estimates when the
+     * environment has an effort endpoint. They are scenario inputs, never measured and never derived from elapsed time.
+     */
+    declaredEffortHours: { buyer: number; suppliers: Record<string, number> };
   };
   fixtures: { needCase: string; limitsTender: string | null; reviewTender: string | null };
 };

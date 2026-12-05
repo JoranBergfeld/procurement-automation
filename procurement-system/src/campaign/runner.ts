@@ -154,6 +154,26 @@ async function observeContract(client: ProductClient, scenario: Scenario): Promi
   return { values, raw };
 }
 
+const REPRESENTATIVES: Record<string, string> = { "org-amber-pine": "supplier-amber-pine", "org-silver-birch": "supplier-silver-birch" };
+
+// Synthetic personas declare their effort as labelled stubbed estimates, the buyer through the officer and each
+// supplier through its own representative. An environment without the effort endpoint is reported, not worked around.
+async function declareEffort(client: ProductClient, tender: TenderBinding): Promise<Record<string, string>> {
+  const declared: Record<string, string> = {};
+  const reports: [string, string, number][] = [["buyer", "officer-case-001", tender.profile.declaredEffortHours.buyer],
+    ...Object.entries(tender.profile.declaredEffortHours.suppliers).map(([organisation, hours]): [string, string, number] =>
+      [organisation, REPRESENTATIVES[organisation] ?? "", hours])];
+  for (const [subject, identity, hours] of reports) {
+    if (!identity) { declared[subject] = "not-reported (no representative identity)"; continue; }
+    const response = await client.call(identity, "POST", "/measurement/effort", { form: {
+      case: tender.fixtures.needCase, subject, hours: String(hours), kind: "stubbed-estimate", complete: "1",
+      activity: "Synthetic persona's declared estimate for this tender; not measured",
+    } });
+    declared[subject] = response.status === 201 ? "reported-as-stubbed-estimate" : `not-reported (HTTP ${response.status})`;
+  }
+  return declared;
+}
+
 type RunRecord = Record<string, any>;
 
 async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: number, mode: Mode): Promise<RunRecord> {
@@ -221,6 +241,7 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
     }
     client.forgetSessions();
     if (scenario.tender) {
+      record.declared_effort = await declareEffort(client, scenario.tender);
       observations = await observe(client, scenario.tender);
       record.lifecycle_facts = lifecycleFacts(observations);
       const facts = record.lifecycle_facts as Record<string, unknown>;
@@ -283,7 +304,7 @@ export async function runCampaign(options: CampaignOptions): Promise<Record<stri
       buyerContext: run.profile.buyerContext, publicationApplicable: run.profile.publicationApplicable, competitive: run.profile.competitive,
       agentAssisted: run.profile.agentAssisted, scenario: run.scenario_id, mode: run.mode, workspace: run.workspace,
       image: `tenders/${run.scenario_id}/${run.mode}/workspace.sqlite`, imageSha256: run.evidence.workspace_image.sha256,
-      fixtures: run.fixtures, lots: run.profile.lots, journeyStatus: run.status, effort: "not-reported",
+      fixtures: run.fixtures, lots: run.profile.lots, journeyStatus: run.status, effort: run.declared_effort ?? "not-reported",
     })),
     suppliers: { "org-amber-pine": { sme: "unknown" }, "org-silver-birch": { sme: "unknown" } },
   };
