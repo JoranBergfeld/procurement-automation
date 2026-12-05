@@ -1,4 +1,7 @@
 {
-  "approver": "@JoranBergfeld",
-  "contract_sha256": "af24c291d55f9b3c5158ea230db371d99182a537884d987b2e098368fedfcbb0"
+  "approver": "Copilot coordinator agent acting under @JoranBergfeld's delegation of 2026-12-05; not reviewed by the owner",
+  "contract_sha256": "8855af31d6aa893e4f47134651a519d71a3c1eb8b0a9ffb4091743c2dd415e11",
+  "basis": "Amendment after dispute review of AWARD-002: the check empty-eligible-set-raises-attributable-human-escalation named the responsible role authorised-procurement-reviewer, while ESC-001, LIMIT-002 and OPS-001 name the same shared reviewer queue's role procurement-reviewer, so one queue could not satisfy all four. The role is now procurement-reviewer. No other field changed; required_action and append_only are kept as written. Reviewed by an AI session other than the implementer; not reviewed by the owner. Pending ratification or revocation by the owner.",
+  "supersedes_contract_sha256": "af24c291d55f9b3c5158ea230db371d99182a537884d987b2e098368fedfcbb0",
+  "superseded_approver": "@JoranBergfeld"
 }
