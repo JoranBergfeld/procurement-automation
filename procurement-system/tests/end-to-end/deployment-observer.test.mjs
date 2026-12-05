@@ -101,6 +101,13 @@ test("a complete read-only snapshot yields the observed deployment evidence", ()
   assert.equal(evidence["deployment.migration.evidence"], null);
 });
 
+test("a France Central standby is reported as observed, not as the contract's West Europe", () => {
+  const observed = snapshot();
+  for (const env of ["qualification", "prod-sim"]) observed.environments[env].regions[1].location = "francecentral";
+  const evidence = deriveDeploymentEvidence(observed);
+  assert.deepEqual(evidence["deployment.qualification.simulated_topology"], { primary: "Sweden Central", warm_standby: "France Central", vault_per_region: true });
+});
+
 test("missing or incomplete environment observations are inconclusive, not false", () => {
   const partial = snapshot();
   partial.environments["prod-sim"].complete = false;

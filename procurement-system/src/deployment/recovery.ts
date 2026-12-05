@@ -103,7 +103,7 @@ export async function runRecoveryExercise(input: RecoveryExerciseInput) {
 
   await input.record({ type: "failover-initiated", actor_id: input.operator.id, actor_type: input.operator.type, authorized, at: input.clock() });
 
-  const region = input.standbyRegion ?? "westeurope";
+  const region = input.standbyRegion ?? "francecentral";
   const started = await json(["containerapp", "job", "start", "--name", input.standbyJourneyJob, "--output", "json"]);
   let status = "Unknown";
   for (let attempt = 0; attempt < (input.pollAttempts ?? 120); attempt++) {

@@ -562,7 +562,11 @@ What is deployed (`infrastructure/main.bicep`, Azure Verified Modules plus expli
 
 - One resource group per environment, `rg-procurement-<test|qualification|prod-sim>-synthetic`,
   tagged synthetic-only. `test` deploys Sweden Central only; `qualification`
-  and `prod-sim` add a West Europe warm standby.
+  and `prod-sim` add a France Central warm standby (`standbyLocation`). Decision
+  #39 and draft `DEPLOY-001`/`DEPLOY-002` name West Europe, but West Europe SQL
+  is `ProvisioningDisabled` for the sandbox subscription, so France Central is
+  used until the region is revisited. The collector reports the observed
+  `France Central`; it does not claim the contract's West Europe topology.
 - Per region: an internal Container Apps environment in its own VNet with public
   network access disabled, an internal-ingress single-replica app, a manual
   private journey job, and a Key Vault (RBAC, purge protection, private endpoint,
@@ -726,8 +730,8 @@ adapter was recovered by a separate container process.
 The target West Europe SQL server returned Azure `ProvisioningDisabled` for
 this subscription (as did North Europe, Norway East and Germany West Central),
 so the **validation** standby was placed in **France Central** instead; the
-product templates still target West Europe and need a quota exception or a
-region decision before qualification/prod-sim. In the validation group a
+product templates now default to France Central for qualification/prod-sim
+too (revisitable if a West Europe quota exception is granted). In the validation group a
 Basic 5-DTU active geo-secondary (`secondaryType: Geo`, ASYNC, seeding 100%,
 link state `CATCH_UP`) and a **manual** failover group
 (`sql-procurement-durable-fog`, one database, partner role `Secondary`) were

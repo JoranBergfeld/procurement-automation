@@ -31,7 +31,7 @@ test("the environment template requires a digest image and synthetic environment
   assert.equal(template.parameters.imageReference.defaultValue, undefined);
   assert.equal(template.parameters.syntheticAccessKey.type, "securestring");
   assert.equal(template.parameters.primaryLocation.defaultValue, "swedencentral");
-  assert.equal(template.parameters.standbyLocation.defaultValue, "westeurope");
+  assert.equal(template.parameters.standbyLocation.defaultValue, "francecentral", "West Europe SQL is ProvisioningDisabled for the sandbox subscription");
 });
 
 test("the single-region test environment scales to zero while standby environments stay warm", () => {

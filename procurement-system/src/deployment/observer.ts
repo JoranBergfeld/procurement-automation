@@ -38,7 +38,7 @@ export type DeploymentSnapshot = {
   environments: Record<string, ObservedEnvironment | undefined>;
 };
 
-const REGION_NAMES: Record<string, string> = { swedencentral: "Sweden Central", westeurope: "West Europe" };
+const REGION_NAMES: Record<string, string> = { swedencentral: "Sweden Central", westeurope: "West Europe", francecentral: "France Central" };
 const DIGEST = /@(sha256:[0-9a-f]{64})$/;
 
 function distinct<T>(values: T[]) {
