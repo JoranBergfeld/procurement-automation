@@ -77,10 +77,11 @@ had no such view for most checks:
 
 - AGENT-001 `permitted-sdk-route` is unavailable: the campaign actor is an HTTP client, not the Python supplier SDK,
   and the gateway cannot verify which client library called it.
-- "Acknowledged after confirmation" is read from the two instants of a confirmation receipt (when the secondary
-  confirmed and when the outcome was recorded). The geo-confirmation path records a receipt; the labelled local
-  simulation does not. In a local run, SUBMIT-001 `accepted-exact-signed-version`, the three REV-001 and the two REV-002
-  acknowledgement checks are therefore inconclusive, although the actions are accepted and acknowledged.
+- "Acknowledged after confirmation" is read from the two instants of a confirmation receipt (when the confirmation
+  was applied and when the outcome was recorded), never inferred from the outcome. The geo-confirmation path records
+  a receipt, and the labelled local simulation records a labelled one of its own (`simulated: true`). Without a
+  receipt, SUBMIT-001 `accepted-exact-signed-version`, the three REV-001 and the two REV-002 acknowledgement checks
+  are inconclusive.
 - REV-001 gave two checks the same surface and evidence name with different expected versions. This was reported as
   a contract dispute and not worked around. The contract was amended under custody to give each check its own
   evidence name (expected values unchanged); the scenario reports each action's own signature under those names.
@@ -96,9 +97,6 @@ had no such view for most checks:
 - Is the offer register acceptable before opening? See the [assumptions](../assumptions/supplier-side-campaign-observations.md).
 - Should the gateway decision log keep returned content, or only its hash?
 - Should a stopped variant attempt be recorded as an attributable event?
-- Should the labelled local simulation record a receipt with the instant of its simulated confirmation, so that the
-  order of confirmation and acknowledgement can be observed locally? That is a change to the confirmation boundary and
-  is left to its owner.
 
 ## Sources
 

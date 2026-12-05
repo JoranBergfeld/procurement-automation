@@ -84,6 +84,10 @@ test("an acceptance record carries the acknowledgement order only from the recei
     confirmation_within_timeout: true, acknowledged: true, ...extra }] });
   const receipt = { confirmation: { confirmed_at: "2026-01-01T10:00:00.000Z" }, resolved_at: "2026-01-01T10:00:01.000Z" };
   assert.equal(acceptance(receipt).acknowledgement_after_confirmation, true);
+  // The local simulation's labelled receipt carries the same two instants; equal instants count as not earlier.
+  assert.equal(acceptance({ simulated_confirmation: { simulated: true, confirmed_at: "2026-01-01T10:00:00.000Z" }, resolved_at: "2026-01-01T10:00:00.000Z" })
+    .acknowledgement_after_confirmation, true);
+  assert.equal(acceptance({ simulated_confirmation: { simulated: true, confirmed_at: null }, resolved_at: "2026-01-01T10:00:00.000Z" }), undefined);
   assert.equal(acceptance({ ...receipt, resolved_at: "2026-01-01T09:00:00.000Z" }).acknowledgement_after_confirmation, false);
   assert.equal(acceptance({ ...receipt, acknowledged: false }).acknowledgement_after_confirmation, false);
   assert.equal(acceptance({}), undefined, "no receipt, no order");

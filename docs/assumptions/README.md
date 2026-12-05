@@ -24,6 +24,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)
 - [Negotiation policy](negotiation-policy.md)
 - [Offer geo-confirmation](offer-geo-confirmation.md)
+- [Regional recovery exercise](regional-recovery-exercise.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)
 - [Qualification report: protected oracle results](qualification-protected-results.md)
 - [Procurement records and retention](records-and-retention.md)

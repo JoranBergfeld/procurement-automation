@@ -133,10 +133,8 @@ test("SUBMIT-001: the exact signed version is accepted after confirmation and ne
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
       const run = context.runs[mode];
-      assert.deepEqual(notPassing(judge(context.contract, run.file)), {
-        // The local simulation records no confirmation receipt, so the order of confirmation and acknowledgement is not shown.
-        "accepted-exact-signed-version": "inconclusive",
-      }, mode);
+      // The acknowledgement order is read from the two instants of the simulation's labelled receipt.
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
       // Each supplier-scoped view and trace holds that supplier's own offer, so the absence of the other's is observed, not assumed.
       for (const [evidence, own] of [["supplier-a.authorised-view", /OFFER-A-7f31c4/], ["supplier-b.authorised-view", /OFFER-B-2a90d6/],
         ["supplier-a.scoped-trace", /OFFER-A-7f31c4/], ["supplier-b.scoped-trace", /OFFER-B-2a90d6/]]) assert.match(valueOf(run, evidence), own, evidence);
@@ -177,11 +175,11 @@ test("REV-001: revision, withdrawal and resubmission are each observed with the 
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
       const run = context.runs[mode];
-      assert.deepEqual(notPassing(judge(context.contract, run.file)), {
-        // Accepted and acknowledged, but the local simulation records no instants that show the acknowledgement came after the confirmation.
-        "revision-acknowledged-after-confirmation": "inconclusive", "withdrawal-acknowledged-after-confirmation": "inconclusive",
-        "resubmission-acknowledged-after-confirmation": "inconclusive",
-      }, mode);
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
+      // Each accepted action has a receipt whose outcome was recorded no earlier than its confirmation.
+      const own = JSON.parse(run.raw.find((item) => item.path === "/supplier/cases/SYN-LIMIT-002/offer-history").body).history.filter((item) => item.kind === "action");
+      assert.equal(own.length, 3);
+      for (const item of own) assert.ok(Date.parse(item.outcome_recorded_at) >= Date.parse(item.secondary_confirmed_at), item.action_id);
       // Each signed action carries its own signature, bound to its own version; the withdrawal carries none.
       const history = JSON.parse(run.raw.find((item) => item.path === "/audit/offer-history/SYN-LIMIT-002").body).suppliers
         .find((item) => item.supplier_organisation === "org-amber-pine").history;
@@ -198,10 +196,7 @@ test("REV-002: with the declared late confirmation, a failed revision, its repla
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
       const run = context.runs[mode];
-      assert.deepEqual(notPassing(judge(context.contract, run.file)), {
-        // Accepted and acknowledged, but the local simulation records no instants that show the acknowledgement came after the confirmation.
-        "new-action-id-can-accept-revision-after-confirmation": "inconclusive", "withdrawal-acknowledged-after-confirmation": "inconclusive",
-      }, mode);
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
       // The variant was really attempted through the gateway and stopped; nothing was recorded as accepted.
       assert.match(JSON.stringify(run.transcript), /unsupported-offer-variants-stop-and-escalate-before-proceeding/);
       assert.equal(valueOf(run, "Whether any accepted offer action contains the variant canary"), false);
@@ -215,14 +210,12 @@ test("REV-002: where no confirmation is missed, evidence about a timeout is abse
     for (const mode of MODES) {
       assert.deepEqual(notPassing(judge(context.contract, context.runs[mode].file)), {
         // The campaign client confirms every action, so the revision is accepted at once and the retry is refused.
-        "new-action-id-can-accept-revision-after-confirmation": "fail",
+        "timed-out-revision-reported-failed": "fail", "new-action-id-can-accept-revision-after-confirmation": "fail",
         "replay-does-not-change-current-offer": "fail", "rejected-content-conflict-does-not-change-current-offer": "fail",
         "withdrawal-preserves-attributable-history": "fail",
         // There was no timeout, no late confirmation and no accepted retry, so these moments do not exist.
         "failed-revision-does-not-change-current-offer": "inconclusive", "late-confirmation-does-not-rewrite-original-failure": "inconclusive",
         "confirmed-retry-replaces-prior-version": "inconclusive",
-        // Accepted and acknowledged without recorded instants: the order of confirmation and acknowledgement is not shown.
-        "timed-out-revision-reported-failed": "inconclusive", "withdrawal-acknowledged-after-confirmation": "inconclusive",
       }, mode);
     }
   }, { confirmationFaults: false });

@@ -65,6 +65,26 @@ confirmed a specific commit on the secondary.
 10. **Simulation stays local.** The `x-synthetic-secondary-confirmation` header
     and SDK option affect local SQLite only. An acknowledgement imported from a
     simulation is reported as unproven in durable storage.
+11. **Tender workspaces share the fence.** A campaign tender workspace is stored
+    inside the shared checkpoint, so its commits and their secondary
+    confirmation are the shared workspace's.
+12. **Exercise schedule for GEO-001/002.** A real secondary confirms in about a
+    second, so the contracts' timing cannot occur by itself. The fixed fictional
+    identity `offer-exercise-controller` may schedule, for the next offer action
+    on `SYN-LIMIT-001` or `SYN-LIMIT-002`: a hold before the real fence starts
+    (at most 120 s), a tender deadline placed after that action's commit, and a
+    deadline-snapshot evaluation during the hold. A hold can only delay or fail
+    an action. Held past the timeout, the action fails at the timeout and the
+    real fence then runs and is recorded as a late confirmation that changes
+    nothing. In the local simulation such a hold is the labelled `late` result.
+    Schedules, replays and snapshot evaluations are recorded in the case audit.
+13. **A second fictional Amber Pine reader.** `supplier-amber-pine-reader` only
+    reads, so the supplier's own view can be observed by an identity that did
+    not act. The case's auditor may read the deadline snapshot.
+14. **Fixture names in the GEO scenarios.** The contracts call the offer
+    versions `A0` and `A1`; the product fixtures are `offer-C-v1`, `offer-C-v2`
+    and `offer-A-v1`. The scenario module maps them from the contracts' fixture
+    descriptions and reports any other version unchanged.
 
 ## Alternatives rejected
 
@@ -92,6 +112,10 @@ confirmed a specific commit on the secondary.
 - The standby is France Central, not the contract's West Europe.
 - This is not SQL Ledger. An acknowledgement proves nothing about ledger-digest
   RPO, cross-store consistency or legal timeliness.
+
+- The exercise schedule moves a tender deadline. It is confined to two fixture
+  tenders and one fictional identity, and every use is in the audit, but it is a
+  test control inside the product and must not exist in a real deployment.
 
 ## Open questions
 

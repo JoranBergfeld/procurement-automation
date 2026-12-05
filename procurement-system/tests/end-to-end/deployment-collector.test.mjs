@@ -235,4 +235,20 @@ test("SQL permission evidence is collected only from successful probe jobs with 
   const unknownFreshness = await collectEnvironment({ runner: missingExecutionTime, subscriptionId: SUB, environment: "qualification" });
   assert.equal(unknownFreshness.datastore.runtime, undefined);
   assert.match(unknownFreshness.datastore.error, /execution time/);
+  // A gap says which of its causes was observed, so an operator can tell log lag from a probe that predates the release.
+  const notIngested = async (command, args) => args[0] === "rest"
+    ? { exitCode: 0, stdout: JSON.stringify({ tables: [{ rows: [["starting"]] }] }), stderr: "" } : runner(command, args);
+  assert.match((await collectEnvironment({ runner: notIngested, subscriptionId: SUB, environment: "qualification" })).datastore.error,
+    /Missing or stale SQL runtime probe result: execution probe-execution has no probe output in the workspace yet/);
+  const beforeRelease = async (command, args) => {
+    const result = await runner(command, args);
+    if (args.slice(0, 3).join(" ") === "containerapp revision list") {
+      const revisions = JSON.parse(result.stdout);
+      for (const revision of revisions) revision.properties.createdTime = "2026-01-03T00:00:00Z";
+      result.stdout = JSON.stringify(revisions);
+    }
+    return result;
+  };
+  assert.match((await collectEnvironment({ runner: beforeRelease, subscriptionId: SUB, environment: "qualification" })).datastore.error,
+    /Missing or stale SQL runtime probe result: observed 2026-01-02T00:00:01Z, before the active revision created 2026-01-03T00:00:00Z/);
 });

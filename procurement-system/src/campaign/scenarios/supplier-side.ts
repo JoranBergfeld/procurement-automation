@@ -295,11 +295,11 @@ const submit001: Scenario = {
     id: "SUBMIT-001",
     observations: [
       offersAudit("SYN-LIMIT-001", {
-        // The flag is read from the two instants of the confirmation receipt. Where the product recorded no receipt
-        // (the labelled local simulation), the order is not shown and the acceptance record is incomplete.
+        // The flag is read from the two instants of the confirmation receipt, whether it is a geo-secondary receipt or
+        // the labelled receipt of the local simulation. Without a receipt the order is not shown.
         "submission.acceptance": (body) => {
           const item = last(of(body, AMBER));
-          const order = recordedAfterConfirmation(item?.confirmation?.confirmed_at, item?.resolved_at);
+          const order = recordedAfterConfirmation((item?.confirmation ?? item?.simulated_confirmation)?.confirmed_at, item?.resolved_at);
           return order === undefined ? undefined
             : { ...pick(item, ["status", "offer_version", "signed_version", "signature_mode", "secondary_confirmation", "confirmation_within_timeout"]),
               acknowledgement_after_confirmation: item.acknowledged === true && order };
