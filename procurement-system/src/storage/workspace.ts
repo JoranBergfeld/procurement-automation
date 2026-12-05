@@ -1,7 +1,31 @@
 import { DatabaseSync } from "node:sqlite";
 
+// One durable primary commit of the workspace.
+export type CheckpointCommit = { version: number; sha256: string; committedAt: string };
+
+// What the geo-secondary was observed to hold for one specific commit. Unconfirmed results carry a failure.
+export type SecondaryConfirmation = {
+  confirmed: boolean;
+  method: string;
+  checkpoint_version: number | null;
+  checkpoint_sha256: string | null;
+  primary_committed_at: string | null;
+  primary_server: string | null;
+  secondary_server: string | null;
+  secondary_version: number | null;
+  secondary_observed_at: string | null;
+  confirmed_at: string | null;
+  elapsed_ms: number;
+  timeout_ms: number;
+  failure: string | null;
+};
+
 export interface WorkspaceStore {
   run<T>(operation: (db: DatabaseSync) => T | Promise<T>): Promise<T>;
+  // Only stores with a separately committed checkpoint report what they committed.
+  commit?<T>(operation: (db: DatabaseSync) => T | Promise<T>): Promise<{ output: T; commit: CheckpointCommit }>;
+  // Only stores with a geo-secondary can confirm a commit on it.
+  confirmOnSecondary?(commit: CheckpointCommit, timeoutMs: number): Promise<SecondaryConfirmation>;
   close(): Promise<void>;
 }
 

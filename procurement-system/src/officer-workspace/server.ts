@@ -14,6 +14,7 @@ import {
 import { handleLimits } from "./limits.ts";
 import { handleOperations } from "./operations.ts";
 import { handleOffers } from "./offers.ts";
+import { handleRecoveryProbe, RECOVERY_OBSERVER, RECOVERY_OPERATOR } from "./recovery-probe.ts";
 import { handleClarifications } from "./clarifications.ts";
 import { handleBuyerClarification } from "./buyer-clarification.ts";
 import { handleReviews } from "./reviews.ts";
@@ -66,8 +67,13 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "ops-supplier-ops001-work-resume": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops001-work-cancel": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops002-paused-work": { create: false, edit: false, approve: false, view: false, audit: null },
+<<<<<<< HEAD
   ...Object.fromEntries(evidenceDeliveryIdentities.map((identity) =>
     [identity, { create: false, edit: false, approve: false, view: false, audit: null }])),
+=======
+  [RECOVERY_OPERATOR]: { create: false, edit: false, approve: false, view: false, audit: null },
+  [RECOVERY_OBSERVER]: { create: false, edit: false, approve: false, view: false, audit: null },
+>>>>>>> origin/main
 };
 const mockTokens = new Map<string, string>();
 
@@ -216,6 +222,7 @@ async function handle(db: DatabaseSync, req: IncomingMessage, res: ServerRespons
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleTransparency(db, req, res, url, user)) return;
   if (await handleAccess(db, req, res, url, user)) return;
+  if (await handleRecoveryProbe(db, req, res, url, user)) return;
   if (await handleOffers(db, req, res, url, user)) return;
   if (await handleReviews(db, req, res, url, user)) return;
   if (await handleAward(db, req, res, url, user)) return;
