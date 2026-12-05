@@ -106,14 +106,20 @@ const validAsOf = (value: string): boolean =>
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(value) && Date.parse(value) <= Date.now();
 const until = (time: unknown, asOf: string): boolean => Date.parse(String(time)) <= Date.parse(asOf);
 
-/** The supplier's scoped record, now or as it stood at `at`. An earlier snapshot states the instant it was asked for. */
+/** When the latest of the given entries was recorded; null when there is none. */
+const latest = (times: unknown[]): string | null => times.map(String).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null;
+
+/**
+ * The supplier's scoped record, now or as it stood at `at`. A record read at an earlier instant states its own
+ * as-of (the fixture's as-of, or when its latest included entry was recorded), never the instant that was asked for.
+ */
 function record(db: DatabaseSync, caseId: string, org: string, at?: string): Row {
   if (caseId === "case-a") {
     const partial = !!at && Date.parse(at) < Date.parse(aAsOf);
     // The manifest covers the whole fixed fixture only; a partial snapshot stays unverified.
     const verified = !partial && createHash("sha256").update(JSON.stringify({ events: aEvents, content: aContent })).digest("hex") === aDigest;
     return {
-      scope: "case-a/supplier-a", as_of: partial ? at : aAsOf,
+      scope: "case-a/supplier-a", as_of: partial ? latest(aEvents.filter((event) => until(event.time, at!)).map((event) => event.time)) : aAsOf,
       integrity: verified ? "verified" : "unknown", completeness: verified ? "complete" : "unknown",
       completeness_scope: "case-a/supplier-a", verification_basis: "synthetic-fixed-fixture-manifest",
       events: partial ? aEvents.filter((event) => until(event.time, at!)) : aEvents, content: aContent,
@@ -127,7 +133,8 @@ function record(db: DatabaseSync, caseId: string, org: string, at?: string): Row
     const partial = !!at && Date.parse(at) < Date.parse(tAsOf);
     return {
       scope: `case-t/${own.party}`,
-      as_of: disclosures.length ? at ?? new Date().toISOString() : partial ? at : tAsOf,
+      as_of: disclosures.length ? (at ? latest(disclosures.map((item) => item.created_at)) : new Date().toISOString())
+        : partial ? latest([tClarification].filter((event) => until(event.time, at!)).map((event) => event.time)) : tAsOf,
       integrity: "unknown", completeness: "unknown",
       record: { name: own.name, identifier: own.identifier, content: own.content },
       events: [tClarification].filter((event) => !at || until(event.time, at)),
@@ -147,7 +154,7 @@ function record(db: DatabaseSync, caseId: string, org: string, at?: string): Row
     ...questions.map((r) => ({ id: r.id, actor: r.actor, source: "supplier-reported", time: r.created_at, text: r.text })),
     ...clarifications.map((r) => ({ id: r.id, actor: "procurement officer", source: "platform-observed", time: r.created_at, text: r.text })),
   ].sort((a, b) => String(a.time).localeCompare(String(b.time)) || String(a.id).localeCompare(String(b.id)));
-  return { scope: `${caseId}/${org}`, as_of: asOf, integrity: "unknown", completeness: "unknown", events };
+  return { scope: `${caseId}/${org}`, as_of: at ? latest(events.map((event) => event.time)) : asOf, integrity: "unknown", completeness: "unknown", events };
 }
 
 const escalationRow = (r: Row): Row =>

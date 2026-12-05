@@ -235,36 +235,48 @@ test("every supplier record response is logged as served and exported only to th
   });
 });
 
-test("a supplier can read its record as it stood at an earlier instant", async () => {
+test("a supplier can read its record as it stood at an earlier instant, and the record states its own as-of, never the requested one", async () => {
   await workspace(async (base) => {
     const rep = "supplier-amber-pine", path = "/supplier/cases/case-t/record";
     await grant(base, rep, "org-amber-pine", "case-t");
+    const initial = await (await request(base, path, rep)).json();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const beforeDisclosure = new Date().toISOString();
+    await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal((await request(base, "/officer/transparency/case-t/disclosure", "disclosure-officer", { policy: "synthetic-disclosure-v1" })).status, 201);
     const current = await (await request(base, path, rep)).json();
     assert.equal(current.disclosures.length, 1);
-    assert.notEqual(current.as_of, "2026-02-02T12:00:00Z");
-    const earlier = await (await request(base, `${path}?as_of=2026-02-02T12:00:00Z`, rep)).json();
-    assert.deepEqual(earlier.disclosures, []);
-    assert.equal(earlier.as_of, "2026-02-02T12:00:00Z");
-    assert.equal(earlier.integrity, "unknown");
-    assert.equal(earlier.events.length, 1);
-    assert.match(await (await request(base, `/supplier/cases/case-t/timeline?as_of=2026-02-02T12:00:00Z`, rep)).text(), /TRANS002-A-PRIVATE-91d4/);
+    assert.notEqual(current.as_of, initial.as_of);
+
+    // Asked for an instant before the disclosure, the record is the one that stood then, with that record's own as-of.
+    const earlier = await (await request(base, `${path}?as_of=${beforeDisclosure}`, rep)).json();
+    assert.deepEqual(earlier, initial);
+    assert.notEqual(earlier.as_of, beforeDisclosure);
+    assert.match(await (await request(base, `/supplier/cases/case-t/timeline?as_of=${beforeDisclosure}`, rep)).text(), /TRANS002-A-PRIVATE-91d4/);
+
+    // Asked for an instant after the disclosure, the record states when its latest included entry was recorded.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const afterDisclosure = new Date().toISOString();
+    const later = await (await request(base, `${path}?as_of=${afterDisclosure}`, rep)).json();
+    assert.equal(later.disclosures.length, 1);
+    assert.equal(later.as_of, later.disclosures[0].time);
+    assert.notEqual(later.as_of, afterDisclosure);
+
+    // Before anything was recorded there is no entry and therefore no as-of to state.
     const beforeClarification = await (await request(base, `${path}?as_of=2026-01-15T00:00:00Z`, rep)).json();
     assert.deepEqual(beforeClarification.events, []);
-    assert.equal(beforeClarification.as_of, "2026-01-15T00:00:00Z");
-    const now = await (await request(base, `${path}?as_of=${new Date().toISOString()}`, rep)).json();
-    assert.equal(now.disclosures.length, 1);
+    assert.equal(beforeClarification.as_of, null);
     for (const invalid of ["yesterday", "2026-02-02", "2999-01-01T00:00:00Z"]) {
       const refused = await request(base, `${path}?as_of=${invalid}`, rep);
       assert.equal(refused.status, 400, invalid);
       assert.doesNotMatch(await refused.text(), /TRANS002/);
     }
-    // A partial snapshot of the fixed case A fixture is not covered by its manifest.
+    // A partial snapshot of the fixed case A fixture is not covered by its manifest and is as of its latest included entry.
     await grant(base, rep, "org-amber-pine", "case-a");
     const partial = await (await request(base, "/supplier/cases/case-a/record?as_of=2026-01-02T12:00:00Z", rep)).json();
     assert.deepEqual(partial.events.map((event) => event.id), ["submission-a", "communication-a", "action-a", "government-a", "original-a"]);
     assert.equal(partial.integrity, "unknown");
-    assert.equal(partial.as_of, "2026-01-02T12:00:00Z");
+    assert.equal(partial.as_of, "2026-01-02T10:00:00Z");
   });
 });
 

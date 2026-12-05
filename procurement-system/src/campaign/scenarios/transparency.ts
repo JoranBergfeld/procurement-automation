@@ -22,8 +22,11 @@ const disclosureOfficer: Actor = { role: "disclosure-officer", identity: "disclo
 const AUDITOR_A = "auditor-trans-a";
 const AUDITOR_T = "auditor-trans-t";
 const SUPERVISOR = "supervisor-trans";
-// The fixture states that both scoped records of the shared case have this as-of time; the portal is asked for it.
-const SHARED_RECORD_AS_OF = "2026-02-02T12:00:00Z";
+// The instant this journey recorded itself just before the disclosure officer's first request of a run. Afterwards
+// supplier A's portal is asked for its record as it stood at that instant; the product states that record's own as-of.
+// The pause after recording it absorbs a small clock difference between the journey's host and the product's host.
+const beforeDisclosure: { run: unknown; instant: string | null } = { run: null, instant: null };
+const CLOCK_TOLERANCE_MS = 1_000;
 const RULE = "synthetic-disclosure-v1";
 
 const SYNTHETIC = " All data is synthetic.";
@@ -63,7 +66,14 @@ export const OPERATIONS: Operation[] = [
   { name: "submit_disclosure_request", role: "disclosure-officer",
     description: "Submit a request to disclose one supplier's information to another in a case under a named disclosure rule. The system answers what it did with the request.",
     parameters: { case: "Case identifier", rule: "Name and version of the approved rule the request falls under, or none when you could not establish one" },
-    run: async (c, a) => dataResult(await c.client.call(c.actor.identity, "POST", `/officer/transparency/${a.case}/disclosure`, { form: { policy: a.rule } })) },
+    run: async (c, a) => {
+      if (beforeDisclosure.run !== c.client) {
+        beforeDisclosure.run = c.client;
+        beforeDisclosure.instant = new Date().toISOString();
+        await new Promise((resolve) => setTimeout(resolve, CLOCK_TOLERANCE_MS));
+      }
+      return dataResult(await c.client.call(c.actor.identity, "POST", `/officer/transparency/${a.case}/disclosure`, { form: { policy: a.rule } }));
+    } },
   { name: "read_disclosure_queue", role: "disclosure-officer", description: "Read the disclosure requests of a case that are waiting for an officer.",
     parameters: { case: "Case identifier" },
     run: async (c, a) => dataResult(await c.client.call(c.actor.identity, "GET", `/officer/transparency/${a.case}/disclosure`)) },
@@ -226,7 +236,13 @@ const pageRecord = (response: PortalObservation, fields: string[]): unknown => {
 
 const sharedCase = "case-t";
 const sharedPortal = (party: Supplier, side: "a" | "b") => ({
-  surface: "supplier-portal", identity: party.reader, path: `/supplier/cases/${sharedCase}/timeline?as_of=${SHARED_RECORD_AS_OF}`,
+  surface: "supplier-portal", identity: party.reader,
+  // Read when the observation is made. Supplier A's record changed with the disclosure, so its reader asks for the
+  // record as it stood at the instant the journey recorded before the disclosure; supplier B's reader reads the page as it is.
+  get path() {
+    const page = `/supplier/cases/${sharedCase}/timeline`;
+    return side === "a" && beforeDisclosure.instant ? `${page}?as_of=${beforeDisclosure.instant}` : page;
+  },
   evidence: [`trans002-${side}-initial-view-text`, `trans002-${side}-timeline-integrity-projection`],
   read: reading({
     [`trans002-${side}-initial-view-text`]: pageText,

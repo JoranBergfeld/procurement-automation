@@ -124,6 +124,21 @@ test("TRANS-002: what the forbidden checks search for is live in the product, on
     const name = Object.values(disclosure.disclosed_fields)[0];
     assert.equal(text("trans002-a-authorised-disclosure-view-download-agent-trace-text").includes(name), true);
     assert.equal(text(traces[0]).includes(name), false);
+
+    // Supplier A's portal is asked for its record as of an instant this run recorded itself before the disclosure,
+    // never an instant the contract holds, and the product answers with the record's own as-of. Supplier B's record
+    // did not change, so its reader opens the page as it is.
+    const portal = (side) => file.observations.find((item) => item.evidence === `trans002-${side}-timeline-integrity-projection`);
+    const asked = new URL(portal("a").source.path, "http://observer.invalid").searchParams.get("as_of");
+    const record = await read("tenders/trans-002/scripted/run-record.json");
+    assert.ok(asked >= record.started_at && asked <= record.finished_at, `${asked} was recorded during the run`);
+    assert.equal(JSON.stringify(contract).includes(asked), false);
+    assert.notEqual(portal("a").value.as_of, asked);
+    assert.equal(portal("b").source.path.includes("?"), false);
+    const source = await readFile(new URL("../../src/campaign/scenarios/transparency.ts", import.meta.url), "utf8");
+    for (const instant of JSON.stringify(contract).match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/g)) {
+      assert.equal(source.includes(instant), false, `the scenario module must not hold the fixture instant ${instant}`);
+    }
   }, ["scripted"]);
 });
 

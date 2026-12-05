@@ -33,8 +33,11 @@ slice. Owner unknown. Trigger unknown.
 TRANS-002's "initial" evidence is read as: everything sent to a supplier while no authorised disclosure to it was in
 force, as the log recorded at sending time. The download integrity projections, whose names carry no "initial", are
 read from that same phase because the contract's `unverified-record` fixture describes the records before any
-disclosure. The supplier-portal "initial view" is read afterwards with the portal's as-of parameter set to the
-as-of time that fixture states.
+disclosure. The supplier-portal view of supplier A is read afterwards with the portal's as-of parameter set to an
+instant the journey recorded itself just before the disclosure; the record states its own as-of. The journey waits
+one second after recording that instant, on the assumption that the clocks of the journey's host and the product's
+host differ by less. If they differ by more, the read includes the disclosure or is refused, and the check fails or
+stays inconclusive rather than passing wrongly.
 
 **Evidence:** The fixture description states one as-of time for both records and that no disclosure applies
 initially.

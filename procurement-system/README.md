@@ -1443,7 +1443,9 @@ protected evidence and the outcome, never the evidence) and the escalation
 queue at `GET /officer/transparency/case-t/disclosure`. These fictional
 identities are seeded into `access_people` with kinds that grant nothing else.
 Supplier record routes accept `?as_of=<UTC instant>` to read the record as it
-stood at an earlier instant; a future or malformed instant is refused, and a
+stood at an earlier instant. The record states its own as-of (the fixture's
+as-of, or when its latest included entry was recorded), never the instant asked
+for. A future or malformed instant is refused, and a
 partial snapshot of the fixed `case-a` fixture is `unknown` because its
 manifest covers the whole fixture only.
 
