@@ -1,0 +1,119 @@
+{
+  "generated_at": "2026-12-05T21:49:16.498Z",
+  "report": {
+    "id": "fc3b9080-0e5f-45e5-9fb0-0b62a5e827df",
+    "url": "https://app.fabric.microsoft.com/groups/24af2368-acc5-4381-af71-5d7167f0a00f/reports/fc3b9080-0e5f-45e5-9fb0-0b62a5e827df"
+  },
+  "page": "Procurement KPIs (synthetic)",
+  "screenshot": "fabric-kpi-report-fixture-data.png",
+  "caution_textbox_rendered": true,
+  "visuals": [
+    {
+      "title": "Datasets published",
+      "type": "card",
+      "header": [
+        "Datasets"
+      ],
+      "renderedRows": 1,
+      "expectedRows": 1,
+      "rowCountMatches": true,
+      "values": [
+        "4"
+      ]
+    },
+    {
+      "title": "Source observations",
+      "type": "card",
+      "header": [
+        "Source observations"
+      ],
+      "renderedRows": 1,
+      "expectedRows": 1,
+      "rowCountMatches": true,
+      "values": [
+        "117"
+      ]
+    },
+    {
+      "title": "Reconciliation checks passed",
+      "type": "card",
+      "header": [
+        "Checks passed"
+      ],
+      "renderedRows": 1,
+      "expectedRows": 1,
+      "rowCountMatches": true,
+      "values": [
+        "19"
+      ]
+    },
+    {
+      "title": "Reconciliation checks failed",
+      "type": "card",
+      "header": [
+        "Checks failed"
+      ],
+      "renderedRows": 1,
+      "expectedRows": 1,
+      "rowCountMatches": true,
+      "values": [
+        "0"
+      ]
+    },
+    {
+      "title": "KPI roll-ups by dataset and workflow",
+      "type": "tableEx",
+      "header": [
+        "dataset",
+        "workflow",
+        "unit_type",
+        "metric",
+        "eligible",
+        "observed",
+        "missing",
+        "coverage",
+        "total_hours",
+        "measured_hours",
+        "estimated_hours",
+        "mean_hours",
+        "median_hours",
+        "not_applicable",
+        "unknown_applicability",
+        "invalid_order"
+      ],
+      "renderedRows": 28,
+      "expectedRows": 28,
+      "rowCountMatches": true
+    },
+    {
+      "title": "Provenance",
+      "type": "tableEx",
+      "header": [
+        "dataset",
+        "as_of",
+        "source_observation_count",
+        "calculation_version",
+        "scope",
+        "source_digest"
+      ],
+      "renderedRows": 4,
+      "expectedRows": 4,
+      "rowCountMatches": true
+    },
+    {
+      "title": "Reconciliation checks by dataset",
+      "type": "tableEx",
+      "header": [
+        "dataset",
+        "check_id",
+        "passed",
+        "kind",
+        "contract"
+      ],
+      "renderedRows": 19,
+      "expectedRows": 19,
+      "rowCountMatches": true
+    }
+  ],
+  "passed": true
+}

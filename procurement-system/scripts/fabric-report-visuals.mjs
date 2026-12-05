@@ -50,6 +50,7 @@ try {
     const active = pages.find((p) => p.isActive) ?? pages[0];
     const visuals = [];
     for (const visual of await active.getVisuals()) {
+      if (visual.type === "textbox") { visuals.push({ title: visual.title, type: visual.type, text: true }); continue; }
       try {
         visuals.push({ title: visual.title, type: visual.type, data: (await visual.exportData(models.ExportDataType.Summarized, 5000)).data });
       } catch (error) {
@@ -69,7 +70,7 @@ try {
 
 // Each visual's exported rows are compared with the rows its own query returned from the model during fabric:apply.
 const parse = (csv) => csv.trim().split(/\r?\n/).map((line) => line.split(",").map((cell) => cell.replace(/^"|"$/g, "")));
-const rendered = result.visuals.map((v) => {
+const rendered = result.visuals.filter((v) => !v.text).map((v) => {
   const checked = evidence.dashboard.visuals.find((c) => c.visual === v.title);
   const rows = v.data ? parse(v.data) : null;
   return { title: v.title, type: v.type, header: rows?.[0] ?? null, renderedRows: rows ? rows.length - 1 : null,
@@ -77,7 +78,7 @@ const rendered = result.visuals.map((v) => {
     values: v.type === "card" && rows ? rows[1] : undefined, error: v.error };
 });
 const output = { generated_at: new Date().toISOString(), report: evidence.report, page: result.page, screenshot: result.screenshot,
-  visuals: rendered, passed: rendered.length === evidence.dashboard.visuals.length && rendered.every((v) => v.rowCountMatches === true) };
+  caution_textbox_rendered: result.visuals.some((v) => v.text), visuals: rendered, passed: result.visuals.some((v) => v.text) && rendered.length === evidence.dashboard.visuals.length && rendered.every((v) => v.rowCountMatches === true) };
 writeFileSync(evidencePath.replace(/\.json$/, "") + "-rendered.json", JSON.stringify(output, null, 2) + "\n");
 for (const v of rendered) console.log(`[fabric-visuals] ${v.title} (${v.type}): ${v.error ? `export failed ${v.error}` : `${v.renderedRows} rows rendered, ${v.expectedRows} expected${v.values ? `, shows ${v.values.join(" ")}` : ""}`}`);
 console.log(`[fabric-visuals] screenshot ${result.screenshot}`);

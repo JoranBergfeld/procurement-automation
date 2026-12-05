@@ -1261,7 +1261,7 @@ There is no live X-Road, Azure, real evidence delivery or legal assurance.
 `src/reporting/fabric-kpis.ts` exports KPI-001 and KPI-002 as four tables. `source_observations` is an append-only event log with a SHA-256 digest per row. `unit_metrics` and `workflow_rollups` hold the calculated KPIs, and `kpi_manifest` records the source digest, row count, `as_of` and calculation version. After the tables are read back from Fabric, `reconcileFabricKpis` checks them against every check in `oracle/contracts/kpi-001.json` and `kpi-002.json`. It also checks the source digest and recomputes the KPIs from Fabric's own source rows. `src/reporting/fabric-dashboard.ts` builds the following:
 
 - a Direct Lake semantic model, typed from the column types Fabric reports, which refuses to build if a numeric or boolean column was loaded as text;
-- a one-page report that shows the KPI roll-ups, provenance and reconciliation results;
+- a one-page report that states its limits on the canvas and shows the KPI roll-ups, provenance and reconciliation results by dataset;
 - the `kpi_reconciliation` table.
 
 Tests use a fake `FabricPort` (`tests/end-to-end/fabric-kpi.test.mjs`, `fabric-dashboard.test.mjs`) and need no Azure access.
@@ -1283,6 +1283,58 @@ Configuration is read from environment variables:
 | `FABRIC_AZURE_CAPACITY_RESOURCE_ID` | Set this to use the paid F2 capacity from `infrastructure/fabric-capacity.bicep`. The script resumes it and always suspends it again. Creating or resizing that capacity needs a cost approval. |
 
 Fabric holds rebuildable synthetic analytics only. It is not the authoritative store. See [the decision](../docs/decisions/fabric-kpi-reporting.md) and [the assumptions](../docs/assumptions/fabric-kpi-reporting.md).
+
+`fabric:apply` also publishes a tender campaign export when given `--campaign-manifest=<file>` or `FABRIC_CAMPAIGN_MANIFEST`. Each run mode becomes its own dataset. Campaign data has no oracle contract, so it is reconciled against its source digest, the round-trip recompute and a separately written SQL recompute over the workspace images. That SQL recompute is a second implementation by the same session over the same images; it is not independent evidence.
+
+Each report visual is checked. `fabric:apply` runs every visual's own query against the refreshed model, compares the rows with the local source, and reads the stored report definition back. To inspect the rendered page:
+
+```sh
+npm i --no-save playwright-core powerbi-client   # optional tooling, not project dependencies
+node scripts/fabric-report-visuals.mjs --evidence=fabric-kpi-evidence.json
+```
+
+This renders the report in headless Edge, exports what each visual shows (card values, table row counts) and saves a screenshot next to the evidence file. The tenant disables the Power BI export-to-image API, so this is the only render path.
+
+### Explicit effort and campaign reports (#100, #103, #104)
+
+Effort is declared, never inferred. `POST /measurement/effort` takes form fields `case`, `subject` (`buyer` or the supplier organisation), `hours`, `kind` (`measured` or `stubbed-estimate`), `activity`, optional `supersedes` and optional `complete=1`. An officer declares buyer effort; a supplier representative declares effort for their own organisation; agent identities get 403. Reports count as a complete observation only after `complete=1`. `GET /measurement/effort?case=<reference>` shows the history to officers, the programme owner and the assurance owner.
+
+```sh
+curl -X POST -H 'Cookie: mock_session=officer-case-001' \
+  -d 'case=CASE-001-SYNTHETIC&subject=buyer&hours=1.5&kind=measured&activity=review&complete=1' \
+  http://127.0.0.1:3000/measurement/effort
+```
+
+A tender campaign export is a `campaign-manifest.json` plus one workspace SQLite image per tender run. Turn it into reports with:
+
+```sh
+npm run costs:azure -- --from=2026-10-01 --out=azure-cost-actuals.json   # optional; needs az login
+npm run report:campaign -- --manifest=<campaign-manifest.json> --costs=azure-cost-actuals.json --out=campaign-report
+```
+
+`report:campaign` writes `kpis.json`, `outcomes.json`, `outcomes-audit.json`, `business-case.json` and `summary.md`, and exits non-zero if the SQL recompute disagrees with the KPI calculator. The reports:
+
+- keep scripted and model-driven runs apart, because they are two runs of one synthetic tender;
+- treat workflow, buyer context, competitiveness and SME status as campaign-declared labels;
+- exclude a run whose image digest does not match the manifest or whose case is not in its image;
+- report disputes and incident classification as unknown, because the workspace records neither;
+- run four record-consistency guardrail checks per image and list restricted access and disclosure as not performed; every compliance assessment is `unknown`;
+- label each business-case figure as an observation, a labelled estimate, an assumption or a gap, and leave attribution, ROI, payback and NPV unknown.
+
+These reports describe the synthetic system. They are not measurements of Estonian procurement. See [the decision](../docs/decisions/campaign-measurement-and-reporting.md), [the assumptions](../docs/assumptions/campaign-measurement.md) and the [business-case validation record](../docs/decisions/business-case-validation.md).
+
+### Reporting contract journeys (#100, #103, #104)
+
+`src/campaign/scenarios/reporting.ts` holds campaign scenarios for KPI-001, KPI-002, OUTCOME-001, OUTCOME-002, VALUE-001 and VALUE-002. The KPI journeys declare effort through `/measurement/effort`; the timing events and the other side's effort are planted, because the contracts' durations span days. The outcome and business-case journeys read reports over planted registers. The assurance owner, who never acts, reads each contract's views at `/reporting/contract-views/<contract>/kpi-view` and `/audit-export`.
+
+```sh
+node --test tests/campaign/reporting.test.mjs
+# Judge the recorded observations with the repository's oracle (needs Python and jsonschema):
+KEEP_CAMPAIGN_EVIDENCE=/tmp/reporting-evidence node --test tests/campaign/reporting.test.mjs
+python tests/campaign/judge_observations.py /tmp/reporting-evidence
+```
+
+Local oracle result on 2026-12-05, both modes: OUTCOME-001 6/6, OUTCOME-002 6/6, VALUE-001 7/7, VALUE-002 7/7, KPI-001 2/3, KPI-002 5/6. The two failing KPI roll-up checks are numerically equal to the contract; they fail because the oracle compares JSON text and the contracts write whole numbers as `78.0` while Node writes `78`. The local runs use a stand-in for the model-driven actor and unprotected evidence, so they are a cross-check, not acceptance.
 
 ### Synthetic business case (#104)
 
@@ -1307,8 +1359,9 @@ supplier denominator. Missing reports are not zero. The individual-case
 comparison requires the same workflow, buyer, band, period, post-reform status,
 and a no-agent case; its difference is descriptive capacity, not cash or
 causal attribution. Recorded spending avoidance and programme expenditure
-are separate; even when both exist, attribution, ROI, payback and NPV remain
-unknown. Supplier effort is not a government return. Freed hours do not
+are separate; even when both exist, ROI, payback and NPV remain unknown, and
+attribution is "not established" with a comparable comparator and "unknown"
+without one. Supplier effort is not a government return. Freed hours do not
 automatically become cash, and recorded prices are not forecast benefits.
 The 20%/35%/50% effort and 3/5/7-year adoption assumptions are unweighted
 illustrations, not forecasts or expected returns.

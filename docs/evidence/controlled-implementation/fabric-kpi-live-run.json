@@ -1,0 +1,200 @@
+{
+  "generated_at": "2026-12-05T21:48:14.071Z",
+  "synthetic": true,
+  "data": "contract fixtures KPI-001 and KPI-002 plus a locally generated fixture campaign export (LOCAL-FIXTURE); not the deployed campaign",
+  "capacity": {
+    "id": "60a96231-794d-43ac-96cc-4c4ec5aa1f54",
+    "sku": "FTL4",
+    "region": "West Europe"
+  },
+  "workspace": "procurement-kpis-synthetic",
+  "reconciliation": [
+    {
+      "dataset": "KPI-001",
+      "contract": "KPI-001",
+      "passed": true,
+      "checks": [
+        {
+          "id": "kpi-001-source-observation-population",
+          "kind": "required",
+          "passed": true
+        },
+        {
+          "id": "kpi-001-workflow-rollups",
+          "kind": "required",
+          "passed": true
+        },
+        {
+          "id": "kpi-001-separate-timing-metrics",
+          "kind": "forbidden",
+          "passed": true
+        },
+        {
+          "id": "fabric-source-digest",
+          "kind": "required",
+          "passed": true
+        },
+        {
+          "id": "fabric-recompute",
+          "kind": "required",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "dataset": "KPI-002",
+      "contract": "KPI-002",
+      "passed": true,
+      "checks": [
+        {
+          "id": "kpi-002-workflow-rollups-and-coverage",
+          "kind": "required",
+          "passed": true
+        },
+        {
+          "id": "kpi-002-source-observation-states",
+          "kind": "required",
+          "passed": true
+        },
+        {
+          "id": "kpi-002-missing-buyer-effort-not-zero",
+          "kind": "forbidden",
+          "passed": true
+        },
+        {
+          "id": "kpi-002-missing-supplier-effort-not-zero",
+          "kind": "forbidden",
+          "passed": true
+        },
+        {
+          "id": "kpi-002-missing-initiation-not-publication",
+          "kind": "forbidden",
+          "passed": true
+        },
+        {
+          "id": "kpi-002-nonpublished-not-substituted",
+          "kind": "forbidden",
+          "passed": true
+        },
+        {
+          "id": "fabric-source-digest",
+          "kind": "required",
+          "passed": true
+        },
+        {
+          "id": "fabric-recompute",
+          "kind": "required",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "dataset": "CAMPAIGN-LOCAL-FIXTURE-model-driven",
+      "contract": "no oracle contract",
+      "passed": true,
+      "checks": [
+        {
+          "id": "fabric-source-digest",
+          "kind": "required",
+          "passed": true
+        },
+        {
+          "id": "fabric-recompute",
+          "kind": "required",
+          "passed": true
+        },
+        {
+          "id": "independent-sql-recompute",
+          "kind": "required",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "dataset": "CAMPAIGN-LOCAL-FIXTURE-scripted",
+      "contract": "no oracle contract",
+      "passed": true,
+      "checks": [
+        {
+          "id": "fabric-source-digest",
+          "kind": "required",
+          "passed": true
+        },
+        {
+          "id": "fabric-recompute",
+          "kind": "required",
+          "passed": true
+        },
+        {
+          "id": "independent-sql-recompute",
+          "kind": "required",
+          "passed": true
+        }
+      ]
+    }
+  ],
+  "visuals": [
+    {
+      "visual": "Datasets published",
+      "type": "card",
+      "dax": "EVALUATE ROW(\"Datasets\", [Datasets])",
+      "expectedRows": 1,
+      "servedRows": 1,
+      "passed": true
+    },
+    {
+      "visual": "Source observations",
+      "type": "card",
+      "dax": "EVALUATE ROW(\"Source observations\", [Source observations])",
+      "expectedRows": 1,
+      "servedRows": 1,
+      "passed": true
+    },
+    {
+      "visual": "Reconciliation checks passed",
+      "type": "card",
+      "dax": "EVALUATE ROW(\"Checks passed\", [Checks passed])",
+      "expectedRows": 1,
+      "servedRows": 1,
+      "passed": true
+    },
+    {
+      "visual": "Reconciliation checks failed",
+      "type": "card",
+      "dax": "EVALUATE ROW(\"Checks failed\", [Checks failed])",
+      "expectedRows": 1,
+      "servedRows": 1,
+      "passed": true
+    },
+    {
+      "visual": "KPI roll-ups by dataset and workflow",
+      "type": "tableEx",
+      "dax": "EVALUATE SUMMARIZECOLUMNS(workflow_rollups[dataset], workflow_rollups[workflow], workflow_rollups[unit_type], workflow_rollups[metric], workflow_rollups[eligible], workflow_rollups[observed], workflow_rollups[missing], workflow_rollups[coverage], workflow_rollups[total_hours], workflow_rollups[measured_hours], workflow_rollups[estimated_hours], workflow_rollups[mean_hours], workflow_rollups[median_hours], workflow_rollups[not_applicable], workflow_rollups[unknown_applicability], workflow_rollups[invalid_order])",
+      "expectedRows": 28,
+      "servedRows": 28,
+      "passed": true
+    },
+    {
+      "visual": "Provenance",
+      "type": "tableEx",
+      "dax": "EVALUATE SUMMARIZECOLUMNS(kpi_manifest[dataset], kpi_manifest[as_of], kpi_manifest[source_observation_count], kpi_manifest[calculation_version], kpi_manifest[scope], kpi_manifest[source_digest])",
+      "expectedRows": 4,
+      "servedRows": 4,
+      "passed": true
+    },
+    {
+      "visual": "Reconciliation checks by dataset",
+      "type": "tableEx",
+      "dax": "EVALUATE SUMMARIZECOLUMNS(kpi_reconciliation[dataset], kpi_reconciliation[check_id], kpi_reconciliation[passed], kpi_reconciliation[kind], kpi_reconciliation[contract])",
+      "expectedRows": 19,
+      "servedRows": 19,
+      "passed": true
+    }
+  ],
+  "stored_report_matches_definition": true,
+  "export_to_image_api": {
+    "status": "not-available",
+    "error": "POST https://api.powerbi.com/v1.0/myorg/groups/24af2368-acc5-4381-af71-5d7167f0a00f/reports/fc3b9080-0e5f-45e5-9fb0-0b62a5e827df/ExportTo failed: 403 {\"error\":{\"code\":\"InvalidRequest\",\"message\":\"Export report to image is disabled on tenant level\"}}"
+  },
+  "passed": true
+}

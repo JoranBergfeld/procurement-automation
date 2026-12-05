@@ -66,6 +66,20 @@ Each run uses a need case, an offer tender and the seeded review tender. The awa
 
 **Validation:** Re-run once the product carries one tender through every stage. Owner unknown.
 
+### Contract journeys use the nearest product identities
+
+**Status:** Planning assumption; not confirmed by the contract owners.
+
+Three readings were needed to run the reporting contracts' journeys:
+
+- In KPI-002 the acting supplier owns one response, to KPI002-OPEN-A. The contract says the supplier reports effort "for its own started response" and does not name it. The other responses' effort is planted.
+- In OUTCOME-001 and OUTCOME-002 the contract's officer is played by the programme owner, because the outcomes report admits only the programme owner and the assurance owner.
+- The contract's independent observer is the assurance owner for every contract.
+
+**Impact if false:** The journeys exercise a different actor or response than the contract author intended. The observed values would not change for the outcome and business-case contracts, whose data is planted.
+
+**Validation:** The contract owners confirm the actor mapping. Owner unknown; trigger: the next contract revision.
+
 ### Cost Management actuals lag and cover Azure consumption only
 
 **Status:** Verified limitation.

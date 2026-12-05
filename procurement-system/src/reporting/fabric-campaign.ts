@@ -31,5 +31,5 @@ export function reconcileCampaignFabric(dataset: ReturnType<typeof campaignFabri
     { [dataset.mode]: recompute[dataset.mode] ?? {} });
   const checks = [...base.checks, { id: "independent-sql-recompute", kind: "required", passed: comparison.agrees,
     actual: { differences: comparison.differences, independence: comparison.independence } }];
-  return { ...base, contract: "none (campaign data has no oracle contract)", passed: checks.every((c) => c.passed), checks };
+  return { ...base, contract: "no oracle contract", passed: checks.every((c) => c.passed), checks };
 }

@@ -101,7 +101,7 @@ const visuals: { type: string; title: string; x: number; y: number; w: number; h
   { type: "tableEx", title: "Provenance", x: 0, y: 450, w: 620, h: 265, fields: ["dataset", "as_of", "source_observation_count",
     "calculation_version", "scope", "source_digest"].map((field) => ({ table: "kpi_manifest", field })) },
   { type: "tableEx", title: "Reconciliation checks by dataset", x: 630, y: 450, w: 620, h: 265,
-    fields: ["dataset", "contract", "check_id", "kind", "passed"].map((field) => ({ table: "kpi_reconciliation", field })) },
+    fields: ["dataset", "check_id", "passed", "kind", "contract"].map((field) => ({ table: "kpi_reconciliation", field })) },
 ];
 
 export type VisualCheck = { visual: string; type: string; dax: string; fields: string[]; keys: string[]; expected: unknown[][] };

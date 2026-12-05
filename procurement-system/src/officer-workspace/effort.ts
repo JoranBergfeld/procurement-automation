@@ -3,19 +3,20 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { supplierIdentity } from "./access.ts";
+import { kpiFixtureCases, type DeclaredEffort } from "./kpis.ts";
 
 export const effortSource = "explicit self-declared report in the workspace";
 
 export function initEffort(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS effort_reports (
-      id TEXT PRIMARY KEY, case_reference TEXT NOT NULL REFERENCES cases(reference), subject TEXT NOT NULL,
+      id TEXT PRIMARY KEY, case_reference TEXT NOT NULL, subject TEXT NOT NULL,
       hours REAL NOT NULL CHECK (hours >= 0), kind TEXT NOT NULL CHECK (kind IN ('measured', 'stubbed-estimate')),
       activity TEXT NOT NULL, source TEXT NOT NULL, actor TEXT NOT NULL,
       supersedes TEXT REFERENCES effort_reports(id), recorded_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS effort_completeness (
-      case_reference TEXT NOT NULL REFERENCES cases(reference), subject TEXT NOT NULL,
+      case_reference TEXT NOT NULL, subject TEXT NOT NULL,
       declared_by TEXT NOT NULL, declared_at TEXT NOT NULL, PRIMARY KEY (case_reference, subject)
     );
   `);
@@ -68,7 +69,10 @@ export async function handleEffort(
     !["measured", "stubbed-estimate"].includes(kind) || !activity) {
     json(res, 400, { status: "invalid", reason: "hours >= 0, kind measured|stubbed-estimate and an activity are required" }); return true;
   }
-  if (!db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) { json(res, 404, { status: "unknown-case" }); return true; }
+  // Effort is declared against a workspace case or one of the planted KPI measurement fixture cases.
+  if (!kpiFixtureCases.has(reference) && !db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) {
+    json(res, 404, { status: "unknown-case" }); return true;
+  }
   if (supersedes) {
     const prior = db.prepare("SELECT case_reference, subject FROM effort_reports WHERE id = ?").get(supersedes);
     if (!prior || prior.case_reference !== reference || prior.subject !== subject ||
@@ -85,4 +89,15 @@ export async function handleEffort(
   }
   json(res, 201, { id, case: reference, subject, hours, kind, recordedAt: now, complete: values.get("complete") === "1" });
   return true;
+}
+
+export function declaredEffort(db: DatabaseSync, cases: string[]) {
+  const marks = cases.map(() => "?").join(",");
+  const reports: DeclaredEffort[] = db.prepare(`SELECT * FROM effort_reports WHERE case_reference IN (${marks}) ORDER BY rowid`).all(...cases)
+    .map((r) => ({ id: String(r.id), caseReference: String(r.case_reference), subject: String(r.subject), hours: Number(r.hours),
+      kind: r.kind as DeclaredEffort["kind"], source: `${r.source}; activity: ${r.activity}; declared by ${r.actor}`,
+      recordedAt: String(r.recorded_at), supersedes: r.supersedes === null ? null : String(r.supersedes) }));
+  const complete = db.prepare(`SELECT case_reference, subject, declared_at FROM effort_completeness WHERE case_reference IN (${marks})`).all(...cases)
+    .map((c) => ({ caseReference: String(c.case_reference), subject: String(c.subject), declaredAt: String(c.declared_at) }));
+  return { reports, complete };
 }

@@ -105,7 +105,7 @@ export function evidenceFromObservations(rows: Row[]): Unit[] {
 }
 
 type Report = ReturnType<typeof calculateKpis>;
-const timingStatus = (status: string) => ["missing-start", "missing-signature", "invalid-order"].includes(status) ? "unavailable" : status;
+export const timingStatus = (status: string) => ["missing-start", "missing-signature", "invalid-order"].includes(status) ? "unavailable" : status;
 
 function unitMetrics(dataset: string, report: Report): Row[] {
   const rows: Row[] = [];
@@ -237,7 +237,7 @@ const forbiddenScopes: Record<string, [string, (v: CaseView) => unknown]> = {
 
 const isOffsetTimestamp = (v: Row[string]) => v === null || /(?:Z|[+-]\d\d:\d\d)$/.test(String(v));
 
-function populationView(rows: Row[]) {
+export function populationView(rows: Row[]) {
   const of = (type: string) => rows.filter((r) => r.observation_type === type);
   const casesWith = (type: string) => new Set(of(type).map((r) => r.case_id)).size;
   return {

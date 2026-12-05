@@ -29,6 +29,7 @@ import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
 import { validateNoticeFixture } from "./notice-validation.ts";
 import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
 import { handleEffort } from "./effort.ts";
+import { contractViewIds, contractViews, type ContractViewId } from "../reporting/contract-views.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import {
   TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, createTenderWorkspace, exportTenderWorkspace,
@@ -219,6 +220,21 @@ async function handle(
     const report = calculateKpis(syntheticKpiEvidence(kpiRoute[1] as "KPI-001" | "KPI-002"), asOf);
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
     res.end(JSON.stringify(report));
+    return;
+  }
+  const contractView = /^\/reporting\/contract-views\/([A-Z]+-00[12])\/(kpi-view|audit-export)$/.exec(url.pathname);
+  if (contractView && (contractViewIds as readonly string[]).includes(contractView[1])) {
+    if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
+    const readers = contractView[2] === "audit-export" ? ["assurance-owner"]
+      : ["assurance-owner", "programme-owner", "ops-kpi-reader-001", "ops-kpi-reader-002"];
+    if (!readers.includes(user)) return send(res, 403, page("Denied", "No reporting assignment for this view."));
+    if (req.method !== "GET") return send(res, 405, page("Method not allowed", "Read only."));
+    const asOf = url.searchParams.get("as_of") ?? new Date().toISOString();
+    if (!isKpiTimestamp(asOf)) return send(res, 400, page("Invalid request", "An offset-qualified as_of timestamp is required."));
+    const views = contractViews(db, contractView[1] as ContractViewId, asOf);
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify({ contract: contractView[1], surface: contractView[2], synthetic: true, scope: "synthetic-local-only", asOf,
+      evidence: views[contractView[2] as "kpi-view" | "audit-export"] }));
     return;
   }
   if (req.method === "GET" && url.pathname === "/") {
