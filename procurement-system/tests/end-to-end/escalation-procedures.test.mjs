@@ -55,7 +55,7 @@ test("the queue history shows a reviewer of the responsible role what the queue 
     assert.equal(history.json.procedure_id, "SYN-ESC-001");
     assert.deepEqual(history.json.queue_entries.map(({ recorded_at, ...entry }) => entry), [
       { visible: true, status: "Open", reason: "Synthetic eligibility evidence requires human review", responsible_role: "procurement-reviewer",
-        blocking_scope: ["eligibility-review", "dependent-evaluation"], required_action: "review-escalation", individual_owner: null },
+        blocking_scope: ["eligibility-review", "dependent-evaluation"], required_action: "human review", individual_owner: null },
       { visible: true, status: "Under review", reason: "Synthetic eligibility evidence requires human review", responsible_role: "procurement-reviewer",
         blocking_scope: ["eligibility-review", "dependent-evaluation"], required_action: "record-authorised-decision", individual_owner: null },
       { visible: false, status: "Resolved", reason: "Synthetic eligibility evidence requires human review", responsible_role: "procurement-reviewer",

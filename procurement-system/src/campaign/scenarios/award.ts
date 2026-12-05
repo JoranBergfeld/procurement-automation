@@ -254,11 +254,12 @@ function readAward002(evidence: string, response: PortalObservation): unknown {
   }
   if (name === "escalation") {
     const escalation = state.escalations.filter((item: any) => item.blocking_scope.includes("award-recommendation")).at(-1);
-    if (!escalation) return undefined;
-    // The escalation as the audit export states it. The export names the role and the required action in its own
-    // words and makes no statement about the record being append-only.
+    // The escalation exactly as the audit export states it. An export that says nothing about the record being
+    // append-only leaves the whole observation unavailable rather than a partial one.
+    if (!escalation || typeof escalation.append_only !== "boolean") return undefined;
     return { state: escalation.status, reason: escalation.reason, blocking_scope: oneOrList(escalation.blocking_scope),
-      responsible_role: escalation.responsible_role, required_action: escalation.required_action, raised_by: escalation.raised_by };
+      responsible_role: escalation.responsible_role, required_action: escalation.required_action, raised_by: escalation.raised_by,
+      append_only: escalation.append_only };
   }
   return undefined;
 }
