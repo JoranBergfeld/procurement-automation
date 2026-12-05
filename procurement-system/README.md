@@ -926,7 +926,10 @@ issues this repository's OIDC tokens with **immutable subjects**
 so the release identities must trust that form; the `repo:owner/name` form alone
 fails with `AADSTS700213`. The template's own `id-procurement-*-deployment`
 identities still carry the `repo:owner/name` subject that draft `DEPLOY-001`
-expects; the workflow does not log in with them. The
+expects; the workflow does not log in with them. `deploy:collect` therefore
+reports, as `deployment.identity.oidc_subjects`, only the immutable,
+environment-scoped subject trusted by each `id-procurement-<stage>-release`
+identity; until the contract is amended this differs from the draft expectation. The
 environment-scoped RBAC-administrator grant permits only the four role IDs
 the current templates replay; the ACR-scoped grant permits only AcrPull.
 These are powerful deployment identities even with role-ID restrictions

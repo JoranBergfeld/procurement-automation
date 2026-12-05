@@ -29,10 +29,13 @@ export async function collectEnvironment(input: { runner: CommandRunner; subscri
     const vaults = await read<{ id: string; location: string }[]>(["keyvault", "list"]);
     const identities = await read<{ name: string; principalId: string; clientId: string }[]>(["identity", "list"]);
     const byRole = (role: string) => identities.filter((i) => i.name.endsWith(`-${role}`));
+    // The workflow logs in with the release identity, and GitHub presents this repository's immutable
+    // subject (repo:owner@id/name@id:environment:<env>); other credentials on it are never exercised.
+    const immutableSubject = new RegExp(`^repo:[^/@:]+@\\d+/[^/@:]+@\\d+:environment:${input.environment}$`);
     const federated_subjects: string[] = [];
-    for (const identity of byRole("deployment")) {
+    for (const identity of identities.filter((i) => i.name === `id-procurement-${input.environment}-release`)) {
       const credentials = await read<{ subject: string }[]>(["identity", "federated-credential", "list", "--identity-name", identity.name]);
-      federated_subjects.push(...credentials.map((c) => c.subject));
+      federated_subjects.push(...credentials.map((c) => c.subject).filter((subject) => immutableSubject.test(subject)));
     }
     const regions: ObservedRegion[] = [];
     for (const app of apps.filter((a) => a.tags?.["procurement-region-role"])) {
