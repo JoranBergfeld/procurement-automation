@@ -61,6 +61,7 @@ export async function runScriptedStage(stage: Stage, client: ProductClient, pend
   const started = Date.now();
   try {
     for (const step of stage.steps) {
+      if (step.when && !step.when(memory)) continue;
       const item = operation(step.operation);
       if (!item || item.role !== stage.actor.role) throw new Error(`Scenario step ${step.operation} is not an operation of ${stage.actor.role}`);
       memory[item.name] = await perform(item, client, stage, pending, step.args(memory), outcome.actions, transcript);
