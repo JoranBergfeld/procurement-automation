@@ -19,6 +19,10 @@ on:
         type: choice
         options: [both, ci-local, deployed]
         default: both
+      scenarios:
+        description: Optional scenario selection for both profiles, comma-separated ids; a trailing * selects by prefix (for example case-*,submit-*). Empty runs each profile's default set.
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -73,7 +77,10 @@ jobs:
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           FOUNDRY_AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           CAMPAIGN_OIDC_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-        run: node scripts/campaign-ci-local.mjs --evidence "$RUNNER_TEMP/evidence"
+          SCENARIOS: ${{ inputs.scenarios }}
+        run: |
+          npm run eforms:prepare
+          node scripts/campaign-ci-local.mjs --evidence "$RUNNER_TEMP/evidence" ${SCENARIOS:+--scenarios "$SCENARIOS"}
       - name: Sign in again for the oracle step (the campaign can outlive the first OIDC assertion)
         if: always()
         uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
@@ -154,11 +161,13 @@ jobs:
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           CAMPAIGN_OIDC_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          SCENARIOS: ${{ inputs.scenarios }}
         run: |
           mkdir -p "$RUNNER_TEMP/result/deployed"
           node scripts/campaign-deployed.mjs \
             --environment "$TARGET_ENVIRONMENT" --subscription "$AZURE_SUBSCRIPTION_ID" --registry "$EVIDENCE_REGISTRY" \
-            --evidence "$RUNNER_TEMP/evidence" --result "$RUNNER_TEMP/result/deployed/deployed-run.json"
+            --evidence "$RUNNER_TEMP/evidence" --result "$RUNNER_TEMP/result/deployed/deployed-run.json" \
+            ${SCENARIOS:+--scenarios "$SCENARIOS"}
       - name: Sign in again for the oracle step (the campaign can outlive the first OIDC assertion)
         if: always()
         uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2

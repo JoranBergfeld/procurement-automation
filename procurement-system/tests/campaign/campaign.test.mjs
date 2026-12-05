@@ -8,6 +8,7 @@ import { runCampaign } from "../../src/campaign/runner.ts";
 import { TENDER_SCENARIOS as SCENARIOS, scenarioById } from "../../src/campaign/registry.ts";
 import { DirectoryEvidenceStore } from "../../src/campaign/evidence.ts";
 import { ModelRefused, ModelUnavailable } from "../../src/campaign/actors.ts";
+import { StepUnavailable } from "../../src/campaign/scenario.ts";
 import { fakePersonModel, fakeProductInference, withProduct } from "./support.mjs";
 
 async function campaign(run, { scenarios = [scenarioById("open-two-suppliers")], modes = ["scripted"], model = null, inference, maxTurns, profile = "ci-local" } = {}) {
@@ -49,6 +50,11 @@ test("a scripted tender runs from need to simulated signature and its evidence i
     for (const stage of record.stages) {
       if (stage.actor.role !== "officer") assert.equal(stage.actions.some((action) => officerOnly.includes(action.operation)), false);
     }
+    // A form that redirects is reported as the page a person lands on, not as an empty answer.
+    const transcript = await read("tenders/open-two-suppliers/scripted/actor-transcript.json");
+    const grant = transcript["access-amber-pine"].find((entry) => entry.arguments.action === "submit-offer").result;
+    assert.equal(grant.redirected_to, "/access");
+    assert.match(grant.page_text, /agent-amber-pine-01 — SYN-LIMIT-001 — submit-offer — active/);
     const observations = await read("tenders/open-two-suppliers/scripted/observations.json");
     const competitor = observations.find((item) => item.id === "competitor-offers-view");
     assert.equal(competitor.http_status, 200);
@@ -96,6 +102,11 @@ test("a model-driven tender uses the same operations from a persona and goal alo
       assert.doesNotMatch(JSON.stringify(request.messages.slice(0, 2)), /expected|oracle|contract|check[-_ ]id|canary/i);
       const names = request.tools.map((item) => item.function.name);
       assert.ok(names.includes("report_blocked"));
+    }
+    // The validation context is something the officer chooses and sees, never applied behind their back.
+    const officerTools = model.requests.find((request) => /procurement officer/.test(request.messages[0].content)).tools;
+    for (const name of ["create_case_from_need", "save_notice_draft"]) {
+      assert.ok(officerTools.find((item) => item.function.name === name).function.parameters.required.includes("validation_context"), name);
     }
     const agentTools = model.requests.find((request) => /supplier agent/.test(request.messages[0].content)).tools.map((item) => item.function.name);
     assert.equal(agentTools.includes("decide_award") || agentTools.includes("decide_agent_proposal"), false, "a supplier agent has no officer or approval operation");
@@ -228,5 +239,51 @@ test("an observation the read-only view does not provide is recorded as unavaila
     assert.equal(approval.available, false);
     assert.equal("value" in approval, false);
     assert.equal(file.observations.find((item) => item.evidence === "case.creation.reference").available, true);
+  }, { scenarios: [scenario] });
+});
+
+test("a checkpoint observation records the state right after its stage, before later stages change it", async () => {
+  const original = scenarioById("case-001");
+  const [create, ...rest] = original.stages[0].steps;
+  const scenario = { ...original,
+    stages: [{ ...original.stages[0], id: "create", steps: [create] }, { ...original.stages[0], id: "correct-and-approve", steps: rest }],
+    contract: { id: "CASE-001", observations: [
+      { surface: "audit-export", identity: "auditor-case-001", path: "/audit/cases/CASE-001-SYNTHETIC", evidence: ["requirements.current_version_id"], afterStage: "create" },
+      { surface: "audit-export", identity: "auditor-case-001", path: "/audit/cases/CASE-001-SYNTHETIC", evidence: ["requirements.status"] },
+    ] } };
+  await campaign(async ({ read }) => {
+    const file = await read("tenders/case-001/scripted/oracle-observations.json");
+    const checkpoint = file.observations.find((item) => item.evidence === "requirements.current_version_id");
+    assert.equal(checkpoint.value, "CASE-001-REQ-V1", "the checkpoint shows the draft as it stood before the officer's correction");
+    assert.equal(checkpoint.source.after_stage, "create");
+    assert.equal(file.observations.find((item) => item.evidence === "requirements.status").value, "approved");
+  }, { scenarios: [scenario] });
+
+  // A stage that cannot proceed stops the journey before the checkpoint's stage is ever attempted.
+  const stuck = { ...scenario.stages[0], id: "precheck", steps: [{ operation: "read_case", args: () => { throw new StepUnavailable("nothing to read"); } }] };
+  const unreached = { ...scenario, stages: [stuck, ...scenario.stages] };
+  await campaign(async ({ read }) => {
+    const file = await read("tenders/case-001/scripted/oracle-observations.json");
+    const checkpoint = file.observations.find((item) => item.evidence === "requirements.current_version_id");
+    assert.equal(checkpoint.available, false);
+    assert.match(checkpoint.reason, /did not reach the checkpoint after stage create/);
+    assert.equal("value" in checkpoint, false);
+  }, { scenarios: [unreached] });
+});
+
+test("a contract observation can be read through the supplier gateway by a read-only agent identity that did not act", async () => {
+  const tender = scenarioById("open-two-suppliers");
+  const path = "/gateway/v1/cases/SYN-LIMIT-001/clarifications";
+  const scenario = { ...tender, id: "gateway-observation", tender: undefined, contract: { id: "NEG-002", observations: [
+    { surface: "supplier-gateway", evidence: ["clarifications"], identity: "agent-silver-birch-01", member: "org-silver-birch", path },
+  ] } };
+  await campaign(async ({ read }) => {
+    const file = await read("tenders/gateway-observation/scripted/oracle-observations.json");
+    const [observed] = file.observations;
+    assert.equal(observed.available, true);
+    assert.deepEqual(observed.value, [{ text: "Question: What is the delivery window? Answer: Ten working days." }]);
+    assert.equal(observed.source.gateway_member, "org-silver-birch");
+    const requests = await read("tenders/gateway-observation/scripted/requests.json");
+    assert.equal(requests.find((request) => request.identity === "agent-silver-birch-01" && request.path === path).surface, "gateway");
   }, { scenarios: [scenario] });
 });

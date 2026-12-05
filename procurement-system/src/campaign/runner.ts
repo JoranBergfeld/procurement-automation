@@ -3,7 +3,7 @@ import { InfrastructureError, ProductClient, type TargetOptions } from "./client
 import { notAttempted, runModelStage, runScriptedStage, type Mode, type StageOutcome, type ToolChatModel } from "./actors.ts";
 import type { EvidenceReference, EvidenceStore } from "./evidence.ts";
 import type { PendingSubmission } from "./operations.ts";
-import { dotted, type CampaignProfile, type Scenario, type TenderBinding } from "./scenario.ts";
+import { dotted, type CampaignProfile, type ContractObservation, type Scenario, type TenderBinding } from "./scenario.ts";
 
 // Runs synthetic tenders end to end through the product surfaces of one environment, once with scripted actors and
 // once with model-driven actors, each in its own tender workspace, and preserves the evidence outside it.
@@ -127,21 +127,23 @@ function lifecycleFacts(observations: Observation[]): Record<string, unknown> {
 // scoped read-only identity observed; an unavailable observation has no value and stays inconclusive in the oracle.
 type OracleObservation = {
   surface: string; evidence: string; available: boolean; value?: unknown; reason?: string;
-  source: { identity: string; path: string; http_status: number | null; response_sha256: string | null } | null;
+  source: { identity: string; path: string; gateway_member?: string; http_status: number | null; response_sha256: string | null; after_stage?: string } | null;
 };
 
-async function observeContract(client: ProductClient, scenario: Scenario): Promise<{ values: OracleObservation[]; raw: Observation[] }> {
+// `items` are the observations due now: one stage's checkpoints, or the end-of-journey observations.
+async function observeContract(client: ProductClient, items: ContractObservation[], label: string): Promise<{ values: OracleObservation[]; raw: Observation[] }> {
   const values: OracleObservation[] = [];
   const raw: Observation[] = [];
-  for (const [index, item] of scenario.contract!.observations.entries()) {
+  for (const [index, item] of items.entries()) {
     let response: { status: number; text: string; json: any } | null = null;
     let reason = "";
-    try { response = await client.call(item.identity, "GET", item.path); } catch (error) {
+    try { response = await client.call(item.identity, "GET", item.path, item.member ? { member: item.member } : {}); } catch (error) {
       if (!(error instanceof InfrastructureError)) throw error;
       reason = error.message;
     }
-    const source = { identity: item.identity, path: item.path, http_status: response?.status ?? null, response_sha256: response ? sha256(response.text) : null };
-    raw.push({ id: `contract-observation-${index + 1}`, identity: item.identity, path: item.path, http_status: source.http_status,
+    const source = { identity: item.identity, path: item.path, ...(item.member ? { gateway_member: item.member } : {}), http_status: response?.status ?? null, response_sha256: response ? sha256(response.text) : null,
+      ...(item.afterStage ? { after_stage: item.afterStage } : {}) };
+    raw.push({ id: `contract-observation-${label}-${index + 1}`, identity: item.identity, path: item.path, http_status: source.http_status,
       sha256: source.response_sha256, body: response?.text ?? null, ...(reason ? { note: `unavailable: ${reason}` } : {}) });
     for (const evidence of item.evidence) {
       const value = response ? (item.read ?? dotted)(evidence, response) : undefined;
@@ -150,7 +152,6 @@ async function observeContract(client: ProductClient, scenario: Scenario): Promi
         : { surface: item.surface, evidence, available: true, value, source });
     }
   }
-  for (const item of scenario.contract!.unavailable ?? []) values.push({ ...item, available: false, source: null });
   return { values, raw };
 }
 
@@ -221,6 +222,8 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
     const created = await root.call("campaign-operator", "POST", "/campaign/tender-workspaces", { form: { workspace_id: workspace } });
     if (created.status !== 201) throw new InfrastructureError(`Tender workspace provisioning returned ${created.status}`);
     const pending: PendingSubmission[] = [];
+    const checkpoints: { values: OracleObservation[]; raw: Observation[] } = { values: [], raw: [] };
+    const reached = new Set<string>();
     let stopped: string | null = null;
     for (const stage of scenario.stages) {
       if (stopped) { record.stages.push(notAttempted(stage, stopped).outcome); continue; }
@@ -237,6 +240,15 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
       }
       if (run.outcome.status === "infrastructure-failure") { failure = run.outcome.reason; stopped = "An earlier stage failed for infrastructure reasons"; }
       else if (run.outcome.status !== "completed" && !stage.independent) stopped = `Stage ${stage.id} did not complete and later stages depend on it`;
+      // Checkpoints are read by the read-only identity after this stage and before the next one starts.
+      const due = scenario.contract?.observations.filter((item) => item.afterStage === stage.id) ?? [];
+      if (due.length && run.outcome.status !== "infrastructure-failure") {
+        client.forgetSessions();
+        const observed = await observeContract(client, due, `after-${stage.id}`);
+        checkpoints.values.push(...observed.values);
+        checkpoints.raw.push(...observed.raw);
+        reached.add(stage.id);
+      }
       options.log?.(`${scenario.id}/${mode}/${stage.id}: ${run.outcome.status}`);
     }
     client.forgetSessions();
@@ -250,8 +262,14 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
       record.policy_version = "no-case-limits-fixture";
     }
     if (scenario.contract) {
-      const observed = await observeContract(client, scenario);
-      observations.push(...observed.raw);
+      const observed = await observeContract(client, scenario.contract.observations.filter((item) => !item.afterStage), "end");
+      for (const item of scenario.contract.observations.filter((entry) => entry.afterStage && !reached.has(entry.afterStage))) {
+        for (const evidence of item.evidence) observed.values.push({ surface: item.surface, evidence, available: false, source: null,
+          reason: `The journey did not reach the checkpoint after stage ${item.afterStage}` });
+      }
+      for (const item of scenario.contract.unavailable ?? []) observed.values.push({ ...item, available: false, source: null });
+      observed.values.unshift(...checkpoints.values);
+      observations.push(...checkpoints.raw, ...observed.raw);
       record.evidence.oracle_observations = await options.evidence.put(`${prefix}/oracle-observations.json`, json({
         format: "campaign-oracle-observations/v1", contract_id: scenario.contract.id, scenario_id: scenario.id, mode,
         campaign_profile: options.profile,

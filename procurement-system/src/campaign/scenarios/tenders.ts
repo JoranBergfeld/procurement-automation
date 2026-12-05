@@ -33,12 +33,13 @@ function requirementsStage(input: NeedInput): Stage {
   return {
     id: "requirements-and-notice", lifecycle: "need, agent-structured requirements, officer correction and approval, notice validation and platform publication",
     actor: officer, persona: OFFICER,
-    goal: `Your organisation's need is: "${input.need}". Create case ${reference} from that need and review what the Requirement Structuring ` +
+    goal: `Your organisation's need is: "${input.need}". This is an open procedure for supplies, so use the validation context "fixture" ` +
+      `throughout. Create case ${reference} from that need and review what the Requirement Structuring ` +
       `agent proposes. Accept and apply the proposal only if it reflects the need. The correct quantity is ${input.quantity}; correct the ` +
       `requirements so the quantity and description are right ("${input.description}"), then approve the corrected requirements. ` +
       `After that, save the notice draft with the title "${input.title}", run the local notice checks and approve platform publication.${DONE}`,
     steps: [
-      { operation: "create_case_from_need", args: () => ({ reference, need: input.need }) },
+      { operation: "create_case_from_need", args: () => ({ reference, need: input.need, validation_context: "fixture" }) },
       { operation: "decide_requirement_proposal", args: (m) => {
         const proposal = need(m.create_case_from_need?.proposals?.find((item: any) => item.status === "proposed"), "A reviewable requirement proposal");
         return { reference, run_id: proposal.run_id, output_hash: need(proposal.output_hash, "The proposal's output hash"), decision: "approve" };
@@ -46,7 +47,7 @@ function requirementsStage(input: NeedInput): Stage {
       { operation: "apply_requirement_proposal", args: (m) => ({ reference, run_id: need(m.decide_requirement_proposal && m.create_case_from_need.proposals[0].run_id, "The accepted proposal") }) },
       { operation: "correct_requirements", args: () => ({ reference, quantity: input.quantity, description: input.description }) },
       { operation: "approve_requirements", args: () => ({ reference }) },
-      { operation: "save_notice_draft", args: () => ({ reference, title: input.title }) },
+      { operation: "save_notice_draft", args: () => ({ reference, title: input.title, validation_context: "fixture" }) },
       { operation: "validate_notice", args: () => ({ reference }) },
       { operation: "publish_notice", args: () => ({ reference }) },
       { operation: "read_case", args: () => ({ reference }) },
