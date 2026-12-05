@@ -53,7 +53,7 @@ qualification remain gaps. #92 consumes shared runtime run records via
 - The Foundry resource is deployed with a public, Entra-only endpoint for the synthetic sandbox. Private endpoint, DNS and per-environment wiring into `main.bicep` are not done.
 - Resume after a pause is deliberately not implemented in the runtime; it belongs to the escalation/authority flow.
 - Token cost is not priced, so qualification attempts carry `costUsd: null`.
-- The current L3 notice gate reuses the existing synthetic title/context validator, which records `sdk_executed: false`. Actual eForms SDK execution and complete Estonian checks remain unimplemented. NOTICE-001/002 have no contract approval records, so their acceptance remains inconclusive even where local guardrail tests pass. Local scripted fake-inference tests and a live inference smoke are not independent model-driven synthetic-user qualification evidence.
+- The L3 notice gate uses the shared local notice validator, which since 2026-12-05 executes the pinned eForms SDK ([decision](eforms-notice-validation.md)). The Estonian field matrix is not available and is not checked. When this record was first written the validator was a title/context fixture and NOTICE-001/002 had no contract approval records. Local scripted fake-inference tests and a live inference smoke are not independent model-driven synthetic-user qualification evidence.
 - See [Foundry inference assumptions](../assumptions/foundry-inference.md).
 
 ## Sources

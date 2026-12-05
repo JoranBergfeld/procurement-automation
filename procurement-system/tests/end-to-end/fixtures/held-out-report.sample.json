@@ -1,0 +1,93 @@
+{
+ "schema": "held-out-report/v1",
+ "release": "agent-v2",
+ "set": {
+  "id": "sample-set",
+  "version": "v1",
+  "case_set_sha256": "f28a4a19f341a712c11be667c3bb9dce004622f8ecb1e8ecf3f21130bbef35cd",
+  "approval": {
+   "approver": "Synthetic fixture approver",
+   "basis": "Synthetic fixture; not an approval of any real set"
+  }
+ },
+ "contract_version": "v1",
+ "contract_sha256": "f28a4a19f341a712c11be667c3bb9dce004622f8ecb1e8ecf3f21130bbef35cd",
+ "execution": "incomplete",
+ "outcome": "inconclusive",
+ "reason": "evidence-incomplete",
+ "groups": [
+  {
+   "group": "sample-fixture-group",
+   "visible_cases": 0,
+   "protected_held_out_cases": 6,
+   "correct": 5,
+   "total": 6,
+   "incomplete": 1,
+   "serious_failures": 0,
+   "required_minimum": 5,
+   "outcome": "inconclusive",
+   "reason": "evidence-incomplete",
+   "expectations_approved_by": "Synthetic fixture approver",
+   "settings_approved_by": "Synthetic fixture approver"
+  }
+ ],
+ "qualification": {
+  "groups": {
+   "sample-fixture-group": {
+    "applicable": 6,
+    "correct": 5,
+    "correct_percent": 83.333333,
+    "independent": 5,
+    "independent_percent": 83.333333,
+    "appropriate_escalations": 0,
+    "incorrect": 0,
+    "missing_evidence": 1,
+    "serious_failures": 0,
+    "time_seconds": 0.016,
+    "cost_usd": null,
+    "group_target_met": null,
+    "independent_floor_met": null,
+    "settings": "approved",
+    "correct_target_percent": 95,
+    "minimum_cases": 5,
+    "baseline": "first-baseline",
+    "baseline_comparable": null,
+    "regression": "not-applicable",
+    "regression_flag": false,
+    "status": "flagged",
+    "reason": "missing-evidence",
+    "reasons": [
+     "missing-evidence",
+     "missing-measurements"
+    ]
+   }
+  },
+  "serious_failures": 0,
+  "held_out_protection": "available",
+  "overall": "flagged",
+  "advisory": true,
+  "qualified": false,
+  "production_reliability_claim": false
+ },
+ "settings_approval": {
+  "approved": true,
+  "approver": "Synthetic fixture approver",
+  "basis": "Synthetic fixture settings"
+ },
+ "held_out_protection": "available",
+ "expectations": "approved-under-recorded-basis",
+ "limitations": [
+  "Advisory only: not a qualification decision, release gate or evidence of production reliability.",
+  "Expectations are AI-authored; the approval shown is an exact-hash assertion, not a signature or independent assurance.",
+  "The disclosure review is performed by this runner on its own public report; it is not an independent audit.",
+  "Only scripted journeys run; no model-driven actor or independent qualitative judge is configured.",
+  "Independent completion follows each case's declared handling; cost is not measured."
+ ],
+ "disclosure_review": {
+  "capture_complete": true,
+  "outside_allowlist": 0,
+  "individual_case_ids": 0,
+  "individual_outcomes": 0,
+  "individual_expectations": 0
+ }
+}
