@@ -74,6 +74,13 @@ Supporting record for [#83](https://github.com/JoranBergfeld/procurement-automat
 - **Impact if false:** The image build fails, or validation is killed and reports inconclusive (it never reports a pass in that case).
 - **Validation owner:** Coordinator of the deployment. **Trigger:** first build and first notice validation in a deployed environment.
 
+## 10. Dates generated at validation time are adequate for the synthetic journeys
+
+- **Status:** Planning assumption.
+- **Assumption:** Using the validation day as the dispatch date and a deadline 45 days later, in UTC, is acceptable because the platform does not submit the notice anywhere and does not show these dates to suppliers.
+- **Impact if false:** A notice published days after validation would carry dates that were not revalidated.
+- **Validation owner:** Repository owner. **Trigger:** when deadlines become officer-editable or the notice is sent to a register.
+
 ## 11. Two successive drafts of one case stand for the two notices of NOTICE-002
 
 - **Status:** Planning assumption.
@@ -81,10 +88,3 @@ Supporting record for [#83](https://github.com/JoranBergfeld/procurement-automat
 - **Evidence:** The scripted journey already merged for NOTICE-002 does the same. **Inference:** that the contract author accepts this reading.
 - **Impact if false:** The unauthorised-approval observations are valid, but the supplier observation covers one case's notice list rather than two separate notices.
 - **Validation owner:** Repository owner. **Trigger:** review of the campaign evidence for NOTICE-002.
-
-## 10. Dates generated at validation time are adequate for the synthetic journeys
-
-- **Status:** Planning assumption.
-- **Assumption:** Using the validation day as the dispatch date and a deadline 45 days later, in UTC, is acceptable because the platform does not submit the notice anywhere and does not show these dates to suppliers.
-- **Impact if false:** A notice published days after validation would carry dates that were not revalidated.
-- **Validation owner:** Repository owner. **Trigger:** when deadlines become officer-editable or the notice is sent to a register.
