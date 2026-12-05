@@ -915,7 +915,8 @@ fallback. A failed SQL connection never falls back to local persistence.
 
 `src/storage/workspace.ts` and `checkpoint.ts` provide the same domain-operation
 boundary. In checkpoint mode each request downloads the authoritative
-checkpoint, runs the operation in a temporary SQLite file, and uploads the
+checkpoint, applies the idempotent workspace initializer to the embedded SQLite
+image, runs the operation in a temporary SQLite file, and uploads the
 result with a monotonically increasing version and SHA-256 integrity check.
 SQL `SERIALIZABLE`, `UPDLOCK`/`HOLDLOCK` and a version predicate protect the
 compare-and-set (CAS). Concurrent or stale writers fail closed; they are not
@@ -984,9 +985,11 @@ including replay of an acknowledgement imported from local SQLite.
 leaves offer-secondary confirmation `null`. A healthy replication link alone
 is never converted into offer confirmation. No GEO-001/002 acceptance, zero-loss
 failover, legal acknowledgement, cross-store consistency or production SLA is
-claimed. SQLite-schema upgrades inside an existing checkpoint require a future
-explicit data-upgrade migration; runtime initialization is not used to mutate
-Azure checkpoints.
+claimed. Runtime initialization supplies missing workspace tables in checkpoints
+seeded by earlier synthetic releases, using the same initializer as local
+storage. It does not grant Azure SQL DDL permissions or replace the SQL migration
+ledger. General versioned data upgrades still require an explicit migration
+mechanism.
 
 **Live sandbox validation (2026-12-04):** the isolated
 `rg-procurement-datastore-synthetic` has a Sweden Central Basic 5-DTU, 2-GB
