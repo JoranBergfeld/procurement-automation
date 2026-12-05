@@ -67,13 +67,10 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "ops-supplier-ops001-work-resume": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops001-work-cancel": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops002-paused-work": { create: false, edit: false, approve: false, view: false, audit: null },
-<<<<<<< HEAD
   ...Object.fromEntries(evidenceDeliveryIdentities.map((identity) =>
     [identity, { create: false, edit: false, approve: false, view: false, audit: null }])),
-=======
   [RECOVERY_OPERATOR]: { create: false, edit: false, approve: false, view: false, audit: null },
   [RECOVERY_OBSERVER]: { create: false, edit: false, approve: false, view: false, audit: null },
->>>>>>> origin/main
 };
 const mockTokens = new Map<string, string>();
 
