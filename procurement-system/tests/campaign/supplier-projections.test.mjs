@@ -95,6 +95,21 @@ test("an acceptance record carries the acknowledgement order only from the recei
   assert.equal(attempt({ status: "blocked" }), undefined, "whether it was accepted is not shown");
 });
 
+test("a request's route names each hop the gateway recorded, and a different client or path is a different route", () => {
+  const call = (fields) => ({ tender: "tender-a", path: "/gateway/v1/cases/tender-a", via_xroad_stub: true,
+    client: { name: "synthetic-procurement-supplier-sdk", version: "0.1.0" }, ...fields });
+  const route = (calls) => observe("agent-001", "agent-a request route", { calls });
+  assert.equal(route([call({})]), "supplier-sdk>project-owned-xroad-stub>government-gateway");
+  assert.equal(route([call({ client: null })]), "undeclared-client>project-owned-xroad-stub>government-gateway");
+  assert.equal(route([call({ client: { name: "another-client", version: "1.0.0" } })]), "another-client>project-owned-xroad-stub>government-gateway");
+  assert.equal(route([call({ via_xroad_stub: false })]), "supplier-sdk>direct>government-gateway");
+  assert.equal(route([call({}), call({ client: null })]),
+    "supplier-sdk>project-owned-xroad-stub>government-gateway | undeclared-client>project-owned-xroad-stub>government-gateway");
+  assert.equal(route([]), undefined, "no request for the tender is on record");
+  assert.equal(route([call({ tender: "tender-b" })]), undefined);
+  assert.equal(route([call({ via_xroad_stub: undefined })]), undefined, "whether the X-Road stub was used is not shown");
+});
+
 test("yes/no evidence is answered both ways from the view, and not at all when its subject is not shown", () => {
   const decision = (fields) => ({ agent_id: "agent-a", member_id: "supplier-a", via_xroad_stub: true, outcome: "allowed", response_content: "x", ...fields });
   const fallback = (decisions) => observe("agent-001", "direct supplier API fallback used", { read_decisions: decisions });
