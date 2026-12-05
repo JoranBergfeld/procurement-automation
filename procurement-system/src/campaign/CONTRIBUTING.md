@@ -84,12 +84,23 @@ contract: {
     evidence: ["case.creation.reference", ...],    // the checks' evidence names, verbatim
     identity: "auditor-case-001",                  // read-only, never an acting persona
     path: "/audit/cases/CASE-001-SYNTHETIC",
+    // member: "org-silver-birch",                // optional: read through the supplier gateway as that member
     read: dotted,                                  // (evidence, response) => observed value | undefined
   }],
+  // add afterStage: "<stage id>" to an observation to read it as a checkpoint right after that stage
   pairChecks: [],        // check ids that describe the scripted/model-driven pair
   unavailable: [],       // { surface, evidence, reason } for checks the product cannot show
 }
 ```
+
+An observation is read at the end of the journey unless it names
+`afterStage`. A checkpoint is read by the same read-only identity right
+after that stage and before the next one starts, and is keyed like any other
+observation; its `source` carries `after_stage`. Use it for evidence about
+an intermediate state, for example a supplier's view before a disclosure or
+the state at a deadline. Put the journey steps that change that state in a
+later stage. If the journey never reaches the stage, the observation is
+reported unavailable.
 
 Copy `surface` and `evidence` from the contract's checks. Do not copy
 `expected`, and do not branch on it. `read` returns the observed value, or

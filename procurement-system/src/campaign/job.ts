@@ -27,12 +27,21 @@ function selectScenarios(value: string | undefined, profile: Profile): Scenario[
   if (chosen === "all") return SCENARIOS.filter(valid);
   if (chosen === "tenders") return TENDER_SCENARIOS.filter(valid);
   if (chosen === "contracts") return CONTRACT_SCENARIOS.filter(valid);
-  return chosen.split(",").map((id) => {
-    const scenario = scenarioById(id.trim());
-    if (!scenario) throw new Error(`Unknown scenario ${id.trim()}`);
+  // A comma-separated list of scenario ids; an entry ending in * selects every valid scenario with that prefix.
+  const selected = new Map<string, Scenario>();
+  for (const entry of chosen.split(",").map((item) => item.trim()).filter(Boolean)) {
+    if (entry.endsWith("*")) {
+      const matches = SCENARIOS.filter((scenario) => scenario.id.startsWith(entry.slice(0, -1)) && valid(scenario));
+      if (!matches.length) throw new Error(`No scenario matches ${entry} in the ${profile} profile`);
+      for (const scenario of matches) selected.set(scenario.id, scenario);
+      continue;
+    }
+    const scenario = scenarioById(entry);
+    if (!scenario) throw new Error(`Unknown scenario ${entry}`);
     if (!valid(scenario)) throw new Error(`Scenario ${scenario.id} is not valid in the ${profile} profile`);
-    return scenario;
-  });
+    selected.set(scenario.id, scenario);
+  }
+  return [...selected.values()];
 }
 
 async function main() {

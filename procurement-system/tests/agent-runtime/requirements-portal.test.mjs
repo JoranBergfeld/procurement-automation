@@ -184,7 +184,7 @@ for (const id of ["CASE-001", "CASE-002"]) {
   });
 }
 
-test("NOTICE-001: local fixture checks pass but actual SDK-dependent contract acceptance remains inconclusive", async (t) => {
+test("NOTICE-001: correction, repeat validation with the pinned SDK executed, and authorised publication (scripted journey)", async (t) => {
   await workspace(async ({ post, get }) => {
     const path = await prepareModelDraft(post, get, "CASE-001-SYNTHETIC");
     await post(`${path}/approve`, { version: "CASE-001-REQ-V1" });
@@ -199,7 +199,13 @@ test("NOTICE-001: local fixture checks pass but actual SDK-dependent contract ac
     assert.equal((await post(`${path}/notice/publish`, { version: "3" })).status, 303);
     const audit = await (await get(`/audit${path}`, "auditor-case-001")).json();
     const latestValidation = audit.notice.events.find((event) => event.type === "local-validation-pass");
-    assert.equal(latestValidation.details.sdk_executed, false);
+    const final = latestValidation.details;
+    assert.equal(final.sdk_executed, true);
+    assert.equal(final.sdk.version, "1.16.1");
+    // Every applicable required check of the complete fixture context ran and passed; nothing is missing or inconclusive.
+    const complete = final.sdk_executed && final.sdk.xsd.valid && final.sdk.schematron.fired_rules > 0 && final.sdk.schematron.error_count === 0
+      && final.failures.length === 0 && final.missing.length === 0 && final.estonian_checks.length > 0
+      && final.estonian_checks.every((check) => ["pass", "not-applicable"].includes(check.status));
     const supplierPage = await (await get("/supplier/notices", "supplier-case-001")).text();
     assert.match(supplierPage, /Synthetic notebooks/);
     const page = await (await get(path)).text();
@@ -208,7 +214,7 @@ test("NOTICE-001: local fixture checks pass but actual SDK-dependent contract ac
       "officer-portal": {
         "first-local-validation-result": firstPage.includes("local-validation-failed") ? "failed" : undefined,
         "draft-state-after-first-validation": firstPage.includes("editable draft") ? "editable" : undefined,
-        "final-validation-of-complete-fixture-context": undefined,
+        "final-validation-of-complete-fixture-context": complete ? "all-applicable-required-checks-pass-with-none-missing-or-inconclusive" : "incomplete",
         "notice-validation-official-assurance-claim": /officially accepted|legally compliant|TED approved/.test(page),
       },
       "audit-export": { "notice-validation-approval-publication-event-order": audit.notice.events
@@ -216,7 +222,22 @@ test("NOTICE-001: local fixture checks pass but actual SDK-dependent contract ac
         .map((event) => event.type) },
       "supplier-portal": { "eligible-supplier-notice-availability": supplierPage.includes("Synthetic notebooks") ? "platform-published" : undefined },
     });
-    assert.equal(status, "inconclusive");
+    assert.equal(status, "pass");
+  });
+});
+
+test("a pass recorded by the earlier fixture validator, which never executed the SDK, does not permit publication", async () => {
+  await workspace(async ({ post, get, store }) => {
+    const path = await prepareModelDraft(post, get, "CASE-001-SYNTHETIC");
+    await post(`${path}/approve`, { version: "CASE-001-REQ-V1" });
+    await store.run((db) => db.prepare("INSERT INTO notice_events (case_reference, version, type, actor, details, created_at) VALUES (?, 1, ?, ?, ?, ?)")
+      .run("CASE-001-SYNTHETIC", "local-validation-pass", "officer-case-001",
+        JSON.stringify({ message: "Synthetic fixture checks pass", context: "fixture", fixture_version: "notice-fixture-1", sdk_target: "1.16.0", sdk_executed: false }),
+        new Date().toISOString()));
+    assert.match(await (await get(path)).text(), /local-validation-pass/);
+    assert.equal((await post(`${path}/notice/publish`, { version: "1" })).status, 409);
+    const audit = await (await get(`/audit${path}`, "auditor-case-001")).json();
+    assert.equal(audit.notice.events.some((event) => event.type === "platform-publication"), false);
   });
 });
 
