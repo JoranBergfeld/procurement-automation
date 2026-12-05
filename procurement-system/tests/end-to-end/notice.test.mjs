@@ -139,3 +139,36 @@ test("when the pinned SDK cannot be executed the result is inconclusive and publ
     assert.doesNotMatch(await (await get(base, "/supplier/notices", "supplier-case-001")).text(), /Synthetic notebooks/);
   }, { EFORMS_SDK_DIR: join(root, ".eforms-sdk-absent") });
 });
+
+test("the notice history keeps every earlier validation result visible to a read-only viewer after correction and publication", async () => {
+  await workspace(async (base) => {
+    const path = "/cases/CASE-002-SYNTHETIC";
+    await post(base, "/cases", { reference: "CASE-002-SYNTHETIC", need: "synthetic supplies", quantity: "1" });
+    await post(base, `${path}/approve`, { version: "CASE-002-REQ-V1" });
+    await post(base, `${path}/notice/edit`, { version: "0", title: "", context: "missing" });
+    await post(base, `${path}/notice/validate`, { version: "1" });
+    await post(base, `${path}/notice/edit`, { version: "1", title: "", context: "fixture" });
+    await post(base, `${path}/notice/validate`, { version: "2" });
+    await post(base, `${path}/notice/publish`, { version: "2" }, "staff-case-002");
+    await post(base, `${path}/notice/edit`, { version: "2", title: "Synthetic supplies", context: "fixture" });
+    await post(base, `${path}/notice/validate`, { version: "3" });
+    await post(base, `${path}/notice/publish`, { version: "3" });
+    const html = await (await get(base, path, "reviewer-esc-001")).text();
+    assert.doesNotMatch(html, /<form[^>]*notice\//, "the reviewer cannot edit, validate or publish");
+    assert.match(html, /Notice draft version: 3/);
+    const history = [...html.matchAll(/<li>Version (\d+): ([a-z-]+) by ([a-z0-9-]+) \(([^)]*)\)\. Notice state afterwards: ([a-z -]+)\.<\/li>/g)]
+      .map(([, version, type, actor, detail, state]) => [Number(version), type, actor, detail, state]);
+    assert.deepEqual(history, [
+      [1, "draft-edited", "officer-case-001", "validation context not supplied", "editable draft"],
+      [1, "local-validation-inconclusive", "officer-case-001", "validation context not supplied; eForms SDK not executed", "editable draft"],
+      [2, "draft-edited", "officer-case-001", "validation context fixture", "editable draft"],
+      [2, "local-validation-failed", "officer-case-001", "validation context fixture; eForms SDK 1.16.1 executed", "editable draft"],
+      [2, "approval-denied", "staff-case-002", "No approval authority", "editable draft"],
+      [3, "draft-edited", "officer-case-001", "validation context fixture", "editable draft"],
+      [3, "local-validation-pass", "officer-case-001", "validation context fixture; eForms SDK 1.16.1 executed", "editable draft"],
+      [3, "authorised-officer-approval", "officer-case-001", "requirements CASE-002-REQ-V1", "editable draft"],
+      [3, "platform-publication", "officer-case-001", "available to eligible suppliers on the platform", "platform-published"],
+    ]);
+    assert.match(await (await get(base, "/supplier/notices", "supplier-case-002")).text(), /<li>CASE-002-SYNTHETIC: Synthetic supplies \(platform-published\)<\/li>/);
+  });
+});

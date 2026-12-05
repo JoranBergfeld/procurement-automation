@@ -176,6 +176,26 @@ function renderValidation(details: Partial<NoticeValidation>): string {
       .map((check) => `${check.id} (${check.source}): ${check.status}. ${check.detail}`))}</ul>` : ""}`;
 }
 
+// Every notice event in order, so a failed or inconclusive validation of an earlier draft stays visible after correction.
+function renderNoticeHistory(db: DatabaseSync, reference: string): string {
+  const events = db.prepare("SELECT version, type, actor, details FROM notice_events WHERE case_reference = ? ORDER BY id").all(reference);
+  let published = false;
+  const context = (id: unknown) => `validation context ${Object.hasOwn(noticeContexts, String(id)) ? String(id) : "not supplied"}`;
+  const rows = events.map((event) => {
+    const details = JSON.parse(String(event.details)) as Record<string, any>;
+    const type = String(event.type);
+    const detail = type.startsWith("local-validation-")
+      ? `${context(details.context)}; eForms SDK ${details.sdk_executed === true ? `${details.sdk?.version} executed` : "not executed"}`
+      : type === "draft-edited" ? context(details.context)
+      : type === "authorised-officer-approval" || type === "agent-draft-applied" ? `requirements ${details.requirements_version}`
+      : type === "platform-publication" ? "available to eligible suppliers on the platform"
+      : String(details.reason ?? "no further detail");
+    if (type === "platform-publication") published = true;
+    return `<li>Version ${escape(event.version)}: ${escape(type)} by ${escape(event.actor)} (${escape(detail)}). Notice state afterwards: ${published ? "platform-published" : "editable draft"}.</li>`;
+  });
+  return rows.length ? `<h3>Notice history</h3><ol>${rows.join("")}</ol>` : "";
+}
+
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
   res.end(JSON.stringify(body));
@@ -349,7 +369,7 @@ async function handle(
     const limitCase = user === "supplier-case-001" ? "SYN-LIMIT-001" : "SYN-LIMIT-002";
     return send(res, 200, page("Synthetic platform notices", `<p>Not official publication or legal assurance.</p>
       <p><a href="/supplier/limits/${limitCase}">View published case limits</a></p>
-      <ul>${notices.map((n) => `<li>${escape(n.case_reference)}: ${escape(n.title)}</li>`).join("")}</ul>`));
+      <ul>${notices.map((n) => `<li>${escape(n.case_reference)}: ${escape(n.title)} (platform-published)</li>`).join("")}</ul>`));
   }
   const auditMatch = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && auditMatch) {
@@ -480,7 +500,9 @@ async function handle(
       <p>Local validation generates an eForms notice from this synthetic draft and executes the pinned eForms SDK's own schema and
       business rules against it, together with the hand-encoded Estonian procedure checks listed with each result.</p>
       <p>Status: ${notice?.published ? "platform-published" : "editable draft"}; local validation: ${escape(validation?.type ?? "not run")}</p>
+      ${notice ? `<p>Notice draft version: ${escape(notice.version)}</p>` : ""}
       ${validationDetails ? renderValidation(validationDetails) : ""}
+      ${renderNoticeHistory(db, match[1])}
       <h3>Not checked</h3><ul>${noticeKnownGaps.map((gap) => `<li>${escape(gap)}</li>`).join("")}</ul>
       ${identities[user].edit && !notice?.published ? `<form method="post" action="/cases/${match[1]}/notice/edit">
       <input type="hidden" name="version" value="${escape(notice?.version ?? 0)}">
