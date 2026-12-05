@@ -18,6 +18,8 @@ import { createInferenceClientFromEnv } from "../agent-runtime/inference.ts";
 import { handleReviews } from "./reviews.ts";
 import { handleAward } from "./award.ts";
 import { handleTransparency } from "./transparency.ts";
+import { handleAuditAgent } from "./audit-agent.ts";
+import { createInferenceClientFromEnv } from "../agent-runtime/inference.ts";
 import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
 import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
 import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase } from "./business-case.ts";
@@ -69,6 +71,7 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "ops-supplier-ops002-paused-work": { create: false, edit: false, approve: false, view: false, audit: null },
 };
 const mockTokens = new Map<string, string>();
+const auditInference = createInferenceClientFromEnv();
 
 function actor(req: IncomingMessage): string | undefined {
   const token = req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7) : req.headers.cookie?.split(";").map((part) => part.trim())
@@ -206,6 +209,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
   if (await handleWorkspace(db, req, res, url, user ?? "", user ? identities[user] : undefined, mayView)) return;
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
+  if (await handleAuditAgent(db, req, res, url, user, (identity, reference) => ({
+    read: !!identities[identity] && (identities[identity].audit === reference || mayView(identity, reference)),
+    approve: !!identities[identity]?.approve && mayView(identity, reference),
+  }), auditInference)) return;
   if (await handleLimits(db, req, res, url, user)) return;
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleTransparency(db, req, res, url, user)) return;

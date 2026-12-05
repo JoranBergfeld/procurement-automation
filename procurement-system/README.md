@@ -68,6 +68,42 @@ Separate fixed auditor identities can read only their assigned case through
 These mock scopes do not provide independent authentication or protected audit
 storage.
 
+## Model-driven Audit & Transparency (#97)
+
+The Audit & Transparency agent uses the shared Foundry inference runtime,
+not a second runtime or a replacement for the deterministic audit log.
+Authorised staff can review it at `GET /cases/<reference>/audit-agent`;
+an officer with approval authority starts a run with `POST` to that path.
+Configure the central `FOUNDRY_*` release settings described in
+[the runtime decision](../docs/decisions/foundry-agent-runtime.md).
+Missing inference fails closed; there is no deterministic substitute.
+
+The model selects summary facts and potential anomalies from the case's
+`case_events` and `agent_runs` records. Every claim is an extractive
+`{entryId, field, value}` citation checked against the stored evidence.
+Free-form conclusions are intentionally unsupported because an existing
+reference alone cannot establish that model prose is true. Supported anomaly
+signals are a recorded policy block, a failed agent run, and unverified served
+model identity; none establishes wrongdoing or agent qualification. Integrity
+and completeness stay `unknown`; this is not a complete audit projection.
+
+An officer records `decision=approved` or `rejected` and the exact
+`output_hash` at `POST /cases/<reference>/audit-agent/<run-id>/decision`.
+Only an approved run can be published through
+`POST /cases/<reference>/audit-agent/<run-id>/publish`. Publication rechecks
+citations, pause and policy, and writes only a separate
+`audit_transparency_publications` record. It never alters audit entries.
+Published summaries remain internal, case-scoped staff decision support:
+neither supplier exports nor external evidence delivery consume them.
+Supplier timelines and their disclosure rules are unchanged.
+
+Tests inject `InferenceClient` and cover approval, policy, invalid output,
+fabricated/mismatched citations, source changes and unavailable inference.
+For #92, feed the resulting run ID and independently supplied scenario
+metadata to `qualificationAttemptFromRun`; outcomes remain inconclusive,
+not model-asserted qualification. TRANS-001/002 remain unapproved drafts;
+local tests do not establish contract acceptance or independent assurance.
+
 ## Synthetic organisation access (#85)
 
 The local landing page links to fictional Cedar and Amber Pine administrators.
