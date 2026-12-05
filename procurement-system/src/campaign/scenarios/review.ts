@@ -125,8 +125,13 @@ export const SCENARIOS: Scenario[] = [{
       read: (evidence, response) => {
         const a = supplier(response, AMBER)?.selected_review;
         const b = supplier(response, SILVER)?.selected_review;
-        if (evidence === "supplier-a-review-opening-and-timing") return a ? { opening_authorized: response.json.opening_authorized,
-          opened_at: response.json.opened_at, review_started_at: a.started_at } : undefined;
+        if (evidence === "supplier-a-review-opening-and-timing") {
+          // Both instants are the product's own records: when the opening was recorded and when supplier A's review started.
+          const opened = Date.parse(response.json?.opened_at ?? "");
+          const started = Date.parse(a?.started_at ?? "");
+          if (Number.isNaN(opened) || Number.isNaN(started)) return undefined;
+          return { opening_authorized: response.json.opening_authorized === true, review_started_at_or_after_opening: started >= opened };
+        }
         if (evidence === "supplier-a-versioned-review-record") return pick(a, ["offer_version", "criteria_version", "evidence_refs", "assessment_type"]);
         return pick(b, ["prior_automated_review_status", "offer_version", "criteria_version", "evidence_refs", "assessment_type", "reviewer_id",
           "reviewer_authority", "assessment_outcome", "rationale_ref"]);

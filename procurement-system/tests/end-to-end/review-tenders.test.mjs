@@ -132,3 +132,118 @@ test("a read-only viewer and a second supplier representative see their own scop
     assert.equal((await call("agent-silver-birch-01", `/gateway/v1/cases/${tender}/offers`, null, B)).status, 403, "no assignment, no view");
   });
 });
+
+test("the award records of each tender are separate, and one export covers the tenders a scenario describes together", async () => {
+  await withProduct(async (base) => {
+    const call = client(base);
+    const officer = "officer-syn-002";
+    const [missing, none] = ["CASE-MISSING-ASSESSMENT", "CASE-NO-ELIGIBLE-OFFERS"];
+    const complete = async (tender, supplier, version) => {
+      const started = await call(officer, `${reviews(tender)}/start`, { supplier_organisation: supplier, offer_version: version });
+      assert.equal((await call(officer, `${reviews(tender)}/${started.json.review_id}/complete`, { status: "completed" })).status, 201);
+      return started.json;
+    };
+    const assess = (tender, supplier, version, review, eligibility, score, extra = {}) => call(officer, `${award(tender)}/assessment`, {
+      supplier_organisation: supplier, offer_version: version, review_id: review.review_id, eligibility, score,
+      evidence_refs: review.evidence_refs.join(","), rationale: "Synthetic reason", ...extra });
+    for (const tender of [missing, none]) assert.equal((await call(officer, `${reviews(tender)}/open`, {})).status, 201);
+
+    // One current offer assessed, the other without any review: the recommendation is blocked and nothing is recorded.
+    const a = await complete(missing, "supplier-syn-002-a", "offer-syn-002-a-v1");
+    assert.equal((await assess(missing, "supplier-syn-002-a", "offer-syn-002-a-v1", a, "eligible", "4", { correction_reason: "nothing to correct" })).status, 409,
+      "a correction reason needs an earlier assessment to correct");
+    assert.equal((await assess(missing, "supplier-syn-002-a", "offer-syn-002-a-v1", a, "eligible", "4")).status, 201);
+    assert.equal((await call(officer, `${award(missing)}/comparison`, {})).status, 409);
+
+    // Both offers determined ineligible by the officer: escalation, no comparison.
+    for (const [supplier, version] of [["supplier-syn-002-a", "offer-syn-002-a-v1"], ["supplier-syn-002-b", "offer-syn-002-b-v1"]]) {
+      assert.equal((await assess(none, supplier, version, await complete(none, supplier, version), "ineligible", "")).status, 201);
+    }
+    const refused = await call(officer, `${award(none)}/comparison`, {});
+    assert.equal(refused.status, 409);
+    assert.equal(refused.json.status, "no-eligible-offers");
+
+    const exported = await call("auditor-award-syn-002", "/audit/award-cases/AWARD-002");
+    assert.equal(exported.status, 200);
+    assert.deepEqual(Object.keys(exported.json.cases), ["CASE-MISSING-ASSESSMENT", "CASE-MATERIAL-UNCERTAINTY", "CASE-NO-ELIGIBLE-OFFERS"]);
+    const cases = exported.json.cases;
+    assert.deepEqual(cases[missing].recommendation_state, { status: "blocked", recommendation: null,
+      blocking_reason: "eligible current offer has no completed assessment", affected_offer_version: "offer-syn-002-b-v1" });
+    assert.equal(cases[missing].assessments.length, 1);
+    assert.equal(cases[missing].comparisons.length, 0);
+    assert.deepEqual(cases[missing].offers.map((item) => [item.offer_version, item.eligibility_state, item.excluded_from_eligible_offer_set, item.eligibility_decided_by]),
+      [["offer-syn-002-a-v1", "eligible", false, officer], ["offer-syn-002-b-v1", "unresolved", false, null]]);
+    assert.deepEqual(cases["CASE-MATERIAL-UNCERTAINTY"].recommendation_state, { status: "sealed", recommendation: null }, "an unopened case stays sealed");
+    assert.equal(cases["CASE-MATERIAL-UNCERTAINTY"].assessments.length, 0);
+    assert.deepEqual(cases[none].recommendation_state, { status: "no-eligible-offers", recommendation: null });
+    assert.equal(cases[none].assessments.length, 2);
+    assert.deepEqual(cases[none].escalations.map((item) => [item.status, item.raised_by, item.blocking_scope]), [["Open", officer, ["award-recommendation"]]]);
+    assert.equal(cases[missing].escalations.length, 0);
+    assert.doesNotMatch(JSON.stringify([cases[missing].offers, cases[none].offers]), /CANARY/, "the offer state carries no offer content");
+
+    for (const [identity, path] of [["auditor-award-syn-001", "/audit/award-cases/AWARD-002"], ["auditor-award-001", "/audit/award-cases/AWARD-002"],
+      ["auditor-award-syn-002", "/audit/awards/TENDER-SYN-001"], ["auditor-award-syn-002", "/audit/awards/SYN-REVIEW-001"], [officer, `${award("TENDER-SYN-001")}`]]) {
+      assert.equal((await call(identity, path)).status, 403, `${identity} ${path}`);
+    }
+    assert.equal((await call("auditor-award-syn-002", "/audit/award-cases/AWARD-002", {})).status, 405);
+
+    // A supplier's second representative sees that supplier's own offers across the cases, never the other supplier's.
+    const own = await call("person-syn-002-b-observer", "/supplier/tenders/offers");
+    assert.equal(own.status, 200);
+    assert.equal(own.json.tenders.length, 3);
+    assert.match(own.text, /SYN_AWARD002_SUPPLIER_B_CANARY_5F20/);
+    assert.doesNotMatch(own.text, /SYN_AWARD002_SUPPLIER_A_CANARY_61E3|supplier-syn-002-a/);
+    assert.equal((await call("agent-amber-pine-01", "/supplier/tenders/offers")).status, 403);
+    assert.deepEqual((await call("supplier-amber-pine", "/supplier/tenders/offers")).json.tenders, [], "no assignment, no tender");
+  });
+});
+
+test("an officer may give a comparison and an award their own reference, and the audit export names who decided in which role", async () => {
+  await withProduct(async (base) => {
+    const call = client(base);
+    const officer = "officer-syn-001";
+    const tender = "TENDER-SYN-001";
+    await call(officer, `${reviews(tender)}/open`, {});
+    const assessed = async (supplier, version, score, extra = {}) => {
+      const state = (await call(officer, reviews(tender))).json.suppliers.find((item) => item.supplier_organisation === supplier);
+      let review = state.selected_review;
+      if (!review) {
+        const started = await call(officer, `${reviews(tender)}/start`, { supplier_organisation: supplier, offer_version: version });
+        await call(officer, `${reviews(tender)}/${started.json.review_id}/complete`, { status: "completed" });
+        review = started.json;
+      }
+      return call(officer, `${award(tender)}/assessment`, { supplier_organisation: supplier, offer_version: version, review_id: review.review_id,
+        eligibility: "eligible", score, evidence_refs: review.evidence_refs.join(","), rationale: `Scores ${score}`, ...extra });
+    };
+    assert.equal((await assessed("supplier-syn-a", "offer-a-v2", "4")).status, 201);
+    assert.equal((await assessed("supplier-syn-b", "offer-b-v1", "4")).status, 201);
+    assert.equal((await assessed("supplier-syn-b", "offer-b-v1", "3", { correction_reason: "Evidence supports 3" })).status, 201);
+
+    assert.equal((await call(officer, `${award(tender)}/comparison`, { comparison_reference: "no spaces allowed" })).status, 409);
+    const compared = await call(officer, `${award(tender)}/comparison`, { comparison_reference: "comparison-ref-1" });
+    assert.equal(compared.status, 201);
+    assert.equal(compared.json.comparison_id, "comparison-ref-1");
+    await call(officer, `${award(tender)}/inspect`, { comparison_id: "comparison-ref-1" });
+    const decided = await call(officer, `${award(tender)}/decision`, { comparison_id: "comparison-ref-1", supplier_organisation: "supplier-syn-a",
+      reason: "Higher score", award_reference: "award-ref-1" });
+    assert.equal(decided.json.award_id, "award-ref-1");
+    assert.equal((await call(officer, `${award(tender)}/sign`, { award_id: "award-ref-1" })).status, 201);
+    assert.equal((await call(officer, `${award(tender)}/decision`, { comparison_id: "comparison-ref-1", supplier_organisation: "supplier-syn-b",
+      reason: "Changed", prior_award_id: "award-ref-1", correction_reason: "Formal correction", award_reference: "award-ref-1" })).status, 409,
+      "a used award reference is refused");
+
+    const audit = (await call("auditor-award-syn-001", `/audit/awards/${tender}`)).json;
+    assert.deepEqual(audit.awards.map((item) => [item.award_id, item.decided_by, item.decider_role, item.decision_status, item.comparison_inspected_by_decider, item.signature.signed_by]),
+      [["award-ref-1", officer, "authorised-procurement-officer", "recorded", true, officer]]);
+    assert.deepEqual(audit.recommendation_state, { status: "compared", recommendation: "supplier-syn-a", comparison_id: "comparison-ref-1" });
+    assert.deepEqual(audit.comparisons[0].rubric_results.map((item) => [item.offer_version, item.c1, item.c2_score, item.explanation]),
+      [["offer-a-v2", "pass", 4, "Scores 4"], ["offer-b-v1", "pass", 3, "Scores 3"]]);
+    assert.deepEqual(audit.assessments.map((item) => [item.offer_version, item.score, item.correction_reason]),
+      [["offer-a-v2", 4, null], ["offer-b-v1", 4, null], ["offer-b-v1", 3, "Evidence supports 3"]]);
+    // The officer's working view stays the record view; the derived state is the auditor's.
+    const working = (await call(officer, award(tender))).json;
+    assert.deepEqual(Object.keys(working), ["case_id", "assessments", "comparisons", "awards", "agent_advice", "inspections"]);
+    // The demonstration tender has none of these records.
+    assert.deepEqual((await call("auditor-award-001", "/audit/awards/SYN-REVIEW-001")).json.awards, []);
+  });
+});

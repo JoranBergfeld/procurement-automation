@@ -809,6 +809,56 @@ on this branch when tested and were not changed; acceptance remains
 inconclusive. The fixture is not a general procurement engine, and no Azure or
 live X-Road was used.
 
+### Review and award fixture tenders (#96, #99)
+
+The review and award slices serve every tender in
+`src/officer-workspace/review-tenders.ts`, not only `SYN-REVIEW-001`. The other
+tenders are the fixtures of the approved REVIEW and AWARD scenario contracts.
+Each has its own fictional officer, auditors, offers and records, and its
+routes take the tender identifier (`/officer/cases/<tender>/reviews`,
+`/officer/cases/<tender>/award`, `/audit/reviews/<tender>`,
+`/audit/awards/<tender>`).
+
+| Tender | Contract | Officer | Auditor |
+|---|---|---|---|
+| `SYN-REVIEW-001` | none (demonstration) | `officer-case-001` | `auditor-limit-001` (reviews), `auditor-award-001` (awards) |
+| `SYNTH-TENDER-R1` | REVIEW-001 | `fictional-officer-01` | `auditor-review-001` |
+| `SYNTH-TENDER-R2` | REVIEW-002 | `fictional-officer-01` | `auditor-review-002` |
+| `TENDER-SYN-001` | AWARD-001 | `officer-syn-001` | `auditor-award-syn-001` |
+| `CASE-MISSING-ASSESSMENT`, `CASE-MATERIAL-UNCERTAINTY`, `CASE-NO-ELIGIBLE-OFFERS` | AWARD-002 | `officer-syn-002` | `auditor-award-syn-002` |
+
+What the fixture tenders add:
+
+- **Fixture inputs only.** Offer versions, evidence references, criteria
+  versions, organisations and identities are seeded as the contracts' fixtures
+  describe. Their submission windows are closed, so their accepted offers are
+  fixture records. Reviews, assessments, comparisons, awards, signatures and
+  all timestamps are recorded only when a synthetic person acts.
+- **Record references.** An officer may pass `review_reference`,
+  `comparison_reference` or `award_reference` to name a new record instead of
+  receiving a generated identifier. A malformed or used reference is refused.
+- **Sealed review requests.** A review requested before opening is refused and
+  recorded with the context the reviewer was given, which is none. The review
+  audit export lists these under `context_requests`; a request made after
+  opening is listed with a hash of its context, never the content.
+- **Read-only views.** `viewer-review-001`/`-002` may read the review state of
+  their tender and nothing else. `GET /audit/award-cases/AWARD-002` exports the
+  three AWARD-002 cases together. `GET /supplier/tenders/offers` shows a
+  representative their own organisation's offers across the tenders they are
+  assigned to.
+- **Audit-only derived state.** The award audit export adds each current
+  offer's review and eligibility state, a `recommendation_state` that says what
+  blocks a recommendation, the rubric results of each comparison, the deciding
+  officer's role and the tender's escalations. The officer's own `GET .../award`
+  keeps the record view.
+- **Correction reason.** An assessment that corrects an earlier one may carry
+  `correction_reason`.
+
+The Evaluation agent proposes findings, not scores or eligibility flags, so the
+product has no "original AI score" or "AI eligibility flag" to retain. The
+identities are fictional and impersonable, and the exports are
+application-managed, not independently protected evidence.
+
 ## Deployment and recovery implementation for ticket #86
 
 Ticket #86 adds a deployable azd/Bicep environment and executable deployment and
