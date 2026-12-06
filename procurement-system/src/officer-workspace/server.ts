@@ -8,16 +8,17 @@ import { initializeWorkspace } from "../storage/initialize.ts";
 import { READ_ONLY_PROBE_HEADER, serveReadOnlyRequest, serveStoredRequest } from "../storage/http.ts";
 import { SYNTHETIC_HEALTH_FLOWS } from "../campaign/fixtures/health-probes.ts";
 import crypto, { randomBytes } from "node:crypto";
-import { activeAssignment, handleAccess, knownAccessIdentity } from "./access.ts";
+import { activeAssignment, authorization, handleAccess, knownAccessIdentity, recordOfferView, supplierIdentity } from "./access.ts";
 import { handleAccessAudit } from "./access-audit.ts";
 import {
-  escalationAuditEvidence, handleEscalations, renderEscalationPanel,
+  escalationAuditEvidence, handleEscalations, partitionedEscalationQueue, renderEscalationPanel,
+  renderPartitionedEscalationQueue, type EscalationQueueEntry,
 } from "./escalation.ts";
 import { handleLimits } from "./limits.ts";
 import { handleLimitsReview } from "./limits-review.ts";
 import { handleGatewayLog, gatewayExchangeRecorder } from "./gateway-log.ts";
 import { handleOperations } from "./operations.ts";
-import { handleOffers } from "./offers.ts";
+import { caseSupplierEvidence, handleOffers } from "./offers.ts";
 import { handleSupplierObservations } from "./supplier-observations.ts";
 import { handleRecoveryProbe } from "./recovery-probe.ts";
 import { handleRecoverySimulation } from "./recovery-simulation.ts";
@@ -27,36 +28,51 @@ import { handleNegotiation, negotiationCaseReferences } from "./negotiation.ts";
 import { handleBuyerNegotiation } from "./buyer-negotiation.ts";
 import { handleReviews } from "./reviews.ts";
 import { handleAward } from "./award.ts";
+import { reviewTenderGroup } from "./review-tenders.ts";
 import { handleTransparency } from "./transparency.ts";
 import { handleAuditAgent } from "./audit-agent.ts";
-import { handleEvidenceDelivery } from "./evidence-delivery.ts";
+import {
+  caseEvidenceRequests, caseHasEvidenceIdentifier, handleEvidenceDelivery, isEvidenceDate,
+} from "./evidence-delivery.ts";
 import { handleReviewApplications } from "./review-applications.ts";
 import { calculateKpis, isKpiTimestamp } from "./kpis.ts";
 import { calculateOutcomes } from "./outcomes.ts";
 import { calculateBusinessCase } from "./business-case.ts";
-import { handleWorkspace, officerError, outcomeCookie } from "./workspace.ts";
+import { caseSupplierDrafts, handleWorkspace, officerError, officerQueueEntry, outcomeCookie, renderOfficerQueue,
+  renderSupplierQueue, type OfficerQueueEntry, type SupplierDraftEntry } from "./workspace.ts";
 import { mayViewWorkspaceCase, workspaceCasePermission, workspacePrincipal } from "./principals.ts";
 import { handleQualification } from "./qualification.ts";
 import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
 import { guardFrontDoorOrigin, resolveFrontDoorOrigin } from "./front-door-origin.ts";
 import { NOTICE_DISCLAIMER, noticeContext, noticeContextHash, noticeContexts, noticeDescription, noticeKnownGaps, validateNotice, type NoticeValidation } from "./notice-validation.ts";
 import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
+import { applyCaseObservedEffortRetention, applyLedgerObservedEffortRetention, applyObservedEffortRetention,
+  applyPartitionedObservedEffortRetention, handleEffort, reportingPermission, type ReportingPermission } from "./effort.ts";
+import { caseProcedureTypes, caseProductContext, handleProductData, readCaseProductContext, saveCaseProductContext, supplierSme,
+  type BusinessRegisterAdapter, type CaseProductContext } from "./product-data.ts";
+import { agentAssignment, agentsOff, governingCase, linkWorkflow, workflowLinks } from "./agent-assignment.ts";
 import { requirementDraftAuthor, requirementVersionId } from "./requirement-versioning.ts";
-import { applyObservedEffortRetention, handleEffort, reportingPermission, type ReportingPermission } from "./effort.ts";
-import { caseProcedureTypes, caseProductContext, handleProductData, saveCaseProductContext,
-  type BusinessRegisterAdapter } from "./product-data.ts";
-import { agentAssignment, agentRestriction, agentsOff, linkWorkflow, workflowLinks } from "./agent-assignment.ts";
 import { reportingViews, type ReportingViewKind } from "../reporting/views.ts";
 import { workspaceReportingEvidence } from "../reporting/campaign.ts";
 import { sourceRegisterCases, sourceRegisterKind, sourceRegisterReport } from "../reporting/source-registers.ts";
 import { handleRegisterInput } from "../reporting/register-input.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
-import { inferenceCallPreservation } from "../agent-runtime/runtime.ts";
-import { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } from "../agent-runtime/call-journal.ts";
+import { effectiveAgentRestriction, inferenceCallPreservation, isAgentPaused, type AgentPartitionScope } from "../agent-runtime/runtime.ts";
+import {
+  bindJournalToStore, journaledInference, reconcileInferenceCallJournal, reconcileInferenceCallJournalByStore,
+  sqliteCallJournal, syntheticJournalKeyExpiry, type JournalStoreLocator,
+} from "../agent-runtime/call-journal.ts";
 import {
   TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, hasTenderWorkspacePermission, imageTenderWorkspaces, type TenderWorkspaceProvider,
 } from "../storage/tender-workspaces.ts";
-import { UNPARSEABLE_BODY, casePartitionsRequired, mapsAnyCase, partitionedCaseIn, partitionedCaseInBody } from "../storage/case-partition-map.ts";
+import {
+  UNPARSEABLE_BODY, casePartitionId, casePartitionsRequired, mapsAnyCase, partitionedCaseIn, partitionedCaseInBody,
+} from "../storage/case-partition-map.ts";
+import {
+  IncompleteCasePartition, UnknownCasePartition, casePartitionOf, casePartitionedCases, type CasePartitionProvider,
+} from "../storage/case-partitions.ts";
+import { SHARED_CASE_PARTITION, type CasePartitions } from "../storage/case-workspaces.ts";
+import { insertNoticeContexts, noticeContextRows } from "../storage/case-split.ts";
 import { createHash } from "node:crypto";
 import { handleGatewayClients, recordGatewayCall } from "./gateway-clients.ts";
 import { resolveAuthConfig, type AuthConfig } from "../identity/config.ts";
@@ -113,6 +129,185 @@ async function form(req: IncomingMessage): Promise<URLSearchParams> {
   return new URLSearchParams(body);
 }
 
+async function routingForm(req: IncomingMessage): Promise<URLSearchParams> {
+  const values = await form(req);
+  Object.defineProperty(req, Symbol.asyncIterator, {
+    configurable: true,
+    value: async function* () { yield values.toString(); },
+  });
+  return values;
+}
+
+type CaseCreation = {
+  reference: string; need: string; quantity: number; requestedMode: "off" | "assisted" | "randomised" | null;
+  assignmentReason: string; modelRequested: boolean; validationContext: string;
+};
+
+function parseCaseCreation(db: DatabaseSync, values: URLSearchParams): CaseCreation | undefined {
+  const reference = values.get("reference")?.trim() ?? "";
+  const need = values.get("need")?.trim() ?? "";
+  const quantity = Number(values.get("quantity"));
+  const requestedMode = values.get("agent_mode");
+  const assignmentReason = values.get("assignment_reason")?.trim() ?? "";
+  const modelRequested = values.get("draft_mode") === "model";
+  const validationContext = values.get("context") ?? "missing";
+  if (requestedMode !== null && requestedMode !== "off" && requestedMode !== "assisted" && requestedMode !== "randomised") return;
+  const randomised = requestedMode === "randomised";
+  if (!/^[A-Z0-9][A-Z0-9-]{0,79}$/.test(reference) || !need ||
+    ((requestedMode === "off" || randomised) && need.length > 4000) ||
+    (requestedMode !== null && (!assignmentReason || assignmentReason.length > 500)) ||
+    (randomised && !modelRequested) ||
+    ((!modelRequested || requestedMode === "off" || randomised) && (!Number.isSafeInteger(quantity) || quantity < 1)) ||
+    (validationContext !== "missing" && !noticeContext(db, validationContext))) return;
+  return { reference, need, quantity, requestedMode, assignmentReason, modelRequested, validationContext };
+}
+
+function assignmentDetails(input: CaseCreation) {
+  return {
+    method: input.requestedMode === null ? "legacy-default"
+      : input.requestedMode === "randomised" ? "randomised-50-50" : "manual-non-randomised",
+    reason: input.requestedMode === null ? "Existing case creation interface" : input.assignmentReason,
+  };
+}
+
+function writeAgentAssignment(
+  db: DatabaseSync, input: CaseCreation, actor: string, mode: "off" | "assisted", createdAt: string,
+): void {
+  const assignment = assignmentDetails(input);
+  db.prepare("INSERT INTO case_agent_assignments VALUES (?, ?, ?, ?, ?, ?)")
+    .run(input.reference, mode, assignment.method, assignment.reason, actor, createdAt);
+}
+
+function writeCaseCreation(
+  db: DatabaseSync, input: CaseCreation, actor: string, context: CaseProductContext,
+  mode: "off" | "assisted", createdAt: string, idempotent = false, sharedAssignment = false,
+): void {
+  const insert = idempotent ? "INSERT OR IGNORE" : "INSERT";
+  db.prepare(`${insert} INTO cases VALUES (?, ?, ?, 1, ?)`).run(input.reference, input.need, actor, createdAt);
+  if (!idempotent || !db.prepare("SELECT 1 FROM case_measurement_context WHERE case_reference = ?").get(input.reference)) {
+    saveCaseProductContext(db, context);
+  }
+  if (!sharedAssignment) writeAgentAssignment(db, input, actor, mode, createdAt);
+  const modelDriven = input.modelRequested && mode !== "off";
+  if (!modelDriven) db.prepare(`${insert} INTO versions VALUES (?, ?, 1, ?, ?, NULL, ?)`)
+    .run(requirementVersionId(db, input.reference, 1), input.reference, input.quantity,
+      mode === "off" ? actor : requirementDraftAuthor(db, input.reference), new Date().toISOString());
+  if (mode === "off") db.prepare(`${insert} INTO manual_requirement_descriptions VALUES (?, ?)`)
+    .run(requirementVersionId(db, input.reference, 1), input.need);
+}
+
+function caseContextDigest(context: CaseProductContext): string {
+  const stable = [
+    context.case, context.procedureType, context.workflow, context.unitType, context.buyerOrganisation,
+    context.buyerContext, context.competitive,
+    ...(["procedureType", "workflow", "buyerContext", "competitive"] as const).map((key) => {
+      const { source, method, actor } = context.provenance[key];
+      return [source, method, actor];
+    }),
+  ];
+  return createHash("sha256").update(JSON.stringify(stable)).digest("hex");
+}
+
+function caseCreationDigest(input: CaseCreation, values: URLSearchParams, actor: string): string {
+  return createHash("sha256").update(JSON.stringify([
+    actor, input.reference, input.need, input.quantity, input.requestedMode, assignmentDetails(input).reason,
+    input.modelRequested, input.validationContext, values.get("procedure_type")?.trim() || null,
+    values.get("competition_method") || "unknown",
+  ])).digest("hex");
+}
+
+function verifiedCaseCreation(
+  db: DatabaseSync, input: CaseCreation, actor: string, mode: "off" | "assisted", contextDigest: string,
+): boolean {
+  const item = db.prepare("SELECT need, creator, authorized_at_action FROM cases WHERE reference = ?").get(input.reference);
+  const version = db.prepare("SELECT case_reference, number, quantity, author, supersedes FROM versions WHERE id = ?")
+    .get(requirementVersionId(db, input.reference, 1));
+  const manual = db.prepare("SELECT description FROM manual_requirement_descriptions WHERE version_id = ?")
+    .get(requirementVersionId(db, input.reference, 1));
+  const savedContext = db.prepare("SELECT 1 FROM case_measurement_context WHERE case_reference = ?").get(input.reference)
+    ? readCaseProductContext(db, input.reference) : null;
+  return db.prepare("SELECT COUNT(*) AS n FROM cases").get()?.n === 1 &&
+    !!item && item.need === input.need && item.creator === actor && item.authorized_at_action === 1 &&
+    !db.prepare("SELECT 1 FROM case_agent_assignments LIMIT 1").get() &&
+    !db.prepare("SELECT 1 FROM case_workflow_links LIMIT 1").get() &&
+    !!version && version.case_reference === input.reference && version.number === 1 &&
+    version.quantity === input.quantity && version.author === (mode === "off" ? actor : requirementDraftAuthor(db, input.reference)) &&
+    version.supersedes === null &&
+    (mode === "off" ? manual?.description === input.need : !manual) && !!savedContext &&
+    caseContextDigest(savedContext) === contextDigest;
+}
+
+async function createPartitionedCase(
+  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, session: Session, cases: CasePartitionProvider,
+): Promise<void> {
+  const values = await form(req);
+  const input = parseCaseCreation(db, values);
+  if (!input) return send(res, 400, page("Invalid input", "Check the synthetic reference, need, assignment reason, quantity and validation context."));
+  if (input.requestedMode === "randomised" || (input.modelRequested && input.requestedMode !== "off")) {
+    return send(res, 409, page("Unavailable", "Model-driven and randomised case creation are not available in case-ledger mode."));
+  }
+  if (governingCase(db, input.reference) !== input.reference) {
+    return send(res, 409, page("Conflict", "The reference is already linked to another case."));
+  }
+  const mode = input.requestedMode ?? "assisted";
+  const createdAt = new Date().toISOString();
+  const context = caseProductContext(db, input.reference, session.principal, values,
+    noticeContext(db, input.validationContext), createdAt);
+  const requestDigest = caseCreationDigest(input, values, session.principal);
+  const contextRows = input.validationContext === "missing" ? [] : noticeContextRows(db, [input.validationContext]);
+  const hasContext = (partition: DatabaseSync) => contextRows.every((row) =>
+    !!partition.prepare("SELECT 1 FROM notice_validation_contexts WHERE id = ?").get(row.id as string));
+  const receipt = (partition: DatabaseSync) => partition.prepare(
+    "SELECT request_sha256, context_sha256 FROM case_creation_receipts WHERE case_reference = ?").get(input.reference);
+  let outcome: Awaited<ReturnType<CasePartitionProvider["create"]>>;
+  try {
+    outcome = await cases.create(db, input.reference, session.principal, {
+      content: (partition) => {
+        const existing = receipt(partition);
+        const hasCase = !!partition.prepare("SELECT 1 FROM cases WHERE reference = ?").get(input.reference);
+        if (existing && existing.request_sha256 !== requestDigest) {
+          throw new Error("case-partition-content-unverified");
+        }
+        if (!context) throw new Error("case-partition-creation-context-invalid");
+        if (!existing && hasCase && !verifiedCaseCreation(partition, input, session.principal, mode, caseContextDigest(context))) {
+          throw new Error("case-partition-content-unverified");
+        }
+        try {
+          insertNoticeContexts(partition, contextRows);
+        } catch (error) {
+          if (error instanceof Error && error.message.startsWith("notice-context-conflict")) {
+            throw new Error("case-partition-content-unverified");
+          }
+          throw error;
+        }
+        writeCaseCreation(partition, input, session.principal, context, mode, createdAt, true, true);
+        if (!existing) partition.prepare("INSERT INTO case_creation_receipts VALUES (?, ?, ?)")
+          .run(input.reference, requestDigest, caseContextDigest(context));
+      },
+      verify: (partition) => {
+        const existing = receipt(partition);
+        return !!existing && existing.request_sha256 === requestDigest && typeof existing.context_sha256 === "string" &&
+          hasContext(partition) &&
+          verifiedCaseCreation(partition, input, session.principal, mode, existing.context_sha256);
+      },
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === "case-partition-content-unverified") {
+      return send(res, 409, page("Conflict", "Case could not be created."));
+    }
+    if (error instanceof Error && error.message === "case-partition-creation-context-invalid") {
+      return send(res, 400, page("Invalid input", "Procedure, competition or buyer context conflicts with the selected facts."));
+    }
+    throw error;
+  }
+  if (outcome !== "created") return send(res, outcome === "invalid" ? 400 : 409,
+    page(outcome === "invalid" ? "Invalid input" : "Conflict", "Case could not be created."));
+  writeAgentAssignment(db, input, session.principal, mode, createdAt);
+  recordCaseOwner(db, session, input.reference, createdAt);
+  res.writeHead(303, { location: "/cases?assignment=pending" });
+  res.end();
+}
+
 function current(db: DatabaseSync, reference: string) {
   return db.prepare("SELECT * FROM versions WHERE case_reference = ? ORDER BY number DESC LIMIT 1").get(reference);
 }
@@ -134,21 +329,158 @@ function humanRouteAllowed(db: DatabaseSync, req: IncomingMessage, url: URL, ses
   const permissions = humanPermissions(session);
   if (req.method === "GET" && ["/cases", "/workspace/officer"].includes(url.pathname)) return permissions.view;
   if (req.method === "GET" && url.pathname === "/audit/cases") return session.role === "Procurement.Auditor";
+  if (req.method === "GET" && url.pathname === "/escalations") return session.role === "Procurement.Reviewer";
   if (req.method === "POST" && url.pathname === "/cases") return permissions.create;
   if (req.method === "POST" && url.pathname === "/workspace/language") return true;
   if (req.method === "GET" && url.pathname === "/workspace/supplier") return session.role === "Supplier.Representative";
+  if (req.method === "GET" && url.pathname === "/supplier/tenders/offers") return session.role === "Supplier.Representative";
   const supplier = /^\/workspace\/supplier\/([A-Z0-9-]+)\/[A-Za-z0-9-]+(?:\/(sign|submit))?$/.exec(url.pathname);
   if (supplier && ((req.method === "GET" && !supplier[2]) || (req.method === "POST" && !!supplier[2]))) {
     return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplier[1]);
   }
-  const offers = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
-  if (offers && ["GET", "POST"].includes(req.method ?? "")) {
-    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, offers[1]);
+  const supplierCaseAction = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/(?:offers|sme)$/.exec(url.pathname);
+  if (supplierCaseAction && ["GET", "POST"].includes(req.method ?? "")) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplierCaseAction[1]);
+  }
+  const supplierOfferHistory = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/offer-history$/.exec(url.pathname);
+  if (req.method === "GET" && supplierOfferHistory) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplierOfferHistory[1]);
+  }
+  const supplierRecord = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/(?:record(?:\/download)?|timeline)$/.exec(url.pathname);
+  if (req.method === "GET" && supplierRecord) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplierRecord[1]);
+  }
+  const supplierLimits = /^\/supplier\/(?:cases|limits)\/([A-Za-z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && supplierLimits) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplierLimits[1]);
+  }
+  const supplierClarification = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/(questions|clarifications)$/.exec(url.pathname);
+  if (supplierClarification && (req.method === "GET" || (req.method === "POST" && supplierClarification[2] === "questions"))) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplierClarification[1]);
+  }
+  const supplierNegotiation = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/(?:negotiation|correspondence)$/.exec(url.pathname);
+  if (req.method === "GET" && supplierNegotiation) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplierNegotiation[1]);
+  }
+  const limitState = /^\/limits\/([A-Za-z0-9-]+)(?:\/(publish|amendments|actions))?$/.exec(url.pathname);
+  if (limitState && ((req.method === "GET" && !limitState[2]) || (req.method === "POST" && !!limitState[2]))) {
+    return permissions.edit && hasCaseAssignment(db, session, limitState[1]);
+  }
+  const limitPage = /^\/cases\/([A-Za-z0-9-]+)\/limits$/.exec(url.pathname);
+  if (req.method === "GET" && limitPage) return permissions.edit && hasCaseAssignment(db, session, limitPage[1]);
+  const limitsReview = /^\/officer\/cases\/([A-Za-z0-9-]+)\/limits-review$/.exec(url.pathname);
+  if (req.method === "GET" && limitsReview) {
+    return session.role === "Procurement.Reviewer" && hasCaseAssignment(db, session, limitsReview[1]);
+  }
+  const measurementContext = /^\/measurement\/cases\/([A-Z0-9-]+)\/context$/.exec(url.pathname);
+  if (req.method === "GET" && measurementContext) return permissions.view && hasCaseAssignment(db, session, measurementContext[1]);
+  if (req.method === "GET" && url.pathname === "/measurement/effort") {
+    return permissions.edit && hasCaseAssignment(db, session, url.searchParams.get("case") ?? "");
+  }
+  if (req.method === "POST" && ["/measurement/effort", "/measurement/observed-effort"].includes(url.pathname)) {
+    return permissions.edit || session.role === "Supplier.Representative";
+  }
+  const applicationRead = ["/review-applications", "/review-applications/page"].includes(url.pathname);
+  if (req.method === "GET" && applicationRead) {
+    return permissions.edit && hasCaseAssignment(db, session, url.searchParams.get("case") ?? "");
+  }
+  const applicationWrite = /^\/review-applications(?:\/(?:coverage|[0-9a-f-]{36}))?$/.test(url.pathname);
+  if (req.method === "POST" && applicationWrite) return permissions.edit;
+  if (url.pathname === "/evidence-delivery/requests") {
+    if (req.method === "POST") return permissions.edit;
+    if (req.method === "GET") {
+      const eligible = permissions.edit || session.role === "Procurement.Reviewer" || session.role === "Procurement.Auditor";
+      const reference = url.searchParams.get("case");
+      return eligible && (!reference || hasCaseAssignment(db, session, reference));
+    }
+  }
+  const evidenceRequest = /^\/evidence-delivery\/requests\/([0-9a-f-]{36})(?:\/(packages|delivery|audit))?$/.exec(url.pathname);
+  const evidencePackage = /^\/evidence-delivery\/packages\/([0-9a-f-]{36})\/(decision|export)$/.exec(url.pathname);
+  if (evidenceRequest || evidencePackage) {
+    const row = evidenceRequest
+      ? db.prepare("SELECT case_id FROM evidence_delivery_requests WHERE request_id = ?").get(evidenceRequest[1])
+      : db.prepare(`SELECT r.case_id FROM evidence_delivery_packages p JOIN evidence_delivery_requests r
+          ON r.request_id = p.request_id WHERE p.package_id = ?`).get(evidencePackage![1]);
+    if (!row || !hasCaseAssignment(db, session, String(row.case_id))) return false;
+    if (evidenceRequest) {
+      if (!evidenceRequest[2] && req.method === "GET") {
+        return permissions.edit || session.role === "Procurement.Reviewer" || session.role === "Procurement.Auditor";
+      }
+      if (evidenceRequest[2] === "audit") return req.method === "GET" && session.role === "Procurement.Auditor";
+      return req.method === "POST" && permissions.edit;
+    }
+    return evidencePackage![2] === "decision" ? req.method === "POST" && session.role === "Procurement.Reviewer"
+      : req.method === "GET" && (permissions.edit || session.role === "Procurement.Reviewer");
+  }
+  const escalationRaise = /^\/cases\/([A-Z0-9-]+)\/(?:escalations|steps\/[a-z-]+\/complete)$/.exec(url.pathname);
+  if (req.method === "POST" && escalationRaise) return permissions.edit && hasCaseAssignment(db, session, escalationRaise[1]);
+  const escalationAction = /^\/escalations\/([A-Z0-9-]+-(?:ESC-[0-9]+|ESCALATION))\/(?:review|awaiting-information|decision)$/.exec(url.pathname);
+  if (req.method === "POST" && escalationAction) {
+    const escalation = db.prepare("SELECT case_reference FROM escalations WHERE id = ?").get(escalationAction[1]);
+    return session.role === "Procurement.Reviewer" && !!escalation &&
+      hasCaseAssignment(db, session, String(escalation.case_reference));
   }
   const detail = /^\/(?:cases|workspace\/officer)\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && detail) return permissions.view && hasCaseAssignment(db, session, detail[1]);
   const audit = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && audit) return session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, audit[1]);
+  const auditOffers = /^\/(?:audit\/(?:offers|offer-history|a2a)\/|audit\/access\/cases\/|gateway\/audit\/cases\/)([A-Za-z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && auditOffers) {
+    return session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, auditOffers[1]);
+  }
+  const auditTransparency = /^\/audit\/transparency\/([A-Za-z0-9-]+)\/trace$/.exec(url.pathname);
+  if (req.method === "GET" && auditTransparency) {
+    return session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, auditTransparency[1]);
+  }
+  const auditReview = /^\/audit\/(?:reviews|awards)\/([A-Za-z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && auditReview) {
+    return session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, auditReview[1]);
+  }
+  const auditAwardGroup = /^\/audit\/award-cases\/([A-Z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && auditAwardGroup) {
+    const tenders = reviewTenderGroup(db, auditAwardGroup[1]);
+    return session.role === "Procurement.Auditor" && tenders.length > 0 &&
+      tenders.every((tender) => hasCaseAssignment(db, session, tender.id));
+  }
+  const review = /^\/officer\/cases\/([A-Za-z0-9-]+)\/reviews(?:\/(window|open|start|manual|agent(?:\/[0-9a-f-]+(?:\/(?:decision|apply|qualification))?)?|[A-Za-z0-9-]+\/complete))?$/.exec(url.pathname);
+  if (review && (req.method === "GET" || req.method === "POST")) {
+    const permitted = req.method === "GET" && !review[2] ? permissions.view : permissions.edit;
+    return permitted && hasCaseAssignment(db, session, review[1]);
+  }
+  const award = /^\/officer\/cases\/([A-Za-z0-9-]+)\/award(?:\/(?:portal|assessment|comparison|inspect|decision|sign|close|agent(?:\/[0-9a-f-]+(?:\/(?:decision|apply|qualification))?)?))?$/.exec(url.pathname);
+  if (award && (req.method === "GET" || req.method === "POST")) {
+    return permissions.edit && hasCaseAssignment(db, session, award[1]);
+  }
+  const offerObservation = /^\/officer\/cases\/([A-Za-z0-9-]+)\/(offer-readiness|deadline-snapshot|offer-register)$/.exec(url.pathname);
+  if (req.method === "GET" && offerObservation) {
+    const permitted = permissions.edit || (offerObservation[2] === "deadline-snapshot" && session.role === "Procurement.Auditor");
+    return permitted && hasCaseAssignment(db, session, offerObservation[1]);
+  }
+  const auditClarification = /^\/audit\/clarifications\/([A-Za-z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && auditClarification) {
+    return session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, auditClarification[1]);
+  }
+  const auditNegotiation = /^\/audit\/(?:negotiation\/([A-Za-z0-9-]+)|correspondence\/([A-Za-z0-9-]+)\/[a-z0-9-]{1,80})$/.exec(url.pathname);
+  if (req.method === "GET" && auditNegotiation) {
+    return session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, auditNegotiation[1] ?? auditNegotiation[2]);
+  }
+  const clarification = /^\/cases\/([A-Za-z0-9-]+)\/(clarifications|clarification-clearances|clarification-agent)$/.exec(url.pathname);
+  if (clarification && (req.method === "POST" || (req.method === "GET" && clarification[2] !== "clarification-clearances"))) {
+    return permissions.edit && hasCaseAssignment(db, session, clarification[1]);
+  }
+  const negotiationPage = /^\/cases\/([A-Za-z0-9-]+)\/(negotiation|negotiation-agent)$/.exec(url.pathname);
+  if (negotiationPage && (req.method === "GET" || (req.method === "POST" && negotiationPage[2] === "negotiation-agent"))) {
+    return permissions.edit && hasCaseAssignment(db, session, negotiationPage[1]);
+  }
+  const negotiation = /^\/negotiation\/([A-Za-z0-9-]+)(?:\/(procedure|context|envelope|positions|close))?$/.exec(url.pathname);
+  if (negotiation && ((req.method === "GET" && !negotiation[2]) || (req.method === "POST" && !!negotiation[2]))) {
+    return permissions.edit && hasCaseAssignment(db, session, negotiation[1]);
+  }
+  const auditAgent = /^\/cases\/([A-Za-z0-9-]+)\/audit-agent(?:\/[A-Za-z0-9-]+\/(?:decision|publish))?$/.exec(url.pathname);
+  if (auditAgent && (req.method === "GET" || req.method === "POST")) {
+    const permitted = req.method === "GET" ? permissions.view || session.role === "Procurement.Auditor" : permissions.approve;
+    return permitted && hasCaseAssignment(db, session, auditAgent[1]);
+  }
   const requirements = /^\/cases\/([A-Z0-9-]+)\/requirements-agent(?:\/(propose|approve|reject|apply))?$/.exec(url.pathname);
   if (requirements && ((req.method === "GET" && !requirements[2] && permissions.view) ||
     (req.method === "POST" && !!requirements[2] && permissions.edit))) {
@@ -159,6 +491,11 @@ function humanRouteAllowed(db: DatabaseSync, req: IncomingMessage, url: URL, ses
   const action = /^\/cases\/([A-Z0-9-]+)\/(edit|approve)$/.exec(url.pathname);
   if (req.method === "POST" && action) return permissions.edit && hasCaseAssignment(db, session, action[1]);
   return false;
+}
+
+function sharedCaseLedgerRoute(req: IncomingMessage, url: URL): boolean {
+  return (req.method === "GET" && ["/cases", "/audit/cases"].includes(url.pathname)) ||
+    (req.method === "POST" && url.pathname === "/workspace/language");
 }
 
 function noticeEvent(db: DatabaseSync, reference: string, version: number, type: string, user: string, details: object): void {
@@ -307,14 +644,31 @@ async function handle(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient, inTender: boolean, user: string | undefined,
   businessRegister?: BusinessRegisterAdapter, session?: Session,
   tenders: TenderWorkspaceProvider = imageTenderWorkspaces(initializeWorkspace),
+  authorizedPartition?: string,
+  authorizedSupplierOrganisation?: string,
+  partitionedCreation = false,
+  recipientOrganisations?: readonly string[],
+  recordSupplierView?: (result: "allowed" | "denied", detail: string) => void,
+  actorKinds?: Readonly<Record<string, string>>,
+  agentPartition?: AgentPartitionScope,
 ): Promise<void> {
+  if (authorizedPartition !== undefined && !agentPartition) {
+    throw new Error("Missing shared agent pause check for authorized case partition");
+  }
   const url = new URL(req.url ?? "/", "http://localhost");
   const permissions = session ? humanPermissions(session) : user ? workspacePrincipal(db, user) : undefined;
+  const assigned = (reference: string) => !!session &&
+    (authorizedPartition === undefined ? hasCaseAssignment(db, session, reference) : reference === authorizedPartition);
   const mayView = session
-    ? (identity: string, reference: string) => identity === session.principal && !!permissions?.view && hasCaseAssignment(db, session, reference)
+    ? (identity: string, reference: string) => identity === session.principal && !!permissions?.view && assigned(reference)
     : (identity: string, reference: string) => mayViewWorkspaceCase(db, identity, reference);
+  const partitionAccess = session && authorizedPartition ? {
+    caseReference: authorizedPartition, principal: session.principal, role: session.role,
+    supplierOrganisation: authorizedSupplierOrganisation, recipientOrganisations, recordView: recordSupplierView, actorKinds,
+  } : undefined;
   // A case moved into its own partition leaves only a stub here; refuse it until a route is integrated with its partition.
-  const partitioned = partitionedCaseIn(db, url) ?? await partitionedCaseInRequestBody(db, req);
+  const reportingRead = req.method === "GET" && /^\/reporting\/(?:business-case|outcomes|kpis|views)(?:\/|$)/.test(url.pathname);
+  const partitioned = (reportingRead ? undefined : partitionedCaseIn(db, url)) ?? await partitionedCaseInRequestBody(db, req);
   if (partitioned === UNPARSEABLE_BODY) return sendJson(res, 400, { status: "case-partition-body-unparseable" });
   if (partitioned) return sendJson(res, 409, { status: "case-partition-not-routed", case_reference: partitioned });
   if (await handleTenderWorkspaces(db, req, res, url, user, inTender, tenders)) return;
@@ -368,6 +722,9 @@ async function handle(
     const selection = reportingSelection(db, user, permission, datasetId, url.searchParams.get("case"), audit);
     if (selection.status !== 200) return send(res, selection.status, page(selection.status === 403 ? "Denied" : "Not found",
       selection.status === 403 ? "No reporting assignment for this scope." : "The reporting dataset or case is not configured."));
+    if (selection.references.some((reference) => casePartitionOf(db, reference))) {
+      return sendJson(res, 409, { status: "case-partition-not-routed" });
+    }
     const evidence = workspaceReportingEvidence(db, selection.references, asOf);
     const selectionBasis = "current-authorized-case-membership";
     const datasetCoverage = selection.dataset ? {
@@ -425,47 +782,70 @@ async function handle(
     const workspace = url.searchParams.get("workspace") === "1";
     const location = workspace && configured?.landing?.startsWith("/workspace/") ? configured.landing
       : accessIdentity && !configured?.rawMockToken ? "/access"
-        : configured?.landing ?? "/cases";
+        : configured?.landing?.startsWith("/workspace") ? "/cases" : configured?.landing ?? "/cases";
     res.writeHead(303, { location, "set-cookie": `mock_session=${token}; HttpOnly; SameSite=Strict; Path=/` });
     res.end();
     return;
   }
-  if (await handleWorkspace(db, req, res, url, user ?? "", permissions, mayView, !session)) return;
+  if (await handleWorkspace(db, req, res, url, user ?? "", permissions, mayView, !session, partitionAccess)) return;
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
-  if (await handleReviewApplications(db, req, res, url, user,
-    (reference) => (!!permissions?.edit && mayView(user, reference)) ||
-      (req.method === "GET" && reportingPermission(db, user, "reporting-records", reference)))) return;
-  if (handleA2AXRoadAudit(db, req, res, url, (caseId) => workspaceCasePermission(db, user, caseId, "audit"))) return;
-  if (await handleEvidenceDelivery(db, req, res, url, user)) return;
-  if (await handleAuditAgent(db, req, res, url, user, (identity, reference) => ({
-    read: workspaceCasePermission(db, identity, reference, "audit") || mayView(identity, reference),
-    approve: !!workspacePrincipal(db, identity)?.approve && mayView(identity, reference),
-  }), inference)) return;
+  if (await handleReviewApplications(db, req, res, url, user, (reference) =>
+    (!!permissions?.edit && mayView(user, reference)) ||
+      (!session && req.method === "GET" && reportingPermission(db, user, "reporting-records", reference)))) return;
+  if (handleA2AXRoadAudit(db, req, res, url, (caseId) => session
+    ? session.role === "Procurement.Auditor" && assigned(caseId)
+    : workspaceCasePermission(db, user, caseId, "audit"))) return;
+  if (await handleEvidenceDelivery(db, req, res, url, user, partitionAccess)) return;
+  if (await handleAuditAgent(db, req, res, url, user, (identity, reference) => {
+    if (session) {
+      const caseAssigned = identity === session.principal && assigned(reference);
+      return {
+        read: caseAssigned && (permissions?.view === true || session.role === "Procurement.Auditor"),
+        approve: caseAssigned && permissions?.approve === true,
+      };
+    }
+    return {
+      read: workspaceCasePermission(db, identity, reference, "audit") || mayView(identity, reference),
+      approve: !!workspacePrincipal(db, identity)?.approve && mayView(identity, reference),
+    };
+  }, inference, agentPartition)) return;
   if (handleGatewayLog(db, req, res, url, user)) return;
-  if (handleLimitsReview(db, req, res, url, user)) return;
+  if (handleLimitsReview(db, req, res, url, user, session && authorizedPartition
+    ? (reference) => reference === authorizedPartition && session.role === "Procurement.Reviewer" : undefined)) return;
   if (await handleEffort(db, req, res, url, user, { officer: !!permissions?.edit,
     mayViewCase: (reference) => mayView(user, reference),
-    reader: (reference) => reportingPermission(db, user, "reporting-records", reference) })) return;
+    reader: (reference) => !session && reportingPermission(db, user, "reporting-records", reference) }, session && authorizedPartition ? {
+      caseReference: authorizedPartition, officer: session.role === "Procurement.Officer",
+      supplierOrganisation: authorizedSupplierOrganisation,
+    } : undefined)) return;
   const contextReference = /^\/measurement\/cases\/([A-Z0-9-]+)\/context$/.exec(url.pathname)?.[1];
   if (await handleProductData(db, req, res, url, user, { buyerOfficer: !!permissions?.create &&
       (!contextReference || mayView(user, contextReference)),
-    reader: !!contextReference && reportingPermission(db, user, "reporting-records", contextReference) }, businessRegister)) return;
-  if (await handleLimits(db, req, res, url, user)) return;
+    reader: !session && !!contextReference && reportingPermission(db, user, "reporting-records", contextReference) }, businessRegister, session
+    ? (reference) => permissions?.view === true && assigned(reference)
+    : undefined, partitionAccess)) return;
+  if (await handleLimits(db, req, res, url, user, session && authorizedPartition
+    ? (reference, action) => reference === authorizedPartition && (
+      action === "manage-limits" ? session.role === "Procurement.Officer" :
+        action === "audit-limits" ? session.role === "Procurement.Auditor" :
+          session.role === "Supplier.Representative" && !!authorizedSupplierOrganisation)
+    : undefined, partitionAccess)) return;
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
-  if (await handleTransparency(db, req, res, url, user)) return;
+  if (await handleTransparency(db, req, res, url, user, partitionAccess)) return;
   if (handleAccessAudit(db, req, res, url, user)) return;
   if (await handleAccess(db, req, res, url, user)) return;
-  if (await handleSupplierObservations(db, req, res, url, user)) return;
+  if (await handleSupplierObservations(db, req, res, url, user, partitionAccess)) return;
   if (await handleRecoveryProbe(db, req, res, url, user)) return;
   if (await handleRecoverySimulation(db, req, res, url, user)) return;
-  if (await handleOffers(db, req, res, url, user)) return;
-  if (await handleReviews(db, req, res, url, user, inference)) return;
-  if (await handleAward(db, req, res, url, user, inference)) return;
-  if (await handleBuyerClarification(db, req, res, url, user, inference)) return;
-  if (await handleClarifications(db, req, res, url, user)) return;
-  if (await handleBuyerNegotiation(db, req, res, url, user, inference)) return;
-  if (await handleNegotiation(db, req, res, url, user)) return;
-  if (await handleEscalations(db, req, res, url, user)) return;
+  if (await handleOffers(db, req, res, url, user, partitionAccess)) return;
+  if (await handleReviews(db, req, res, url, user, inference, partitionAccess, agentPartition)) return;
+  // An Entra session is a real person; mock identities run the synthetic persona workflow.
+  if (await handleAward(db, req, res, url, user, inference, partitionAccess, agentPartition, !!session)) return;
+  if (await handleBuyerClarification(db, req, res, url, user, inference, partitionAccess, agentPartition)) return;
+  if (await handleClarifications(db, req, res, url, user, partitionAccess)) return;
+  if (await handleBuyerNegotiation(db, req, res, url, user, inference, partitionAccess, agentPartition)) return;
+  if (await handleNegotiation(db, req, res, url, user, partitionAccess)) return;
+  if (await handleEscalations(db, req, res, url, user, partitionAccess)) return;
   if (!permissions) return send(res, 403, page("Denied", "No officer workspace access."));
   if (session?.role === "Procurement.Auditor" && req.method === "GET" && url.pathname === "/audit/cases") {
     const cases = db.prepare(`SELECT case_reference FROM auth_case_assignments
@@ -487,7 +867,7 @@ async function handle(
   const auditMatch = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && auditMatch) {
     const reference = auditMatch[1];
-    if (session ? session.role !== "Procurement.Auditor" || !hasCaseAssignment(db, session, reference)
+    if (session ? session.role !== "Procurement.Auditor" || !assigned(reference)
       : !workspaceCasePermission(db, user, reference, "audit")) return send(res, 403, page("Denied", "No audit assignment for this case."));
     const item = db.prepare("SELECT * FROM cases WHERE reference = ?").get(reference);
     const version = current(db, reference);
@@ -497,9 +877,11 @@ async function handle(
     const approvalHistory = db.prepare(`SELECT approvals.* FROM approvals JOIN versions ON versions.id = approvals.version_id
       WHERE versions.case_reference = ? ORDER BY versions.number`).all(reference);
     const attempt = db.prepare("SELECT * FROM approval_attempts WHERE case_reference = ? ORDER BY id DESC LIMIT 1").get(reference);
+    const governance = agentPartition && await agentPartition.governance(reference);
     const evidence = {
       case: { creation: { reference, actor_id: item.creator, authorized_at_action: !!item.authorized_at_action, created_at: item.created_at, need: item.need },
-        agent_assignment: agentAssignment(db, reference) ?? null, workflow_links: workflowLinks(db, reference) },
+        agent_assignment: governance ? governance.assignment : agentAssignment(db, reference) ?? null,
+        workflow_links: governance ? governance.workflowLinks : workflowLinks(db, reference) },
       requirements: {
         draft: { status: versions.length ? "draft" : "not-prepared", author_id: versions[0]?.author ?? null },
         version: Object.fromEntries(versions.map((v) => [v.id, { quantity: v.quantity, author_id: v.author, supersedes: v.supersedes }])),
@@ -545,10 +927,13 @@ async function handle(
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>
       <input type="hidden" name="draft_mode" value="model">
-      <label>Agent mode <select name="agent_mode"><option value="assisted">Agent-assisted</option><option value="off">Agents off</option>
-      <option value="randomised">Randomised 50/50</option></select></label>
+      ${partitionedCreation ? `<input type="hidden" name="agent_mode" value="off">
+      <p>Agents off: model-driven and randomised creation are unavailable in case-ledger mode.</p>` :
+      `<label>Agent mode <select name="agent_mode"><option value="assisted">Agent-assisted</option><option value="off">Agents off</option>
+      <option value="randomised">Randomised 50/50</option></select></label>`}
       <label>Assignment reason <input name="assignment_reason" maxlength="500" required></label>
-      <label>Quantity for agents-off or randomised assignment <input name="quantity" type="number" min="1"></label>
+      <label>Quantity${partitionedCreation ? "" : " for agents-off or randomised assignment"}
+      <input name="quantity" type="number" min="1"${partitionedCreation ? " required" : ""}></label>
       <label>Validation context <select name="context">${contextOptions(db, "missing")}</select></label>
       <label>Procedure <select name="procedure_type"><option value="">Derive from validation context, if known</option>
       ${caseProcedureTypes.map((type) => `<option value="${escape(type)}">${escape(type)}</option>`).join("")}</select></label>
@@ -562,44 +947,22 @@ async function handle(
     if (!permissions.create) return send(res, 403, page("Denied", "No permission to create a case."));
     if (casePartitionsRequired(db)) return send(res, 409, page("Conflict", "Cases must be created in their own case partition."));
     const values = await form(req);
-    const reference = values.get("reference")?.trim() ?? "";
-    const need = values.get("need")?.trim() ?? "";
-    const quantity = Number(values.get("quantity"));
-    const requestedMode = values.get("agent_mode");
-    const randomised = requestedMode === "randomised";
-    const assignmentReason = values.get("assignment_reason")?.trim() ?? "";
-    const modelRequested = values.get("draft_mode") === "model";
-    const validationContext = values.get("context") ?? "missing";
-    if (!/^[A-Z0-9][A-Z0-9-]{0,79}$/.test(reference) || !need ||
-      !["off", "assisted", "randomised"].includes(requestedMode ?? "assisted") ||
-      ((requestedMode === "off" || randomised) && need.length > 4000) ||
-      (requestedMode !== null && (!assignmentReason || assignmentReason.length > 500)) ||
-      (randomised && !modelRequested) ||
-      ((!modelRequested || requestedMode === "off" || randomised) && (!Number.isSafeInteger(quantity) || quantity < 1)) ||
-      (validationContext !== "missing" && !noticeContext(db, validationContext))) {
+    const input = parseCaseCreation(db, values);
+    if (!input) {
       return send(res, 400, page("Invalid input", "Check the reference, need, assignment reason, quantity and validation context."));
     }
+    const { reference, requestedMode, modelRequested, validationContext } = input;
     if (db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) return send(res, 409, page("Conflict", "Case already exists."));
     const createdAt = new Date().toISOString();
     const productContext = caseProductContext(db, reference, user, values, noticeContext(db, validationContext), createdAt);
     if (!productContext) return send(res, 400, page("Invalid input", "Procedure, competition or buyer context conflicts with the selected facts."));
-    let modelDriven = false;
+    const agentMode = requestedMode === "randomised" ? (crypto.randomInt(2) === 0 ? "off" : "assisted") : requestedMode ?? "assisted";
+    const modelDriven = modelRequested && agentMode !== "off";
     db.exec("BEGIN IMMEDIATE");
     try {
-      db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(permissions.create), createdAt);
+      writeCaseCreation(db, input, user, productContext, agentMode, createdAt);
       if (session) recordCaseOwner(db, session, reference, createdAt);
       else db.prepare("INSERT INTO escalation_role_assignments VALUES (?, ?, 'procurement-officer', 'active')").run(user, reference);
-      saveCaseProductContext(db, productContext);
-      const agentMode = randomised ? (crypto.randomInt(2) === 0 ? "off" : "assisted") : requestedMode ?? "assisted";
-      modelDriven = modelRequested && agentMode !== "off";
-      db.prepare("INSERT INTO case_agent_assignments VALUES (?, ?, ?, ?, ?, ?)").run(reference, agentMode,
-        requestedMode === null ? "legacy-default" : randomised ? "randomised-50-50" : "manual-non-randomised",
-        requestedMode === null ? "Existing case creation interface" : assignmentReason, user, createdAt);
-      if (!modelDriven) db.prepare("INSERT INTO versions VALUES (?, ?, 1, ?, ?, NULL, ?)").run(
-        requirementVersionId(db, reference, 1), reference, quantity, agentMode === "off" ? user :
-          requirementDraftAuthor(db, reference), new Date().toISOString());
-      if (agentMode === "off") db.prepare("INSERT INTO manual_requirement_descriptions VALUES (?, ?)")
-        .run(requirementVersionId(db, reference, 1), need);
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
@@ -637,9 +1000,12 @@ async function handle(
   if (requirementAgent) {
     const [, reference, operation = ""] = requirementAgent;
     if (!mayView(user, reference)) return send(res, 403, page("Denied", "No assignment for this case."));
-    if (agentRestriction(db, reference)) return send(res, 409, page("Agents off", "Agent actions are unavailable for this case."));
+    if (await effectiveAgentRestriction(db, reference, agentPartition)) {
+      return send(res, 409, page("Agents off", "Agent actions are unavailable for this case."));
+    }
     return handleRequirementAgent(db, req, res, {
-      caseReference: reference, user, canEdit: permissions.edit, canApprove: permissions.approve, inference,
+      caseReference: reference, user, canEdit: permissions.edit, canApprove: permissions.approve,
+      inference, casePartition: agentPartition,
     }, operation);
   }
   const match = /^\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
@@ -657,9 +1023,12 @@ async function handle(
     const notice = db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(match[1]);
     const validation = notice && noticeValidation(db, match[1], Number(notice.version));
     const validationDetails = validation ? JSON.parse(String(validation.details)) as Partial<NoticeValidation> : null;
+    const restriction = agentPartition ? await effectiveAgentRestriction(db, match[1], agentPartition)
+      : agentsOff(db, match[1]) ? "agents-off" : null;
     const award = db.prepare("SELECT officer FROM review_tender_configuration WHERE tender_id = ?").get(match[1]);
     return send(res, 200, page(String(item.reference), `<p>Need: ${escape(item.need)}</p>
-      ${agentsOff(db, match[1]) ? "<p>Agents off; requirements are prepared by the officer.</p>" :
+      ${restriction === "agents-off" ? "<p>Agents off; requirements are prepared by the officer.</p>" :
+        restriction ? "<p>Agent actions are unavailable until a governing assignment is recorded.</p>" :
         `<p><a href="/cases/${match[1]}/requirements-agent">Requirement Structuring agent proposals</a></p>`}
       ${award?.officer === user && activeAssignment(db, user, match[1], "manage-award")
         ? `<p><a href="/officer/cases/${encodeURIComponent(match[1])}/award/portal">Synthetic award workspace</a></p>` : ""}
@@ -690,7 +1059,7 @@ async function handle(
       <button>Save notice draft</button></form>` : ""}
       ${notice && !notice.published && permissions.edit ? `<form method="post" action="/cases/${match[1]}/notice/validate"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Run local eForms validation</button></form>` : ""}
       ${notice && !notice.published && permissions.approve ? `<form method="post" action="/cases/${match[1]}/notice/publish"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Approve synthetic platform publication</button></form>` : ""}
-      ${renderEscalationPanel(db, user, match[1])}`));
+      ${renderEscalationPanel(db, user, match[1], partitionAccess)}`));
   }
   const noticeAction = /^\/cases\/([A-Z0-9-]+)\/notice\/(edit|validate|publish)$/.exec(url.pathname);
   if (req.method === "POST" && noticeAction) {
@@ -814,6 +1183,8 @@ export type OfficerServerOptions = {
   auth?: AuthConfig; keyRequired?: boolean; businessRegister?: BusinessRegisterAdapter; syntheticHarness?: boolean;
   // Where tender workspaces live; defaults to images inside the shared workspace.
   tenderWorkspaces?: TenderWorkspaceProvider;
+  casePartitions?: CasePartitionProvider;
+  caseLedgerPartitions?: CasePartitions;
 };
 
 function refuseProductGateway(req: IncomingMessage, res: ServerResponse, syntheticHarness = false): boolean {
@@ -888,6 +1259,13 @@ export function selfProbeTarget(input: { enabled: boolean; accessKey?: string; a
   return { skipped: "no-mock-listener" };
 }
 
+/** The client for a request routed to `store`: its model calls are journaled as located there. */
+function inferenceIn(inference: InferenceClient, store: JournalStoreLocator): InferenceClient {
+  const journal = inference.callJournal;
+  if (!journal) return inference;
+  return { binding: inference.binding, callJournal: bindJournalToStore(journal, store), complete: (request) => inference.complete(request) };
+}
+
 export function createOfficerServer(
   store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv(), options: OfficerServerOptions = {},
 ) {
@@ -900,17 +1278,22 @@ export function createOfficerServer(
       throw new Error("The fixture gateway requires a synthetic-only mock harness with the deployment access key");
     }
   }
-  if (auth.kind === "entra") return createEntraServer(store, inference, auth, options.keyRequired ?? false, options.businessRegister);
+  if (auth.kind === "entra") {
+    return createEntraServer(store, inference, auth, options.keyRequired ?? false, options.businessRegister,
+      options.casePartitions, options.caseLedgerPartitions);
+  }
   return gatewayBoundary(createServer((req, res) => observeRequest(req, res, () => {
     if (refuseProductGateway(req, res, options.syntheticHarness)) return;
     if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res, options.keyRequired ?? true)) return;
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
     const target = tender === undefined ? store : tenders.store(store, String(tender));
+    const routed = inferenceIn(inference, tender === undefined
+      ? { kind: "shared" } : { kind: "tender-partition", workspaceId: String(tender) });
     let user: string | undefined;
     const serve = healthProbeRead(req) ? serveReadOnlyRequest : serveStoredRequest;
     serve(target, req, res, (database, response) => {
       user = actor(database, req);
-      return handle(database, req, response, inference, tender !== undefined, user, options.businessRegister, undefined, tenders);
+      return handle(database, req, response, routed, tender !== undefined, user, options.businessRegister, undefined, tenders);
     }, gatewayExchangeRecorder(req, () => user)).catch((error: unknown) => {
       if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
       failed(res, error);
@@ -926,7 +1309,7 @@ export async function closeWorkspaceServers(store: WorkspaceStore, servers: Serv
 
 // People sign in with Entra here; fixture logins, bearer identity names and synthetic headers are not honoured.
 function createEntraServer(store: WorkspaceStore, inference: InferenceClient, config: Extract<AuthConfig, { kind: "entra" }>, keyRequired: boolean,
-  businessRegister?: BusinessRegisterAdapter) {
+  businessRegister?: BusinessRegisterAdapter, casePartitions?: CasePartitionProvider, caseLedgerPartitions?: CasePartitions) {
   const oidc = new EntraOidc(config);
   const throttle = new SignInThrottle();
   return gatewayBoundary(createServer((req, res) => observeRequest(req, res, () => {
@@ -958,6 +1341,276 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
     (async () => {
       // The code exchange and token checks run before the store is entered, so no request waits on Entra.
       const outcome = url.pathname === "/auth/callback" && req.method === "GET" ? await oidc.completeSignIn(req, url) : undefined;
+      const partitionEscalationAction = req.method === "POST"
+        ? /^\/escalations\/([A-Z0-9-]+)-(?:ESC-[0-9]+|ESCALATION)\/(?:review|awaiting-information|decision)$/.exec(url.pathname)
+        : null;
+      const partitionRoute = req.method === "GET" ? /^\/(?:cases|workspace\/officer|audit\/cases)\/([A-Z0-9-]+)$/.exec(url.pathname) ??
+        /^\/measurement\/cases\/([A-Z0-9-]+)\/context$/.exec(url.pathname) ??
+        /^\/cases\/([A-Z0-9-]+)\/(?:requirements-agent|audit-agent|limits)$/.exec(url.pathname) ??
+        /^\/cases\/([A-Za-z0-9-]+)\/(?:negotiation|negotiation-agent)$/.exec(url.pathname) ??
+        /^\/negotiation\/([A-Za-z0-9-]+)$/.exec(url.pathname) ??
+        /^\/audit\/negotiation\/([A-Za-z0-9-]+)$/.exec(url.pathname) ??
+        /^\/audit\/correspondence\/([A-Za-z0-9-]+)\/[a-z0-9-]{1,80}$/.exec(url.pathname) ??
+        /^\/officer\/cases\/([A-Za-z0-9-]+)\/reviews(?:\/window|\/agent\/[0-9a-f-]+)?$/.exec(url.pathname) ??
+        /^\/officer\/cases\/([A-Za-z0-9-]+)\/award(?:\/portal|\/agent\/[0-9a-f-]+)?$/.exec(url.pathname) ??
+        /^\/audit\/reviews\/([A-Za-z0-9-]+)$/.exec(url.pathname) ??
+        /^\/audit\/awards\/([A-Za-z0-9-]+)$/.exec(url.pathname) ??
+        /^\/audit\/transparency\/([A-Za-z0-9-]+)\/trace$/.exec(url.pathname) ??
+        /^\/audit\/(?:offers|offer-history|a2a)\/([A-Za-z0-9-]+)$/.exec(url.pathname) ??
+        /^\/gateway\/audit\/cases\/([A-Za-z0-9-]+)$/.exec(url.pathname) ??
+        /^\/officer\/cases\/([A-Za-z0-9-]+)\/(?:offer-readiness|deadline-snapshot|offer-register)$/.exec(url.pathname) ??
+        /^\/cases\/([A-Za-z0-9-]+)\/(?:clarifications|clarification-agent)$/.exec(url.pathname) ??
+        /^\/workspace\/supplier\/([A-Z0-9-]+)\/[A-Za-z0-9-]+$/.exec(url.pathname) ??
+        /^\/supplier\/cases\/([A-Za-z0-9-]+)\/(?:offers|sme|offer-history|record(?:\/download)?|timeline)$/.exec(url.pathname) ??
+        /^\/supplier\/cases\/([A-Za-z0-9-]+)\/(?:negotiation|correspondence)$/.exec(url.pathname) ??
+        /^\/supplier\/cases\/([A-Za-z0-9-]+)\/(?:questions|clarifications)$/.exec(url.pathname) ??
+        /^\/audit\/clarifications\/([A-Za-z0-9-]+)$/.exec(url.pathname) ??
+        /^\/officer\/cases\/([A-Za-z0-9-]+)\/limits-review$/.exec(url.pathname) ??
+        /^\/(?:limits|supplier\/(?:cases|limits))\/([A-Za-z0-9-]+)$/.exec(url.pathname)
+        : req.method === "POST" ? /^\/cases\/([A-Z0-9-]+)\/(?:edit|approve|notice\/(?:edit|validate|publish))$/.exec(url.pathname) ??
+          /^\/cases\/([A-Z0-9-]+)\/audit-agent(?:\/[A-Za-z0-9-]+\/(?:decision|publish))?$/.exec(url.pathname) ??
+          /^\/cases\/([A-Z0-9-]+)\/requirements-agent\/(?:propose|approve|reject|apply)$/.exec(url.pathname) ??
+          /^\/cases\/([A-Za-z0-9-]+)\/(?:clarification-agent|negotiation-agent)$/.exec(url.pathname) ??
+          /^\/cases\/([A-Z0-9-]+)\/(?:escalations|steps\/[a-z-]+\/complete)$/.exec(url.pathname) ??
+          /^\/officer\/cases\/([A-Za-z0-9-]+)\/reviews\/(?:open|start|manual|agent(?:\/[0-9a-f-]+\/(?:decision|apply|qualification))?|[A-Za-z0-9-]+\/complete)$/.exec(url.pathname) ??
+          /^\/officer\/cases\/([A-Za-z0-9-]+)\/award\/(?:assessment|comparison|inspect|decision|sign|close|agent(?:\/[0-9a-f-]+\/(?:decision|apply|qualification))?)$/.exec(url.pathname) ??
+          /^\/negotiation\/([A-Za-z0-9-]+)\/(?:procedure|context|envelope|positions|close)$/.exec(url.pathname) ??
+          /^\/cases\/([A-Za-z0-9-]+)\/(?:clarifications|clarification-clearances)$/.exec(url.pathname) ??
+          /^\/supplier\/cases\/([A-Za-z0-9-]+)\/questions$/.exec(url.pathname) ??
+          /^\/workspace\/supplier\/([A-Z0-9-]+)\/[A-Za-z0-9-]+\/(?:sign|submit)$/.exec(url.pathname) ??
+          /^\/supplier\/cases\/([A-Za-z0-9-]+)\/(?:offers|sme)$/.exec(url.pathname) ??
+          /^\/limits\/([A-Za-z0-9-]+)\/(?:publish|amendments|actions)$/.exec(url.pathname) ??
+          partitionEscalationAction : null;
+      const reviewWrite = !!casePartitions && req.method === "POST" &&
+        /^\/review-applications(?:\/(?:coverage|[0-9a-f-]{36}))?$/.test(url.pathname);
+      const effortWrite = !!casePartitions && req.method === "POST" &&
+        ["/measurement/effort", "/measurement/observed-effort"].includes(url.pathname);
+      const effortRead = !!casePartitions && req.method === "GET" && url.pathname === "/measurement/effort";
+      const evidenceWrite = !!casePartitions && req.method === "POST" && url.pathname === "/evidence-delivery/requests";
+      const evidenceRead = !!casePartitions && req.method === "GET" && url.pathname === "/evidence-delivery/requests";
+      const evidenceRequest = casePartitions
+        ? /^\/evidence-delivery\/requests\/([0-9a-f-]{36})(?:\/(packages|delivery|audit))?$/.exec(url.pathname) : null;
+      const evidencePackage = casePartitions
+        ? /^\/evidence-delivery\/packages\/([0-9a-f-]{36})\/(decision|export)$/.exec(url.pathname) : null;
+      const evidenceLookup = !!(evidenceRequest || evidencePackage);
+      const evidenceList = evidenceRead && !url.searchParams.get("case");
+      const submittedCase = reviewWrite || effortWrite || evidenceWrite ? (await routingForm(req)).get("case") ?? "" : undefined;
+      const submittedReference = reviewWrite ? submittedCase?.trim() : submittedCase;
+      const partitionReference = partitionRoute?.[1] ??
+        (req.method === "GET" && (effortRead || evidenceRead || ["/review-applications", "/review-applications/page"].includes(url.pathname))
+          ? url.searchParams.get("case") ?? undefined : submittedReference);
+      const officerQueue = req.method === "GET" && url.pathname === "/workspace/officer";
+      const escalationQueue = req.method === "GET" && url.pathname === "/escalations";
+      const supplierQueue = req.method === "GET" && url.pathname === "/workspace/supplier";
+      const supplierOfferList = req.method === "GET" && url.pathname === "/supplier/tenders/offers";
+      const offerObservation = req.method === "GET" && (
+        /^\/audit\/offer-history\/[A-Za-z0-9-]+$/.test(url.pathname) ||
+        /^\/gateway\/audit\/cases\/[A-Za-z0-9-]+$/.test(url.pathname) ||
+        /^\/officer\/cases\/[A-Za-z0-9-]+\/offer-register$/.test(url.pathname) ||
+        /^\/supplier\/cases\/[A-Za-z0-9-]+\/offer-history$/.test(url.pathname));
+      if (casePartitions && (partitionReference || officerQueue || escalationQueue || reviewWrite || effortWrite || effortRead ||
+        evidenceWrite || evidenceRead || evidenceLookup || supplierQueue || supplierOfferList)) {
+        let reference = partitionReference;
+        const access = await store.run((database) => {
+          const session = resolveSession(database, req, config, principalDirectory);
+          user = session?.principal;
+          if (privacyAudit) {
+            applyPrivacyRetention(database, privacyAudit);
+            privacyAttempt = beginPrivacyAccess(database, privacyAudit, req, session);
+          }
+          const supplier = session?.role === "Supplier.Representative"
+            ? supplierIdentity(database, session.principal) : undefined;
+          const evidenceRoleAllowed = !!session && (evidenceRequest
+            ? !evidenceRequest[2] ? req.method === "GET" && ["Procurement.Officer", "Procurement.Reviewer", "Procurement.Auditor"].includes(session.role)
+              : evidenceRequest[2] === "audit" ? req.method === "GET" && session.role === "Procurement.Auditor"
+              : req.method === "POST" && session.role === "Procurement.Officer"
+            : !!evidencePackage && (evidencePackage[2] === "decision" ? req.method === "POST" && session.role === "Procurement.Reviewer"
+              : req.method === "GET" && ["Procurement.Officer", "Procurement.Reviewer"].includes(session.role)));
+          const routeAllowed = !!session && (partitionEscalationAction
+            ? session.role === "Procurement.Reviewer" && hasCaseAssignment(database, session, partitionEscalationAction[1])
+            : evidenceLookup ? evidenceRoleAllowed : humanRouteAllowed(database, req, url, session));
+          const allowed = !!session && routeAllowed &&
+            (!(reviewWrite || effortWrite || evidenceWrite) || hasCaseAssignment(database, session, submittedReference ?? "")) &&
+            (session.role !== "Supplier.Representative" ||
+              (!!supplier && (supplierQueue || supplierOfferList ||
+                authorization(database, session.principal, reference ?? "", "view-case") === "allowed")));
+          const assignedReferences = (officerQueue || escalationQueue || evidenceList || evidenceLookup || supplierQueue || supplierOfferList) && session && allowed
+            ? database.prepare(`SELECT case_reference FROM auth_case_assignments
+              WHERE principal = ? AND role = ? AND status = 'active'`).all(session.principal, session.role)
+              .map((row) => String(row.case_reference))
+            : [];
+          const references = session && (supplierQueue || supplierOfferList)
+            ? assignedReferences.filter((item) => authorization(database, session.principal, item, "view-case") === "allowed")
+            : assignedReferences;
+          const membershipSnapshot = session?.role === "Procurement.Officer" && req.method === "POST" &&
+            (/^\/cases\/[A-Za-z0-9-]+\/(?:clarifications|clarification-agent|negotiation-agent)$/.test(url.pathname) ||
+              /^\/negotiation\/[A-Za-z0-9-]+\/positions$/.test(url.pathname) || evidenceWrite) ||
+            session?.role === "Procurement.Auditor" && req.method === "GET" &&
+              (/^\/audit\/correspondence\/[A-Za-z0-9-]+\/[a-z0-9-]{1,80}$/.test(url.pathname) ||
+                /^\/audit\/transparency\/[A-Za-z0-9-]+\/trace$/.test(url.pathname)) || offerObservation;
+          const recipientOrganisations = allowed && membershipSnapshot
+            ? database.prepare("SELECT supplier_org FROM offer_supplier_memberships WHERE tender_id = ? ORDER BY supplier_org")
+              .all(reference ?? "").map((row) => String(row.supplier_org)) : undefined;
+          const actorKinds = allowed && offerObservation
+            ? Object.fromEntries(database.prepare("SELECT identity, kind FROM access_people").all()
+              .map((row) => [String(row.identity), String(row.kind)])) : undefined;
+          return { session, allowed, references, supplierOrganisation: supplier?.organisation, recipientOrganisations,
+            actorKinds, supplierSme: supplierQueue && supplier ? supplierSme(database, supplier.organisation).status : undefined };
+        });
+        const supplierViews: { reference: string; result: "allowed" | "denied"; detail: string }[] = [];
+        const recordSupplierView = (result: "allowed" | "denied", detail: string) => {
+          if (!reference) throw new Error("Missing supplier offer-view case");
+          supplierViews.push({ reference, result, detail });
+        };
+        let auditAttempted = false;
+        const finishAudit = async (status: number) => {
+          auditAttempted = true;
+          if (privacyAttempt !== undefined || (status < 400 && supplierViews.length)) await store.run((database) => {
+            if (status < 400 && supplierViews.length) {
+              if (!access.session || !access.supplierOrganisation) throw new Error("Missing shared supplier audit context");
+              for (const view of supplierViews) recordOfferView(database, access.session.principal, access.supplierOrganisation,
+                view.reference, view.result, view.detail);
+            }
+            if (privacyAttempt !== undefined) finishPrivacyAccess(database, privacyAttempt, status);
+          });
+        };
+        try {
+          if (!access.session) {
+            await finishAudit(303);
+            res.writeHead(303, { location: `/auth/login?returnTo=${encodeURIComponent(safeReturnTo(url.pathname + url.search))}`, "cache-control": "no-store" });
+            res.end();
+          } else if (!access.allowed) {
+            await finishAudit(403);
+            send(res, 403, page("Denied", "No assignment for this route or case."));
+          } else if (supplierQueue || supplierOfferList) {
+            const supplierOrganisation = access.supplierOrganisation;
+            const supplierSession = access.session;
+            if (!supplierOrganisation) throw new Error("Missing authorized supplier list context");
+            const drafts: SupplierDraftEntry[] = [];
+            const tenders: Record<string, unknown>[] = [];
+            for (const assignedCase of access.references) {
+              await casePartitions.store(store, assignedCase).run((database) => {
+                if (supplierQueue) drafts.push(...caseSupplierDrafts(database, assignedCase, supplierOrganisation));
+                else {
+                  const evidence = caseSupplierEvidence(database, assignedCase, {
+                    caseReference: assignedCase, principal: supplierSession.principal, role: supplierSession.role, supplierOrganisation,
+                    recordView: (result, detail) => supplierViews.push({ reference: assignedCase, result, detail }),
+                  });
+                  if (evidence) tenders.push(evidence);
+                }
+              });
+            }
+            if (supplierQueue) {
+              if (access.supplierSme === undefined) throw new Error("Missing supplier SME status");
+              await finishAudit(200);
+              renderSupplierQueue(req, res, drafts, access.supplierSme, false);
+            } else {
+              await finishAudit(200);
+              sendJson(res, 200, { supplier_organisation: supplierOrganisation,
+                tenders: tenders.sort((a, b) => String(a.case_id).localeCompare(String(b.case_id))) });
+            }
+          } else if (evidenceList) {
+            const asOf = url.searchParams.get("as_of") ?? new Date().toISOString().slice(0, 10);
+            if (!isEvidenceDate(asOf)) {
+              await finishAudit(400);
+              return sendJson(res, 400, { status: "invalid-as-of" });
+            }
+            const entries: ReturnType<typeof caseEvidenceRequests> = [];
+            for (const assignedCase of access.references) {
+              entries.push(...await casePartitions.store(store, assignedCase).run((database) =>
+                caseEvidenceRequests(database, assignedCase, asOf)));
+            }
+            entries.sort((a, b) => a.registeredAt.localeCompare(b.registeredAt) || a.requestId.localeCompare(b.requestId));
+            await finishAudit(200);
+            sendJson(res, 200, { external_tenant_access: false, requests: entries.map((entry) => entry.view) });
+          } else if (officerQueue) {
+            const entries: OfficerQueueEntry[] = [];
+            for (const assignedCase of access.references) {
+              const entry = await casePartitions.store(store, assignedCase).run((database) => {
+                if (!database.prepare("SELECT 1 FROM cases WHERE reference = ?").get(assignedCase)) {
+                  throw new Error("Mapped case partition has no case row");
+                }
+                return officerQueueEntry(database, assignedCase);
+              });
+              if (entry) entries.push(entry);
+            }
+            await finishAudit(200);
+            renderOfficerQueue(req, res, entries);
+          } else if (escalationQueue) {
+            const entries: EscalationQueueEntry[] = [];
+            for (const assignedCase of access.references) {
+              const found = await casePartitions.store(store, assignedCase).run((database) => {
+                if (!database.prepare("SELECT 1 FROM cases WHERE reference = ?").get(assignedCase)) {
+                  throw new Error("Mapped case partition has no case row");
+                }
+                return partitionedEscalationQueue(database, assignedCase);
+              });
+              entries.push(...found);
+            }
+            await finishAudit(200);
+            renderPartitionedEscalationQueue(res, entries);
+          } else {
+            if (evidenceLookup) {
+              const identifier = evidenceRequest ?? evidencePackage!;
+              const kind = evidenceRequest ? "request" : "package";
+              for (const assignedCase of access.references) {
+                const found = await casePartitions.store(store, assignedCase).run((database) =>
+                  caseHasEvidenceIdentifier(database, assignedCase, kind, identifier[1]));
+                if (found) {
+                  if (reference) throw new Error("Evidence identifier exists in multiple assigned cases");
+                  reference = assignedCase;
+                }
+              }
+              if (!reference) {
+                await finishAudit(403);
+                return send(res, 403, page("Denied", "No assignment for this route or case."));
+              }
+            }
+            if (!reference) throw new Error("Missing case partition reference");
+            const inSharedCase = <T>(caseReference: string, operation: (database: DatabaseSync) => T) => {
+              if (caseReference !== reference) throw new Error("Agent check outside authorized case");
+              return store.run((database) => {
+                const entry = casePartitionOf(database, caseReference);
+                if (!entry || entry.status !== "active") throw new UnknownCasePartition();
+                if (entry.unassigned_tables.length) throw new IncompleteCasePartition(entry.unassigned_tables);
+                return operation(database);
+              });
+            };
+            const agentPartition: AgentPartitionScope = {
+              governance: (caseReference) => inSharedCase(caseReference, (database) => {
+                const assignment = agentAssignment(database, caseReference) ?? null;
+                const restriction = governingCase(database, caseReference) !== caseReference || !assignment
+                  ? "unlinked-workflow" : assignment.mode === "off" ? "agents-off" : null;
+                return { assignment, restriction, workflowLinks: workflowLinks(database, caseReference) };
+              }),
+              sharedPaused: (agentId, caseReference) => inSharedCase(caseReference, (database) =>
+                isAgentPaused(database, agentId, caseReference)),
+            };
+            if (effortRead || effortWrite) {
+              if (!caseLedgerPartitions?.shred) {
+                await finishAudit(503);
+                return sendJson(res, 503, { status: "observed-effort-retention-unavailable" });
+              }
+              await applyCaseObservedEffortRetention(store, casePartitions, caseLedgerPartitions, reference);
+            }
+            const located = inferenceIn(inference, { kind: "case-partition", partitionId: casePartitionId(reference) });
+            await serveStoredRequest(casePartitions.store(store, reference), req, res,
+              (database, response) => handle(database, req, response,
+                located, false, access.session!.principal,
+                businessRegister, access.session, undefined, reference, access.supplierOrganisation, false, access.recipientOrganisations,
+                recordSupplierView, access.actorKinds, agentPartition),
+              recordGateway, undefined, (answer) => finishAudit(answer.status));
+          }
+        } catch (error) {
+          const unavailable = error instanceof UnknownCasePartition || error instanceof IncompleteCasePartition;
+          if (!auditAttempted) await finishAudit(unavailable ? 409 : 500);
+          if (unavailable && !res.headersSent) return sendJson(res, 409, {
+            status: "case-partition-not-routed", ...(reference ? { case_reference: reference } : {}),
+          });
+          throw error;
+        }
+        return;
+      }
       await serveStoredRequest(store, req, res, async (database, response) => {
         if (outcome) return completeSignIn(database, response, config, principalDirectory, outcome);
         const session = resolveSession(database, req, config, principalDirectory);
@@ -984,7 +1637,17 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
         if (!session || !humanRouteAllowed(database, req, url, session)) {
           return send(response, 403, page("Denied", "No assignment for this route or case."));
         }
-        return handle(database, req, response, inference, false, user, businessRegister, session);
+        if (casePartitions && req.method === "GET" && /^\/audit\/access\/cases\/[A-Za-z0-9-]+$/.test(url.pathname)) {
+          if (await handleSupplierObservations(database, req, response, url, session.principal)) return;
+        }
+        if (casePartitions && req.method === "POST" && url.pathname === "/cases") {
+          return createPartitionedCase(database, req, response, session, casePartitions);
+        }
+        if (casePartitions && !sharedCaseLedgerRoute(req, url)) {
+          return sendJson(response, 409, { status: "case-partition-not-routed" });
+        }
+        return handle(database, req, response, inferenceIn(inference, { kind: "shared" }), false, user, businessRegister, session,
+          undefined, undefined, undefined, !!casePartitions);
       }, recordAnswer);
     })().catch((error: unknown) => failed(res, error));
   })));
@@ -1005,6 +1668,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   await initializeTelemetry();
   const storageMode = process.env.WORKSPACE_STORAGE ?? "sqlite";
   if (!["sqlite", ...DURABLE_SQL_STORAGE].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
+  if (storageMode === "azure-sql-case-ledger" && authConfig.kind === "entra") {
+    throw new Error("Entra case-ledger HTTP integration is incomplete");
+  }
   const harness = harnessPort();
   // Case-ledger mode keeps each registered tender in its own encrypted partition (synthetic-only).
   const caseLedger = storageMode === "azure-sql-case-ledger"
@@ -1024,21 +1690,52 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       .catch(() => console.error(JSON.stringify({ event: "privacy.retention.failed" })));
   }, 60 * 60 * 1000) : undefined;
   privacyRetention?.unref();
-  await store.run((database) => { applyObservedEffortRetention(database); });
+  const casePartitions = caseLedger && casePartitionedCases(caseLedger.partitions);
+  const retainObservedEffort = async () => {
+    if (caseLedger) {
+      await applyLedgerObservedEffortRetention(store, caseLedger.partitions, SHARED_CASE_PARTITION);
+    } else {
+      await store.run((database) => { applyObservedEffortRetention(database); });
+    }
+    if (casePartitions && caseLedger && authConfig.kind === "entra") {
+      await applyPartitionedObservedEffortRetention(store, casePartitions, caseLedger.partitions);
+    }
+  };
+  await retainObservedEffort();
   setInterval(() => {
-    void store.run((database) => { applyObservedEffortRetention(database); })
+    void retainObservedEffort()
       .catch(() => console.error(JSON.stringify({ event: "observed-effort.retention.failed" })));
   }, 60 * 60 * 1000).unref();
+  const journalKeyExpiry = syntheticJournalKeyExpiry(process.env);
   const inferenceCallJournal = storageMode !== "sqlite"
-    ? (await import("../storage/azure-sql-call-journal.ts")).sqlCallJournal(await (await import("../storage/azure-sql.ts")).connectSql(process.env))
-    : sqliteCallJournal(process.env.CASE_DB === ":memory:" ? ":memory:" : `${process.env.CASE_DB ?? "cases.sqlite"}.calls.sqlite`);
-  const reconcileCalls = () => reconcileInferenceCallJournal(store, inferenceCallJournal)
+    ? (await import("../storage/azure-sql-call-journal.ts")).sqlCallJournal(
+      await (await import("../storage/azure-sql.ts")).connectSql(process.env), undefined, journalKeyExpiry)
+    : sqliteCallJournal(process.env.CASE_DB === ":memory:" ? ":memory:" : `${process.env.CASE_DB ?? "cases.sqlite"}.calls.sqlite`,
+      undefined, journalKeyExpiry);
+  // Recovery routes each call by its sealed owning store, never by case reference. The server binds the journal to the
+  // store each request is routed to (shared, a tender partition or a case partition), and one reconciler runs per store.
+  const reconcileCalls = () => (caseLedger
+    ? reconcileInferenceCallJournalByStore(store, inferenceCallJournal, {
+      tender: (id) => caseLedger.tenderWorkspaces.store(store, id),
+      casePartition: casePartitions ? (reference) => casePartitions.store(store, reference) : undefined,
+    })
+    : reconcileInferenceCallJournal(store, inferenceCallJournal).then(({ unrouted }) => [{ store: { kind: "shared" } as JournalStoreLocator, unrouted }]))
+    .then((results) => {
+      for (const { store: located, unrouted } of results) {
+        if (unrouted) console.error(JSON.stringify({ event: "inference.journal.reconcile_unrouted", store: located.kind, calls: unrouted }));
+      }
+    })
     .catch(() => console.error(JSON.stringify({ event: "inference.journal.reconcile_failed" })));
   await reconcileCalls();
   const callReconciliation = setInterval(() => { void reconcileCalls(); }, 5 * 60 * 1000);
   callReconciliation.unref();
+  // Unbound here: createOfficerServer binds it to the store each request is routed to.
   const inference = journaledInference(createInferenceClientFromEnv(), inferenceCallJournal);
-  const server = createOfficerServer(store, inference, { tenderWorkspaces: caseLedger?.tenderWorkspaces });
+  const server = createOfficerServer(store, inference, {
+    tenderWorkspaces: caseLedger?.tenderWorkspaces,
+    casePartitions,
+    caseLedgerPartitions: caseLedger?.partitions,
+  });
   const xroadConfigPath = process.env.XROAD_ADAPTER_CONFIG;
   const xroadServer = xroadConfigPath
     ? createXRoadAdapterServer(store, loadXRoadAdapterConfig(xroadConfigPath, runtimeMode.kind === "loopback")) : undefined;

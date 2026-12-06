@@ -118,6 +118,15 @@ confirmed a specific commit on the secondary.
     and logged. The award export names, for an accepted submission, the
     exchange that told the caller it was accepted, or failing that the first
     exchange that carried the action.
+16. **Case-qualified actions and durable case-ledger mode.** Under delegated
+    authority for [#203](https://github.com/JoranBergfeld/procurement-automation/issues/203),
+    pending owner ratification, confirmation receipts and callbacks identify an
+    action by its case and ID. `azure-sql-case-ledger` is durable storage, not a
+    simulation: an undeclared confirmation mode fails closed, and
+    `geo-secondary` fails without an actual secondary receipt. Its current
+    case-ledger store has no secondary-confirmation implementation. The
+    explicitly declared single-region primary-commit mode remains labelled as
+    such and is not geo-secondary evidence.
 
 ## Alternatives rejected
 

@@ -6,6 +6,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { initializeWorkspace } from "../../src/storage/initialize.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const caseId = "SYN-REVIEW-001";
@@ -84,6 +85,31 @@ test("opening gates isolated current-version review and scoped evidence", async 
   });
 });
 
+test("reviewing an offer ignores another case's evidence with the same action ID", async () => {
+  const database = `review-case-action-${process.pid}.sqlite`;
+  try {
+    const db = new DatabaseSync(resolve(root, database));
+    initializeWorkspace(db);
+    db.exec(`INSERT INTO offer_submissions
+      SELECT action_id, 'SYN-LIMIT-001', supplier_org, actor_id, offer_version, signed_version, amount_eur, payload,
+        evidence_ids_json, request_hash, status, accepted, signature_mode, secondary_confirmation,
+        confirmation_within_timeout, acknowledged, reason, created_at, case_limits_version, case_policy_version, action_kind
+      FROM offer_submissions WHERE tender_id = 'SYN-REVIEW-001' AND action_id = 'fixture-offer-A-v2';
+      INSERT INTO offer_submission_evidence
+        SELECT action_id, 'foreign-evidence', content_snapshot, content_sha256, 'SYN-LIMIT-001'
+        FROM offer_submission_evidence WHERE tender_id = 'SYN-REVIEW-001' AND action_id = 'fixture-offer-A-v2';`);
+    db.close();
+    await workspace(async (base) => {
+      assert.equal((await request(base, `${path}/open`, officer, {})).status, 201);
+      const review = await start(base, "org-amber-pine", "offer-A-v2");
+      assert.equal(review.status, 201);
+      assert.deepEqual((await review.json()).evidence_refs, ["evidence-A-v2"]);
+    }, database);
+  } finally {
+    for (const suffix of ["", "-shm", "-wal"]) rmSync(resolve(root, database + suffix), { force: true });
+  }
+});
+
 test("a replacement invalidates pending and completed reviews without deleting history", async () => {
     const database = `review-version-${process.pid}.sqlite`;
     let pending;
@@ -101,7 +127,7 @@ test("a replacement invalidates pending and completed reviews without deleting h
           'offer-A-v3', amount_eur, 'SYNTH-A-REPLACEMENT', evidence_ids_json, request_hash, status, accepted,
           signature_mode, secondary_confirmation, confirmation_within_timeout, acknowledged, reason, created_at,
           case_limits_version, case_policy_version, action_kind FROM offer_submissions WHERE action_id = 'fixture-offer-A-v2';
-        INSERT INTO offer_submission_evidence SELECT 'fixture-offer-A-v3', evidence_id, content_snapshot, content_sha256
+        INSERT INTO offer_submission_evidence SELECT 'fixture-offer-A-v3', evidence_id, content_snapshot, content_sha256, tender_id
           FROM offer_submission_evidence WHERE action_id = 'fixture-offer-A-v2';`);
       db.close();
       await workspace(async (base) => {

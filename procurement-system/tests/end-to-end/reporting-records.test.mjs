@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { initializeWorkspace } from "../../src/storage/initialize.ts";
+import { registerCasePartition } from "../../src/storage/case-partition-map.ts";
 import { openLocalWorkspace } from "../../src/storage/workspace.ts";
 import { createOfficerServer, closeWorkspaceServers } from "../../src/officer-workspace/server.ts";
 import { caseProductContext, saveCaseProductContext } from "../../src/officer-workspace/product-data.ts";
@@ -32,7 +33,8 @@ function submission(db, action, reference, createdAt, resolvedAt, sme) {
     VALUES (?, ?, 'supplier-one', 'supplier-user', 'v1', 'v1', 123, 'private bid content',
       '[]', 'hash', 'accepted', 1, 'simulated', 'positive', 1, 1, '', ?, 'submit')`)
     .run(action, reference, createdAt);
-  db.prepare("INSERT INTO offer_confirmations VALUES (?, '{}', ?)").run(action, resolvedAt);
+  db.prepare(`INSERT INTO offer_confirmations (action_id, confirmation_json, resolved_at, tender_id)
+    VALUES (?, '{}', ?, ?)`).run(action, resolvedAt, reference);
   db.prepare(`INSERT INTO response_sme_confirmations VALUES
     (?, 'supplier-one', ?, ?, 'self-declaration', 'response', 'supplier-user', ?)`)
     .run(reference, action, sme, created);
@@ -117,6 +119,22 @@ test("workspace reporting reads only scoped product records and honors evidence 
     assert.equal(unknown.unit, "unknown");
     assert.equal(calculateOutcomes(missing).guardrails.checks["restricted-access-disclosure"].complianceAssessment, "unknown");
     assert.equal(calculateBusinessCase(missing).classes[0].buyerEffort.reportedActiveHours, "unknown");
+  } finally { db.close(); }
+});
+
+test("workspace reporting matches reused offer action IDs within their own cases", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeWorkspace(db, "empty");
+    caseRecord(db, "ALPHA-42", true);
+    caseRecord(db, "BETA-43", true);
+    submission(db, "shared-action", "ALPHA-42", "2026-01-02T00:00:00Z", late, "yes");
+    submission(db, "shared-action", "BETA-43", "2026-01-02T00:00:00Z", early, "no");
+
+    const evidence = workspaceReportingEvidence(db, ["ALPHA-42", "BETA-43"], middle);
+    assert.deepEqual(evidence.units.map((unit) => [unit.kpi.id, unit.acceptedSubmissions.length]),
+      [["ALPHA-42", 0], ["BETA-43", 1]]);
+    assert.equal(evidence.units[1].acceptedSubmissions[0].sme, "no");
   } finally { db.close(); }
 });
 
@@ -208,6 +226,74 @@ test("report access, dataset membership and revocation are scoped to stored assi
     assert.equal((await get("/reporting/kpis/ANALYSIS-42?case=ALPHA-42", "reader")).status, 403);
     assert.equal((await get("/reporting/kpis/ANALYSIS-42?case=MISSING-ITEM", "reader")).status, 403);
     assert.equal((await get("/reporting/kpis/ANALYSIS-42", "reader")).status, 403);
+  } finally { await closeWorkspaceServers(store, [server]); }
+});
+
+test("reporting refuses mapped cases after checking the reader's current assignment", async () => {
+  const store = await openLocalWorkspace(":memory:", (db) => initializeWorkspace(db, "empty"));
+  await store.run((db) => {
+    caseRecord(db, "ALPHA-42", true);
+    db.prepare(`INSERT INTO workspace_mock_principals
+      VALUES ('reader', 0, 0, 0, 0, 0, 1, 'Procurement.Auditor', '/cases', 'active')`).run();
+    db.prepare(`INSERT INTO workspace_mock_principals
+      VALUES ('other', 0, 0, 0, 0, 0, 1, 'Procurement.Auditor', '/cases', 'active')`).run();
+    db.prepare("INSERT INTO workspace_case_permissions VALUES ('reader', '*', 'reporting-kpis', 'active')").run();
+    db.prepare("INSERT INTO reporting_datasets VALUES ('ANALYSIS-42', 'operational', 'selected cases', ?)").run(created);
+    db.prepare("INSERT INTO reporting_dataset_cases VALUES ('ANALYSIS-42', 'ALPHA-42')").run();
+    registerCasePartition(db, "ALPHA-42", "planner");
+  });
+  const server = createOfficerServer(store, undefined, { keyRequired: false, syntheticHarness: true });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const get = (path, identity = "reader") => fetch(base + path, { headers: { cookie: `mock_session=${identity}` } });
+    const report = await get("/reporting/kpis/ANALYSIS-42");
+    assert.equal(report.status, 409);
+    assert.deepEqual(await report.json(), { status: "case-partition-not-routed" });
+    assert.equal((await get("/reporting/kpis/ANALYSIS-42?case=ALPHA-42", "other")).status, 403);
+    assert.equal((await get("/reporting/kpis/ANALYSIS-42?case=ALPHA-42", "unknown")).status, 401);
+    await store.run((db) => db.prepare(`UPDATE workspace_case_permissions SET status = 'revoked'
+      WHERE identity = 'reader' AND case_reference = '*' AND permission = 'reporting-kpis'`).run());
+    assert.equal((await get("/reporting/kpis/ANALYSIS-42?case=ALPHA-42")).status, 403);
+  } finally { await closeWorkspaceServers(store, [server]); }
+});
+
+test("the dispute register includes only currently authorized reporting cases", async () => {
+  const store = await openLocalWorkspace(":memory:", (db) => initializeWorkspace(db, "empty"));
+  await store.run((db) => {
+    for (const reference of ["ALPHA-42", "BETA-43"]) caseRecord(db, reference, true);
+    db.prepare(`INSERT INTO workspace_mock_principals
+      VALUES ('reader', 0, 0, 0, 0, 0, 1, 'Procurement.Auditor', '/cases', 'active')`).run();
+    db.prepare("INSERT INTO workspace_case_permissions VALUES ('reader', 'ALPHA-42', 'reporting-outcomes', 'active')").run();
+    const application = db.prepare(`INSERT INTO review_application_events
+      (id, case_reference, review_reference, filed_on, applicant_role, decision, status, outcome,
+        evidence_request_ids_json, actor, recorded_at, action)
+      VALUES (?, ?, ?, '2026-01-02', 'supplier', 'award', 'pending', 'pending', '[]', 'planner', ?, 'created')`);
+    application.run("alpha-review", "ALPHA-42", "ALPHA-REVIEW", created);
+    application.run("beta-review-1", "BETA-43", "BETA-REVIEW-1", created);
+    application.run("beta-review-2", "BETA-43", "BETA-REVIEW-2", created);
+    const coverage = db.prepare(`INSERT INTO review_application_coverage_events
+      (case_reference, challengeable, complete, actor, recorded_at) VALUES (?, 'yes', 'yes', 'planner', ?)`);
+    coverage.run("ALPHA-42", created);
+    coverage.run("BETA-43", created);
+  });
+  const server = createOfficerServer(store, undefined, { keyRequired: false, syntheticHarness: true });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const get = (path) => fetch(base + path, { headers: { cookie: "mock_session=reader" } });
+    const response = await get("/reporting/outcomes");
+    assert.equal(response.status, 200);
+    const report = await response.json();
+    assert.equal(report.disputeRegister.population, 1);
+    assert.equal(report.disputeRegister.observedApplications, 1);
+    assert.equal(report.disputeRegister.applications, 1);
+    assert.equal((await get("/reporting/outcomes?case=BETA-43")).status, 403);
+    await store.run((db) => db.prepare(`UPDATE workspace_case_permissions SET status = 'revoked'
+      WHERE identity = 'reader' AND case_reference = 'ALPHA-42' AND permission = 'reporting-outcomes'`).run());
+    assert.equal((await get("/reporting/outcomes")).status, 403);
   } finally { await closeWorkspaceServers(store, [server]); }
 });
 

@@ -146,16 +146,21 @@ export async function adoptCaseAuthorization(
   return { case_reference: reference, adopted: adopted.output };
 }
 
-export type CaseAuthorizationShred = { case_reference: string; tables: string[]; rows_deleted: number; keys_requested: number };
+export type CaseAuthorizationShred = {
+  case_reference: string; tables: string[]; rows_deleted: number; keys_requested: number; journal_keys_erased: number | null;
+};
+/** The part of the inference call journal a shred needs (see call-journal.ts); null only where no journal exists. */
+export type CaseJournalErasure = { eraseCase(caseReference: string): Promise<number> };
 
 /**
  * Crypto-shreds a released case's rows in the shared authorisation tables: one shared commit deletes them and records
- * their ledger row ids, then every key that encrypted any version of those rows (including history and the deletion
- * itself) is requested for deletion by the retention job. Safe to retry; the recorded row ids find keys a lost request
- * left behind. The content-free `cases` stub and the map entry remain, so the reference itself stays in shared.
+ * their ledger row ids, then the case's inference call journal keys are erased, and then every key that encrypted any
+ * version of those rows (including history and the deletion itself) is requested for deletion by the retention job.
+ * Safe to retry; the recorded row ids find keys a lost request left behind, and a failed journal erasure fails the shred.
+ * The content-free `cases` stub and the map entry remain, so the reference itself stays in shared.
  */
 export async function shredCaseAuthorization(
-  shared: WorkspaceStore, partitions: CasePartitions, reference: string,
+  shared: WorkspaceStore, partitions: CasePartitions, reference: string, journal: CaseJournalErasure | null,
 ): Promise<CaseAuthorizationShred> {
   if (!partitions.shred) throw new Error("This case ledger backend cannot shred keys");
   const deleted = await shared.run((root) => {
@@ -180,6 +185,10 @@ export async function shredCaseAuthorization(
       .all(reference) as { row_id: string }[]).map((row) => row.row_id);
     return { tables, rows, rowIds };
   });
+  const journalKeys = journal ? await journal.eraseCase(reference) : null;
   const keys = await partitions.shred(SHARED_CASE_PARTITION, deleted.rowIds);
-  return { case_reference: reference, tables: deleted.tables, rows_deleted: deleted.rows, keys_requested: keys };
+  return {
+    case_reference: reference, tables: deleted.tables, rows_deleted: deleted.rows, keys_requested: keys,
+    journal_keys_erased: journalKeys,
+  };
 }

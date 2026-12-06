@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { offerReadiness, recordOfferReplay } from "./supplier-observations.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { activeAssignment, authorization, gatewayMember, recordOfferView, supplierIdentity, xroadAuthorization } from "./access.ts";
+import {
+  activeAssignment, authorization, gatewayMember, partitionedSupplierIdentity, recordScopedOfferView, supplierIdentity,
+  xroadAuthorization, type PartitionedSupplierAccess,
+} from "./access.ts";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
 import { deferUntilSecondaryConfirmation, releaseAfterSecondaryConfirmation, type ConfirmationHold } from "../storage/http.ts";
 import { durableSqlStorage, type SecondaryConfirmation } from "../storage/workspace.ts";
 
@@ -79,11 +83,13 @@ function attemptResponse(attempt: Row): Record<string, unknown> {
 
 // `viewer` is the identity looking at the offers. Each view is recorded with the organisations whose offers were
 // returned, never their content, so the organisation's scoped access export shows what the tenant check let through.
-function supplierEvidence(db: DatabaseSync, caseId: string, organisation: string, viewer: string): Record<string, unknown> {
+function supplierEvidence(
+  db: DatabaseSync, caseId: string, organisation: string, viewer: string, access?: PartitionedSupplierAccess,
+): Record<string, unknown> {
   const offers = db.prepare(`SELECT supplier_org, offer_version, content, amount_eur, status, current
     FROM offer_versions WHERE tender_id = ? AND supplier_org = ? ORDER BY offer_version`)
     .all(caseId, organisation) as Row[];
-  recordOfferView(db, viewer, organisation, caseId, "allowed",
+  recordScopedOfferView(db, access, viewer, organisation, caseId, "allowed",
     `offers-of:${[...new Set(offers.map((offer) => String(offer.supplier_org)))].sort().join(",") || "none"}`);
   const attempts = db.prepare(`SELECT action_id, offer_version, signed_version, status, accepted, signature_mode,
     secondary_confirmation, confirmation_within_timeout, acknowledged, case_limits_version, case_policy_version, created_at, action_kind
@@ -98,9 +104,31 @@ function supplierEvidence(db: DatabaseSync, caseId: string, organisation: string
   };
 }
 
+export function caseSupplierEvidence(
+  db: DatabaseSync, caseId: string, access: PartitionedSupplierAccess,
+): Record<string, unknown> | undefined {
+  const person = partitionedSupplierIdentity(access, access.principal, caseId);
+  if (!person) throw new Error("Missing authorized supplier case scope");
+  if (!db.prepare("SELECT 1 FROM offer_tenders WHERE tender_id = ?").get(caseId)) return undefined;
+  return supplierEvidence(db, caseId, person.organisation, access.principal, access);
+}
+
 function offerPermission(
   db: DatabaseSync, user: string, caseId: string, action: "audit-offers" | "view-deadline-snapshot" | "view-offer-readiness",
+  access?: PartitionedSupplierAccess,
 ): boolean {
+  if (access) {
+    if (access.principal !== user || access.caseReference !== caseId) return false;
+    return action === "audit-offers" ? access.role === "Procurement.Auditor"
+      : action === "view-offer-readiness" ? access.role === "Procurement.Officer"
+        : access.role === "Procurement.Officer" || access.role === "Procurement.Auditor";
+  }
+  const officer = assignedEntraCaseRole(db, user, caseId, "Procurement.Officer");
+  if (officer !== undefined) {
+    const auditor = assignedEntraCaseRole(db, user, caseId, "Procurement.Auditor");
+    return action === "audit-offers" ? auditor === true
+      : action === "view-offer-readiness" ? officer : officer || auditor === true;
+  }
   const kind = supplierIdentity(db, user)?.kind;
   return (action === "audit-offers" ? kind === "auditor" : action === "view-offer-readiness"
     ? kind === "officer" : kind === "officer" || kind === "auditor") && activeAssignment(db, user, caseId, action);
@@ -109,7 +137,7 @@ function offerPermission(
 function protectedEvidence(db: DatabaseSync, attempt: Row): Record<string, unknown> {
   const references = JSON.parse(String(attempt.evidence_ids_json)) as string[];
   const rows = db.prepare(`SELECT evidence_id, content_snapshot, content_sha256 FROM offer_submission_evidence
-    WHERE action_id = ? ORDER BY evidence_id`).all(attempt.action_id) as Row[];
+    WHERE tender_id = ? AND action_id = ? ORDER BY evidence_id`).all(attempt.tender_id, attempt.action_id) as Row[];
   const items = rows.map((row) => ({
     evidence_id: row.evidence_id,
     sha256: row.content_sha256,
@@ -124,6 +152,81 @@ function protectedEvidence(db: DatabaseSync, attempt: Row): Record<string, unkno
     scope: "case-authorised",
     items,
   };
+}
+
+const offerSubmissionColumns = [
+  "action_id", "tender_id", "supplier_org", "actor_id", "offer_version", "signed_version", "amount_eur", "payload",
+  "evidence_ids_json", "request_hash", "status", "accepted", "signature_mode", "secondary_confirmation",
+  "confirmation_within_timeout", "acknowledged", "reason", "created_at", "case_limits_version", "case_policy_version", "action_kind",
+];
+
+function offerSubmissionsTable(name: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${name} (
+    action_id TEXT NOT NULL, tender_id TEXT NOT NULL, supplier_org TEXT NOT NULL, actor_id TEXT NOT NULL,
+    offer_version TEXT NOT NULL, signed_version TEXT NOT NULL, amount_eur INTEGER NOT NULL, payload TEXT NOT NULL,
+    evidence_ids_json TEXT NOT NULL, request_hash TEXT NOT NULL, status TEXT NOT NULL, accepted INTEGER NOT NULL,
+    signature_mode TEXT NOT NULL, secondary_confirmation TEXT NOT NULL, confirmation_within_timeout INTEGER NOT NULL,
+    acknowledged INTEGER NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL,
+    case_limits_version TEXT, case_policy_version TEXT, action_kind TEXT NOT NULL DEFAULT 'submit',
+    PRIMARY KEY (tender_id, action_id)
+  )`;
+}
+
+function offerEvidenceTable(name: string, submissions: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${name} (
+    action_id TEXT NOT NULL, evidence_id TEXT NOT NULL, content_snapshot TEXT NOT NULL, content_sha256 TEXT NOT NULL,
+    tender_id TEXT NOT NULL, PRIMARY KEY (tender_id, action_id, evidence_id),
+    FOREIGN KEY (tender_id, action_id) REFERENCES ${submissions}(tender_id, action_id)
+  )`;
+}
+
+function offerConfirmationsTable(name: string, submissions: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${name} (
+    action_id TEXT NOT NULL, confirmation_json TEXT NOT NULL, resolved_at TEXT NOT NULL, tender_id TEXT NOT NULL,
+    PRIMARY KEY (tender_id, action_id),
+    FOREIGN KEY (tender_id, action_id) REFERENCES ${submissions}(tender_id, action_id)
+  )`;
+}
+
+function migrateOfferActions(db: DatabaseSync, columns: Row[]): void {
+  if (columns.length !== offerSubmissionColumns.length ||
+    columns.some((column, index) => column.name !== offerSubmissionColumns[index])) {
+    throw new Error("Cannot migrate offer actions with an unrecognized schema");
+  }
+  const missingParent = (table: string) => db.prepare(`SELECT 1 FROM ${table} child
+    LEFT JOIN offer_submissions parent ON parent.action_id = child.action_id
+    WHERE parent.action_id IS NULL LIMIT 1`).get();
+  if (missingParent("offer_submission_evidence") || missingParent("offer_confirmations")) {
+    throw new Error("Cannot migrate orphaned offer evidence or confirmations");
+  }
+  const objects = db.prepare(`SELECT sql FROM sqlite_master WHERE tbl_name IN
+    ('offer_submissions', 'offer_submission_evidence', 'offer_confirmations') AND type IN ('index', 'trigger')
+    AND sql IS NOT NULL ORDER BY type, name`).all() as { sql: string }[];
+  db.exec("SAVEPOINT case_scoped_offer_actions");
+  try {
+    db.exec(`${offerSubmissionsTable("offer_submissions_scoped")};
+      INSERT INTO offer_submissions_scoped (${offerSubmissionColumns.join(", ")})
+      SELECT ${offerSubmissionColumns.join(", ")} FROM offer_submissions;
+      ${offerEvidenceTable("offer_submission_evidence_scoped", "offer_submissions_scoped")};
+      INSERT INTO offer_submission_evidence_scoped (action_id, evidence_id, content_snapshot, content_sha256, tender_id)
+      SELECT e.action_id, e.evidence_id, e.content_snapshot, e.content_sha256, s.tender_id
+      FROM offer_submission_evidence e JOIN offer_submissions s ON s.action_id = e.action_id;
+      ${offerConfirmationsTable("offer_confirmations_scoped", "offer_submissions_scoped")};
+      INSERT INTO offer_confirmations_scoped (action_id, confirmation_json, resolved_at, tender_id)
+      SELECT c.action_id, c.confirmation_json, c.resolved_at, s.tender_id
+      FROM offer_confirmations c JOIN offer_submissions s ON s.action_id = c.action_id;
+      DROP TABLE offer_submission_evidence;
+      DROP TABLE offer_confirmations;
+      DROP TABLE offer_submissions;
+      ALTER TABLE offer_submissions_scoped RENAME TO offer_submissions;
+      ALTER TABLE offer_submission_evidence_scoped RENAME TO offer_submission_evidence;
+      ALTER TABLE offer_confirmations_scoped RENAME TO offer_confirmations;`);
+    for (const object of objects) db.exec(object.sql);
+    db.exec("RELEASE case_scoped_offer_actions");
+  } catch (error) {
+    db.exec("ROLLBACK TO case_scoped_offer_actions; RELEASE case_scoped_offer_actions");
+    throw error;
+  }
 }
 
 export function initOffers(db: DatabaseSync): void {
@@ -147,32 +250,33 @@ export function initOffers(db: DatabaseSync): void {
       evidence_id TEXT PRIMARY KEY, tender_id TEXT NOT NULL, supplier_org TEXT NOT NULL, offer_version TEXT NOT NULL,
       content TEXT NOT NULL, available INTEGER NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS offer_submissions (
-      action_id TEXT PRIMARY KEY, tender_id TEXT NOT NULL, supplier_org TEXT NOT NULL, actor_id TEXT NOT NULL,
-      offer_version TEXT NOT NULL, signed_version TEXT NOT NULL, amount_eur INTEGER NOT NULL, payload TEXT NOT NULL,
-      evidence_ids_json TEXT NOT NULL, request_hash TEXT NOT NULL, status TEXT NOT NULL, accepted INTEGER NOT NULL,
-      signature_mode TEXT NOT NULL, secondary_confirmation TEXT NOT NULL, confirmation_within_timeout INTEGER NOT NULL,
-      acknowledged INTEGER NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL,
-      case_limits_version TEXT, case_policy_version TEXT
-    );
-    CREATE TABLE IF NOT EXISTS offer_submission_evidence (
-      action_id TEXT NOT NULL REFERENCES offer_submissions(action_id), evidence_id TEXT NOT NULL,
-      content_snapshot TEXT NOT NULL, content_sha256 TEXT NOT NULL,
-      PRIMARY KEY (action_id, evidence_id)
-    );
+    ${offerSubmissionsTable("offer_submissions")};
     CREATE TABLE IF NOT EXISTS offer_action_conflicts (
       id INTEGER PRIMARY KEY, action_id TEXT NOT NULL, tender_id TEXT NOT NULL, supplier_org TEXT NOT NULL,
       actor_id TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL
     );
   `);
-  const columns = db.prepare("PRAGMA table_info(offer_submissions)").all() as Row[];
+  let columns = db.prepare("PRAGMA table_info(offer_submissions)").all() as Row[];
   if (!columns.some((column) => column.name === "action_kind")) {
     db.exec("ALTER TABLE offer_submissions ADD COLUMN action_kind TEXT NOT NULL DEFAULT 'submit'");
+    columns = db.prepare("PRAGMA table_info(offer_submissions)").all() as Row[];
   }
-  // Kept beside the action rather than on it, so the action row keeps the shape earlier fixtures copy positionally.
-  db.exec(`CREATE TABLE IF NOT EXISTS offer_confirmations (
-    action_id TEXT PRIMARY KEY REFERENCES offer_submissions(action_id), confirmation_json TEXT NOT NULL, resolved_at TEXT NOT NULL
-  );
+  const actionKey = columns.find((column) => column.name === "action_id")?.pk;
+  const tenderKey = columns.find((column) => column.name === "tender_id")?.pk;
+  if (actionKey === 1 && tenderKey === 0) {
+    db.exec(`CREATE TABLE IF NOT EXISTS offer_submission_evidence (
+      action_id TEXT NOT NULL REFERENCES offer_submissions(action_id), evidence_id TEXT NOT NULL,
+      content_snapshot TEXT NOT NULL, content_sha256 TEXT NOT NULL, PRIMARY KEY (action_id, evidence_id)
+    );
+    CREATE TABLE IF NOT EXISTS offer_confirmations (
+      action_id TEXT PRIMARY KEY REFERENCES offer_submissions(action_id), confirmation_json TEXT NOT NULL, resolved_at TEXT NOT NULL
+    )`);
+    migrateOfferActions(db, columns);
+  } else if (actionKey !== 2 || tenderKey !== 1) {
+    throw new Error("Cannot initialize offer actions with an unrecognized primary key");
+  }
+  db.exec(`${offerEvidenceTable("offer_submission_evidence", "offer_submissions")};
+  ${offerConfirmationsTable("offer_confirmations", "offer_submissions")};
   CREATE TABLE IF NOT EXISTS offer_action_replays (
     id INTEGER PRIMARY KEY, action_id TEXT NOT NULL, tender_id TEXT NOT NULL, status TEXT NOT NULL, accepted INTEGER NOT NULL, created_at TEXT NOT NULL
   );
@@ -203,7 +307,8 @@ function receiptFields(attempt: Row): Record<string, unknown> {
 /** The case-scoped audit view of every offer action, its confirmation receipt and its protected evidence. */
 export function offerAudit(db: DatabaseSync, caseId: string): Record<string, unknown> {
   const attempts = db.prepare(`SELECT s.*, c.confirmation_json, c.resolved_at FROM offer_submissions s
-    LEFT JOIN offer_confirmations c ON c.action_id = s.action_id WHERE s.tender_id = ? ORDER BY s.created_at, s.action_id`)
+    LEFT JOIN offer_confirmations c ON c.tender_id = s.tender_id AND c.action_id = s.action_id
+    WHERE s.tender_id = ? ORDER BY s.created_at, s.action_id`)
     .all(caseId) as Row[];
   const replays = db.prepare("SELECT action_id, status, accepted, created_at FROM offer_action_replays WHERE tender_id = ? ORDER BY id").all(caseId) as Row[];
   const schedule = db.prepare(`SELECT hold_ms, deadline_after_commit_ms, snapshot_after_commit_ms, set_by, set_at, consumed_by_action, consumed_at
@@ -244,7 +349,7 @@ export function offerAudit(db: DatabaseSync, caseId: string): Record<string, unk
 }
 
 export async function handleOffers(
-  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
+  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string, access?: PartitionedSupplierAccess,
 ): Promise<boolean> {
   const configured = (pattern: RegExp): RegExpExecArray | null => {
     const match = pattern.exec(url.pathname);
@@ -252,7 +357,7 @@ export async function handleOffers(
   };
   const readinessPath = configured(/^\/officer\/cases\/([A-Za-z0-9-]+)\/offer-readiness$/);
   if (req.method === "GET" && readinessPath) {
-    if (!offerPermission(db, user, readinessPath[1], "view-offer-readiness")) json(res, 403, { status: "denied" });
+    if (!offerPermission(db, user, readinessPath[1], "view-offer-readiness", access)) json(res, 403, { status: "denied" });
     else json(res, 200, { status: offerReadiness(db, readinessPath[1]) });
     return true;
   }
@@ -294,21 +399,21 @@ export async function handleOffers(
   const supplierPath = configured(/^\/supplier\/cases\/([A-Za-z0-9-]+)\/offers$/);
   if (req.method === "GET" && supplierPath) {
     const caseId = supplierPath[1];
-    const person = supplierIdentity(db, user);
-    const allowed = authorization(db, user, caseId, "view-case");
+    const person = access ? partitionedSupplierIdentity(access, user, caseId) : supplierIdentity(db, user);
+    const allowed = access ? person ? "allowed" : "no-current-assignment" : authorization(db, user, caseId, "view-case");
     if (person?.kind !== "representative" || allowed !== "allowed") {
-      if (person?.kind === "representative") recordOfferView(db, user, person.organisation, caseId, "denied", allowed);
+      if (person?.kind === "representative") recordScopedOfferView(db, access, user, person.organisation, caseId, "denied", allowed);
       json(res, 403, { status: "denied" });
       return true;
     }
-    json(res, 200, supplierEvidence(db, caseId, person.organisation, user));
+    json(res, 200, supplierEvidence(db, caseId, person.organisation, user, access));
     return true;
   }
 
   const auditPath = configured(/^\/audit\/offers\/([A-Za-z0-9-]+)$/);
   if (req.method === "GET" && auditPath) {
     const caseId = auditPath[1];
-    if (!offerPermission(db, user, caseId, "audit-offers")) {
+    if (!offerPermission(db, user, caseId, "audit-offers", access)) {
       json(res, 403, { status: "denied" });
       return true;
     }
@@ -318,7 +423,7 @@ export async function handleOffers(
   const snapshotPath = configured(/^\/officer\/cases\/([A-Za-z0-9-]+)\/deadline-snapshot$/);
   if (req.method === "GET" && snapshotPath) {
     // The responsible officer, or the case's read-only auditor, who sees the same sealed projection.
-    if (!offerPermission(db, user, snapshotPath[1], "view-deadline-snapshot")) json(res, 403, { status: "denied" });
+    if (!offerPermission(db, user, snapshotPath[1], "view-deadline-snapshot", access)) json(res, 403, { status: "denied" });
     else json(res, 200, deadlineSnapshot(db, snapshotPath[1]));
     return true;
   }
@@ -327,7 +432,7 @@ export async function handleOffers(
   if (!gatewayPath && !(supplierPath && req.method === "POST")) return false;
   const caseId = (gatewayPath ?? supplierPath)![1];
   const memberHeader = req.headers["x-mock-xroad-token"];
-  const person = supplierPath ? supplierIdentity(db, user) : undefined;
+  const person = supplierPath ? access ? partitionedSupplierIdentity(access, user, caseId) : supplierIdentity(db, user) : undefined;
   const member = supplierPath ? (person?.kind === "representative" ? person.organisation : undefined) :
     typeof memberHeader === "string" ? gatewayMember(memberHeader) : undefined;
   if (req.method === "GET") {
@@ -343,7 +448,7 @@ export async function handleOffers(
     return true;
   }
   if (!member || (supplierPath
-    ? authorization(db, user, caseId, "submit-offer") !== "allowed"
+    ? access ? !person : authorization(db, user, caseId, "submit-offer") !== "allowed"
     : !xroadAuthorization(db, user, caseId, member, "submit-offer"))) {
     json(res, 403, { status: "denied" });
     return true;
@@ -374,12 +479,12 @@ export function completeOfferAction(
     }
     respond(response, outcome);
   };
-  const actionId = result.pendingActionId;
-  if (!actionId) return release(res, result);
+  const pending = result.pendingAction;
+  if (!pending) return release(res, result);
   const deferred = deferUntilSecondaryConfirmation(res, policy.timeoutMs,
-    (later, confirmation, response) => release(response, resolveOfferAction(later, actionId, confirmation)), result.hold);
+    (later, confirmation, response) => release(response, resolveOfferAction(later, pending.caseId, pending.actionId, confirmation)), result.hold);
   if (!deferred) {
-    release(res, resolveOfferAction(db, actionId, {
+    release(res, resolveOfferAction(db, pending.caseId, pending.actionId, {
       confirmed: false, method: "none", checkpoint_version: null, checkpoint_sha256: null, primary_committed_at: null,
       primary_server: null, secondary_server: null, secondary_version: null, secondary_observed_at: null, confirmed_at: null,
       elapsed_ms: 0, timeout_ms: policy.timeoutMs, failure: "geo-secondary-confirmation-unavailable",
@@ -399,8 +504,8 @@ function applyAcceptedAction(db: DatabaseSync, attempt: Row): void {
     WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND evidence_id IN (${evidenceIds.map(() => "?").join(",")})`)
     .all(caseId, member, offerVersion, ...evidenceIds) as Row[];
   const protect = db.prepare(`INSERT INTO offer_submission_evidence
-    (action_id, evidence_id, content_snapshot, content_sha256) VALUES (?, ?, ?, ?)`);
-  for (const item of snapshot) protect.run(actionId, item.evidence_id, item.content, digest(String(item.content)));
+    (action_id, evidence_id, content_snapshot, content_sha256, tender_id) VALUES (?, ?, ?, ?, ?)`);
+  for (const item of snapshot) protect.run(actionId, item.evidence_id, item.content, digest(String(item.content)), caseId);
   db.prepare("UPDATE offer_versions SET current = 0 WHERE tender_id = ? AND supplier_org = ?").run(caseId, member);
   db.prepare(`INSERT INTO offer_versions
     (tender_id, supplier_org, offer_version, content, amount_eur, status, current)
@@ -418,18 +523,19 @@ export function settleExpiredOfferActions(db: DatabaseSync, now: Date = new Date
   const policy = offerConfirmationPolicy();
   if (policy.kind !== "geo-secondary") return;
   const cutoff = new Date(now.getTime() - policy.timeoutMs - policy.graceMs).toISOString();
-  const expired = db.prepare(`SELECT action_id FROM offer_submissions WHERE status = '${PENDING}' AND created_at < ?`).all(cutoff) as Row[];
-  for (const { action_id: actionId } of expired) {
+  const expired = db.prepare(`SELECT tender_id, action_id FROM offer_submissions WHERE status = '${PENDING}' AND created_at < ?`).all(cutoff) as Row[];
+  for (const { tender_id: caseId, action_id: actionId } of expired) {
     db.prepare(`UPDATE offer_submissions SET status = 'retryable-failure', reason = 'secondary-confirmation-not-within-timeout',
-      secondary_confirmation = 'unresolved-at-timeout' WHERE action_id = ?`).run(actionId);
-    db.prepare("INSERT OR REPLACE INTO offer_confirmations VALUES (?, ?, ?)").run(actionId,
-      JSON.stringify({ confirmed: false, failure: "no-outcome-recorded-within-timeout", timeout_ms: policy.timeoutMs }), now.toISOString());
+      secondary_confirmation = 'unresolved-at-timeout' WHERE tender_id = ? AND action_id = ?`).run(caseId, actionId);
+    db.prepare("INSERT OR REPLACE INTO offer_confirmations (action_id, confirmation_json, resolved_at, tender_id) VALUES (?, ?, ?, ?)")
+      .run(actionId, JSON.stringify({ confirmed: false, failure: "no-outcome-recorded-within-timeout", timeout_ms: policy.timeoutMs }),
+        now.toISOString(), caseId);
   }
 }
 
 /** Decides a pending action from what the geo-secondary was observed to hold for its commit. */
-export function resolveOfferAction(db: DatabaseSync, actionId: string, confirmation: SecondaryConfirmation): OfferActionResult {
-  const attempt = db.prepare("SELECT * FROM offer_submissions WHERE action_id = ?").get(actionId) as Row | undefined;
+export function resolveOfferAction(db: DatabaseSync, caseId: string, actionId: string, confirmation: SecondaryConfirmation): OfferActionResult {
+  const attempt = db.prepare("SELECT * FROM offer_submissions WHERE tender_id = ? AND action_id = ?").get(caseId, actionId) as Row | undefined;
   if (!attempt) throw new Error("Unknown offer action");
   if (attempt.status !== PENDING) return { status: 200, body: attemptResponse(attempt) };
   const tender = db.prepare("SELECT deadline_at FROM offer_tenders WHERE tender_id = ?").get(attempt.tender_id) as Row | undefined;
@@ -444,17 +550,17 @@ export function resolveOfferAction(db: DatabaseSync, actionId: string, confirmat
   db.exec("BEGIN");
   try {
     db.prepare(`UPDATE offer_submissions SET status = ?, accepted = ?, acknowledged = ?, secondary_confirmation = ?,
-      confirmation_within_timeout = ?, reason = ? WHERE action_id = ?`)
-      .run(outcome.status, accepted, accepted, outcome.label, Number(confirmation.confirmed), outcome.reason, actionId);
-    db.prepare("INSERT OR REPLACE INTO offer_confirmations VALUES (?, ?, ?)")
-      .run(actionId, JSON.stringify(confirmation), new Date().toISOString());
+      confirmation_within_timeout = ?, reason = ? WHERE tender_id = ? AND action_id = ?`)
+      .run(outcome.status, accepted, accepted, outcome.label, Number(confirmation.confirmed), outcome.reason, caseId, actionId);
+    db.prepare("INSERT OR REPLACE INTO offer_confirmations (action_id, confirmation_json, resolved_at, tender_id) VALUES (?, ?, ?, ?)")
+      .run(actionId, JSON.stringify(confirmation), new Date().toISOString(), caseId);
     if (accepted) applyAcceptedAction(db, attempt);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
   }
-  const resolved = db.prepare("SELECT * FROM offer_submissions WHERE action_id = ?").get(actionId) as Row;
+  const resolved = db.prepare("SELECT * FROM offer_submissions WHERE tender_id = ? AND action_id = ?").get(caseId, actionId) as Row;
   return { status: accepted ? 201 : 200, body: attemptResponse(resolved) };
 }
 
@@ -488,7 +594,8 @@ export function deadlineSnapshot(db: DatabaseSync, caseId: string, now: Date = n
   };
 }
 
-export type OfferActionResult = { status: number; body: Record<string, unknown>; pendingActionId?: string; hold?: ConfirmationHold };
+export type OfferActionResult = { status: number; body: Record<string, unknown>;
+  pendingAction?: { caseId: string; actionId: string }; hold?: ConfirmationHold };
 
 export function recordSnapshotEvaluation(db: DatabaseSync, caseId: string, trigger: string): void {
   const snapshot = deadlineSnapshot(db, caseId);
@@ -531,10 +638,10 @@ export function recordOfferAction(
   }
   const requestHash = digest(JSON.stringify({ caseId, member, offerVersion, signedVersion, evidenceIds, amount, payload,
     ...(action === "withdraw" ? { action } : {}) }));
-  const previous = db.prepare("SELECT * FROM offer_submissions WHERE action_id = ?").get(actionId) as Row | undefined;
+  const previous = db.prepare("SELECT * FROM offer_submissions WHERE tender_id = ? AND action_id = ?").get(caseId, actionId) as Row | undefined;
   if (previous) {
-    if (previous.tender_id === caseId && previous.supplier_org === member && previous.request_hash === requestHash) recordOfferReplay(db, previous, user);
-    if (previous.tender_id !== caseId || previous.supplier_org !== member || previous.request_hash !== requestHash) {
+    if (previous.supplier_org === member && previous.request_hash === requestHash) recordOfferReplay(db, previous, user);
+    if (previous.supplier_org !== member || previous.request_hash !== requestHash) {
       db.prepare(`INSERT INTO offer_action_conflicts (action_id, tender_id, supplier_org, actor_id, reason, created_at)
         VALUES (?, ?, ?, ?, 'action-id-conflict', ?)`).run(actionId, caseId, member, user, new Date().toISOString());
       return { status: 409, body: { status: "action-id-conflict" } };
@@ -633,7 +740,7 @@ export function recordOfferAction(
     if (accepted) applyAcceptedAction(db, attempt);
     if (simulatedLabel) {
       const recordedAt = new Date().toISOString();
-      db.prepare("INSERT INTO offer_confirmations VALUES (?, ?, ?)").run(actionId, JSON.stringify({
+      db.prepare("INSERT INTO offer_confirmations (action_id, confirmation_json, resolved_at, tender_id) VALUES (?, ?, ?, ?)").run(actionId, JSON.stringify({
         simulated: true, method: "labelled-local-simulation", label: simulatedLabel, confirmed: simulatedConfirmedAt !== null,
         confirmed_at: simulatedConfirmedAt, checkpoint_version: null, checkpoint_sha256: null, primary_committed_at: null,
         primary_server: null, secondary_server: null, secondary_version: null, timeout_ms: timeoutMs,
@@ -642,7 +749,7 @@ export function recordOfferAction(
         // A late simulated confirmation is applied only after the timeout failure has been recorded.
         ...(simulatedLabel === "late-positive-simulated"
           ? { late_confirmation: { simulated: true, confirmed: true, confirmed_at: new Date().toISOString() } } : {}),
-      }), recordedAt);
+      }), recordedAt, caseId);
     }
     if (scheduled) {
       db.prepare("UPDATE offer_exercise_schedule SET consumed_by_action = ?, consumed_at = ? WHERE id = ?").run(actionId, createdAt, scheduled.id);
@@ -659,7 +766,7 @@ export function recordOfferAction(
   }
   return {
     status: accepted ? 201 : 200, body: attemptResponse(attempt),
-    ...(awaitsSecondary ? { pendingActionId: actionId } : {}),
+    ...(awaitsSecondary ? { pendingAction: { caseId, actionId } } : {}),
     ...(awaitsSecondary && scheduled ? { hold: {
       holdMs: Number(scheduled.hold_ms),
       during: scheduled.snapshot_after_commit_ms === null ? [] : [{

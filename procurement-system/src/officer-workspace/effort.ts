@@ -2,6 +2,11 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
+import { UnknownCasePartition, listCasePartitions, type CasePartitionProvider } from "../storage/case-partitions.ts";
+import type { CasePartitions } from "../storage/case-workspaces.ts";
+import { ledgerRowIdsWhere } from "../storage/ledger-store.ts";
+import type { WorkspaceStore } from "../storage/workspace.ts";
 import { authorization, supplierIdentity } from "./access.ts";
 import type { DeclaredEffort } from "./kpis.ts";
 
@@ -9,14 +14,79 @@ export const effortSource = "explicit self-declared report in the workspace";
 
 const observedEffortEnabled = () => process.env.OBSERVED_EFFORT_ENABLED === "true";
 
-// Matches the 12-month retention stated in observedEffortNotice; runs whether or not capture is enabled.
-export function applyObservedEffortRetention(db: DatabaseSync, now = new Date()): number {
+function observedEffortCutoff(now: Date): string {
   const cutoff = new Date(now);
   cutoff.setUTCMonth(cutoff.getUTCMonth() - 12);
-  return Number(db.prepare("DELETE FROM observed_effort WHERE recorded_at < ?").run(cutoff.toISOString()).changes);
+  return cutoff.toISOString();
+}
+
+// Matches the 12-month retention stated in observedEffortNotice; runs whether or not capture is enabled.
+export function applyObservedEffortRetention(db: DatabaseSync, now = new Date()): number {
+  return Number(db.prepare("DELETE FROM observed_effort WHERE recorded_at < ?").run(observedEffortCutoff(now)).changes);
+}
+
+export async function applyLedgerObservedEffortRetention(
+  store: WorkspaceStore, partitions: CasePartitions, partitionId: string, now = new Date(),
+): Promise<void> {
+  const cutoff = observedEffortCutoff(now);
+  if (!partitions.shred) {
+    const needed = await store.run((db) => Boolean(
+      db.prepare("SELECT 1 FROM observed_effort WHERE recorded_at < ? LIMIT 1").get(cutoff) ||
+      db.prepare("SELECT 1 FROM observed_effort_shred WHERE requested = 0 LIMIT 1").get(),
+    ));
+    if (needed) throw new Error("This case ledger backend cannot shred observed-effort keys");
+    return;
+  }
+  const pending = await store.run((db) => {
+    const expired = db.prepare("SELECT id, case_reference FROM observed_effort WHERE recorded_at < ?")
+      .all(cutoff) as { id: string; case_reference: string }[];
+    const record = db.prepare("INSERT INTO observed_effort_shred VALUES (?, ?, ?, 0)");
+    const remove = db.prepare("DELETE FROM observed_effort WHERE id = ?");
+    for (const observation of expired) {
+      const [rowId] = ledgerRowIdsWhere(db, "observed_effort", "id = ?", observation.id);
+      if (!rowId) throw new Error("Observed-effort ledger row is unavailable");
+      record.run(observation.id, observation.case_reference, rowId);
+      remove.run(observation.id);
+    }
+    return db.prepare("SELECT event_id, row_id FROM observed_effort_shred WHERE requested = 0")
+      .all() as { event_id: string; row_id: string }[];
+  });
+  if (!pending.length) return;
+  if (pending.some((row) => !/^[0-9a-f]{64}$/.test(row.row_id))) {
+    throw new Error("Invalid observed-effort ledger row id; operator intervention required");
+  }
+  await partitions.shred(partitionId, pending.map((row) => row.row_id));
+  await store.run((db) => {
+    const requested = db.prepare("UPDATE observed_effort_shred SET requested = 1 WHERE event_id = ? AND row_id = ?");
+    for (const row of pending) requested.run(row.event_id, row.row_id);
+  });
+}
+
+export async function applyCaseObservedEffortRetention(
+  shared: WorkspaceStore, cases: CasePartitionProvider, partitions: CasePartitions, reference: string, now = new Date(),
+): Promise<void> {
+  if (!partitions.shred) throw new Error("This case ledger backend cannot shred observed-effort keys");
+  const entry = await cases.partitionOf(shared, reference);
+  if (!entry || entry.status !== "active") throw new UnknownCasePartition();
+  await applyLedgerObservedEffortRetention(cases.store(shared, reference), partitions, entry.partition_id, now);
+}
+
+export async function applyPartitionedObservedEffortRetention(
+  shared: WorkspaceStore, cases: CasePartitionProvider, partitions: CasePartitions, now = new Date(),
+): Promise<void> {
+  if (!partitions.shred) throw new Error("This case ledger backend cannot shred observed-effort keys");
+  const references = await shared.run((db) => listCasePartitions(db)
+    .filter((entry) => entry.status === "active").map((entry) => entry.case_reference));
+  const errors: unknown[] = [];
+  for (const reference of references) {
+    try { await applyCaseObservedEffortRetention(shared, cases, partitions, reference, now); }
+    catch (error) { errors.push(error); }
+  }
+  if (errors.length) throw new AggregateError(errors, "Observed-effort retention failed for one or more case partitions");
 }
 
 export function initEffort(db: DatabaseSync): void {
+  // Retired event IDs stay reserved so a delayed shred request cannot delete a newer observation's keys.
   db.exec(`
     CREATE TABLE IF NOT EXISTS effort_reports (
       id TEXT PRIMARY KEY, case_reference TEXT NOT NULL, subject TEXT NOT NULL,
@@ -34,6 +104,19 @@ export function initEffort(db: DatabaseSync): void {
       active_seconds INTEGER NOT NULL CHECK (active_seconds BETWEEN 1 AND 60), recorded_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS observed_effort_case_subject ON observed_effort (case_reference, subject, recorded_at);
+    CREATE TABLE IF NOT EXISTS observed_effort_shred (
+      event_id TEXT PRIMARY KEY, case_reference TEXT NOT NULL,
+      row_id TEXT NOT NULL CHECK (length(row_id) = 64 AND row_id NOT GLOB '*[^0-9a-f]*'),
+      requested INTEGER NOT NULL CHECK (requested IN (0, 1))
+    );
+    CREATE TRIGGER IF NOT EXISTS observed_effort_retired_id_insert
+      BEFORE INSERT ON observed_effort
+      WHEN EXISTS (SELECT 1 FROM observed_effort_shred WHERE event_id = NEW.id)
+      BEGIN SELECT RAISE(ABORT, 'observed-effort-event-id-retired'); END;
+    CREATE TRIGGER IF NOT EXISTS observed_effort_retired_id_update
+      BEFORE UPDATE OF id ON observed_effort
+      WHEN EXISTS (SELECT 1 FROM observed_effort_shred WHERE event_id = NEW.id)
+      BEGIN SELECT RAISE(ABORT, 'observed-effort-event-id-retired'); END;
     CREATE TABLE IF NOT EXISTS reporting_datasets (
       id TEXT PRIMARY KEY, source_kind TEXT NOT NULL CHECK (source_kind IN ('synthetic', 'operational')),
       description TEXT NOT NULL, recorded_at TEXT NOT NULL
@@ -251,19 +334,27 @@ async function form(req: IncomingMessage): Promise<URLSearchParams> {
 export async function handleEffort(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
   roles: { officer: boolean; reader: (reference: string) => boolean; mayViewCase: (reference: string) => boolean },
+  partition?: { caseReference: string; officer: boolean; supplierOrganisation?: string },
 ): Promise<boolean> {
-  const person = supplierIdentity(db, user);
+  const person = partition
+    ? partition.supplierOrganisation ? { kind: "representative", organisation: partition.supplierOrganisation } : undefined
+    : supplierIdentity(db, user);
   const officer = roles.officer || person?.kind === "officer";
+  const caseOfficer = (reference: string) =>
+    partition ? partition.officer && partition.caseReference === reference
+      : assignedEntraCaseRole(db, user, reference, "Procurement.Officer") ?? (officer && roles.mayViewCase(reference));
+  const supplierMayView = (reference: string) => partition
+    ? !!partition.supplierOrganisation && partition.caseReference === reference
+    : authorization(db, user, reference, "view-case") === "allowed";
   if (url.pathname === "/measurement/observed-effort") {
     if (!observedEffortEnabled()) { json(res, 403, { status: "observed-effort-disabled" }); return true; }
     if (req.method !== "POST") { json(res, 405, { status: "method-not-allowed" }); return true; }
     const values = await form(req);
     const reference = values.get("case") ?? "", activity = values.get("activity") ?? "";
     const eventId = values.get("event_id") ?? "", seconds = Number(values.get("active_seconds"));
-    const subject = person?.kind === "representative" ? person.organisation : officer && roles.mayViewCase(reference) ? "buyer" : "";
+    const subject = person?.kind === "representative" ? person.organisation : caseOfficer(reference) ? "buyer" : "";
     const responseReference = values.get("response_reference") || null;
-    const supplierAllowed = person?.kind === "representative" &&
-      authorization(db, user, reference, "view-case") === "allowed";
+    const supplierAllowed = person?.kind === "representative" && supplierMayView(reference);
     if (!subject || (subject !== "buyer" && !supplierAllowed)) { json(res, 403, { status: "denied" }); return true; }
     if (!db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) {
       json(res, 404, { status: "unknown-case" }); return true;
@@ -275,6 +366,9 @@ export async function handleEffort(
       (subject === "buyer" ? responseReference !== null :
         !responseReference || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/.test(responseReference))) {
       json(res, 400, { status: "invalid-observation" }); return true;
+    }
+    if (db.prepare("SELECT 1 FROM observed_effort_shred WHERE event_id = ?").get(eventId)) {
+      json(res, 409, { status: "event-id-conflict" }); return true;
     }
     const recordedAt = new Date().toISOString();
     const inserted = db.prepare(`INSERT OR IGNORE INTO observed_effort
@@ -296,7 +390,7 @@ export async function handleEffort(
   if (url.pathname !== "/measurement/effort") return false;
   if (req.method === "GET") {
     const reference = url.searchParams.get("case") ?? "";
-    if (!(officer && roles.mayViewCase(reference)) && !roles.reader(reference)) { json(res, 403, { status: "denied" }); return true; }
+    if (!caseOfficer(reference) && !roles.reader(reference)) { json(res, 403, { status: "denied" }); return true; }
     const rows = db.prepare(`SELECT r.*, EXISTS (SELECT 1 FROM effort_reports s WHERE s.supersedes = r.id) AS replaced
       FROM effort_reports r WHERE r.case_reference = ? ORDER BY r.rowid`).all(reference);
     const observed = db.prepare(`SELECT case_reference, subject, actor, activity, response_reference, active_seconds, recorded_at
@@ -318,9 +412,8 @@ export async function handleEffort(
   const hours = Number(values.get("hours")), kind = values.get("kind") ?? "", activity = values.get("activity")?.trim() ?? "";
   const supersedes = values.get("supersedes") || null;
   // Only the human side that did the work may declare it: officers for the buyer, representatives for their own organisation.
-  const allowed = subject === "buyer" ? officer && roles.mayViewCase(reference)
-    : person?.kind === "representative" && person.organisation === subject &&
-      authorization(db, user, reference, "view-case") === "allowed";
+  const allowed = subject === "buyer" ? caseOfficer(reference) : person?.kind === "representative" && person.organisation === subject &&
+    supplierMayView(reference);
   if (!allowed) { json(res, 403, { status: "denied" }); return true; }
   if (values.get("hours") === null || values.get("hours")!.trim() === "" || !Number.isFinite(hours) || hours < 0 ||
     !["measured", "stubbed-estimate"].includes(kind) || !activity) {

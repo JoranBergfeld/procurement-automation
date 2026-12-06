@@ -46,6 +46,8 @@ test("seeded clarification identities retain their existing mock login destinati
       assert.equal(login.status, 303);
       assert.equal(login.headers.get("location"), "/cases");
     }
+    const workspaceLogin = await fetch(`${base}/login?identity=officer-case-001&workspace=1`, { redirect: "manual" });
+    assert.equal(workspaceLogin.headers.get("location"), "/workspace/officer");
   });
 });
 

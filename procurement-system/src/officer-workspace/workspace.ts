@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { activeAssignment, authorization, recordOfferView, supplierIdentity } from "./access.ts";
+import {
+  activeAssignment, authorization, partitionedSupplierIdentity, recordScopedOfferView, supplierIdentity,
+  type PartitionedSupplierAccess,
+} from "./access.ts";
 import { completeOfferAction, offerConfirmationPolicy, recordOfferAction } from "./offers.ts";
 import { recordResponseSme, supplierSme } from "./product-data.ts";
 import { effortPrompt, effortSubmissionScript, observedEffortTracking } from "./effort.ts";
@@ -179,9 +182,56 @@ export function initWorkspace(db: DatabaseSync): void {
   }
 }
 
+export type OfficerQueueEntry = { reference: string; createdAt: string; pending: boolean };
+
+export function officerQueueEntry(db: DatabaseSync, reference: string): OfficerQueueEntry | undefined {
+  const item = db.prepare(`SELECT cases.reference, cases.created_at,
+      EXISTS (SELECT 1 FROM approvals WHERE approvals.version_id = versions.id) AS approved
+    FROM cases JOIN versions ON versions.id = (
+      SELECT id FROM versions WHERE case_reference = cases.reference ORDER BY number DESC LIMIT 1
+    ) WHERE cases.reference = ?`).get(reference);
+  return item ? { reference: String(item.reference), createdAt: String(item.created_at), pending: !item.approved } : undefined;
+}
+
+export function renderOfficerQueue(req: IncomingMessage, res: ServerResponse, entries: OfficerQueueEntry[]): void {
+  const t = words[locale(req)];
+  const cases = [...entries].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const links = cases.map((c) => `<li><a href="/workspace/officer/${encodeURIComponent(c.reference)}">${escape(c.reference)}</a></li>`).join("");
+  const pending = cases.filter((c) => c.pending)
+    .map((c) => `<li><a href="/workspace/officer/${encodeURIComponent(c.reference)}">${escape(c.reference)}</a> — ${t.requirements}</li>`).join("");
+  page(req, res, 200, t.officer, `<section class="card"><h2>${t.queue}</h2>${pending ? `<ul>${pending}</ul>` : `<p>${t.empty}</p>`}</section>
+    <section class="card"><h2>${t.assigned}</h2>${links ? `<ul>${links}</ul>` : `<p>${t.empty}</p>`}</section>`, "officer");
+}
+
+export type SupplierDraftEntry = { caseReference: string; version: string };
+
+export function caseSupplierDrafts(db: DatabaseSync, reference: string, organisation: string): SupplierDraftEntry[] {
+  return (db.prepare(`SELECT offer_version FROM offer_versions
+    WHERE tender_id = ? AND supplier_org = ? AND status = 'draft' ORDER BY offer_version`).all(reference, organisation) as Row[])
+    .filter((row) => /^[A-Za-z0-9-]+$/.test(String(row.offer_version)))
+    .map((row) => ({ caseReference: reference, version: String(row.offer_version) }));
+}
+
+export function renderSupplierQueue(
+  req: IncomingMessage, res: ServerResponse, entries: SupplierDraftEntry[], currentSme: "yes" | "no" | "unknown",
+  fixtureRoutesAvailable: boolean,
+): void {
+  const t = words[locale(req)];
+  const links = [...entries].sort((a, b) => a.caseReference.localeCompare(b.caseReference) || a.version.localeCompare(b.version))
+    .map((row) => `<li><a href="/workspace/supplier/${escape(row.caseReference)}/${escape(row.version)}">${escape(row.caseReference)} — ${escape(row.version)}</a></li>`).join("");
+  const smeLabel = currentSme === "yes" ? t.smeYes : currentSme === "no" ? t.smeNo : t.smeUnknown;
+  page(req, res, 200, t.supplier, `<section class="card"><h2>${t.smeTitle}</h2><p>${t.smeNote}</p>
+    <p>${t.status}: ${smeLabel}</p>${fixtureRoutesAvailable ? `<form method="post" action="/supplier/organisation/sme">
+    <input type="hidden" name="return_to" value="supplier-workspace"><label>${t.smeTitle}
+    <select name="status" required><option value="">${t.smeChoose}</option><option value="yes">${t.smeYes}</option>
+    <option value="no">${t.smeNo}</option><option value="unknown">${t.smeUnknown}</option></select></label><button>${t.smeSave}</button></form>` : ""}</section>
+    <section class="card"><h2>${t.offers}</h2>${links ? `<ul>${links}</ul>` : `<p>${t.empty}</p>`}</section>`, "supplier");
+}
+
 export async function handleWorkspace(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
   permissions: Permissions | undefined, mayView: (user: string, reference: string) => boolean, fixtureRoutesAvailable: boolean,
+  access?: PartitionedSupplierAccess,
 ): Promise<boolean> {
   const t = words[locale(req)];
   if (req.method === "POST" && url.pathname === "/workspace/language") {
@@ -213,14 +263,12 @@ export async function handleWorkspace(
     if (!reference) {
       // Only cases this workspace can open are listed: those with requirements to show and a reference its routes accept.
       const cases = db.prepare("SELECT reference FROM cases WHERE EXISTS (SELECT 1 FROM versions WHERE versions.case_reference = cases.reference) ORDER BY created_at DESC")
-        .all().filter((c) => /^[A-Z0-9-]+$/.test(String(c.reference)) && mayView(user, String(c.reference)));
-      const links = cases.map((c) => `<li><a href="/workspace/officer/${encodeURIComponent(String(c.reference))}">${escape(c.reference)}</a></li>`).join("");
-      const pending = cases.filter((c) => {
-        const latest = db.prepare("SELECT id FROM versions WHERE case_reference = ? ORDER BY number DESC LIMIT 1").get(String(c.reference));
-        return latest && !db.prepare("SELECT 1 FROM approvals WHERE version_id = ?").get(String(latest.id));
-      }).map((c) => `<li><a href="/workspace/officer/${encodeURIComponent(String(c.reference))}">${escape(c.reference)}</a> — ${t.requirements}</li>`).join("");
-      page(req, res, 200, t.officer, `<section class="card"><h2>${t.queue}</h2>${pending ? `<ul>${pending}</ul>` : `<p>${t.empty}</p>`}</section>
-        <section class="card"><h2>${t.assigned}</h2>${links ? `<ul>${links}</ul>` : `<p>${t.empty}</p>`}</section>`, "officer"); return true;
+        .all().filter((c) => /^[A-Z0-9-]+$/.test(String(c.reference)) && mayView(user, String(c.reference)))
+        .flatMap((c) => {
+          const entry = officerQueueEntry(db, String(c.reference));
+          return entry ? [entry] : [];
+        });
+      renderOfficerQueue(req, res, cases); return true;
     }
     if (!mayView(user, reference)) { page(req, res, 403, t.denied, "", "officer"); return true; }
     const item = db.prepare("SELECT * FROM cases WHERE reference = ?").get(reference) as Row | undefined;
@@ -238,31 +286,26 @@ export async function handleWorkspace(
   }
   const supplier = /^\/workspace\/supplier(?:\/([A-Za-z0-9-]+)\/([A-Za-z0-9-]+)(\/sign|\/submit)?)?$/.exec(url.pathname);
   if (supplier) {
-    const person = supplierIdentity(db, user);
-    if (person?.kind !== "representative") { page(req, res, 403, t.denied, `<p><a href="/workspace">${t.welcome}</a></p>`, "visitor"); return true; }
     const [, caseId, version, step] = supplier;
+    const person = access ? partitionedSupplierIdentity(access, user, caseId ?? "") : supplierIdentity(db, user);
+    if (person?.kind !== "representative") { page(req, res, 403, t.denied, `<p><a href="/workspace">${t.welcome}</a></p>`, "visitor"); return true; }
+    const allowed = (action: string) => access ? !!partitionedSupplierIdentity(access, user, caseId ?? "")
+      : authorization(db, user, caseId, action) === "allowed";
     const sign = step === "/sign";
     if (!caseId && req.method === "GET") {
       const rows = db.prepare("SELECT tender_id, offer_version FROM offer_versions WHERE supplier_org = ? AND status = 'draft' ORDER BY tender_id, offer_version").all(person.organisation) as Row[];
-      const links = rows.filter((row) => /^[A-Za-z0-9-]+$/.test(String(row.tender_id)) &&
+      const entries = rows.filter((row) => /^[A-Za-z0-9-]+$/.test(String(row.tender_id)) &&
         /^[A-Za-z0-9-]+$/.test(String(row.offer_version)) && authorization(db, user, row.tender_id, "view-case") === "allowed")
-        .map((row) => `<li><a href="/workspace/supplier/${escape(row.tender_id)}/${escape(row.offer_version)}">${escape(row.tender_id)} — ${escape(row.offer_version)}</a></li>`).join("");
-      const currentSme = supplierSme(db, person.organisation).status;
-      const smeLabel = currentSme === "yes" ? t.smeYes : currentSme === "no" ? t.smeNo : t.smeUnknown;
-      page(req, res, 200, t.supplier, `<section class="card"><h2>${t.smeTitle}</h2><p>${t.smeNote}</p>
-        <p>${t.status}: ${smeLabel}</p>${fixtureRoutesAvailable ? `<form method="post" action="/supplier/organisation/sme">
-        <input type="hidden" name="return_to" value="supplier-workspace"><label>${t.smeTitle}
-        <select name="status" required><option value="">${t.smeChoose}</option><option value="yes">${t.smeYes}</option>
-        <option value="no">${t.smeNo}</option><option value="unknown">${t.smeUnknown}</option></select></label><button>${t.smeSave}</button></form>` : ""}</section>
-        <section class="card"><h2>${t.offers}</h2>${links ? `<ul>${links}</ul>` : `<p>${t.empty}</p>`}</section>`, "supplier"); return true;
+        .map((row) => ({ caseReference: String(row.tender_id), version: String(row.offer_version) }));
+      renderSupplierQueue(req, res, entries, supplierSme(db, person.organisation).status, fixtureRoutesAvailable); return true;
     }
-    if (!caseId || authorization(db, user, caseId, "view-case") !== "allowed") { page(req, res, 403, t.denied, "", "supplier"); return true; }
+    if (!caseId || !allowed("view-case")) { page(req, res, 403, t.denied, "", "supplier"); return true; }
     const offer = db.prepare("SELECT * FROM offer_versions WHERE tender_id = ? AND supplier_org = ? AND offer_version = ?").get(caseId, person.organisation, version) as Row | undefined;
     if (!offer) { page(req, res, 404, t.missing, "", "supplier"); return true; }
     const path = `/workspace/supplier/${caseId}/${version}`;
     if (sign && req.method === "POST") {
       const values = await form(req);
-      if (authorization(db, user, caseId, "submit-offer") !== "allowed") { page(req, res, 403, t.denied, "", "supplier"); return true; }
+      if (!allowed("submit-offer")) { page(req, res, 403, t.denied, "", "supplier"); return true; }
       if (offer.status !== "draft" || values.get("version") !== version || values.get("content_hash") !== hash(offer)) {
         page(req, res, 409, t.conflict, `<p><a href="${path}">${t.return}</a></p>`, "supplier", path); return true;
       }
@@ -271,7 +314,7 @@ export async function handleWorkspace(
     }
     if (step === "/submit" && req.method === "POST") {
       const values = await form(req);
-      if (authorization(db, user, caseId, "submit-offer") !== "allowed") { page(req, res, 403, t.denied, "", "supplier"); return true; }
+      if (!allowed("submit-offer")) { page(req, res, 403, t.denied, "", "supplier"); return true; }
       const signedHash = values.get("content_hash") ?? "";
       const signature = db.prepare(`SELECT 1 FROM workspace_signatures WHERE tender_id = ? AND supplier_org = ? AND offer_version = ?
         AND content_hash = ? AND actor = ?`).get(caseId, person.organisation, version, signedHash, user);
@@ -297,9 +340,9 @@ export async function handleWorkspace(
       return true;
     }
     if (!step && req.method === "GET") {
-      recordOfferView(db, user, person.organisation, caseId, "allowed", `offers-of:${offer.supplier_org}`);
+      recordScopedOfferView(db, access, user, person.organisation, caseId, "allowed", `offers-of:${offer.supplier_org}`);
       const signed = !!db.prepare("SELECT 1 FROM workspace_signatures WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND content_hash = ? AND actor = ?").get(caseId, person.organisation, version, hash(offer), user);
-      const mayAct = authorization(db, user, caseId, "submit-offer") === "allowed";
+      const mayAct = allowed("submit-offer");
       const attempts = db.prepare(`SELECT action_id, status, reason FROM offer_submissions WHERE tender_id = ? AND supplier_org = ?
         AND offer_version = ? AND action_kind = 'submit' ORDER BY created_at DESC, action_id DESC`).all(caseId, person.organisation, version) as Row[];
       const shown = attempts.find((a) => a.action_id === url.searchParams.get("action")) ?? attempts[0];

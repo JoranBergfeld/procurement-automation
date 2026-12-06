@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import type { InferenceClient } from "../agent-runtime/inference.ts";
-import { decideProposal, qualificationAttemptFromRun, qualificationScenario } from "../agent-runtime/runtime.ts";
+import { decideProposal, qualificationAttemptFromRun, qualificationScenario, type AgentPartitionScope } from "../agent-runtime/runtime.ts";
 import { applyBuyerClarification, buyerClarificationAgent, draftBuyerClarification } from "../agents/buyer-clarification.ts";
-import { canManageClarifications } from "./clarifications.ts";
+import { canManageClarifications, type PartitionedClarificationAccess } from "./clarifications.ts";
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -12,10 +12,11 @@ function json(res: ServerResponse, status: number, body: unknown): void {
 
 export async function handleBuyerClarification(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string | undefined, inference: InferenceClient,
+  scope?: PartitionedClarificationAccess, casePartition?: AgentPartitionScope,
 ): Promise<boolean> {
   const match = /^\/cases\/([A-Za-z0-9-]+)\/clarification-agent$/.exec(url.pathname);
   if (!match) return false;
-  if (!user || !canManageClarifications(db, match[1], user)) {
+  if (!user || !canManageClarifications(db, match[1], user, scope)) {
     json(res, 403, { status: "denied" });
     return true;
   }
@@ -48,7 +49,7 @@ export async function handleBuyerClarification(
   const operation = values.get("operation");
   if (operation === "draft") {
     const result = await draftBuyerClarification({
-      db, caseReference, questionId: values.get("question_id") ?? "", requestedBy: user, inference,
+      db, caseReference, questionId: values.get("question_id") ?? "", requestedBy: user, inference, scope, casePartition,
     });
     json(res, result.status === "proposed" ? 201 : result.status === "failed" && result.reason === "model-unavailable" ? 503 : 409, result);
     return true;
@@ -72,7 +73,7 @@ export async function handleBuyerClarification(
     }
     json(res, 200, qualificationAttemptFromRun(db, runId, scenario));
   } else if (operation === "apply") {
-    const result = await applyBuyerClarification(db, { caseReference, runId, appliedBy: user });
+    const result = await applyBuyerClarification(db, { caseReference, runId, appliedBy: user, scope, casePartition });
     json(res, result.status === "applied" ? 200 : 409, result);
   } else {
     const result = decideProposal(db, { runId, decidedBy: user, authorised: true,

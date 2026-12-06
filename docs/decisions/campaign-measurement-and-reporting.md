@@ -38,9 +38,25 @@ The six reporting contracts (KPI-001, KPI-002, OUTCOME-001, OUTCOME-002, VALUE-0
 
 15. **Draft amendment for #147: observed active time is an independent signal.** Preserve explicit buyer and supplier self-reports under the #54 measurement decision; add workspace active time alongside them, never in place of them. The synthetic workspace records bounded intervals only while the page is visible, focused and recently active, by user, case and activity; supplier records also carry the response version. Campaign outputs show observed-time totals and coverage separately from self-reports. The existing campaign supplier denominator remains at supplier-response granularity, so observed supplier coverage is mapped to that population and the response-version detail remains visible.
 
-This amendment is a delegated implementation proposal pending owner ratification, not a settled measurement policy. By user direction (2026-12-06), legal review no longer blocks the work. The lawful basis (GDPR Article 6(1)(e)), purpose limits, 12-month retention, rights and monitoring classification are recorded as assumptions in lieu of DPO/legal review. They are not approval. The tracker shows a bilingual privacy notice built from these assumptions whenever capture is enabled. The workspace has no real case-close transition, so the buyer prompt currently follows the latest simulated award signature, which is not a legally effective signature or proof of case closure. Do not treat either behavior as approved for real users. See [observed-effort monitoring assumptions](../assumptions/observed-effort-monitoring.md).
+This amendment is a delegated implementation proposal pending owner ratification, not a settled measurement policy. By user direction (2026-12-06), legal review no longer blocks the work. The lawful basis (GDPR Article 6(1)(e)), purpose limits, 12-month retention, rights and monitoring classification are recorded as assumptions in lieu of DPO/legal review. They are not approval. The tracker shows a bilingual privacy notice built from these assumptions whenever capture is enabled. For a person signed in with Entra, the buyer prompt appears only after an authorised officer records an administrative case close on the latest award decision; the synthetic persona workflow keeps its stand-in prompt after the simulated award signature. A case that ends without an award has no close and no prompt yet. That close is not a legally effective signature, and a simulated signature never prompts a signed-in person. Do not treat either behavior as approved for real users. See [observed-effort monitoring assumptions](../assumptions/observed-effort-monitoring.md).
 
-**Default-off safeguard:** Observed-effort capture is disabled unless the server is explicitly configured with `OBSERVED_EFFORT_ENABLED=true`, including in test, qualification and prod-sim. With the flag absent or set to any other value, workspace pages omit the tracker and the ingestion endpoint refuses observations. The flag is for authorised synthetic exercises only; it is not legal approval, does not verify users are synthetic, and does not erase existing observations. Self-reports remain available. The default stays off after the assumed basis was added (delegated decision, 2026-12-06). The assumed retention is enforced only on live records: observations older than 12 months are deleted at startup and hourly, while backup, ledger-history and exported-evidence copies remain. Objections have no workflow, and the DPIA is incomplete, so enabling capture remains a deliberate per-environment choice. This delegated safeguard awaits owner ratification.
+**Default-off safeguard:** Observed-effort capture is disabled unless the server is explicitly configured with `OBSERVED_EFFORT_ENABLED=true`, including in test, qualification and prod-sim. With the flag absent or set to any other value, workspace pages omit the tracker and the ingestion endpoint refuses observations. The flag is for authorised synthetic exercises only; it is not legal approval, does not verify users are synthetic, and does not erase existing observations. Self-reports remain available. The default stays off after the assumed basis was added (delegated decision, 2026-12-06). Live rows older than 12 months are scheduled for deletion at startup and hourly; backup and exported-evidence copies retain their own schedules. Objections have no workflow, and the DPIA is incomplete, so enabling capture remains a deliberate per-environment choice. This delegated safeguard awaits owner ratification.
+
+For the local case-ledger path, deletion and a pending key-shred request are
+recorded in the same workspace commit. The request covers all historical
+versions and the tombstone; a failed request is retried, and the key-retention
+job performs the actual deletion later. Retired event IDs remain reserved in
+their partition to prevent a delayed worker shredding a newer observation.
+These small markers include case and event identifiers and are retained until
+the partition itself is shredded; they may still be linkable metadata.
+The planned Entra startup and hourly cleanup visits active mapped cases and
+continues after individual failures. An authorized effort request also runs
+case cleanup; it fails closed if key-shred support is unavailable. Shared
+case-ledger observations use the same recoverable protocol. Previously
+tombstoned rows without a pending marker are not recovered by this change.
+The local evidence uses the memory backend; SQL v5, scheduled deletion,
+replicas, backups and exports require separate verification. The executable
+still refuses Entra case-ledger startup for the other integration gaps.
 
 ## Context
 
@@ -64,7 +80,7 @@ The existing reports used closed fictional fixtures and stated that a future ada
 - Why one run per mode ended without a signed award (the revision and withdrawal tender when scripted, the late-offer tender when model-driven). Owner: campaign session.
 - Contract acceptance for KPI-001/002, OUTCOME-001/002 and VALUE-001/002 needs journeys run in the deployed environment with real models and independently protected evidence. The local runs used a stand-in for the model-driven actor.
 - The #147 amendment, the real-user privacy notice, lawful basis, monitoring classification and retention require owner/legal review before real-user collection. Owner: repository owner and a legal/privacy reviewer to be identified; trigger: before any real-user deployment.
-- The simulated award signature is only the available prompt point in this product, not an accepted definition of real case close. Owner: unknown; trigger: before adapting the prompt for real users.
+- The administrative workspace close is assumed to be the buyer's case-close point; the legal award is made outside the workspace. Owner: repository owner and product owner, to be identified; trigger: before the prompt is relied on for real users.
 - See the [campaign measurement assumptions](../assumptions/campaign-measurement.md).
 
 ## Sources

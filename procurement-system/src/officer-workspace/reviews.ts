@@ -3,10 +3,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { evaluationAgent, type EvaluationAssessment } from "../agent-runtime/evaluation.ts";
-import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun, qualificationScenario } from "../agent-runtime/runtime.ts";
+import { runAgent, decideProposal, applyProposal, effectiveAgentRestriction, qualificationAttemptFromRun, qualificationScenario,
+  type AgentPartitionScope } from "../agent-runtime/runtime.ts";
 import { initReviewTenders, reviewPermission, tenderRoute } from "./review-tenders.ts";
 import { hasPendingOfferActions } from "./offers.ts";
-import { agentRestriction, agentsOff } from "./agent-assignment.ts";
+import type { PartitionedEscalationAccess } from "./escalation.ts";
 
 type Row = Record<string, any>;
 // A record reference an officer may assign instead of a generated identifier; it never changes what the record binds to.
@@ -71,7 +72,7 @@ function evidenceFor(db: DatabaseSync, caseId: string, supplier: string, version
     submission.payload !== offer.content || submission.amount_eur !== offer.amount_eur) return null;
   const refs = JSON.parse(String(submission.evidence_ids_json)) as string[];
   const rows = db.prepare(`SELECT evidence_id, content_snapshot, content_sha256 FROM offer_submission_evidence
-    WHERE action_id = ? ORDER BY evidence_id`).all(submission.action_id) as Row[];
+    WHERE tender_id = ? AND action_id = ? ORDER BY evidence_id`).all(caseId, submission.action_id) as Row[];
   return refs.length > 0 && rows.length === refs.length &&
     rows.every((r, i) => r.evidence_id === refs[i] &&
       r.content_sha256 === createHash("sha256").update(String(r.content_snapshot)).digest("hex")) ? rows : null;
@@ -166,17 +167,20 @@ export function reviewState(db: DatabaseSync, caseId: string): Row {
 export async function handleReviews(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
   inference: InferenceClient = createInferenceClientFromEnv(),
+  access?: PartitionedEscalationAccess, casePartition?: AgentPartitionScope,
 ): Promise<boolean> {
   const route = tenderRoute(db, url.pathname, "reviews", "reviews");
   if (!route) return false;
   const { tender, prefix, audit } = route;
   const caseId = tender.id;
-  const officer = tender.officer;
   // Read-only viewers see the review state; only the tender's officer acts and only its auditors read the export.
-  const viewer = !audit && req.method === "GET" && url.pathname === prefix && reviewPermission(db, user, tender, "view-reviews");
-  if (audit ? !reviewPermission(db, user, tender, "audit-reviews")
-    : !reviewPermission(db, user, tender, "manage-reviews") && !viewer) {
+  const viewer = !audit && req.method === "GET" && url.pathname === prefix && reviewPermission(db, user, tender, "view-reviews", access);
+  if (audit ? !reviewPermission(db, user, tender, "audit-reviews", access)
+    : !reviewPermission(db, user, tender, "manage-reviews", access) && !viewer) {
     json(res, 403, { status: "denied" }); return true;
+  }
+  if (access && !casePartition && req.method === "POST" && url.pathname.startsWith(`${prefix}/agent`)) {
+    throw new Error("Missing partitioned agent checks");
   }
   const procedure = db.prepare("SELECT * FROM review_procedures WHERE tender_id = ?").get(caseId) as Row | undefined;
   if (!procedure) { json(res, 409, { status: "review-procedure-unavailable" }); return true; }
@@ -221,8 +225,8 @@ export async function handleReviews(
   if (req.method !== "POST" || audit) { json(res, 405, { status: "method-not-allowed" }); return true; }
   const values = await form(req);
   const now = new Date().toISOString();
-  const agentsOffTender = agentsOff(db, caseId);
-  const restriction = agentRestriction(db, caseId);
+  const restriction = await effectiveAgentRestriction(db, caseId, casePartition);
+  const agentsOffTender = restriction === "agents-off";
   if (restriction && (url.pathname === `${prefix}/agent` || url.pathname === `${prefix}/start`)) {
     json(res, 409, { status: "blocked", reason: restriction }); return true;
   }
@@ -236,7 +240,7 @@ export async function handleReviews(
   if (agentRoute?.[2] === "decision") {
     const decision = values.get("decision");
     if (decision !== "approved" && decision !== "rejected") { json(res, 409, { status: "invalid-decision" }); return true; }
-    const result = decideProposal(db, { runId: agentRoute[1], decidedBy: user, authorised: user === officer,
+    const result = decideProposal(db, { runId: agentRoute[1], decidedBy: user, authorised: reviewPermission(db, user, tender, "manage-reviews", access),
       decision, outputHash: values.get("output_hash"), note: values.get("note") ?? undefined });
     if (result.status === "recorded" && decision === "rejected") {
       db.prepare("UPDATE offer_reviews SET status = 'failed', completed_at = ?, completed_by = ? WHERE review_id = ?")
@@ -246,7 +250,7 @@ export async function handleReviews(
   }
   if (agentRoute?.[2] === "apply") {
     if (reviewIsStale(db, agentReview!)) { json(res, 409, { status: "blocked", reason: "stale-assessment" }); return true; }
-    const result = await applyProposal(db, { runId: agentRoute[1], appliedBy: user, apply: (_proposals, output) => {
+    const result = await applyProposal(db, { runId: agentRoute[1], appliedBy: user, casePartition, apply: (_proposals, output) => {
       const assessment = output as EvaluationAssessment;
       db.prepare("UPDATE offer_reviews SET status = ?, completed_at = ?, completed_by = ?, rationale_ref = ? WHERE review_id = ?")
         .run(assessment.assessment, now, user, `agent-run:${agentRoute[1]}`, agentReview!.review_id);
@@ -280,7 +284,8 @@ export async function handleReviews(
       publishedRubric: tender.rubricText,
       offerContent: offer.content, amountEur: offer.amount_eur,
       evidence: evidence.map((e) => ({ evidenceId: e.evidence_id, content: e.content_snapshot })),
-    }, { db, caseReference: caseId, requestedBy: user, requesterAuthorised: user === officer, inference });
+    }, { db, caseReference: caseId, requestedBy: user,
+      requesterAuthorised: reviewPermission(db, user, tender, "manage-reviews", access), inference, casePartition });
     db.prepare("UPDATE offer_reviews SET agent_run_id = ?, status = ?, completed_at = ? WHERE review_id = ?")
       .run(result.runId, result.status === "proposed" ? "pending" : "failed",
         result.status === "proposed" ? null : new Date().toISOString(), id);

@@ -91,7 +91,22 @@ export function sqlCaseLedgerBackend(pool: sql.ConnectionPool): CaseLedgerBacken
       throw error;
     }
   };
+  const retainKeyIds = (now: string): Promise<string[]> => {
+    if (!Number.isFinite(Date.parse(now))) return Promise.reject(new Error("Invalid retention clock"));
+    return execute(async () => {
+      const result = await pool.request().input("case", sql.NVarChar(128), null).input("now", sql.DateTime2, new Date(now))
+        .query<{ key_id: string }>(scopedBatch(`
+          IF COALESCE(IS_MEMBER(N'procurement_retention'),0) <> 1
+            THROW 51023, 'Retention requires the dedicated retention role', 1;
+          DECLARE @gone TABLE (key_id uniqueidentifier PRIMARY KEY);
+          DELETE FROM procurement.case_data_key OUTPUT deleted.key_id INTO @gone WHERE expires_at<=@now
+            OR key_id IN (SELECT key_id FROM procurement.case_key_shred);
+          SELECT CONVERT(char(36), key_id) AS key_id FROM @gone;`, "SERIALIZABLE"));
+      return result.recordset.map((row) => String(row.key_id).toLowerCase());
+    });
+  };
   return {
+    shreddedKeyIds: () => sqlShreddedKeyIds(pool),
     read(caseId) {
       validateCaseId(caseId);
       return execute(async () => {
@@ -175,19 +190,10 @@ export function sqlCaseLedgerBackend(pool: sql.ConnectionPool): CaseLedgerBacken
         }
       });
     },
-    retain(now) {
-      if (!Number.isFinite(Date.parse(now))) return Promise.reject(new Error("Invalid retention clock"));
-      return execute(async () => {
-        const result = await pool.request().input("case", sql.NVarChar(128), null).input("now", sql.DateTime2, new Date(now))
-          .query(scopedBatch(`
-            IF COALESCE(IS_MEMBER(N'procurement_retention'),0) <> 1
-              THROW 51023, 'Retention requires the dedicated retention role', 1;
-            DELETE FROM procurement.case_data_key WHERE expires_at<=@now
-              OR key_id IN (SELECT key_id FROM procurement.case_key_shred);
-            SELECT @@ROWCOUNT AS removed;`, "SERIALIZABLE"));
-        return Number(result.recordset[0].removed);
-      });
+    async retain(now) {
+      return (await retainKeyIds(now)).length;
     },
+    retainKeyIds,
     requestShred(caseId, rowIds) {
       validateCaseId(caseId);
       if (rowIds.some((rowId) => !/^[0-9a-f]{64}$/.test(rowId))) return Promise.reject(new Error("Invalid ledger row id"));
@@ -224,4 +230,43 @@ export async function sqlExpiredKeyCount(pool: sql.ConnectionPool, now: string):
     SELECT COUNT(key_id) AS n FROM procurement.case_data_key WHERE expires_at<=@now
       OR key_id IN (SELECT key_id FROM procurement.case_key_shred);`);
   return Number(result.recordset[0].n);
+}
+
+/**
+ * How many of these case keys a copy still holds. On a geo-secondary it confirms that the keys the primary deleted are
+ * gone there, without relying on that copy's shred markers, which can replicate after it is polled.
+ */
+export async function sqlHeldKeyCount(pool: sql.ConnectionPool, keyIds: string[]): Promise<number> {
+  if (keyIds.some((id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))) {
+    throw new Error("Invalid case key id");
+  }
+  if (keyIds.length === 0) return 0;
+  const result = await pool.request().input("ids", sql.NVarChar(sql.MAX), JSON.stringify(keyIds)).query<{ n: number }>(`
+    IF COALESCE(IS_MEMBER(N'procurement_retention'),0) <> 1
+      THROW 51023, 'Retention requires the dedicated retention role', 1;
+    SELECT COUNT(key_id) AS n FROM procurement.case_data_key
+      WHERE key_id IN (SELECT CONVERT(uniqueidentifier, value) FROM OPENJSON(@ids));`);
+  return Number(result.recordset[0].n);
+}
+
+/**
+ * Every key the primary has marked for shredding and already deleted. Markers are never deleted (the runtime is denied
+ * DELETE, retention may only read them), so this anchors confirmation on durable primary state, not on one run's output.
+ */
+export async function sqlShreddedKeyIds(pool: sql.ConnectionPool): Promise<string[]> {
+  const result = await pool.request().query<{ key_id: string }>(`
+    IF COALESCE(IS_MEMBER(N'procurement_retention'),0) <> 1
+      THROW 51023, 'Retention requires the dedicated retention role', 1;
+    SELECT DISTINCT CONVERT(char(36), s.key_id) AS key_id FROM procurement.case_key_shred s
+      WHERE NOT EXISTS (SELECT 1 FROM procurement.case_data_key k WHERE k.key_id = s.key_id);`);
+  return result.recordset.map((row) => String(row.key_id).toLowerCase());
+}
+
+/** What a connection currently reaches: its logical server and whether its database accepts writes. */
+export async function sqlReplicaState(pool: sql.ConnectionPool): Promise<{ server: string; updateability: string }> {
+  const result = await pool.request().query<{ server: string; updateability: string }>(`
+    SELECT CAST(@@SERVERNAME AS nvarchar(128)) AS server,
+      CAST(DATABASEPROPERTYEX(DB_NAME(), 'Updateability') AS nvarchar(32)) AS updateability;`);
+  const row = result.recordset[0];
+  return { server: String(row?.server ?? "").toLowerCase(), updateability: String(row?.updateability ?? "") };
 }

@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
 import { activeAssignment, supplierIdentity } from "./access.ts";
 
 // Procurement reviewers decide the escalations that a blocked limit change or consequential action raises. This is
@@ -7,7 +8,10 @@ import { activeAssignment, supplierIdentity } from "./access.ts";
 // reads the limit records as they are stored and changes nothing; only the officer can publish or amend limits.
 type Row = Record<string, any>;
 
-export function handleLimitsReview(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string): boolean {
+export function handleLimitsReview(
+  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
+  authorizeCase?: (reference: string) => boolean,
+): boolean {
   const route = /^\/officer\/cases\/([A-Za-z0-9-]+)\/limits-review$/.exec(url.pathname);
   if (!route) return false;
   const send = (status: number, body: unknown) => {
@@ -15,9 +19,11 @@ export function handleLimitsReview(db: DatabaseSync, req: IncomingMessage, res: 
     res.end(JSON.stringify(body));
     return true;
   };
-  if (req.method !== "GET" || supplierIdentity(db, user)?.kind !== "reviewer" ||
-      !activeAssignment(db, user, route[1], "review-limits")) return send(403, { status: "denied" });
   const reference = route[1];
+  const assigned = authorizeCase ? authorizeCase(reference) : assignedEntraCaseRole(db, user, reference, "Procurement.Reviewer");
+  const permitted = assigned ?? (supplierIdentity(db, user)?.kind === "reviewer" &&
+    activeAssignment(db, user, reference, "review-limits"));
+  if (req.method !== "GET" || !permitted) return send(403, { status: "denied" });
   const version = db.prepare("SELECT * FROM case_limit_versions WHERE case_reference = ? ORDER BY version_number DESC LIMIT 1")
     .get(reference) as Row | undefined;
   const policy = version && db.prepare("SELECT * FROM system_limit_policies WHERE policy_version = ?").get(version.policy_version) as Row | undefined;

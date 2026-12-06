@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import type { PartitionedEscalationAccess } from "./escalation.ts";
 
 type Row = Record<string, any>;
 type Item = { item_id: string; source: string; supplier_scope: string | null; confidentiality: string; record: Row };
@@ -9,6 +10,33 @@ const deadlinePolicy = "synthetic-rhs-review-deadlines-v1";
 const disclosurePolicy = "synthetic-review-disclosure-v1";
 const manifestVersion = "evidence-manifest-v1";
 const sharedScope = "multiple-suppliers";
+
+type PartitionedEvidenceAccess = PartitionedEscalationAccess & { recipientOrganisations?: readonly string[] };
+type EvidenceAssignment = { case_id: string; role: "assembler" | "approver" | "auditor" };
+
+function evidenceAssignments(
+  db: DatabaseSync, user: string, access?: PartitionedEvidenceAccess,
+): EvidenceAssignment[] {
+  if (access) {
+    if (access.principal !== user) return [];
+    const role = access.role === "Procurement.Officer" ? "assembler"
+      : access.role === "Procurement.Reviewer" ? "approver"
+      : access.role === "Procurement.Auditor" ? "auditor" : undefined;
+    return role ? [{ role, case_id: access.caseReference }] : [];
+  }
+  const person = db.prepare("SELECT role FROM auth_principals WHERE principal = ?").get(user);
+  if (!person) return db.prepare("SELECT case_id, role FROM evidence_delivery_assignments WHERE identity = ? AND status = 'active'")
+    .all(user) as EvidenceAssignment[];
+  const role = person.role === "Procurement.Officer" ? "assembler"
+    : person.role === "Procurement.Reviewer" ? "approver"
+    : person.role === "Procurement.Auditor" ? "auditor" : undefined;
+  if (!role) return [];
+  return db.prepare(`SELECT c.case_reference FROM auth_case_assignments c
+    JOIN auth_principals p ON p.principal = c.principal AND p.role = c.role
+    JOIN auth_accounts a ON a.principal = p.principal AND a.role = p.role
+    WHERE c.principal = ? AND c.status = 'active' AND a.status = 'active'`).all(user)
+    .map((row) => ({ role, case_id: String(row.case_reference) }));
+}
 
 // Working-day terms read from the Public Procurement Act (RHS); see docs/research/review-evidence-delivery.md.
 const terms: Record<string, { workingDays: number; basis: string }> = {
@@ -25,9 +53,10 @@ const sources: { table: string; where: string; key: string[]; scope: (row: Row, 
   { table: "offer_versions", where: "tender_id = ?", key: ["supplier_org", "offer_version"], scope: (row) => row.supplier_org },
   { table: "offer_submissions", where: "tender_id = ?", key: ["action_id"], scope: (row) => row.supplier_org },
   {
-    table: "offer_submission_evidence", where: "action_id IN (SELECT action_id FROM offer_submissions WHERE tender_id = ?)",
+    table: "offer_submission_evidence", where: "tender_id = ?",
     key: ["action_id", "evidence_id"],
-    scope: (row, db) => (db.prepare("SELECT supplier_org FROM offer_submissions WHERE action_id = ?").get(row.action_id) as Row).supplier_org,
+    scope: (row, db) => (db.prepare("SELECT supplier_org FROM offer_submissions WHERE tender_id = ? AND action_id = ?")
+      .get(row.tender_id, row.action_id) as Row).supplier_org,
   },
   { table: "offer_reviews", where: "tender_id = ?", key: ["review_id"], scope: (row) => row.supplier_org },
   { table: "supplier_questions", where: "case_reference = ?", key: ["id"], scope: (row) => row.organisation },
@@ -73,7 +102,7 @@ export function canonical(value: unknown): string {
 }
 const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
 
-function isDate(value: string | null): value is string {
+export function isEvidenceDate(value: string | null): value is string {
   return !!value && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) &&
     new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
 }
@@ -193,10 +222,29 @@ function requestView(db: DatabaseSync, request: Row, asOf: string): Row {
   };
 }
 
-export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string): Promise<boolean> {
+export function caseEvidenceRequests(db: DatabaseSync, reference: string, asOf: string): {
+  registeredAt: string; requestId: string; view: Row;
+}[] {
+  return (db.prepare(`SELECT * FROM evidence_delivery_requests WHERE case_id = ? ORDER BY registered_at, request_id`)
+    .all(reference) as Row[]).map((request) => ({
+    registeredAt: String(request.registered_at), requestId: String(request.request_id), view: requestView(db, request, asOf),
+  }));
+}
+
+export function caseHasEvidenceIdentifier(
+  db: DatabaseSync, reference: string, kind: "request" | "package", id: string,
+): boolean {
+  return !!(kind === "request"
+    ? db.prepare("SELECT 1 FROM evidence_delivery_requests WHERE request_id = ? AND case_id = ?").get(id, reference)
+    : db.prepare(`SELECT 1 FROM evidence_delivery_packages p JOIN evidence_delivery_requests r ON r.request_id = p.request_id
+        WHERE p.package_id = ? AND r.case_id = ?`).get(id, reference));
+}
+
+export async function handleEvidenceDelivery(
+  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string, access?: PartitionedEvidenceAccess,
+): Promise<boolean> {
   if (url.pathname !== "/evidence-delivery/requests" && !url.pathname.startsWith("/evidence-delivery/")) return false;
-  const assignments = db.prepare("SELECT case_id, role FROM evidence_delivery_assignments WHERE identity = ? AND status = 'active'")
-    .all(user) as { case_id: string; role: "assembler" | "approver" | "auditor" }[];
+  const assignments = evidenceAssignments(db, user, access);
   const requestRoute = /^\/evidence-delivery\/requests\/([0-9a-f-]{36})(?:\/(packages|delivery|audit))?$/.exec(url.pathname);
   const packageRoute = /^\/evidence-delivery\/packages\/([0-9a-f-]{36})\/(decision|export)$/.exec(url.pathname);
   const pack = packageRoute ? db.prepare("SELECT * FROM evidence_delivery_packages WHERE package_id = ?").get(packageRoute[1]) as Row | undefined : undefined;
@@ -216,10 +264,12 @@ export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMess
   if (url.pathname === "/evidence-delivery/requests") {
     if (req.method === "GET") {
       const asOf = url.searchParams.get("as_of") ?? today;
-      if (!isDate(asOf)) { json(res, 400, { status: "invalid-as-of" }); return true; }
+      if (!isEvidenceDate(asOf)) { json(res, 400, { status: "invalid-as-of" }); return true; }
+      const requestedCase = url.searchParams.get("case");
+      if (requestedCase && !assignments.some((item) => item.case_id === requestedCase)) return deny("no-case-assignment");
       const rows = db.prepare("SELECT * FROM evidence_delivery_requests ORDER BY registered_at, request_id").all() as Row[];
-      json(res, 200, { ...external, requests: rows.filter((row) => assignments.some((item) => item.case_id === row.case_id))
-        .map((row) => requestView(db, row, asOf)) });
+      json(res, 200, { ...external, requests: rows.filter((row) => assignments.some((item) => item.case_id === row.case_id) &&
+        (!requestedCase || row.case_id === requestedCase)).map((row) => requestView(db, row, asOf)) });
       return true;
     }
     if (req.method !== "POST") { json(res, 405, { status: "method-not-allowed" }); return true; }
@@ -232,13 +282,15 @@ export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMess
     const contested = (values.get("contested_decision") ?? "").trim();
     const term = terms[kind];
     const orderedDue = values.get("due_on"), orderedBasis = (values.get("due_basis") ?? "").trim();
-    const member = db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?").get(caseId, applicant);
-    const problem = !member ? "applicant-not-in-case" : !isDate(receivedOn) ? "invalid-received-on"
+    if (access && !access.recipientOrganisations) throw new Error("Missing shared evidence applicant membership snapshot");
+    const member = access?.recipientOrganisations ? access.recipientOrganisations.includes(applicant)
+      : !!db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?").get(caseId, applicant);
+    const problem = !member ? "applicant-not-in-case" : !isEvidenceDate(receivedOn) ? "invalid-received-on"
       : !reference || reference.length > 100 || !contested || contested.length > 100 ? "reference-and-contested-decision-required"
       : !term && kind !== "court-request" ? "unsupported-kind"
       // No court term is computed: the ordered date and its basis must be entered by the officer.
-      : !term && (!isDate(orderedDue) || !orderedBasis || orderedDue < receivedOn) ? "ordered-due-date-and-basis-required"
-      : orderedDue !== null && (!isDate(orderedDue) || !orderedBasis || orderedDue < receivedOn!) ? "ordered-due-date-and-basis-required" : null;
+      : !term && (!isEvidenceDate(orderedDue) || !orderedBasis || orderedDue < receivedOn) ? "ordered-due-date-and-basis-required"
+      : orderedDue !== null && (!isEvidenceDate(orderedDue) || !orderedBasis || orderedDue < receivedOn!) ? "ordered-due-date-and-basis-required" : null;
     if (problem) { json(res, 400, { status: problem }); return true; }
     const id = randomUUID();
     // A date set by the review body or court (for example an extension under RHS § 194(7)) replaces the computed term.
@@ -320,7 +372,7 @@ export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMess
     }
     // One day of tolerance covers the gap between the server's UTC date and local time.
     const latest = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
-    if (!isDate(deliveredOn) || deliveredOn < request.received_on || deliveredOn > latest || !channel || channel.length > 200) {
+    if (!isEvidenceDate(deliveredOn) || deliveredOn < request.received_on || deliveredOn > latest || !channel || channel.length > 200) {
       json(res, 400, { status: "delivery-date-and-channel-reference-required" });
       return true;
     }
@@ -341,6 +393,27 @@ export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMess
   // The stored content must still match its manifest, and the manifest must still match the authoritative records.
   const intact = sha256(canonical(manifest)) === pack.manifest_hash &&
     canonical(manifest.items.map((item: Row) => [item.item_id, item.sha256])) === itemHashes(items);
+  const caseBound = items.every((item) => {
+    if (!item.record || typeof item.record !== "object") return false;
+    if (item.source === "offer_submission_evidence") {
+      if (item.record.tender_id !== undefined) return item.record.tender_id === request.case_id;
+      return !!db.prepare(`SELECT 1 FROM offer_submission_evidence
+        WHERE tender_id = ? AND action_id = ? AND evidence_id = ? AND content_snapshot = ? AND content_sha256 = ?`)
+        .get(request.case_id, item.record.action_id, item.record.evidence_id, item.record.content_snapshot, item.record.content_sha256);
+    }
+    if (["review_procedures", "award_rubrics", "offer_tenders", "offer_versions", "offer_submissions", "offer_reviews",
+      "award_assessments", "award_comparisons", "award_decisions"].includes(item.source)) {
+      return item.record.tender_id === request.case_id;
+    }
+    if (item.source === "supplier_questions" || item.source === "common_clarifications") {
+      return item.record.case_reference === request.case_id;
+    }
+    if (item.source === "award_signatures") {
+      return !!db.prepare("SELECT 1 FROM award_decisions WHERE award_id = ? AND tender_id = ?")
+        .get(item.record.award_id, request.case_id);
+    }
+    return false;
+  });
   const current = itemHashes(collect(db, request.case_id, request.applicant_org)) === itemHashes(items);
 
   if (packageRoute[2] === "decision") {
@@ -357,6 +430,7 @@ export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMess
     if (pack.status !== "awaiting-release-approval") return refuse("package-not-awaiting-approval");
     if (values.get("manifest_hash") !== pack.manifest_hash) return refuse("manifest-hash-mismatch");
     if (!intact) return refuse("package-integrity-failed");
+    if (!caseBound) return refuse("package-crosses-case-boundary");
     if (decision === "approved" && !current) {
       db.prepare("UPDATE evidence_delivery_packages SET status = 'stale' WHERE package_id = ?").run(pack.package_id);
       return refuse("stale-package");
@@ -376,8 +450,8 @@ export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMess
   if (assignment.role === "auditor") return deny("role-cannot-export");
   const rendition = url.searchParams.get("rendition");
   if (rendition !== "party" && rendition !== "review-body") { json(res, 400, { status: "unknown-rendition" }); return true; }
-  if (pack.status !== "released" || request.released_package_id !== pack.package_id || !intact) {
-    const reason = !intact ? "package-integrity-failed" : "package-not-released";
+  if (pack.status !== "released" || request.released_package_id !== pack.package_id || !intact || !caseBound) {
+    const reason = !intact ? "package-integrity-failed" : !caseBound ? "package-crosses-case-boundary" : "package-not-released";
     record(db, request.request_id, user, "export-refused", { rendition, reason }, pack.package_id, pack.manifest_hash);
     json(res, 409, { status: reason });
     return true;

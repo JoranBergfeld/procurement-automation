@@ -48,10 +48,19 @@ export function calculateOutcomes(evidence: WorkspaceReportingEvidence) {
   const reported = (items: { hours: number | null }[]) => items.filter((item) => item.hours !== null).length;
   const buyerReported = reported(buyers), supplierReported = reported(responses.map((response) => response.effort));
   const concluded = kpis.units.filter((unit) => unit.signature !== null).length;
+  const registerUnits = evidence.units.filter((unit) => unit.applications.length || unit.coverage.length);
+  const disputeRegister = {
+    asOf: evidence.asOf,
+    ...disputeSummary(registerUnits.map((unit) => unit.kpi.id), {
+      applications: registerUnits.flatMap((unit) => unit.applications),
+      coverage: registerUnits.flatMap((unit) => unit.coverage),
+    }),
+    populationBasis: "selected cases with register activity or coverage declarations; other cases are not assessed",
+  };
   return {
     asOf: evidence.asOf, profile: evidence.profile, scope: "workspace-product-records", calculationVersion: "recorded-outcomes-v1",
     source: "selected workspace case, measurement, submission and review-application records",
-    population: { cases: kpis.units.length }, outcomes,
+    population: { cases: kpis.units.length }, outcomes, disputeRegister,
     effort: {
       buyer: { applicable: buyers.length, reported: buyerReported, missing: buyers.length - buyerReported,
         coverage: ratio(buyerReported, buyers.length), missingValue: "not-reported-not-zero" },

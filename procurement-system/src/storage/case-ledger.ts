@@ -13,6 +13,17 @@ export interface CaseLedgerBackend {
   append(caseId: string, change: LedgerChange, keys: CaseDataKey[], expectedKeys?: string[]): Promise<{ committedAt: string }>;
   retain(now: string): Promise<number>;
   /**
+   * Retention that returns the ids of the keys it deleted. Confirming erasure on a geo-secondary checks these ids are
+   * gone there, so the confirmation never rests on the secondary's own, possibly not yet replicated, shred markers.
+   */
+  retainKeyIds?(now: string): Promise<string[]>;
+  /**
+   * Every key this copy has marked for shredding and no longer holds. Shred markers are never deleted, so this is
+   * durable: a later run still confirms an earlier run's shreds, even when it deletes nothing itself. Keys deleted at
+   * expiry need no such record, because a copy still holding one counts it as due.
+   */
+  shreddedKeyIds?(): Promise<string[]>;
+  /**
    * Marks for the retention job every key this partition holds for these ledger row ids; returns how many it holds.
    * The runtime only requests; deletion stays with the retention identity.
    */
@@ -158,18 +169,20 @@ export function createMemoryCaseLedger() {
       for (const key of added) keys.set(key.id, { ...key, secret: Buffer.from(key.secret) });
       return { committedAt: result?.committedAt ?? new Date().toISOString() };
     }),
-    retain: (now) => atomic(() => {
+    retainKeyIds: (now) => atomic(() => {
       if (!Number.isFinite(Date.parse(now))) throw new Error("Invalid retention clock");
-      let removed = 0;
+      const removed: string[] = [];
       for (const [id, key] of keys) {
         if (due(key.expiresAt, now) || shreds.has(id)) {
           key.secret.fill(0);
           keys.delete(id);
-          removed++;
+          removed.push(id);
         }
       }
       return removed;
     }),
+    retain: async (now) => (await backend.retainKeyIds!(now)).length,
+    shreddedKeyIds: () => atomic(() => [...shreds].filter((id) => !keys.has(id))),
     expiredKeys: (now) => atomic(() => [...keys.values()].filter((key) => due(key.expiresAt, now) || shreds.has(key.id)).length),
     requestShred: (caseId, rowIds) => atomic(() => {
       validateCaseId(caseId);
@@ -183,14 +196,26 @@ export function createMemoryCaseLedger() {
   return {
     forCase: (caseId: string, retention?: CaseRetention) => caseLedgerRepository(backend, caseId, retention),
     retain: backend.retain,
+    retainKeyIds: backend.retainKeyIds!,
+    shreddedKeyIds: backend.shreddedKeyIds!,
     expiredKeys: backend.expiredKeys!,
     shred: backend.requestShred!,
-    /** A geo-secondary stand-in that only sees key deletions once it catches up. */
+    /**
+     * A geo-secondary stand-in. Shred markers and key deletions replicate separately: `catchUpMarkers` applies only the
+     * shred requests, `catchUp` applies everything. Its own due count includes marked keys, as on SQL.
+     */
     replica() {
-      let copy = [...keys.values()].map((key) => key.expiresAt);
+      const snapshot = () => new Map([...keys.values()].map((key) => [key.id, key.expiresAt]));
+      let copy = snapshot();
+      let marked = new Set(shreds);
+      let role: "geo-secondary" | "primary" | "unknown" = "geo-secondary";
       return {
-        catchUp() { copy = [...keys.values()].map((key) => key.expiresAt); },
-        async expiredKeys(now: string) { return copy.filter((expiresAt) => due(expiresAt, now)).length; },
+        catchUpMarkers() { marked = new Set(shreds); },
+        catchUp() { copy = snapshot(); marked = new Set(shreds); },
+        promote() { role = "primary"; },
+        async role() { return role; },
+        async expiredKeys(now: string) { return [...copy].filter(([id, expiresAt]) => due(expiresAt, now) || marked.has(id)).length; },
+        async heldKeys(keyIds: string[]) { return keyIds.filter((id) => copy.has(id)).length; },
       };
     },
     async evidence(caseId: string) {

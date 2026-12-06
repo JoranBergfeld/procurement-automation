@@ -6,7 +6,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { initAward } from "../../src/officer-workspace/award.ts";
+import { handleAward, initAward } from "../../src/officer-workspace/award.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const review = "/officer/cases/SYN-REVIEW-001/reviews";
@@ -115,10 +115,93 @@ test("comparison, inspection, correction and exact-version simulated signatures 
     assert.equal((await request(`${award}/sign`, { award_id: decision.award_id })).status, 409);
     assert.equal((await request(`${award}/sign`, { award_id: correction.award_id })).status, 201);
     assert.equal((await (await request(award)).json()).awards.length, 2);
+    // The synthetic persona workflow keeps its stand-in prompt point at the simulated signature.
+    const signedOnly = await (await request(`${award}/portal`)).text();
+    assert.match(signedOnly, /data-effort-prompt/);
+    assert.match(signedOnly, /Close case on award/);
+    for (const identity of ["auditor-award-001", "supplier-amber-pine"]) {
+      assert.equal((await request(`${award}/close`, { award_id: correction.award_id, reason: "Closed" }, identity)).status, 403);
+    }
+    assert.equal((await request(`${award}/close`, { award_id: decision.award_id, reason: "Closed" })).status, 409);
+    assert.equal((await request(`${award}/close`, { award_id: correction.award_id, reason: " " })).status, 409);
+    const closure = await (await request(`${award}/close`, { award_id: correction.award_id, reason: "Contract concluded outside workspace" })).json();
+    assert.equal(closure.outcome, "awarded");
+    assert.equal(closure.award_id, correction.award_id);
+    assert.equal(closure.legal_effect, "none");
+    assert.equal(closure.closure_kind, "administrative-workspace-closure");
+    assert.equal((await request(`${award}/close`, { award_id: correction.award_id, reason: "Again" })).status, 409);
+    assert.equal((await request(`${award}/inspect`, { comparison_id: comparison.comparison_id })).status, 409);
+    assert.equal((await (await request(award)).json()).closure.closed_by, "officer-case-001");
+    assert.equal((await (await request(auditPath, undefined, "auditor-award-001")).json()).closure.award_id, correction.award_id);
     const closedCase = await (await request(`${award}/portal`)).text();
     assert.match(closedCase, /data-effort-prompt/);
     assert.match(closedCase, /case-close/);
   });
+});
+
+test("a case can be closed without a simulated signature and only on a usable latest decision", async () => {
+  await workspace(async (request) => {
+    await request(`${review}/open`, {});
+    assert.equal((await request(`${award}/close`, { award_id: "none", reason: "Closed" })).status, 409);
+    const a = await complete(request, "org-amber-pine", "offer-A-v2");
+    const b = await complete(request, "org-silver-birch", "offer-B-v1");
+    await assess(request, "org-amber-pine", "offer-A-v2", a, "eligible", "4", "evidence-A-v2");
+    await assess(request, "org-silver-birch", "offer-B-v1", b, "eligible", "3", "evidence-B-v1");
+    const comparison = await (await request(`${award}/comparison`, {})).json();
+    await request(`${award}/inspect`, { comparison_id: comparison.comparison_id });
+    const decision = await (await request(`${award}/decision`, { comparison_id: comparison.comparison_id, supplier_organisation: "org-amber-pine", reason: "Higher score" })).json();
+    await assess(request, "org-silver-birch", "offer-B-v1", b, "eligible", "3", "evidence-B-v1", "Late correction");
+    assert.equal((await request(`${award}/close`, { award_id: decision.award_id, reason: "Closed" })).status, 409);
+    const fresh = await (await request(`${award}/comparison`, {})).json();
+    await request(`${award}/inspect`, { comparison_id: fresh.comparison_id });
+    const redecided = await (await request(`${award}/decision`, { comparison_id: fresh.comparison_id, supplier_organisation: "org-amber-pine", reason: "Higher score" })).json();
+    const closure = await request(`${award}/close`, { award_id: redecided.award_id, reason: "Contract concluded outside workspace" });
+    assert.equal(closure.status, 201);
+    assert.equal((await request(`${award}/sign`, { award_id: redecided.award_id })).status, 409);
+    const state = await (await request(award)).json();
+    assert.equal(state.awards.at(-1).signature, null);
+    assert.equal(state.closure.award_id, redecided.award_id);
+    assert.match(await (await request(`${award}/portal`)).text(), /data-effort-prompt/);
+  });
+});
+
+test("a signed-in person is prompted for effort only after the case close, never after a simulated signature", async () => {
+  const database = `award-close-${process.pid}.sqlite`;
+  let awardId;
+  const portalFor = async (realUser) => {
+    const db = new DatabaseSync(resolve(root, database));
+    try {
+      const res = { status: 0, body: "", headersSent: false, writeHead(status) { this.status = status; return this; },
+        setHeader() {}, end(body) { this.body = String(body ?? ""); } };
+      const url = new URL(`http://localhost${award}/portal`);
+      assert.equal(await handleAward(db, { method: "GET", url: url.pathname, headers: {} }, res, url, "officer-case-001", {}, undefined, undefined, realUser), true);
+      assert.equal(res.status, 200);
+      return res.body;
+    } finally { db.close(); }
+  };
+  try {
+    await workspace(async (request) => {
+      await request(`${review}/open`, {});
+      const a = await complete(request, "org-amber-pine", "offer-A-v2");
+      const b = await complete(request, "org-silver-birch", "offer-B-v1");
+      await assess(request, "org-amber-pine", "offer-A-v2", a, "eligible", "4", "evidence-A-v2");
+      await assess(request, "org-silver-birch", "offer-B-v1", b, "eligible", "3", "evidence-B-v1");
+      const comparison = await (await request(`${award}/comparison`, {})).json();
+      await request(`${award}/inspect`, { comparison_id: comparison.comparison_id });
+      awardId = (await (await request(`${award}/decision`, { comparison_id: comparison.comparison_id, supplier_organisation: "org-amber-pine", reason: "Higher score" })).json()).award_id;
+      assert.equal((await request(`${award}/sign`, { award_id: awardId })).status, 201);
+    }, database);
+    assert.doesNotMatch(await portalFor(true), /data-effort-prompt/);
+    assert.match(await portalFor(false), /data-effort-prompt/);
+    await workspace(async (request) => {
+      assert.equal((await request(`${award}/close`, { award_id: awardId, reason: "Contract concluded outside workspace" })).status, 201);
+    }, database);
+    const closed = await portalFor(true);
+    assert.match(closed, /data-effort-prompt/);
+    assert.match(closed, /case-close/);
+  } finally {
+    for (const suffix of ["", "-shm", "-wal"]) rmSync(resolve(root, database + suffix), { force: true });
+  }
 });
 
 test("uncertain, missing and human-excluded offers block or escalate without agent exclusion", async () => {
@@ -159,6 +242,38 @@ test("new selected review invalidates inspected comparison and unsigned award", 
     assert.equal(replacement.recommendation, "org-silver-birch");
     assert.equal((await request(`${award}/decision`, { comparison_id: comparison.comparison_id, supplier_organisation: "org-amber-pine", reason: "Stale" })).status, 409);
   });
+});
+
+test("another case's evidence cannot change an award comparison when action IDs coincide", async () => {
+  const database = `award-case-action-${process.pid}.sqlite`;
+  try {
+    let comparisonId;
+    await workspace(async (request) => {
+      await request(`${review}/open`, {});
+      const a = await complete(request, "org-amber-pine", "offer-A-v2");
+      const b = await complete(request, "org-silver-birch", "offer-B-v1");
+      await assess(request, "org-amber-pine", "offer-A-v2", a, "eligible", "4", "evidence-A-v2");
+      await assess(request, "org-silver-birch", "offer-B-v1", b, "eligible", "3", "evidence-B-v1");
+      comparisonId = (await (await request(`${award}/comparison`, {})).json()).comparison_id;
+    }, database);
+    const db = new DatabaseSync(resolve(root, database));
+    db.exec(`INSERT INTO offer_submissions
+      SELECT action_id, 'SYN-LIMIT-001', supplier_org, actor_id, offer_version, signed_version, amount_eur, payload,
+        evidence_ids_json, request_hash, status, accepted, signature_mode, secondary_confirmation,
+        confirmation_within_timeout, acknowledged, reason, created_at, case_limits_version, case_policy_version, action_kind
+      FROM offer_submissions WHERE tender_id = 'SYN-REVIEW-001' AND action_id = 'fixture-offer-A-v2';
+      INSERT INTO offer_submission_evidence
+        SELECT action_id, 'foreign-evidence', content_snapshot, content_sha256, 'SYN-LIMIT-001'
+        FROM offer_submission_evidence WHERE tender_id = 'SYN-REVIEW-001' AND action_id = 'fixture-offer-A-v2';`);
+    db.close();
+    await workspace(async (request) => {
+      const state = await (await request(award)).json();
+      assert.equal(state.comparisons.find((entry) => entry.comparison_id === comparisonId).current, true);
+      assert.equal((await request(`${award}/inspect`, { comparison_id: comparisonId })).status, 201);
+    }, database);
+  } finally {
+    for (const suffix of ["", "-shm", "-wal"]) rmSync(resolve(root, database + suffix), { force: true });
+  }
 });
 
 test("an uncertain advisory flag can be corrected to unresolved but cannot exclude a supplier", async () => {

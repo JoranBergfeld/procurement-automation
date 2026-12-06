@@ -1,7 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { InferenceClient } from "../agent-runtime/inference.ts";
-import { applyProposal, runAgent, type AgentDefinition, type ApplyResult } from "../agent-runtime/runtime.ts";
-import { canManageClarifications, currentDisclosureClearance, publishCommonClarification } from "../officer-workspace/clarifications.ts";
+import { applyProposal, runAgent, type AgentDefinition, type AgentPartitionScope, type ApplyResult } from "../agent-runtime/runtime.ts";
+import {
+  canManageClarifications, currentDisclosureClearance, publishCommonClarification, type PartitionedClarificationAccess,
+} from "../officer-workspace/clarifications.ts";
 
 type ClarificationInput = {
   questionId: string;
@@ -72,7 +74,9 @@ function latestVersion(db: DatabaseSync, caseReference: string) {
 
 export async function draftBuyerClarification(request: {
   db: DatabaseSync; caseReference: string; questionId: string; requestedBy: string; inference: InferenceClient;
+  scope?: PartitionedClarificationAccess; casePartition?: AgentPartitionScope;
 }) {
+  if (request.scope && !request.casePartition) throw new Error("Missing partitioned agent checks");
   const question = request.db.prepare("SELECT text FROM supplier_questions WHERE id = ? AND case_reference = ?")
     .get(request.questionId, request.caseReference) as { text: string } | undefined;
   const version = latestVersion(request.db, request.caseReference);
@@ -82,13 +86,15 @@ export async function draftBuyerClarification(request: {
     caseLimitsVersion: version?.version ?? "", published: version?.status === "published",
     policyAvailable: Boolean(version?.applicable_policy),
     approvedText: clearance?.text ?? null,
-  }, { ...request, requesterAuthorised: canManageClarifications(request.db, request.caseReference, request.requestedBy) });
+  }, { ...request, requesterAuthorised: canManageClarifications(request.db, request.caseReference, request.requestedBy, request.scope) });
 }
 
 export async function applyBuyerClarification(db: DatabaseSync, request: {
   caseReference: string; runId: string; appliedBy: string;
+  scope?: PartitionedClarificationAccess; casePartition?: AgentPartitionScope;
 }): Promise<ApplyResult> {
-  if (!canManageClarifications(db, request.caseReference, request.appliedBy)) return { status: "blocked", reason: "applier-not-authorised" };
+  if (request.scope && !request.casePartition) throw new Error("Missing partitioned agent checks");
+  if (!canManageClarifications(db, request.caseReference, request.appliedBy, request.scope)) return { status: "blocked", reason: "applier-not-authorised" };
   const run = db.prepare("SELECT case_reference, agent_id FROM agent_runs WHERE run_id = ?").get(request.runId) as
     { case_reference: string; agent_id: string } | undefined;
   if (!run || run.case_reference !== request.caseReference || run.agent_id !== buyerClarificationAgent.agentId) {
@@ -102,7 +108,7 @@ export async function applyBuyerClarification(db: DatabaseSync, request: {
       }
       const result = publishCommonClarification(db, { caseReference: request.caseReference,
         questionId: answer.questionId, caseLimitsVersion: answer.caseLimitsVersion, text: answer.commonText,
-        actor: request.appliedBy, approvalBasis: `agent-run:${request.runId}` });
+        actor: request.appliedBy, approvalBasis: `agent-run:${request.runId}` }, request.scope);
       if (result.status !== 201) throw new ClarificationPublicationBlocked(String(result.body.reason ?? result.body.status));
     } });
   } catch (error) {
