@@ -40,16 +40,17 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Buyer clarification disclosure](buyer-clarification-disclosure.md) - conditional; human review, case authority and recipient eligibility need validation before non-synthetic use.
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)
-- [Negotiation policy](negotiation-policy.md) - conditional, unreviewed assumptions behind the live #142 rules, recorded context, conservative periods, disclosure and fail-closed legacy migration.
+- [Negotiation policy](negotiation-policy.md) - legal interpretations assumed in lieu of legal review (not legal approval) that permit the live #142 rules, plus conditional assumptions on recorded context, periods, disclosure and legacy migration.
 - [Offer geo-confirmation](offer-geo-confirmation.md)
 - [Regional recovery exercise](regional-recovery-exercise.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)
 - [Qualification report: protected oracle results](qualification-protected-results.md)
 - [Procurement records and retention](records-and-retention.md)
 - [X-Road service scope and registration](xroad-service.md)
-- [X-Road A2A transport](xroad-a2a-transport.md) - conditional Security Server, hosting, supplier trust and evidence assumptions; local stand-in only.
+- [X-Road A2A transport](xroad-a2a-transport.md) - conditional Security Server, intermediary failure, hosting, supplier trust and evidence assumptions; local stand-in only, unsigned fixtures isolated.
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)
 - [Synthetic tender campaign](synthetic-tender-campaign.md)
+- [System of record: ledger tables](system-of-record-ledger.md) - snapshot isolation, migration grants, global sequencing and load-test limits for #153; live verification and the agreed-peak load test pending.
 - [Review evidence delivery](review-evidence-delivery.md)
 - [Security maintenance](security-maintenance.md)
 - [Container base image and npm registry](container-base-and-registry.md)

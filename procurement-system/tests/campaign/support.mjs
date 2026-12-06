@@ -59,9 +59,10 @@ export function fakeProductInference(overrides = {}) {
   };
 }
 
+// Campaign journeys use the isolated synthetic fixture protocol, not the signed product supplier transport.
 export async function withProduct(run, inference = fakeProductInference()) {
   const store = await openLocalWorkspace(":memory:", initializeWorkspace);
-  const server = createOfficerServer(store, inference);
+  const server = createOfficerServer(store, inference, { syntheticHarness: true });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   try { await run(`http://127.0.0.1:${server.address().port}`, inference, store); }

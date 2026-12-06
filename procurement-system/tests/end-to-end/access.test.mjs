@@ -15,12 +15,12 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 async function workspace(run) {
   const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
-    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:" },
+    cwd: root, env: { ...process.env, PORT: "0", HARNESS_PORT: "0", CASE_DB: ":memory:" },
     stdio: ["ignore", "pipe", "inherit"],
   });
   try {
     const [chunk] = await once(server.stdout, "data");
-    await run(`http://127.0.0.1:${JSON.parse(chunk.toString()).port}`);
+    await run(`http://127.0.0.1:${JSON.parse(chunk.toString()).harness_port}`);
   } finally {
     server.kill();
     await once(server, "exit");
@@ -119,7 +119,7 @@ test("access grants and case actions use configured records for a new case", asy
     }
     db.prepare("INSERT INTO access_mock_members VALUES (?)").run("org-runtime");
   });
-  const server = createOfficerServer(store, undefined, { keyRequired: false });
+  const server = createOfficerServer(store, undefined, { keyRequired: false, syntheticHarness: true });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   try {

@@ -38,6 +38,28 @@ expectations and controls. **Validation owner:** Unknown. **Trigger:** provider
 and authority design review, a connectivity test and a measured recovery
 exercise.
 
+## Failure and intermediary behaviour
+
+**Assumption:** An authorised Security Server preserves the signed application
+bytes and does not reinterpret a transport failure as a procurement outcome.
+It may generate its own unsigned infrastructure error; that must never be
+accepted as an application response.
+
+**Evidence:** Local tests verify signatures on successful and rejected
+application exchanges, including withheld acknowledgements. The adapter
+closes without an HTTP payload when it cannot sign and persist an answer.
+Every public SDK message method rejects an unsigned answer and records the
+failed verification. This does not establish real Security Server behaviour.
+The explicit unsigned fixture harness is isolated from product listeners and
+is not evidence for this assumption.
+
+**Impact if false:** Change the authorised transport mapping or intermediary
+configuration; do not weaken SDK verification. A lost response may leave the
+business outcome uncertain even if the action was committed.
+**Validation owner:** Unknown. **Trigger:** the registered test exchange in
+[#192](https://github.com/JoranBergfeld/procurement-automation/issues/192),
+including intermediary errors and interrupted response delivery.
+
 ## Supplier and signing trust
 
 **Assumption:** Each eligible supplier can reach its own authorised Security
@@ -76,6 +98,7 @@ exchange.
 
 - [#144: signed A2A exchange](https://github.com/JoranBergfeld/procurement-automation/issues/144)
 - [#51: Security Server arrangement](https://github.com/JoranBergfeld/procurement-automation/issues/51)
+- [#192: owner and external prerequisites](https://github.com/JoranBergfeld/procurement-automation/issues/192)
 - [X-Road service scope and registration](xroad-service.md)
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)
 - [Procurement records and retention](records-and-retention.md)

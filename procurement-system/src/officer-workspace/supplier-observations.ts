@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { durableSqlStorage } from "../storage/workspace.ts";
 import { activeAssignment, authorization, supplierIdentity } from "./access.ts";
 
 // Read-only views of supplier-side activity for identities that never act: what the gateway decided, what the access
@@ -138,7 +139,7 @@ function entry(event: Row, action: Row | undefined, kinds: Map<string, string>, 
   }
   if (!action) return { ...base, ...actor, status: event.status };
   // An acknowledgement that rests only on a simulation is not shown as accepted from durable storage.
-  const unproven = process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint" && !!action.acknowledged &&
+  const unproven = durableSqlStorage() && !!action.acknowledged &&
     /simulated|not-required|missing/.test(String(action.secondary_confirmation));
   const withdrawal = action.action_kind === "withdraw";
   // The two instants of a confirmation receipt, where the product recorded one: when the secondary confirmed the

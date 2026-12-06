@@ -41,6 +41,12 @@ const TimedRequest = sql.Request as unknown as new (pool: sql.ConnectionPool, ov
 const timed = (pool: sql.ConnectionPool, ms: number) => new TimedRequest(pool, { requestTimeout: Math.max(Math.ceil(ms), 1) });
 
 export type SecondaryFence = (commit: CheckpointCommit, timeoutMs: number) => Promise<SecondaryConfirmation>;
+// What the fence reads on the secondary: the committed version and digest of the system of record.
+export type FenceSource = { method: string; query: string };
+export const CHECKPOINT_FENCE_SOURCE: FenceSource = {
+  method: SECONDARY_CONFIRMATION_METHOD,
+  query: "SELECT version, sha256, SYSUTCDATETIME() AS observed_at FROM procurement.[checkpoint] WHERE id = 1",
+};
 
 /**
  * An offer-specific geo fence. After a checkpoint commit it waits for the current geo-secondary to acknowledge every
@@ -50,6 +56,7 @@ export type SecondaryFence = (commit: CheckpointCommit, timeoutMs: number) => Pr
 export function secondaryFence(
   primary: sql.ConnectionPool, partners: string[], database: string,
   connectSecondary: (server: string) => Promise<sql.ConnectionPool>,
+  source: FenceSource = CHECKPOINT_FENCE_SOURCE,
 ): { confirm: SecondaryFence; close(): Promise<void> } {
   let secondary: { server: string; pool: sql.ConnectionPool } | undefined;
   const drop = async () => {
@@ -68,7 +75,7 @@ export function secondaryFence(
       const observed: Pick<SecondaryConfirmation, "primary_server" | "secondary_server" | "secondary_version" | "secondary_observed_at"> =
         { primary_server: null, secondary_server: null, secondary_version: null, secondary_observed_at: null };
       const result = (failure: string | null): SecondaryConfirmation => ({
-        confirmed: failure === null, method: SECONDARY_CONFIRMATION_METHOD, checkpoint_version: commit.version,
+        confirmed: failure === null, method: source.method, checkpoint_version: commit.version,
         checkpoint_sha256: commit.sha256, primary_committed_at: commit.committedAt, ...observed,
         confirmed_at: failure === null ? new Date().toISOString() : null, elapsed_ms: Date.now() - started,
         timeout_ms: timeoutMs, failure,
@@ -100,8 +107,7 @@ export function secondaryFence(
             secondary = { server: target, pool: await within(connectSecondary(`${target}${SQL_HOST_SUFFIX}`), remaining()) };
           }
           const row = (await within(timed(secondary.pool, remaining())
-            .query<{ version: number; sha256: string; observed_at: Date }>(
-              "SELECT version, sha256, SYSUTCDATETIME() AS observed_at FROM procurement.[checkpoint] WHERE id = 1"), remaining())).recordset[0];
+            .query<{ version: number; sha256: string; observed_at: Date }>(source.query), remaining())).recordset[0];
           observed.secondary_version = row ? Number(row.version) : null;
           observed.secondary_observed_at = row ? new Date(row.observed_at).toISOString() : null;
           if (row && Number(row.version) === commit.version) {

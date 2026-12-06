@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { activeAssignment, authorization, gatewayMember, recordOfferView, supplierIdentity, xroadAuthorization } from "./access.ts";
 import { deferUntilSecondaryConfirmation, releaseAfterSecondaryConfirmation, type ConfirmationHold } from "../storage/http.ts";
-import type { SecondaryConfirmation } from "../storage/workspace.ts";
+import { durableSqlStorage, type SecondaryConfirmation } from "../storage/workspace.ts";
 
 type Row = Record<string, any>;
 
@@ -47,7 +47,7 @@ const PENDING = "pending-confirmation";
  * storage acknowledges only under an explicitly declared deployment mode; anything else fails closed.
  */
 export function offerConfirmationPolicy(env: NodeJS.ProcessEnv = process.env): OfferConfirmationPolicy {
-  if (env.WORKSPACE_STORAGE !== "azure-sql-checkpoint") return { kind: "simulated" };
+  if (!durableSqlStorage(env)) return { kind: "simulated" };
   const positive = (value: string | undefined, fallback: number) => {
     const parsed = Number(value ?? fallback);
     return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
@@ -65,7 +65,7 @@ export function offerConfirmationPolicy(env: NodeJS.ProcessEnv = process.env): O
 
 function attemptResponse(attempt: Row): Record<string, unknown> {
   // An acknowledgement carried into durable storage is honoured only with an actual receipt or the declared single-region mode.
-  const unproven = process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint" && !!attempt.acknowledged &&
+  const unproven = durableSqlStorage() && !!attempt.acknowledged &&
     ![GEO_CONFIRMED, SINGLE_REGION].includes(String(attempt.secondary_confirmation));
   return {
     action_id: attempt.action_id,
