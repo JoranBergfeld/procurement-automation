@@ -26,12 +26,24 @@ export type ExternalRecord = {
   dimensions: MatchDimensions;
   agentUse: "unknown" | "none";
   agentUseEvidence?: string;
-  // A recorded review that no-agent status, original start and endpoint definitions were checked for this record.
-  // It is a measurement input, not data-use, reuse or legal approval; source ingestion never sets it.
+  // A recorded review of this record under a named method. It admits the record only when that method is agreed
+  // (see agreedCohortReviewMethods). It is a measurement input, not data-use, reuse or legal approval; source ingestion never sets it.
   cohortReview?: CohortReview;
   metrics: Partial<Record<BaselineMetric, ExternalMeasurement>>;
 };
-export type CohortReview = { reviewedAt: string; method: string; reference: string };
+export const cohortReviewCriteria = ["no-agent-status", "original-start", "comparable-measures"] as const;
+export type CohortReviewCriterion = typeof cohortReviewCriteria[number];
+// `confirmed` lists the criteria the reviewer confirmed; `comparableMetrics` the KPIs whose public definition was judged
+// comparable with the system definition. A record supplies a baseline value only for those KPIs.
+export type CohortReview = { reviewedAt: string; methodId: string; methodVersion: string; reference: string;
+  confirmed: CohortReviewCriterion[]; comparableMetrics: BaselineMetric[] };
+// An agreed review method names the decision record that agreed it and must require every cohort criterion.
+export type CohortReviewMethod = { id: string; version: string; agreedAt: string; decisionRecord: string;
+  criteria: readonly CohortReviewCriterion[] };
+// No review method or comparability criteria have been agreed (docs/decisions/public-data-no-agent-baseline.md).
+// While this list is empty every public record, reviewed or not, stays a candidate and baseline_* values stay blank.
+// Adding a method is an owner decision: record it in docs/decisions first, then add it here through review.
+export const agreedCohortReviewMethods: readonly CohortReviewMethod[] = Object.freeze([]);
 export type BaselineSnapshot = {
   asOf: string;
   source: { id: string; url: string; licence: string; licenceUrl?: string; query?: string; version?: string;
@@ -53,7 +65,8 @@ export type SystemCase = {
 };
 
 export const baselineStartDate = "2026-11-01";
-// v2: baseline_* columns use reviewed no-agent comparators only; candidate_* columns carry every matched public record.
+// v2: baseline_* columns use comparators reviewed under an agreed method only; candidate_* columns carry every matched
+// public record, reviewed or not.
 export const baselineCalculationVersion = "external-baseline-v2";
 const dimensions: (keyof MatchDimensions)[] = ["procedureType", "valueBand", "contractNature", "buyerType", "period"];
 const boundaries = [0, 50000, 100000, 150000, 250000, 500000, 1000000, 5000000];
@@ -81,10 +94,41 @@ export function hasCompleteMatchDimensions(value: MatchDimensions, publicationDa
   return !!period && value.period === period && dimensions.every((field) => known(value[field]));
 }
 
-// Only reviewed records with sourced no-agent status and a known post-reform start count towards a baseline value.
-export function isVerifiedComparator(record: ExternalRecord): boolean {
-  return record.agentUse === "none" && !!record.agentUseEvidence && !!record.initiationDate &&
-    record.initiationDate >= baselineStartDate && !!record.cohortReview;
+const nonEmpty = (value: unknown): value is string => typeof value === "string" && !!value.trim();
+const decisionRecordPattern = /^docs\/decisions\/[a-z0-9-]+\.md$/;
+
+// Rejects a method that does not cite a decision record or does not require every cohort criterion.
+export function validateCohortReviewMethods(methods: readonly CohortReviewMethod[]): readonly CohortReviewMethod[] {
+  if (!Array.isArray(methods)) throw new Error("Cohort review methods must be a list");
+  const keys = new Set<string>();
+  for (const method of methods) {
+    if (!method || !nonEmpty(method.id) || !nonEmpty(method.version) || !isKpiTimestamp(method.agreedAt) ||
+      !nonEmpty(method.decisionRecord) || !decisionRecordPattern.test(method.decisionRecord) || !Array.isArray(method.criteria) ||
+      !cohortReviewCriteria.every((criterion) => method.criteria.includes(criterion)) ||
+      (method.criteria as readonly unknown[]).some((criterion) => !(cohortReviewCriteria as readonly unknown[]).includes(criterion)))
+      throw new Error(`Cohort review method ${method?.id ?? "?"} must cite a decision record and require every cohort criterion`);
+    const key = `${method.id}@${method.version}`;
+    if (keys.has(key)) throw new Error(`Duplicate cohort review method ${key}`);
+    keys.add(key);
+  }
+  return methods;
+}
+
+function agreedMethodFor(review: CohortReview, methods: readonly CohortReviewMethod[]) {
+  return methods.find((method) => method.id === review.methodId && method.version === review.methodVersion &&
+    new Date(review.reviewedAt).getTime() >= new Date(method.agreedAt).getTime());
+}
+
+// A record is a verified comparator only with sourced no-agent status, a known post-reform start and a review under an
+// agreed method that confirmed every criterion the method requires. With a metric, that KPI must also be confirmed comparable.
+export function isVerifiedComparator(record: ExternalRecord, metric?: BaselineMetric,
+  methods: readonly CohortReviewMethod[] = agreedCohortReviewMethods): boolean {
+  const review = record.cohortReview;
+  if (record.agentUse !== "none" || !record.agentUseEvidence || !record.initiationDate ||
+    record.initiationDate < baselineStartDate || !review) return false;
+  const method = agreedMethodFor(review, methods);
+  return !!method && method.criteria.every((criterion) => review.confirmed.includes(criterion)) &&
+    (metric === undefined || review.comparableMetrics.includes(metric));
 }
 
 type Observation = ExternalMeasurement | undefined;
@@ -130,9 +174,12 @@ function validate(snapshot: BaselineSnapshot, systems: SystemCase[]) {
       throw new Error(`No-agent status for ${record.id} needs sourced evidence`);
     if (record.cohortReview !== undefined) {
       const review = record.cohortReview;
+      const uniqueSubset = (items: unknown, allowed: readonly string[]) => Array.isArray(items) &&
+        items.every((item) => allowed.includes(item)) && new Set(items).size === items.length;
       if (!review || typeof review !== "object" || !isKpiTimestamp(review.reviewedAt) ||
         new Date(review.reviewedAt).getTime() > new Date(snapshot.asOf).getTime() ||
-        typeof review.method !== "string" || !review.method.trim() || typeof review.reference !== "string" || !review.reference.trim())
+        !nonEmpty(review.methodId) || !nonEmpty(review.methodVersion) || !nonEmpty(review.reference) ||
+        !uniqueSubset(review.confirmed, cohortReviewCriteria) || !uniqueSubset(review.comparableMetrics, baselineMetrics))
         throw new Error(`Invalid cohort review for ${record.id}`);
       if (record.agentUse !== "none" || !record.initiationDate)
         throw new Error(`A cohort review for ${record.id} needs sourced no-agent status and a known initiation date`);
@@ -163,8 +210,10 @@ function validate(snapshot: BaselineSnapshot, systems: SystemCase[]) {
   }
 }
 
-export function compareExternalBaseline(snapshot: BaselineSnapshot, systems: SystemCase[]) {
+export function compareExternalBaseline(snapshot: BaselineSnapshot, systems: SystemCase[],
+  reviewMethods: readonly CohortReviewMethod[] = agreedCohortReviewMethods) {
   validate(snapshot, systems);
+  validateCohortReviewMethods(reviewMethods);
   const cutoff = new Date(snapshot.asOf).toISOString().slice(0, 10);
   return systems.flatMap((unit) => {
     const missing = dimensions.filter((field) => !known(unit.dimensions[field]));
@@ -183,18 +232,20 @@ export function compareExternalBaseline(snapshot: BaselineSnapshot, systems: Sys
     }) : [];
     const sourced = matched.filter((r) => r.agentUse === "none").length;
     const unknown = matched.length - sourced;
-    const verified = matched.filter(isVerifiedComparator);
+    const verified = matched.filter((record) => isVerifiedComparator(record, undefined, reviewMethods));
     const status = unit.agentAssisted !== true ? "system agent assistance not confirmed"
       : missing.length ? `missing system dimensions: ${missing.join(", ")}`
         : !systemInPeriod ? "system publication outside post-reform as-of period or period inconsistent"
           : !matched.length ? "no matching public records"
-            : !verified.length ? "external candidates only; no reviewed no-agent comparator, so no baseline value"
-              : verified.length < matched.length ? "baseline from reviewed no-agent comparators; unreviewed candidates excluded"
-                : "baseline from reviewed no-agent comparators; residual confounding not excluded";
+            : !reviewMethods.length ? "external candidates only; no cohort review method agreed, so no baseline value"
+              : !verified.length ? "external candidates only; no comparator reviewed under an agreed method, so no baseline value"
+                : verified.length < matched.length ? "baseline from reviewed no-agent comparators; other candidates excluded"
+                  : "baseline from reviewed no-agent comparators; residual confounding not excluded";
     return baselineMetrics.map((metric) => {
       const system = unit.metrics[metric];
       const candidate = summariseObservations(matched.map((record) => record.metrics[metric]), system?.definition);
-      const baseline = summariseObservations(verified.map((record) => record.metrics[metric]), system?.definition);
+      const baseline = summariseObservations(verified.filter((record) => isVerifiedComparator(record, metric, reviewMethods))
+        .map((record) => record.metrics[metric]), system?.definition);
       return {
         dataset: unit.dataset, case_id: unit.id, metric, as_of: snapshot.asOf, calculation_version: baselineCalculationVersion,
         system_as_of: unit.asOf ?? null, context_source: unit.contextSource ?? null,

@@ -94,9 +94,9 @@ export function semanticModelDefinition(lakehouse: Lakehouse, observed: Observed
 
 type Field = { table: string; field: string; measure?: boolean };
 export const baselineVisualTitles = { coverage: "External source candidates: observed mean and coverage by KPI",
-  comparison: "System KPIs beside reviewed baseline and unreviewed candidates" } as const;
-export const reportCaution = "System data is synthetic. Baseline columns use only reviewed no-agent comparators; candidate columns are " +
-  "unreviewed public records, not a no-agent baseline. " +
+  comparison: "System KPIs beside reviewed baseline and all matched public candidates" } as const;
+export const reportCaution = "System data is synthetic. Baseline columns use only comparators reviewed under an agreed method; " +
+  "candidate columns cover every matched public record, reviewed or not, and are not a no-agent baseline. " +
   "Do not add scripted and model-driven datasets together. A blank cell means missing or not applicable, never zero.";
 const visuals: { type: string; title: string; x: number; y: number; w: number; h: number; fields: Field[] }[] = [
   { type: "card", title: "Datasets published", x: 0, y: 50, w: 305, h: 110, fields: [{ table: "kpi_manifest", field: "Datasets", measure: true }] },

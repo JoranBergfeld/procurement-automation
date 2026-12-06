@@ -6,7 +6,8 @@ import { parquetReadObjects } from "hyparquet";
 import { syntheticCampaign } from "./fixtures/campaign-export.mjs";
 import { loadCampaign } from "../../src/reporting/campaign.ts";
 import { campaignSystemCases, parseComparisonContexts } from "../../src/reporting/baseline-campaign.ts";
-import { assessBaselineReportEvidence, baselineFabricTables, publishBaselineTables, reconcileBaselineTable } from "../../src/reporting/fabric-baseline.ts";
+import { assessBaselineReportEvidence, baselineFabricTables, comparisonRoundtripCheck, publishBaselineTables,
+  reconcileBaselineTable } from "../../src/reporting/fabric-baseline.ts";
 import { baselineVisualTitles, reportDefinition, visualChecks, checkVisual } from "../../src/reporting/fabric-dashboard.ts";
 
 const asOf = "2026-12-04T00:00:00Z";
@@ -82,7 +83,7 @@ test("baseline observations, coverage and comparisons round-trip with provenance
   const bid = fabric.tables.get("external_baseline_comparisons").find((row) => row.case_id === "ws-a-scripted" && row.metric === "bids");
   assert.deepEqual([bid.system_value, bid.baseline_value, bid.candidate_value, bid.candidate_coverage, bid.verified_comparators],
     [1, null, 2, 1, 0]);
-  assert.match(bid.match_status, /no reviewed no-agent comparator/);
+  assert.match(bid.match_status, /no cohort review method agreed/);
   assert.match(bid.candidate_definition_status, /different/);
   assert.equal(fabric.tables.get("external_baseline_observations")[0].verified_comparator, false);
   const effort = fabric.tables.get("external_baseline_coverage").find((row) => row.metric === "buyer-effort-hours");
@@ -127,20 +128,56 @@ test("the Fabric command blocks external publication before any Azure operation"
   assert.match(result.stderr, /blocked by the synthetic-only data gate/);
 });
 
-test("report evidence only passes with a live external publication, matching visuals and reviewed comparators", () => {
-  const passing = { synthetic: false, passed: true, workspace: { id: "ws" }, report: { id: "report" },
-    external_baseline: { records: 3, verified_comparators: 1 },
-    reconciliation: [{ dataset: "EXTERNAL-BASELINE", calculation_version: "external-baseline-v2", passed: true }],
+const method = { id: "cohort-review", version: "1", agreedAt: "2026-11-15T00:00:00Z",
+  decisionRecord: "docs/decisions/public-data-no-agent-baseline.md", criteria: ["no-agent-status", "original-start", "comparable-measures"] };
+const reviewedRecord = (changes = {}) => ({ ...snapshot.records[0], id: "reviewed-record", agentUse: "none",
+  agentUseEvidence: "buyer statement", initiationDate: "2026-11-05", cohortReview: { reviewedAt: "2026-12-01T00:00:00Z",
+    methodId: "cohort-review", methodVersion: "1", reference: "review-001",
+    confirmed: ["no-agent-status", "original-start", "comparable-measures"], comparableMetrics: ["bids"] }, ...changes });
+const campaignCases = () => campaignSystemCases(loadCampaign(syntheticCampaign().manifestPath),
+  parseComparisonContexts({ "ws-a-scripted": { procedureType: "open", estimatedValueEurExVat: 80000,
+    contractNature: "services", buyerType: "regional-authority" } }));
+
+// Publishes the tables, reads the comparison rows back and records them as `fabric-kpis.mjs apply` does.
+async function evidenceFor(records, systems, methods = [method]) {
+  const tables = baselineFabricTables({ ...snapshot, records }, systems, asOf, methods);
+  const fabric = fakeFabric();
+  await publishBaselineTables(fabric, tables);
+  const rows = fabric.tables.get("external_baseline_comparisons");
+  const roundtrip = reconcileBaselineTable("external_baseline_comparisons", tables.external_baseline_comparisons, rows);
+  return { synthetic: false, passed: true, workspace: { id: "ws" }, report: { id: "report" },
+    external_baseline: { records: records.length, comparison_rows: rows },
+    reconciliation: [{ dataset: "EXTERNAL-BASELINE", calculation_version: "external-baseline-v2", passed: roundtrip.passed,
+      checks: [{ id: comparisonRoundtripCheck, kind: "required", ...roundtrip }] }],
     dashboard: { stored_report_matches_definition: true, rendered: { status: "exported" },
       visuals: Object.values(baselineVisualTitles).map((visual) => ({ visual, passed: true })) } };
+}
+const failed = (evidence) => assessBaselineReportEvidence(evidence).checks.filter((check) => !check.passed).map((check) => check.id);
+
+test("report evidence passes only when reconciled rows put a system KPI beside an admitted baseline value", async () => {
+  const passing = await evidenceFor([snapshot.records[0], reviewedRecord()], campaignCases());
   const ok = assessBaselineReportEvidence(passing);
-  assert.equal(ok.evidencePassed, true);
-  assert.ok(ok.ownerGates.some((gate) => /#192/.test(gate)));
-  const failed = (evidence) => assessBaselineReportEvidence(evidence).checks.filter((check) => !check.passed).map((check) => check.id);
-  assert.deepEqual(failed({ ...passing, external_baseline: { records: 3, verified_comparators: 0 } }), ["reviewed-comparators"]);
-  assert.deepEqual(failed({ ...passing, synthetic: true, external_baseline: null }), ["external-source-published", "reviewed-comparators"]);
+  assert.equal(ok.evidencePassed, true, JSON.stringify(ok.checks.filter((check) => !check.passed)));
+  const bids = ok.comparison.metrics.find((item) => item.metric === "bids");
+  assert.equal(bids.compared, 1);
+  assert.ok(ok.comparison.metrics.every((item) =>
+    item.rows === item.compared + item.baseline_missing + item.system_missing + item.both_missing));
+  assert.ok(ok.comparison.metrics.find((item) => item.metric === "sme-bids").baseline_missing > 0);
+  assert.ok(ok.ownerGates.some((gate) => /#192/.test(gate)) && ok.ownerGates.some((gate) => /agreed cohort review method/.test(gate)));
+
   assert.deepEqual(failed({ ...passing, dashboard: { ...passing.dashboard, rendered: { status: "not-available" } } }), ["rendered-report"]);
   assert.deepEqual(failed({ ...passing, reconciliation: [{ ...passing.reconciliation[0], calculation_version: "external-baseline-v1" }] }),
     ["external-reconciliation"]);
+  assert.deepEqual(failed({ ...passing, external_baseline: { ...passing.external_baseline,
+    comparison_rows: passing.external_baseline.comparison_rows.slice(1) } }), ["comparison-rows-reconciled"]);
   assert.equal(assessBaselineReportEvidence({}).evidencePassed, false);
+});
+
+test("report evidence fails without system data, a matched reviewed comparator, an agreed method or a baseline measurement", async () => {
+  assert.deepEqual(failed(await evidenceFor([reviewedRecord()], [])), ["system-cases", "per-kpi-accounting", "matched-comparison"]);
+  const unmatched = reviewedRecord({ dimensions: { ...dimensions, buyerType: "central-government" } });
+  assert.deepEqual(failed(await evidenceFor([snapshot.records[0], unmatched], campaignCases())), ["matched-comparison"]);
+  const unmeasured = reviewedRecord({ metrics: { bids: { value: null, eligibility: "eligible", definition: "published-tenders-received" } } });
+  assert.deepEqual(failed(await evidenceFor([unmeasured], campaignCases())), ["matched-comparison"]);
+  assert.deepEqual(failed(await evidenceFor([reviewedRecord()], campaignCases(), [])), ["matched-comparison"]);
 });

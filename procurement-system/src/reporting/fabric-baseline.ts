@@ -1,15 +1,16 @@
 import { createHash } from "node:crypto";
-import { baselineCalculationVersion, baselineMetrics, baselineStartDate, compareExternalBaseline, hasCompleteMatchDimensions,
-  isVerifiedComparator, type BaselineSnapshot, type SystemCase } from "./external-baseline.ts";
+import { agreedCohortReviewMethods, baselineCalculationVersion, baselineMetrics, baselineStartDate, compareExternalBaseline,
+  hasCompleteMatchDimensions, isVerifiedComparator, type BaselineSnapshot, type CohortReviewMethod, type SystemCase } from "./external-baseline.ts";
 import { coerceRow, toParquet, type FabricPort, type Row } from "./fabric-kpis.ts";
 import { baselineVisualTitles } from "./fabric-dashboard.ts";
 
 export type BaselineTables = Record<"external_baseline_observations" | "external_baseline_coverage" | "external_baseline_comparisons", Row[]>;
 
-export function baselineFabricTables(snapshot: BaselineSnapshot | null, systems: SystemCase[], fallbackAsOf: string): BaselineTables {
+export function baselineFabricTables(snapshot: BaselineSnapshot | null, systems: SystemCase[], fallbackAsOf: string,
+  reviewMethods: readonly CohortReviewMethod[] = agreedCohortReviewMethods): BaselineTables {
   const fallback: BaselineSnapshot = { asOf: fallbackAsOf, source: { id: "not-configured", url: "not-configured", licence: "not-established" }, records: [] };
   const data = snapshot ?? fallback;
-  const comparisons: Row[] = compareExternalBaseline(data, systems).map((row, seq) => ({
+  const comparisons: Row[] = compareExternalBaseline(data, systems, reviewMethods).map((row, seq) => ({
     seq, ...row, ...(snapshot ? {} : { as_of: null, source: null, source_url: null, source_licence: null,
       source_licence_url: null, source_query: null, source_version: null, publication_date_basis: null,
       baseline_eligible: null, baseline_observed: null, baseline_unknown_applicability: null,
@@ -32,10 +33,10 @@ export function baselineFabricTables(snapshot: BaselineSnapshot | null, systems:
       procedure_type: record.dimensions.procedureType, value_band: record.dimensions.valueBand,
       contract_nature: record.dimensions.contractNature, buyer_type: record.dimensions.buyerType, period: record.dimensions.period,
       agent_use: record.agentUse, agent_use_evidence: record.agentUseEvidence ?? null,
-      verified_comparator: isVerifiedComparator(record), cohort_review_reference: record.cohortReview?.reference ?? null, metric,
+      verified_comparator: isVerifiedComparator(record, metric, reviewMethods), cohort_review_reference: record.cohortReview?.reference ?? null, metric,
       eligibility: item?.eligibility ?? "unknown", value: item?.value ?? null, definition: item?.definition ?? null };
   })).map((row, seq) => ({ ...row, seq }));
-  const verified = records.filter(isVerifiedComparator).length;
+  const verified = records.filter((record) => isVerifiedComparator(record, undefined, reviewMethods)).length;
   const coverage = baselineMetrics.map((metric, seq) => {
     const items = observations.filter((row) => row.metric === metric);
     const eligible = items.filter((row) => row.eligibility === "eligible");
@@ -53,8 +54,8 @@ export function baselineFabricTables(snapshot: BaselineSnapshot | null, systems:
       no_agent_unknown: snapshot ? records.filter((record) => record.agentUse === "unknown").length : null,
       verified_comparators: snapshot ? verified : null,
       status: !snapshot ? "external baseline not configured" : definitions.length > 1 ? "mixed source definitions; value withheld"
-        : verified ? "source candidates, including reviewed no-agent comparators; value describes all candidates"
-          : "source candidates only; none reviewed as no-agent comparators" };
+        : verified ? "source candidates, including comparators reviewed under an agreed method; value describes all candidates"
+          : "source candidates only; none reviewed under an agreed method" };
   });
   if (!comparisons.length) {
     for (const [seq, metric] of baselineMetrics.entries()) comparisons.push({
@@ -95,25 +96,52 @@ export function reconcileBaselineTable(table: keyof BaselineTables, expected: Ro
 }
 
 type EvidenceVisual = { visual?: unknown; passed?: unknown };
+type EvidenceCheck = { id?: unknown; passed?: unknown; actualRows?: unknown };
 type ReportEvidence = {
   synthetic?: unknown; passed?: unknown; workspace?: { id?: unknown } | null; report?: { id?: unknown } | null;
-  external_baseline?: { records?: unknown; verified_comparators?: unknown } | null;
-  reconciliation?: { dataset?: unknown; calculation_version?: unknown; passed?: unknown }[];
+  external_baseline?: { records?: unknown; comparison_rows?: unknown } | null;
+  reconciliation?: { dataset?: unknown; calculation_version?: unknown; passed?: unknown; checks?: EvidenceCheck[] }[];
   dashboard?: { visuals?: EvidenceVisual[]; stored_report_matches_definition?: unknown; rendered?: { status?: unknown } } | null;
 };
 
 // Gates that evidence from a Fabric run cannot settle; they stay with the owner (#192) whatever the evidence says.
 export const baselineOwnerGates = [
   "Owner-approved reuse terms and Fabric publication route for public-source data (#192); the exporter refuses external baselines until then",
-  "A named review establishing no-agent status, original start and endpoint equivalence for each cohort record",
+  "An agreed cohort review method and comparability criteria, recorded in docs/decisions and added to agreedCohortReviewMethods",
+  "A named review under that method establishing no-agent status, original start and comparable measures for each cohort record",
   "Human inspection of the rendered report by a named viewer",
 ] as const;
 
-// Checks whether the evidence written by `fabric-kpis.mjs apply` shows the live report comparing a reviewed baseline with system KPIs.
+const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+export const comparisonRoundtripCheck = "fabric-external_baseline_comparisons-roundtrip";
+
+// Classifies every published comparison row per KPI so a missing system or baseline value is counted, never hidden.
+// A row counts as compared only when a system value sits beside a baseline value drawn from at least one admitted comparator.
+export function summariseBaselineComparisonRows(rows: Record<string, unknown>[]) {
+  const supplied = rows.filter((row) => row.dataset !== "NO-SYSTEM-DATA" && typeof row.case_id === "string" && !!row.case_id);
+  const metrics = baselineMetrics.map((metric) => {
+    const items = supplied.filter((row) => row.metric === metric);
+    const compared = items.filter((row) => row.calculation_version === baselineCalculationVersion && finite(row.system_value) &&
+      finite(row.baseline_value) && finite(row.baseline_observed) && row.baseline_observed > 0 &&
+      finite(row.verified_comparators) && row.verified_comparators > 0).length;
+    const baselineMissing = items.filter((row) => finite(row.system_value) && !finite(row.baseline_value)).length;
+    const systemMissing = items.filter((row) => !finite(row.system_value) && finite(row.baseline_value)).length;
+    const bothMissing = items.filter((row) => !finite(row.system_value) && !finite(row.baseline_value)).length;
+    return { metric, rows: items.length, compared, baseline_missing: baselineMissing, system_missing: systemMissing,
+      both_missing: bothMissing, coverage: items.length ? compared / items.length : null };
+  });
+  return { rows: rows.length, system_rows: supplied.length, compared: metrics.reduce((sum, item) => sum + item.compared, 0), metrics };
+}
+
+// Checks whether the evidence written by `fabric-kpis.mjs apply` shows the live report comparing a reviewed baseline with
+// system KPIs. Comparison checks use the comparison rows read back from Fabric, not counts from the source snapshot.
 export function assessBaselineReportEvidence(evidence: ReportEvidence) {
   const visual = (title: string) => (evidence.dashboard?.visuals ?? []).find((item) => item?.visual === title);
   const external = (evidence.reconciliation ?? []).find((item) => item?.dataset === "EXTERNAL-BASELINE");
-  const verified = evidence.external_baseline?.verified_comparators;
+  const roundtrip = (external?.checks ?? []).find((check) => check?.id === comparisonRoundtripCheck);
+  const raw = evidence.external_baseline?.comparison_rows;
+  const rows = Array.isArray(raw) && raw.every((row) => !!row && typeof row === "object") ? raw as Record<string, unknown>[] : null;
+  const comparison = rows ? summariseBaselineComparisonRows(rows) : null;
   const checks = [
     { id: "live-report", passed: typeof evidence.workspace?.id === "string" && typeof evidence.report?.id === "string",
       detail: "Fabric workspace and report identifiers are recorded" },
@@ -121,6 +149,14 @@ export function assessBaselineReportEvidence(evidence: ReportEvidence) {
       detail: "an external source snapshot was published, not only the unconfigured placeholder" },
     { id: "external-reconciliation", passed: external?.passed === true && external?.calculation_version === baselineCalculationVersion,
       detail: `external tables round-tripped under ${baselineCalculationVersion}` },
+    { id: "comparison-rows-reconciled", passed: !!rows && roundtrip?.passed === true && roundtrip.actualRows === rows.length,
+      detail: "the comparison rows in the evidence are the ones read back from Fabric and reconciled" },
+    { id: "system-cases", passed: !!comparison && comparison.system_rows > 0,
+      detail: "the published comparison contains supplied system cases, not only the no-system-data placeholder" },
+    { id: "per-kpi-accounting", passed: !!comparison && comparison.metrics.every((item) => item.rows > 0),
+      detail: "every KPI has comparison rows, with compared and missing values counted explicitly" },
+    { id: "matched-comparison", passed: !!comparison && comparison.compared > 0,
+      detail: "at least one system KPI value is shown beside a baseline value from a matched, admitted comparator" },
     { id: "coverage-visual", passed: visual(baselineVisualTitles.coverage)?.passed === true,
       detail: "the served coverage-by-KPI visual matched its source rows" },
     { id: "comparison-visual", passed: visual(baselineVisualTitles.comparison)?.passed === true,
@@ -129,9 +165,7 @@ export function assessBaselineReportEvidence(evidence: ReportEvidence) {
       detail: "the report Fabric holds is the one whose visuals were checked" },
     { id: "rendered-report", passed: evidence.dashboard?.rendered?.status === "exported",
       detail: "a rendered image is available for human inspection" },
-    { id: "reviewed-comparators", passed: typeof verified === "number" && verified > 0,
-      detail: "at least one reviewed no-agent comparator supplies baseline values; candidates alone do not" },
     { id: "run-passed", passed: evidence.passed === true, detail: "every reconciliation and dashboard check in the run passed" },
   ];
-  return { evidencePassed: checks.every((check) => check.passed), checks, ownerGates: [...baselineOwnerGates] };
+  return { evidencePassed: checks.every((check) => check.passed), checks, comparison, ownerGates: [...baselineOwnerGates] };
 }

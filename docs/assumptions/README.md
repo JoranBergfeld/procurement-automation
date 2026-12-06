@@ -32,7 +32,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [AI Act classification and logging](ai-act-classification.md) - assumed in lieu of legal/operational review; conservative high-risk planning, not approval.
 - [Agent autonomy and meaningful oversight](agent-autonomy.md) - assumed in lieu of legal/operational review; human approval alone has not established effective oversight.
 - [Business case and counterfactual](business-case-and-counterfactual.md)
-- [Public-data no-agent baseline](public-data-no-agent-baseline.md) - conditional matching bands, quarter, post-reform publication proxy and cohort-review sufficiency; comparability remains unverified.
+- [Public-data no-agent baseline](public-data-no-agent-baseline.md) - conditional matching bands, quarter, post-reform publication proxy and the agreed-review-method gate; comparability remains unverified.
 - [Successor platform sequencing](successor-platform-sequencing.md) - conditional sequencing premises; real-use approval and benefits remain unverified.
 - [Campaign measurement](campaign-measurement.md)
 - [Observed-effort monitoring](observed-effort-monitoring.md) - capture defaults off; synthetic active time is a limited signal; lawful basis and privacy notice are assumed in lieu of DPO/legal review, not approved.
