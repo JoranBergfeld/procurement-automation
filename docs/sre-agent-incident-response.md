@@ -116,7 +116,7 @@ Check the inventory after every redeploy. The script is read-only and fails on a
 pwsh verify-scope.ps1 -SubscriptionId <id>
 ```
 
-If the agent's identity is refused, the service may offer to run the same call with your credentials (an authorization request in the thread). Decline it for anything outside the monitored groups. The hook denies calls that name another resource group before this happens.
+If the agent's identity is refused, the service may offer to run the same call with your credentials (an authorization request in the thread). Decline it for anything outside the monitored groups. The hook fails closed before this happens: it denies Azure calls that name another resource group or subscription, or that it cannot verify as inside a monitored group (subscription-wide or unscoped commands, chained commands, and Azure calls from the terminal or code). Queries by App Insights appId or workspace ID are allowed only for IDs that `apply-config.ps1` resolved in the monitored groups, so rerun it after the monitoring is redeployed.
 
 ## Test drill
 
