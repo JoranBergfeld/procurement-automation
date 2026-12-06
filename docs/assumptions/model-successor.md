@@ -25,7 +25,7 @@ or any model upgrade.
    model change could break.
    - *Evidence:* none yet. No comparative campaign against the `gpt-4.1-mini`
      baseline has been recorded on #207.
-   - *Uncertainty:* the held-out set was not rerun, and the campaign covers a
+   - *Uncertainty:* the held-out run is pending, and the campaign covers a
      small number of tenders.
    - *If false:* a regression could reach qualification unnoticed.
 

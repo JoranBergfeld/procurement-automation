@@ -1,6 +1,6 @@
 # Successor to gpt-4.1-mini
 
-**Status:** Delegated decision for [#207](https://github.com/JoranBergfeld/procurement-automation/issues/207), pending owner ratification. The three new deployments exist in Azure. They were created directly because the shared promotion environments are not configured ([#192](https://github.com/JoranBergfeld/procurement-automation/issues/192)). The code is merged ([#225](https://github.com/JoranBergfeld/procurement-automation/pull/225), [#226](https://github.com/JoranBergfeld/procurement-automation/pull/226)). No comparative campaign against the `gpt-4.1-mini` baseline, application promotion or held-out run has been recorded on #207.
+**Status:** Delegated decision for [#207](https://github.com/JoranBergfeld/procurement-automation/issues/207), pending owner ratification. The three `gpt-5.4-mini` deployments exist in Azure. Their reconciliation through the shared pipeline is unverified until the shared environments are configured ([#192](https://github.com/JoranBergfeld/procurement-automation/issues/192)). The application promotion that switches the product model to `gpt-5.4-mini` is pending, as are the comparative campaign against the `gpt-4.1-mini` baseline and the held-out run.
 
 ## Decision
 
