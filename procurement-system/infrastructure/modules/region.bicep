@@ -62,6 +62,11 @@ module vault 'br/public:avm/res/key-vault/vault:0.15.0' = {
   }
 }
 
+module vaultEndpointInterfaceTags 'network-interface-tags.bicep' = {
+  name: 'nic-tags-kv-${location}'
+  params: { networkInterfaceId: vault.outputs.privateEndpoints[0].networkInterfaceResourceIds[0], tags: regionTags }
+}
+
 module containerEnvironment 'br/public:avm/res/app/managed-environment:0.17.1' = {
   name: 'cae-${location}'
   params: {

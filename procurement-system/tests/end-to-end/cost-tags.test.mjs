@@ -34,6 +34,7 @@ test("resource and module declarations pass tags without overriding owner", () =
     "Microsoft.OperationalInsights/workspaces", "Microsoft.Insights/components",
     "Microsoft.Insights/actionGroups", "Microsoft.Insights/scheduledQueryRules",
     "Microsoft.Insights/workbooks", "Microsoft.App/agents", "Microsoft.Resources/resourceGroups",
+    "Microsoft.AlertsManagement/smartDetectorAlertRules",
   ]);
   const nonTaggableTypes = new Set([
     "Microsoft.Authorization/roleAssignments", "Microsoft.Network/virtualNetworks/virtualNetworkPeerings",
@@ -78,6 +79,21 @@ test("promotion merges cost tags onto the resource group and the named release i
   assert.equal(JSON.parse(read("main.parameters.json")).parameters.releaseIdentityName.value, "${PROCUREMENT_RELEASE_IDENTITY_NAME=}");
   const workflow = readFileSync(resolve(infrastructure, "../../.github/workflows/promote-environment.yml"), "utf8");
   assert.match(workflow, /azd env set PROCUREMENT_RELEASE_IDENTITY_NAME "id-procurement-\$\{TARGET_ENVIRONMENT\}-release"/);
+});
+
+test("resources Azure creates for our private endpoints and Application Insights carry the cost tags", () => {
+  const nicTags = read("modules/network-interface-tags.bicep");
+  assert.match(nicTags, /resource networkInterfaceTags 'Microsoft\.Resources\/tags@[^']+' = \{\s+name: 'default'\s+scope: networkInterface\s+properties: \{ tags: union\(networkInterface\.\?tags \?\? \{\}, tags\) \}/);
+  assert.match(read("modules/datastore.bicep"), /module endpointInterfaceTags 'network-interface-tags\.bicep' = \[for \(location, i\) in locations: \{[\s\S]*?networkInterfaceId: endpoints\[i\]\.properties\.networkInterfaces\[0\]\.id, tags: tags/);
+  assert.match(read("modules/region.bicep"), /module vaultEndpointInterfaceTags 'network-interface-tags\.bicep'[\s\S]*?networkInterfaceId: vault\.outputs\.privateEndpoints\[0\]\.networkInterfaceResourceIds\[0\], tags: regionTags/);
+
+  const monitoring = read("modules/monitoring.bicep");
+  const rule = monitoring.match(/resource failureAnomalies 'Microsoft\.AlertsManagement\/smartDetectorAlertRules@[^']+' = \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(rule, "the auto-created Failure Anomalies rule is declared");
+  assert.match(rule, /name: 'Failure Anomalies - \$\{insights\.name\}'/, "same name as the rule Application Insights creates");
+  assert.match(rule, /tags: tags/);
+  assert.match(rule, /detector: \{ id: 'FailureAnomaliesDetector' \}/);
+  assert.match(rule, /actionGroups: \{ groupIds: \[actionGroupId\] \}/);
 });
 
 test("cost alerts stay off by default and, when enabled, every rule notifies the action group", () => {
