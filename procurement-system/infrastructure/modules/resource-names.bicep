@@ -15,6 +15,7 @@ func environmentResourceNames(environmentName string, locations string[], suffix
     runtime: empty(adoption) ? freshResourceName('id', environmentName, 'runtime', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-runtime'
     migration: empty(adoption) ? freshResourceName('id', environmentName, 'migration', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-migration'
     bootstrap: empty(adoption) ? freshResourceName('id', environmentName, 'bootstrap', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-bootstrap'
+    retention: empty(adoption) ? freshResourceName('id', environmentName, 'retention', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-retention'
     journey: empty(adoption) ? freshResourceName('id', environmentName, 'journey', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-journey'
     cost: empty(adoption) ? freshResourceName('id', environmentName, 'cost', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-cost'
   }
@@ -40,6 +41,7 @@ func environmentResourceNames(environmentName string, locations string[], suffix
     migrate: empty(adoption) ? freshResourceName('job-s', environmentName, '', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-migrate'
     'probe-rt': empty(adoption) ? freshResourceName('job-pr', environmentName, '', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-probe-rt'
     'probe-mig': empty(adoption) ? freshResourceName('job-pm', environmentName, '', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-probe-mig'
+    retention: empty(adoption) ? freshResourceName('job-r', environmentName, '', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-retention'
   }
   actionGroup: empty(adoption) ? freshResourceName('ag', environmentName, 'owner', suffix) : 'ag-procurement-${environmentAbbreviation(environmentName)}-${adoption.suffix}-owner'
   costJob: empty(adoption) ? freshResourceName('job-c', environmentName, '', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-cost'

@@ -41,3 +41,18 @@ EXEC(N'CREATE SECURITY POLICY procurement.case_isolation
   ADD BLOCK PREDICATE procurement_security.case_access(case_id) ON procurement.case_data_key AFTER INSERT,
   ADD BLOCK PREDICATE procurement_security.case_access(case_id) ON procurement.case_data_key AFTER UPDATE
   WITH (STATE = ON, SCHEMABINDING = ON);');`;
+
+// Additive: the runtime may only request that a key be shredded; the retention identity deletes requested keys with
+// expired ones. A request names the key, so the retention identity needs no read access to case ids or row ids.
+export const caseKeyShredSchema = `
+CREATE TABLE procurement.case_key_shred (
+  case_id nvarchar(128) NOT NULL, key_id uniqueidentifier NOT NULL,
+  requested_at datetime2 NOT NULL CONSTRAINT DF_case_key_shred_at DEFAULT SYSUTCDATETIME(),
+  CONSTRAINT PK_case_key_shred PRIMARY KEY (case_id, key_id)
+);
+CREATE INDEX IX_case_key_shred_key ON procurement.case_key_shred (key_id);
+CREATE INDEX IX_case_data_key_key ON procurement.case_data_key (key_id);
+EXEC(N'ALTER SECURITY POLICY procurement.case_isolation
+  ADD FILTER PREDICATE procurement_security.case_key_access(case_id) ON procurement.case_key_shred,
+  ADD BLOCK PREDICATE procurement_security.case_access(case_id) ON procurement.case_key_shred AFTER INSERT,
+  ADD BLOCK PREDICATE procurement_security.case_access(case_id) ON procurement.case_key_shred AFTER UPDATE;');`;

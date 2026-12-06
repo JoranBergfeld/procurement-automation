@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import sql from "mssql";
 import { bootstrapSchema } from "./bootstrap.ts";
 import { rollbackSqlTransaction } from "./transaction.ts";
-import { caseLedgerSchema } from "./case-ledger-schema.ts";
+import { caseKeyShredSchema, caseLedgerSchema } from "./case-ledger-schema.ts";
 import { callJournalSchema } from "./call-journal-schema.ts";
 
 // Ledger tables in the existing database: an append-only change log hash-chained by the application, and the current
@@ -29,6 +29,8 @@ const changes = [
   { version: 3, sql: caseLedgerSchema },
   // Additive: a write-ahead journal of model calls, so a call is attributed to its case even if its process stops.
   { version: 4, sql: callJournalSchema },
+  // Additive: runtime shred requests for keys that the retention identity deletes.
+  { version: 5, sql: caseKeyShredSchema },
 ];
 export const migrations = changes.map((migration) => ({
   ...migration, checksum: createHash("sha256").update(migration.sql).digest("hex"),

@@ -49,7 +49,9 @@ Native Ledger verification still passes after deleting non-ledger keys. This is 
 - **Storage guards.** Once a case is mapped, SQLite triggers in shared abort inserts and updates of its rows in every case-keyed table (`case-partition-not-routed`), whoever writes them. That includes inference-journal recovery and the X-Road adapter, which receive only the shared store and therefore now fail closed rather than routing. The shared server also refuses `400` or `409` for a mapped case that appears only in a form, JSON (including escaped) or multipart body.
 - **Reference data.** `system_limit_policies` is snapshot-copied into each new or split partition, because case limits name policies by text. Later changes in shared do not propagate.
 - **Recoverable creation.** `create(root, reference, actor, content?)` seeds the partition before the shared map commits. A retry after a lost map commit resumes registration instead of orphaning the partition. Optional `content` is written in the seed. Before the map is published, it is checked with `verify` against the still-unmapped partition, rewritten once if needed, and otherwise refused with `case-partition-content-unverified`.
-- **Authorisation shredding.** `shredCaseAuthorization(shared, partitions, reference)` requires a released case. In one shared commit it deletes the case's rows from every shared authorisation table and records their ledger row ids in `case_authorization_shred`. It then asks the backend to mark every key that encrypted any version of those rows, including their history and the deletion tombstones. The retention job deletes marked keys with expired ones. A retry finds keys that a lost request left behind. Only the in-memory backend implements the request so far.
+- **Authorisation shredding.** `shredCaseAuthorization(shared, partitions, reference)` requires a released case. In one shared commit it deletes the case's rows from every shared authorisation table and records their ledger row ids in `case_authorization_shred`. It then asks the backend to mark every key that encrypted any version of those rows, including their history and the deletion tombstones. The retention job deletes marked keys with expired ones. A retry finds keys that a lost request left behind. Both backends implement the request.
+- **SQL key-shred requests (migration v5).** `procurement.case_key_shred(case_id, key_id)` records keys marked for deletion. It is under the same case RLS policy (filter and after-insert/update block predicates), so the runtime can request shredding only for its current case. The runtime is denied `UPDATE` and `DELETE` on it, so a request cannot be withdrawn. `requestShred` is idempotent and returns the number of requested keys still held; callers may retry until it reports 0. The retention role reads only `key_id` from it and from `case_data_key`, and `retain` deletes keys that are expired or requested. Bootstrap must be rerun after v5 to apply these grants.
+- **Scheduled retention (opt-in).** Setting `caseRetentionSchedule` (a five-field cron) on the data scope deploys the `id-retention` identity and a scheduled `sql-retention` job running `case-retention-job.ts` with synthetic-only settings. The retention client ID reaches only the bootstrap job, which creates its `procurement_retention` user. Empty (the default) deploys neither. No environment enables it yet.
 
 ### Shared-table inventory after a case is split and its authorisation shredded
 
@@ -66,7 +68,7 @@ The shared partition itself has no retention schedule.
 ### Known gaps
 
 - The SQL inference call journal (`procurement.inference_call_journal.entry_json`) stores `caseReference` in plaintext in an append-only table, outside case keys. Routing reconciliation to case partitions would not make it shreddable. It is a retention gap to resolve before real use.
-- SQL key-shred requests, a SQL-backend split run and scheduled deployment of the retention job are not implemented in this change.
+- Observed-effort and other application-level record cleanup inside case partitions is owned by the routed handlers (#203); the storage layer supplies the durable `shred`.
 - The storage guards cover inserts and updates in tables with a case key column. They do not cover deletes, or foreign-key descendant tables without such a column.
 
 - The legacy checkpoint, the v2 workspace ledger and the migration source image remain append-only plaintext and cannot be shredded. This is tolerable only because the data is synthetic.
@@ -80,10 +82,10 @@ The shared partition itself has no retention schedule.
 - Cases not named in `CASE_LEDGER_SPLIT_CASES` stay in the shared workspace. Splitting after shared is seeded is not supported yet.
 - Authorization tables stay shared plaintext, including `access_case_resources.private_content`, until the released case is shredded with `shredCaseAuthorization`. Releasing a case unroutes it at once, but access revocation is not atomic with an in-flight write.
 - Offer action identity moving to `(tender_id, action_id)` (#203) is compatible if the new tables carry `tender_id` or declare foreign keys; otherwise they surface as `unassigned_tables` and the case stays unroutable.
-- The case split has been exercised against the in-memory ledger only; the SQL backend stores `case_<reference>` partitions through the same `case_id` column but no SQL split run was observed.
+- `case-partitions-sql.test.mjs` runs a legacy split, case creation, release, `shredCaseAuthorization`, retention and native Ledger verification on a disposable local SQL Server 2022. No live Azure SQL split was observed.
 - Revoking access does not fence an in-flight write that already passed authorization, and does not shred keys.
 - Backup erasure is bounded by a declared window, not observed. Long-term retention being disabled is not verified.
-- Scheduled deployment of the job, authority retention/hold administration, backup/key custody, live Azure qualification and owner ratification remain open.
+- Enabling the retention schedule in an environment, authority retention/hold administration, backup/key custody, live Azure qualification and owner ratification remain open.
 
 ## Sources
 

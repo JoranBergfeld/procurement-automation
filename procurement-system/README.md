@@ -1946,20 +1946,25 @@ Previously exported plaintext, process-memory forensic erasure, SQL backups
 and lagging geo-secondary keys are not covered.
 
 The administrator's bootstrap creates the `procurement_retention` role.
-Rerun bootstrap after v3 to grant only key deletion and expiry-column reads,
+Rerun bootstrap after v3 and again after v5 to grant only key deletion,
+expiry-column reads and `key_id` reads of shred requests,
 and optionally supply a distinct `RETENTION_CLIENT_ID` to provision its
-contained job identity. Runtime key update/deletion is explicitly denied.
+contained job identity. Runtime key update/deletion, and update/deletion of
+shred requests, is explicitly denied.
 No live identities or deployment resources are changed by this PR.
 Using that job identity's managed-identity SQL settings, run
-`node src\storage\case-retention-job.ts` to delete due keys and emit counts;
+`node src\storage\case-retention-job.ts` to delete expired and shred-requested
+keys and emit counts;
 failures propagate. The job refuses real-data/production mode before connecting.
 Its report states `primary_expired_keys_remaining`; `secondary_erasure`, polled
 on `AZURE_SQL_SECONDARY_SERVER` or `no-geo-secondary-configured`; and
 `backup_erasure`, the declared `SQL_BACKUP_RETENTION_DAYS` window (1-35,
 otherwise `unknown`) with long-term retention `must-be-disabled-unverified`.
 It exits non-zero while keys remain or erasure is unconfirmed. Backup erasure
-is a declared bound, not an observation. It is not scheduled or deployed by
-this change.
+is a declared bound, not an observation. Setting the data-scope parameter
+`caseRetentionSchedule` (a five-field cron, empty by default) deploys the
+`id-retention` identity and a scheduled `sql-retention` job; no environment
+sets it yet.
 
 `case-ledger.test.mjs` exercises store/domain isolation, expiry, minimum-based
 schedules and in-flight revocation. `case-ledger-sql.test.mjs` uses the same

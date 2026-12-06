@@ -119,4 +119,10 @@ export const bootstrapGrants = `
       DENY UPDATE, DELETE ON OBJECT::procurement.case_data_key TO procurement_runtime;
       GRANT DELETE ON OBJECT::procurement.case_data_key TO procurement_retention;
       GRANT SELECT ON OBJECT::procurement.case_data_key (expires_at) TO procurement_retention;
+    END;
+    IF OBJECT_ID('procurement.case_key_shred') IS NOT NULL
+    BEGIN
+      DENY UPDATE, DELETE ON OBJECT::procurement.case_key_shred TO procurement_runtime;
+      GRANT SELECT ON OBJECT::procurement.case_key_shred (key_id) TO procurement_retention;
+      GRANT SELECT ON OBJECT::procurement.case_data_key (key_id) TO procurement_retention;
     END;`;
