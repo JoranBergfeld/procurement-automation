@@ -33,7 +33,8 @@ export interface LedgerRepository {
   // sequence; a touched row absent from the result has never been committed.
   read(after: number, touched?: string[]): Promise<LedgerRead>;
   // Appends a change that must directly follow the head; otherwise it rejects with a "Checkpoint conflict".
-  append(change: LedgerChange): Promise<{ committedAt: string } | void>;
+  append(change: LedgerChange): Promise<{ committedAt: string; sha256?: string } | void>;
+  validateRead?(): Promise<void>;
   confirmOnSecondary?(commit: CheckpointCommit, timeoutMs: number): Promise<SecondaryConfirmation>;
   close(): Promise<void>;
 }
@@ -236,6 +237,7 @@ export function restoreDatabase(path: string, read: LedgerRead): DatabaseSync {
 export async function openLedgerWorkspace(
   repository: LedgerRepository,
   initialize: (db: DatabaseSync) => void = () => {},
+  options: { memoryOnly?: boolean; refreshEveryOperation?: boolean; discardAfterOperation?: boolean } = {},
 ): Promise<WorkspaceStore> {
   const directory = await mkdtemp(join(tmpdir(), "procurement-ledger-"));
   let generation = 0;
@@ -248,14 +250,14 @@ export async function openLedgerWorkspace(
   let closed = false;
 
   async function sync() {
-    const full = repair === "full" || !db || !head;
+    const full = options.refreshEveryOperation || repair === "full" || !db || !head;
     const touched = repair === "full" ? [] : [...repair.entries()];
     const read = await repository.read(full ? 0 : head!.sequence, touched.map(([rowId]) => rowId));
     if (!read.head) throw new Error("The ledger store is empty; import the checkpoint before opening it");
     if (read.full) {
       db?.close();
       cache = new Map();
-      db = restoreDatabase(join(directory, `workspace-${++generation}.sqlite`), read);
+      db = restoreDatabase(options.memoryOnly ? ":memory:" : join(directory, `workspace-${++generation}.sqlite`), read);
     } else {
       const returned = new Set(read.rows.map((row) => row.rowId));
       const missing = touched.filter(([rowId]) => !returned.has(rowId)).map(([, row]) => ({ ...row, data: null }));
@@ -291,6 +293,7 @@ export async function openLedgerWorkspace(
       try {
         output = await operation(local);
         changeset = session.changeset();
+        await repository.validateRead?.();
       } catch (error) {
         try { changeset = session.changeset(); } catch { changeset = undefined; }
         remember(changeset, schemaOf(local) !== schemaBefore);
@@ -312,7 +315,7 @@ export async function openLedgerWorkspace(
       if (schemaChanged) cache = new Map();
       const rows = schemaChanged ? allRows(local, cache) : [...touched.values()].map((row) => rowFor(local, cache, row.table, row.key));
       const change = buildChange(head, rows, schemaChanged ? schemaAfter : null, sequencesAfter);
-      let committed: { committedAt: string } | void;
+      let committed: { committedAt: string; sha256?: string } | void;
       try {
         committed = await repository.append(change);
       } catch (error) {
@@ -321,8 +324,16 @@ export async function openLedgerWorkspace(
         throw error;
       }
       const committedAt = committed?.committedAt ?? new Date().toISOString();
-      head = { sequence: change.sequence, sha256: change.sha256, sequences: change.sequences, committedAt };
-      return { output, commit: { version: change.sequence, sha256: change.sha256, committedAt } };
+      const committedSha256 = committed?.sha256 ?? change.sha256;
+      head = { sequence: change.sequence, sha256: committedSha256, sequences: change.sequences, committedAt };
+      return { output, commit: { version: change.sequence, sha256: committedSha256, committedAt } };
+    }).finally(() => {
+      if (options.discardAfterOperation) {
+        db?.close();
+        db = undefined;
+        cache = new Map();
+        repair = "full";
+      }
     });
     pending = result.then(() => undefined, () => undefined);
     return result;

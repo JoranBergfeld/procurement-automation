@@ -25,6 +25,7 @@ const REQUIRED_TABLES: Record<string, string> = {
 export async function verifyDatabaseLedger(
   pool: sql.ConnectionPool,
   nvarcharMax: SqlParameterType,
+  scope: "workspace" | "case" = "workspace",
 ): Promise<LedgerVerificationEvidence> {
   const database = await pool.request().query<{ database_name: string; is_ledger_on: boolean | number }>(
     "SELECT DB_NAME() AS database_name, is_ledger_on FROM sys.databases WHERE database_id = DB_ID()",
@@ -33,10 +34,12 @@ export async function verifyDatabaseLedger(
   if (!state) throw new Error("SQL Ledger verification could not read the database state");
   const tables = await pool.request().query<{ name: string; ledger_type: string }>(
     `SELECT name, ledger_type_desc AS ledger_type FROM sys.tables
-      WHERE schema_id = SCHEMA_ID('procurement') AND name IN ('workspace_change', 'workspace_row') ORDER BY name`,
+      WHERE schema_id = SCHEMA_ID('procurement') AND name IN ('${scope}_change', '${scope}_row') ORDER BY name`,
   );
   const ledgerTables = tables.recordset ?? [];
-  const tablesReady = Object.entries(REQUIRED_TABLES)
+  const requiredTables = scope === "case"
+    ? { case_change: "APPEND_ONLY_LEDGER_TABLE", case_row: "UPDATABLE_LEDGER_TABLE" } : REQUIRED_TABLES;
+  const tablesReady = Object.entries(requiredTables)
     .every(([name, type]) => ledgerTables.some((table) => table.name === name && table.ledger_type === type));
   if (Number(state.is_ledger_on) !== 1 && !tablesReady) {
     throw new Error("SQL Ledger verification requires the procurement ledger tables or a Ledger-enabled database");
