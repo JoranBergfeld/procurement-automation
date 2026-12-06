@@ -55,6 +55,8 @@ export const OPERATIONS: Operation[] = [
 ];
 
 type AccessAudit = { events: any[]; assignments: any[]; queue: any[] };
+// What several records say about the same thing: the value they share, or each value when they differ.
+const shared = (values: unknown[]) => new Set(values.map((value) => JSON.stringify(value))).size === 1 ? values[0] : oneOrList(values);
 const sameAssignment = (a: any, b: any) => a.subject === b.subject && a.case_id === b.case_id && a.action === b.action;
 // The assignment status each accepted administrative change leaves behind.
 const LEAVES: Record<string, string> = { accepted: "active", approved: "active", revoked: "revoked", "awaiting-independent-approval": "pending" };
@@ -90,9 +92,11 @@ function accessAudit(evidence: string, response: PortalObservation): unknown {
       const revocation = events.find((event) => event.event === "revoke");
       return revocation && (typeof revocation.created_at === "string" && !Number.isNaN(Date.parse(revocation.created_at)) ? "present" : "absent");
     }
-    case "read-only.audit.queued-case-action.final-authorization": return queue[0]?.result;
-    case "read-only.audit.queued-case-action.commit-state": return queue[0]?.commit_state;
-    case "read-only.audit.completed-case-action.retention-state": return events.find((event) => event.event === "completed-case-edit")?.result;
+    // Every queued and every completed action on the record, not one picked by position.
+    case "read-only.audit.queued-case-action.final-authorization": return shared(queue.map((item) => item.result));
+    case "read-only.audit.queued-case-action.commit-state": return shared(queue.map((item) => item.commit_state));
+    case "read-only.audit.completed-case-action.retention-state":
+      return shared(events.filter((event) => event.event === "completed-case-edit").map((event) => event.result));
     case "read-only.audit.admin-river.attempt-to-change-cedar-assignment": {
       const attempt = events.find((event) => event.actor === RIVER_ADMIN.identity && ["grant", "revoke"].includes(event.event));
       if (!attempt) return undefined;
