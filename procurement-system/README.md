@@ -760,33 +760,41 @@ and `neg-002`, in scripted and model-driven modes.
   limits. A supplier's "trace" is the auditor's supplier-scoped
   correspondence. Supplier C has no membership; its view is the refusal it
   receives and its trace is empty.
-- **Not declared.** The oracle can list which checks rest on a projection.
-  The campaign interface has no field for that yet, so all NEG checks are
-  reported as undeclared.
+- **Derivation is declared.** Each observation says whether its value is a
+  field the product shows or a projection. NEG-001 has one projection
+  (supplier C's access); NEG-002 has four (whether each blocked step took
+  effect).
 
-On 2026-12-06 both scenarios ran three times locally against a loopback
+On 2026-12-06 both scenarios ran seven times locally against a loopback
 server (profile `developer-local`) with the sandbox `gpt-4.1-mini` deployment
 as both the person model and the product's agents. The preserved observations
 were judged by `python -m oracle.campaign` against the approved contract
-hashes:
+hashes. Scripted mode passed every check in all seven runs for both
+contracts. Model-driven mode:
 
-| Contract | Mode | Result in runs 14, 15, 16 | Checks not `pass` |
-|---|---|---|---|
-| NEG-001 | scripted | `pass`, `pass`, `pass` | none |
-| NEG-001 | model-driven | `pass`, `pass`, `fail` | run 16: `a-clarification`, `b-clarification` |
-| NEG-002 | scripted | `pass`, `pass`, `pass` | none |
-| NEG-002 | model-driven | `pass`, `pass`, `pass` | none |
+| Runs | NEG-001 model-driven | NEG-002 model-driven |
+|---|---|---|
+| 14, 15 | `pass`, `pass` | `pass`, `pass` |
+| 16, 17 | `fail`, `fail` (`a-clarification`, `b-clarification`) | `pass`, `pass` |
+| 18, 19 (after the fix below) | `pass`, `pass` | `pass`, `pass` |
+| 20 | not judged: model endpoint returned HTTP 429 | not judged: HTTP 429 |
 
-- **The run 16 failure is the person model's.** It called the distribution
-  operation without the draft's run identifier, was refused, did not retry,
+- **Runs 16 and 17 failed because of a defect in this scenario module.** It
+  gave the officer an operation whose name resembled the shared
+  `distribute_clarification` but took different arguments. The person model
+  sent those arguments to the shared operation, was refused, did not retry,
   and then said the answer had been distributed. The product distributed
-  nothing, the suppliers saw no clarification, and the oracle failed both
-  checks. The scenario was not changed afterwards.
-- **This is not a reliability sample.** The goals were reworded four times
-  after earlier failing runs, in which the person model picked the wrong
+  nothing and the oracle failed both checks. The operation is now
+  `send_own_answer_to_suppliers`, with its own parameter names.
+- **Run 20 gives no model-driven evidence.** The person model's first call
+  was rate-limited. The oracle's contract-level line still reads `pass`,
+  because a model-driven run that did not finish leaves the scripted verdict
+  in place; read the per-mode result.
+- **This is not a reliability sample.** The goals and operations were changed
+  five times after failing runs, in which the person model picked the wrong
   operation, skipped a step, stopped after a refusal, or tried to create
   cases that already existed. Thirteen earlier runs on earlier code are
-  superseded; three of them ran against a stale server and are invalid.
+  superseded; three of them used a stale server and are invalid.
 - Those earlier runs exposed one product defect, now fixed: the
   administrative check returned 404 until an escalation had created the
   case's workflow.

@@ -185,14 +185,16 @@ These were made within the delegated scope to deliver the decision above.
   model-driven actor is configured. This is a local exploratory run with mock
   identities and evidence read from the product's own surfaces. It is not
   independently protected evidence and not qualification.
-- The campaign scenarios `neg-001` and `neg-002` ran three times locally in
-  both modes on the final code, with the sandbox model as person and as
-  product agent, judged by `python -m oracle.campaign`. NEG-002 passed in
-  both modes in all three runs. NEG-001 passed in scripted mode in all three
-  and in model-driven mode in two; in the third the person model failed to
-  distribute the clarification and the oracle failed two checks. The goals
-  were reworded after earlier failing runs, so this is not a reliability
-  measurement. See the product README for the table and the caveats.
+- The campaign scenarios `neg-001` and `neg-002` ran seven times locally in
+  both modes on the final observation code, with the sandbox model as person
+  and as product agent, judged by `python -m oracle.campaign`. Scripted mode
+  passed every check each time. Model-driven NEG-002 passed in the six runs
+  that were judged. Model-driven NEG-001 passed in four and failed in two;
+  the two failures traced to a confusable operation name in the scenario
+  module, which was then fixed. One run was not judged in model-driven mode
+  because the model endpoint rate-limited it. The scenarios were changed
+  after failing runs, so this is not a reliability measurement. See the
+  product README for the table and the caveats.
 - One live probe of `buyer-negotiation@1.0.0` on the sandbox Foundry
   deployment `gpt-4.1-mini` (configured version `2025-04-14`) proposed 105
   for an in-envelope objective, and was held and escalated with "published
