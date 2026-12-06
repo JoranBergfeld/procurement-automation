@@ -2576,7 +2576,7 @@ npm run report:campaign -- --manifest=<campaign-manifest.json> --costs=azure-cos
 - treat workflow, buyer context, competitiveness and SME status as campaign-declared labels;
 - exclude a run whose image digest does not match the manifest or whose case is not in its image;
 - treat the bids of a run with no offer stage as unknown, never as zero bids;
-- report disputes and incident classification as unknown, because the workspace records neither;
+- report dispute rates only where the review register has declared applicability and complete coverage; incident classification remains unknown;
 - run four record-consistency guardrail checks per image and list restricted access and disclosure as not performed; every compliance assessment is `unknown`;
 - label each business-case figure as an observation, a labelled estimate, an assumption or a gap, and leave attribution, ROI, payback and NPV unknown.
 
@@ -2666,8 +2666,10 @@ curl -H 'Cookie: mock_session=programme-owner' http://127.0.0.1:3000/reporting/o
 curl -H 'Cookie: mock_session=assurance-owner' http://127.0.0.1:3000/reporting/outcomes/audit
 ```
 
-The report uses a **closed fictional snapshot** as of 2026-03-01T00:00:00Z;
-the response always names that snapshot, not the current time. Optional
+The fixture sections use a **closed fictional snapshot** as of 2026-03-01T00:00:00Z;
+the response names that snapshot. The separate `disputeRegister` section is
+current register data and has its own `asOf` and explicitly limited population.
+Optional
 `as_of` must be offset-qualified and match the snapshot instant; earlier or
 later instants are rejected. The populations,
 buyer contexts, source register, calculation version and event provenance are
@@ -2681,13 +2683,41 @@ The effort fixture separately covers two explicitly observed started responses
 in OPEN-SYN-001, not all bids or a complete supplier-effort population for
 the competition fixture. Check coverage uses the known-applicable denominator
 and displays unknown applicability separately.
-Unmatched applications without a known context are reported globally rather
-than assigned to a buyer. Results are grouped by workflow and fictional buyer;
+The fixture workflow groups are not linked to the operational register; their
+dispute values are marked not-associated. Results are grouped by workflow and fictional buyer;
 guardrail results also retain those dimensions. The assurance export includes
 synthetic observation classifications and source-event references, not bid
 content. A pass or zero observed breaches is never a compliance finding;
 suspected and confirmed incidents are separately recorded, not inferred from
 check counts. Mock identities do not provide production access control.
+
+### Synthetic review-application register (#151)
+
+The register is synthetic only. Its officer-entry and external-source decision,
+measurement definitions and open approvals are in the
+[decision](../docs/decisions/review-application-register.md) and
+[assumptions](../docs/assumptions/review-application-register.md). It is not a
+real-use register. The synthetic officer page is linked from a case at
+`/workspace/officer/<case>` and is also at
+`/review-applications/page?case=<case>`.
+
+`officer-case-001` can call the following form-encoded endpoints; suppliers
+and reporting identities cannot read entries:
+
+| Operation | Endpoint and fields |
+|---|---|
+| Create | `POST /review-applications`: `case`, `review_reference`, `filed_on` (YYYY-MM-DD), `applicant_role` (`supplier` or `other`), `decision`, `status` (`pending` or `resolved`), `outcome` (`pending`, `upheld`, `not-upheld` or `other`). Status and outcome must agree. |
+| Update | `POST /review-applications/<id>` with the same complete set of fields. |
+| Link evidence | Include `evidence_request_id` once per #53 request, up to 20; each must match the case, review reference and contested decision. Each update replaces the links. This does not grant evidence access. |
+| Read | `GET /review-applications?case=<case>` returns current entries, coverage and append-only application and coverage histories. |
+| Declare coverage | `POST /review-applications/coverage`: `case`, `challengeable` (`yes`, `no`, `unknown`), `complete` (`yes` or `no`). Only a challengeable case can be complete; changes invalidate completeness. |
+
+The register stores a role, not bidder identity. Free-text fields must not
+contain real personal or confidential data. Reporting aggregates only cases
+with register activity or declarations and labels this scope; it does not
+assert the rest of the workspace is covered. Campaign reports use each
+manifest's need case and show unknown applicability and incomplete coverage
+instead of assuming missing entries mean zero disputes.
 
 OUTCOME-001 and OUTCOME-002 had no approval records on this branch when tested.
 The scripted tests use independently hand-calculated literal expectations, but
