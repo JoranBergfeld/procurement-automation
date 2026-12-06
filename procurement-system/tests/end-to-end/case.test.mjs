@@ -47,7 +47,8 @@ test("the agents-off assignment survives a workspace restart", async () => {
   await workspace(async ({ start, stop }) => {
     let base = await start();
     assert.equal((await post(base, "/cases", { reference: "CASE-001-SYNTHETIC", need: "Synthetic notebooks",
-      quantity: "2", agent_mode: "off", assignment_reason: "Synthetic comparison" })).status, 303);
+      quantity: "2", agent_mode: "off", assignment_reason: "Synthetic comparison",
+      procedure_type: "open-procedure" })).status, 303);
     await stop();
     base = await start();
     const audit = await (await fetch(`${base}/audit/cases/CASE-001-SYNTHETIC`, {
@@ -55,6 +56,10 @@ test("the agents-off assignment survives a workspace restart", async () => {
     })).json();
     assert.equal(audit.case.agent_assignment.mode, "off");
     assert.equal(audit.case.agent_assignment.method, "manual-non-randomised");
+    const context = await (await fetch(`${base}/measurement/cases/CASE-001-SYNTHETIC/context`, {
+      headers: { cookie: "mock_session=officer-case-001" },
+    })).json();
+    assert.deepEqual([context.workflow, context.competitive], ["open-procedure", true]);
     assert.equal((await post(base, "/cases/CASE-001-SYNTHETIC/requirements-agent/propose", {})).status, 409);
   });
 });

@@ -45,11 +45,13 @@ status, review applications or human effort as zero. Public notice dates
 without time precision do not become fabricated elapsed hours.
 
 The existing campaign and fixture KPIs remain synthetic. Supplemental matching
-context is a declared input, not a product record. Product dimensions and SME
-provenance belong to [#150](https://github.com/JoranBergfeld/procurement-automation/issues/150),
-the dispute register to [#151](https://github.com/JoranBergfeld/procurement-automation/issues/151),
+context is a declared input, not a product record; product procedure and buyer
+categories are not automatically equated to public-source codes. The later
+[#150 implementation](product-measurement-context.md) supplies product-backed
+SME metrics where response confirmations exist, but does not approve real-user
+operation. The dispute register belongs to
+[#151](https://github.com/JoranBergfeld/procurement-automation/issues/151)
 and the authoritative ledger to [#153](https://github.com/JoranBergfeld/procurement-automation/issues/153).
-This decision does not implement their scope or approve real-user operation.
 
 ## Context and consequences
 

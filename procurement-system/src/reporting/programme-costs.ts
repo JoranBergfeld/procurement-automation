@@ -382,6 +382,6 @@ export function campaignProgrammeCosts(campaign: Campaign, manifestPath: string,
   const report = calculateProgrammeCosts(units, model, asOf, incompleteModes);
   return { campaign: campaign.manifest.campaign, synthetic: true, ...report,
     excludedUnits: campaign.units.filter((unit) => unit.excluded).map((unit) => ({ id: unit.id, mode: unit.mode, reason: unit.excluded })),
-    limitations: [...report.limitations, "Workflow labels and the relationship between fixture cases are campaign-declared, not product workflow data.",
+    limitations: [...report.limitations, "Workflow comes from the case record when available; the relationship between fixture cases is campaign-declared.",
       ...(reusedImages.length ? ["A workspace image is reused by multiple units; their mode populations are incomplete."] : [])] };
 }

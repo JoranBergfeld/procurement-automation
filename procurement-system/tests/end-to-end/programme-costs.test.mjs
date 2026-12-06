@@ -185,6 +185,8 @@ test("campaign report reads case-scoped workspace telemetry and places the cost 
   try {
     const image = workspaceImage(directory, "workspace.sqlite", (workspace) => {
       workspace.needCase("COST-CASE-SYNTHETIC", "2026-12-01T08:00:00Z");
+      workspace.caseContext("COST-CASE-SYNTHETIC", "2026-12-01T08:00:00Z",
+        { procedure: "open-procedure", buyerType: "local-authority", competitive: true });
       workspace.effort("COST-CASE-SYNTHETIC", "buyer", 1, "measured", "2026-12-01T09:00:00Z");
       workspace.effortComplete("COST-CASE-SYNTHETIC", "buyer", "2026-12-01T09:00:00Z");
       workspace.agentRun("COST-CASE-SYNTHETIC", "run-1", "requirements", "proposed", "2026-12-02T10:00:00Z");
@@ -192,7 +194,7 @@ test("campaign report reads case-scoped workspace telemetry and places the cost 
         JSON.stringify({ inputTokens: 1000, outputTokens: 100, cachedInputTokens: 200 }), "run-1");
     });
     const manifest = { campaign: "TEST", synthetic: true, exportedAt: asOf, units: [{
-      case: "COST-CASE-SYNTHETIC", workspace: "workspace-1", mode: "scripted", workflow: "open", unit: "procedure",
+      case: "COST-CASE-SYNTHETIC", workspace: "workspace-1", mode: "scripted", workflow: "wrong-manifest-workflow", unit: "procedure",
       publicationApplicable: false, competitive: false, ...image,
       fixtures: { needCase: "COST-CASE-SYNTHETIC", limitsTender: null, reviewTender: null },
     }] };
@@ -202,7 +204,7 @@ test("campaign report reads case-scoped workspace telemetry and places the cost 
     const campaign = loadCampaign(manifestPath);
     const report = campaignProgrammeCosts(campaign, manifestPath, parseProgrammeCostModel(modelInput()), asOf);
     nearly(report.units[0].inference.byAgent.requirements.amount, 0.0022);
-    nearly(report.datasets.scripted.workflows.open.costPerProcedure, 680.0022);
+    nearly(report.datasets.scripted.workflows["open-procedure"].costPerProcedure, 680.0022);
     const script = fileURLToPath(new URL("../../scripts/campaign-report.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [script, `--manifest=${manifestPath}`, `--cost-model=${inputPath}`, `--out=${out}`],
       { encoding: "utf8", timeout: 60_000 });
@@ -220,7 +222,7 @@ test("campaign report reads case-scoped workspace telemetry and places the cost 
     assert.equal(baseline.status, 0, baseline.stderr);
     const unpriced = JSON.parse(readFileSync(join(withoutModel, "programme-costs.json"), "utf8"));
     assert.equal(unpriced.units[0].inference.amount, null);
-    assert.equal(unpriced.datasets.scripted.workflows.open.costPerProcedure, null);
+    assert.equal(unpriced.datasets.scripted.workflows["open-procedure"].costPerProcedure, null);
     assert.match(readFileSync(join(withoutModel, "summary.md"), "utf8"), /Cost per procedure or call-off/);
 
     const duplicate = { ...manifest.units[0], workspace: "workspace-2" };
@@ -228,7 +230,7 @@ test("campaign report reads case-scoped workspace telemetry and places the cost 
     const reused = campaignProgrammeCosts(loadCampaign(manifestPath), manifestPath, parseProgrammeCostModel(modelInput()), asOf);
     assert.equal(reused.datasets.scripted.populationComplete, false);
     assert.ok(reused.datasets.scripted.populationIncompleteReasons.includes("campaign-unverified-or-excluded"));
-    assert.equal(reused.datasets.scripted.workflows.open.costPerProcedure, null);
+    assert.equal(reused.datasets.scripted.workflows["open-procedure"].costPerProcedure, null);
     assert.ok(reused.limitations.some((item) => item.includes("reused")));
 
     writeFileSync(join(directory, "workspace.sqlite"), "changed");
