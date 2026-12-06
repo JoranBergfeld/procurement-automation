@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { initAccess } from "../officer-workspace/access.ts";
 import { seedAccess } from "../campaign/fixtures/access.ts";
-import { initEscalations } from "../officer-workspace/escalation.ts";
+import { initEscalations, seedEscalationProcedures } from "../officer-workspace/escalation.ts";
 import { initLimits } from "../officer-workspace/limits.ts";
 import { seedLimits } from "../campaign/fixtures/limits.ts";
 import { initOffers } from "../officer-workspace/offers.ts";
@@ -12,7 +12,7 @@ import { initReviews } from "../officer-workspace/reviews.ts";
 import { initAward } from "../officer-workspace/award.ts";
 import { seedReviewTenders } from "../campaign/fixtures/review-tenders.ts";
 import { initClarifications } from "../officer-workspace/clarifications.ts";
-import { initTransparency } from "../officer-workspace/transparency.ts";
+import { initTransparency, seedTransparencyFixtures } from "../officer-workspace/transparency.ts";
 import { initOperations } from "../officer-workspace/operations.ts";
 import { initWorkspace } from "../officer-workspace/workspace.ts";
 import { initQualification } from "../officer-workspace/qualification.ts";
@@ -32,14 +32,21 @@ import { initA2AXRoad } from "../officer-workspace/a2a-xroad.ts";
 import { initProductData } from "../officer-workspace/product-data.ts";
 import { initAgentAssignments } from "../officer-workspace/agent-assignment.ts";
 import { seedNegotiationCases } from "../campaign/fixtures/negotiation.ts";
+import { initCasePartitionMap } from "./case-partition-map.ts";
 
-function seedOnce(db: DatabaseSync, version: string, seed: (database: DatabaseSync) => void): void {
+export type WorkspaceInitialization = {
+  /** False records every synthetic fixture version without seeding it, so the workspace starts with no fixture cases. */
+  fixtures?: boolean;
+};
+
+function seedOnce(db: DatabaseSync, version: string, seed: (database: DatabaseSync) => void, fixtures = true): void {
   if (db.prepare("SELECT 1 FROM synthetic_seed_migrations WHERE version = ?").get(version)) return;
-  seed(db);
+  if (fixtures) seed(db);
   db.prepare("INSERT INTO synthetic_seed_migrations VALUES (?, ?)").run(version, new Date().toISOString());
 }
 
-export function initializeWorkspace(db: DatabaseSync): void {
+export function initializeWorkspace(db: DatabaseSync, options: WorkspaceInitialization = {}): void {
+  const seed = (version: string, fixture: (database: DatabaseSync) => void) => seedOnce(db, version, fixture, options.fixtures !== false);
   db.exec(`
     PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS synthetic_seed_migrations (
@@ -77,21 +84,23 @@ export function initializeWorkspace(db: DatabaseSync): void {
   `);
   initAgentAssignments(db);
   initAccess(db);
-  seedOnce(db, "access-v1", seedAccess);
+  seed("access-v1", seedAccess);
   initEscalations(db);
+  seed("escalation-procedures-v1", seedEscalationProcedures);
   initLimits(db);
-  seedOnce(db, "limits-v1", seedLimits);
+  seed("limits-v1", seedLimits);
   initOffers(db);
-  seedOnce(db, "offers-v1", seedOffers);
-  seedOnce(db, "offer-access-v1", seedOfferAccess);
+  seed("offers-v1", seedOffers);
+  seed("offer-access-v1", seedOfferAccess);
   initSupplierObservations(db);
-  seedOnce(db, "supplier-observations-v1", seedSupplierObservations);
-  seedOnce(db, "offer-register-access-v1", seedOfferRegisterAccess);
+  seed("supplier-observations-v1", seedSupplierObservations);
+  seed("offer-register-access-v1", seedOfferRegisterAccess);
   initReviews(db);
   initAward(db);
-  seedOnce(db, "review-tenders-v1", seedReviewTenders);
+  seed("review-tenders-v1", seedReviewTenders);
   initClarifications(db);
   initTransparency(db);
+  seed("transparency-v1", seedTransparencyFixtures);
   initOperations(db);
   initWorkspace(db);
   initQualification(db);
@@ -99,7 +108,7 @@ export function initializeWorkspace(db: DatabaseSync): void {
   initRequirements(db);
   initGatewayClients(db);
   initNegotiation(db);
-  seedOnce(db, "negotiation-v1", seedNegotiationCases);
+  seed("negotiation-v1", seedNegotiationCases);
   initEvidenceDelivery(db);
   initReviewApplications(db);
   initEffort(db);
@@ -110,4 +119,5 @@ export function initializeWorkspace(db: DatabaseSync): void {
   initPrivacyAudit(db);
   initA2AXRoad(db);
   initProductData(db);
+  initCasePartitionMap(db);
 }

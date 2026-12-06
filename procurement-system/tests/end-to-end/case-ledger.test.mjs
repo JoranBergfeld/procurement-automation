@@ -57,10 +57,41 @@ test("the retention job refuses real-data and production before deleting any key
   await assert.rejects(runCaseRetention(backend, { DATA_HANDLING_MODE: "real-data" }, expiry), /Refusing/);
   await assert.rejects(runCaseRetention(backend, { NODE_ENV: "production" }, expiry), /Refusing/);
   assert.equal((await ledger.forCase("tenant-a").read(0)).rows.length, 1);
-  assert.deepEqual(await runCaseRetention(backend, {}, expiry), {
-    source: "case-ledger-retention", synthetic_only: true, observed_at: expiry, keys_deleted: 1,
-    cache_policy: "memory-only-discard-after-operation",
+  const report = await runCaseRetention(backend, {}, expiry);
+  assert.equal(report.keys_deleted, 1);
+  assert.equal(report.synthetic_only, true);
+  assert.equal(report.cache_policy, "memory-only-discard-after-operation");
+});
+
+test("the retention report confirms erasure on the geo-secondary and states the backup recovery window", async () => {
+  const ledger = createMemoryCaseLedger();
+  const expiry = "2026-07-01T00:00:00.000Z";
+  await seed(ledger.forCase("tenant-a", () => expiry));
+  await seed(ledger.forCase("tenant-b", () => expiry));
+  const lagging = ledger.replica();
+  let polls = 0;
+  const secondary = { async expiredKeys(now) { if (++polls === 2) lagging.catchUp(); return lagging.expiredKeys(now); } };
+  const report = await runCaseRetention(ledger, { SQL_BACKUP_RETENTION_DAYS: "7" }, expiry, { secondary, pollMs: 1, timeoutMs: 1000 });
+  assert.equal(report.keys_deleted, 2);
+  assert.equal(report.primary_expired_keys_remaining, 0);
+  assert.deepEqual({ ...report.secondary_erasure, elapsed_ms: undefined }, {
+    confirmed: true, remaining: 0, polls: 2, elapsed_ms: undefined, method: "secondary-expired-key-count",
   });
+  assert.deepEqual(report.backup_erasure, {
+    basis: "SQL_BACKUP_RETENTION_DAYS", backup_retention_days: 7, recoverable_until: "2026-07-08T00:00:00.000Z",
+    long_term_retention: "must-be-disabled-unverified",
+  });
+
+  await seed(ledger.forCase("tenant-c", () => expiry));
+  const stuck = ledger.replica();
+  const unconfirmed = await runCaseRetention(ledger, {}, expiry, { secondary: stuck, pollMs: 1, timeoutMs: 20 });
+  assert.equal(unconfirmed.secondary_erasure.confirmed, false);
+  assert.equal(unconfirmed.secondary_erasure.remaining, 1);
+  assert.deepEqual(unconfirmed.backup_erasure, {
+    basis: "unknown", backup_retention_days: null, recoverable_until: null, long_term_retention: "must-be-disabled-unverified",
+  });
+  const single = await runCaseRetention(ledger, {}, expiry);
+  assert.deepEqual(single.secondary_erasure, { confirmed: null, reason: "no-geo-secondary-configured" });
 });
 
 test("conditional schedules use calendar minimums and never invent an award or a held-record expiry", () => {

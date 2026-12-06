@@ -65,6 +65,10 @@ export function initEscalations(db: DatabaseSync): void {
   if (!escalationColumns.some((column) => column.name === "related_escalation_id")) {
     db.exec("ALTER TABLE escalations ADD COLUMN related_escalation_id TEXT");
   }
+}
+
+/** Seeds the escalation procedures once; repeating it on every start would refill a shared workspace after a case split. */
+export function seedEscalationProcedures(db: DatabaseSync): void {
   const now = new Date().toISOString();
   for (const [reference, need] of Object.entries(procedures)) {
     db.prepare("INSERT OR IGNORE INTO cases VALUES (?, ?, 'system-escalation-fixture', 1, ?)").run(reference, need, now);

@@ -11,7 +11,19 @@ import type { WorkspaceStore } from "./workspace.ts";
 // and need no SQL schema or permission change. They are isolation for synthetic runs, not a security boundary.
 export const TENDER_WORKSPACE_HEADER = "x-synthetic-tender-workspace";
 export const MAX_TENDER_WORKSPACES = 40;
+// image_sha256 of a registry row whose tender is held in its own case-ledger partition rather than as an image.
+export const CASE_PARTITION_MARKER = "case-ledger-partition";
 const WORKSPACE_ID = /^TENDER-[A-Z0-9]+(?:-[A-Z0-9]+){0,8}-SYNTHETIC$/;
+
+export type TenderCreation = "created" | "invalid" | "exists" | "limit-reached";
+/** Where tender workspaces live; every method except `store` runs inside an operation on the shared workspace. */
+export interface TenderWorkspaceProvider {
+  create(root: DatabaseSync, id: string, actor: string): Promise<TenderCreation>;
+  list(root: DatabaseSync): Record<string, unknown>[];
+  export(root: DatabaseSync, id: string): Promise<Buffer | undefined>;
+  release(root: DatabaseSync, id: string): boolean;
+  store(shared: WorkspaceStore, id: string): WorkspaceStore;
+}
 
 export class UnknownTenderWorkspace extends Error {
   constructor() {
@@ -67,25 +79,46 @@ function save(root: DatabaseSync, id: string, image: Buffer, actor?: string): vo
 
 function load(root: DatabaseSync, id: string): Buffer | undefined {
   if (!validTenderWorkspaceId(id)) return undefined;
-  const row = root.prepare("SELECT image FROM tender_workspaces WHERE workspace_id = ?").get(id) as { image: Uint8Array } | undefined;
-  return row ? gunzipSync(row.image) : undefined;
+  const row = root.prepare("SELECT image, image_sha256 FROM tender_workspaces WHERE workspace_id = ?").get(id) as
+    { image: Uint8Array; image_sha256: string } | undefined;
+  // A migrated tender lives in its own case-ledger partition; image mode must not mistake its marker for an image.
+  return row && row.image_sha256 !== CASE_PARTITION_MARKER ? gunzipSync(row.image) : undefined;
 }
 
 export async function createTenderWorkspace(
   root: DatabaseSync, id: string, actor: string, initialize: (db: DatabaseSync) => void,
-): Promise<"created" | "invalid" | "exists" | "limit-reached"> {
-  if (!validTenderWorkspaceId(id)) return "invalid";
-  if (root.prepare("SELECT 1 FROM tender_workspaces WHERE workspace_id = ?").get(id)) return "exists";
-  const count = root.prepare("SELECT COUNT(*) AS count FROM tender_workspaces").get() as { count: number };
-  if (count.count >= MAX_TENDER_WORKSPACES) return "limit-reached";
+): Promise<TenderCreation> {
+  const status = reserveTenderWorkspace(root, id);
+  if (status !== "created") return status;
   const { image } = await withImage(undefined, initialize, () => undefined);
   save(root, id, image, actor);
   return "created";
 }
 
+/** The registry checks shared by every provider; "created" means the id may be registered. */
+export function reserveTenderWorkspace(root: DatabaseSync, id: string): TenderCreation {
+  if (!validTenderWorkspaceId(id)) return "invalid";
+  if (root.prepare("SELECT 1 FROM tender_workspaces WHERE workspace_id = ?").get(id)) return "exists";
+  const count = root.prepare("SELECT COUNT(*) AS count FROM tender_workspaces").get() as { count: number };
+  if (count.count >= MAX_TENDER_WORKSPACES) return "limit-reached";
+  return "created";
+}
+
+export function registerTenderPartition(root: DatabaseSync, id: string, actor: string): void {
+  const now = new Date().toISOString();
+  root.prepare("INSERT INTO tender_workspaces VALUES (?, ?, ?, 0, ?, ?, ?)")
+    .run(id, new Uint8Array(0), CASE_PARTITION_MARKER, actor, now, now);
+}
+
+export function isTenderPartition(root: DatabaseSync, id: string): boolean {
+  return validTenderWorkspaceId(id) && Boolean(root.prepare(
+    "SELECT 1 FROM tender_workspaces WHERE workspace_id = ? AND image_sha256 = ?").get(id, CASE_PARTITION_MARKER));
+}
+
 export function listTenderWorkspaces(root: DatabaseSync): Record<string, unknown>[] {
-  return root.prepare(`SELECT workspace_id, image_sha256, image_bytes, created_by, created_at, updated_at
-    FROM tender_workspaces ORDER BY workspace_id`).all() as Record<string, unknown>[];
+  return root.prepare(`SELECT workspace_id, image_sha256, image_bytes, created_by, created_at, updated_at,
+      CASE WHEN image_sha256 = ? THEN ? ELSE 'shared-workspace-image' END AS storage
+    FROM tender_workspaces ORDER BY workspace_id`).all(CASE_PARTITION_MARKER, CASE_PARTITION_MARKER) as Record<string, unknown>[];
 }
 
 /** Removes a tender's image from the shared workspace once its evidence has been exported. */
@@ -117,4 +150,15 @@ export function tenderWorkspaceStore(
     ...(store.confirmOnSecondary ? { confirmOnSecondary: (commit, timeoutMs) => store.confirmOnSecondary!(commit, timeoutMs) } : {}),
     async close() {},
   } satisfies WorkspaceStore;
+}
+
+/** The original layout: each tender is a compressed image inside the shared workspace. */
+export function imageTenderWorkspaces(initialize: (db: DatabaseSync) => void): TenderWorkspaceProvider {
+  return {
+    create: (root, id, actor) => createTenderWorkspace(root, id, actor, initialize),
+    list: listTenderWorkspaces,
+    export: async (root, id) => exportTenderWorkspace(root, id),
+    release: releaseTenderWorkspace,
+    store: (shared, id) => tenderWorkspaceStore(shared, id, initialize),
+  };
 }
