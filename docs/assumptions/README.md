@@ -26,8 +26,8 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; Sandbox Entra ingestion validated in all three environments, thresholds and noise await owner acceptance.
 - [Regional monitoring](regional-monitoring.md) - conditional; standby failover, shared routing and per-region costs await validation.
 - [Front Door origin](front-door-origin.md)
-- [AI Act classification and logging](ai-act-classification.md)
-- [Agent autonomy and meaningful oversight](agent-autonomy.md) - conditional; human approval alone has not been shown to provide effective oversight.
+- [AI Act classification and logging](ai-act-classification.md) - assumed in lieu of legal/operational review; conservative high-risk planning, not approval.
+- [Agent autonomy and meaningful oversight](agent-autonomy.md) - assumed in lieu of legal/operational review; human approval alone has not established effective oversight.
 - [Business case and counterfactual](business-case-and-counterfactual.md)
 - [Public-data no-agent baseline](public-data-no-agent-baseline.md) - conditional matching bands, quarter and post-reform publication proxy; comparability remains unverified.
 - [Successor platform sequencing](successor-platform-sequencing.md) - conditional sequencing premises; real-use approval and benefits remain unverified.

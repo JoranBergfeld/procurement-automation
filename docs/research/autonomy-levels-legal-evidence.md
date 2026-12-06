@@ -1,6 +1,6 @@
 # Legal evidence for autonomy levels
 
-Research date: 6 December 2026. **Legal review pending.** This is evidence for
+Research date: 6 December 2026. **Not legally reviewed.** This is evidence for
 [#143](https://github.com/JoranBergfeld/procurement-automation/issues/143), not
 legal advice, a system classification, an approval or a compliance finding.
 The [existing AI classification assumption](../assumptions/ai-act-classification.md)
@@ -132,10 +132,13 @@ legally sufficient. Applicable notices may identify another bidder despite
 the default confidentiality rule. This note does not choose or approve
 autonomous-publication targets or audiences.
 
-Before real use, a qualified legal/records owner should verify the current
-law, each agent's purpose and roles, disclosure recipients and exceptions,
-and any authority to automate release. The named owner and review date are
-unknown.
+The current law, each agent's purpose and roles, disclosure recipients and
+exceptions, and any authority to automate release remain unverified for this
+system. Work proceeds on the recorded
+[classification](../assumptions/ai-act-classification.md) and
+[oversight](../assumptions/agent-autonomy.md) assumptions without depending on
+legal or operational review. These assumptions are not approval or a legal
+determination; a validation owner and trigger are recorded with each one.
 Court procedure, data protection and other procurement regimes were not
 researched. No later proposal is assumed to be law. The EU consolidations
 are documentation aids; the authentic sources include the [original AI
