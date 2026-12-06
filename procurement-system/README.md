@@ -2855,66 +2855,30 @@ The campaign's need, offer and seeded review fixtures are not one end-to-end pro
 
 ### Reporting contract journeys (#100, #103, #104)
 
-`src/campaign/scenarios/reporting.ts` holds campaign scenarios for KPI-001, KPI-002, OUTCOME-001, OUTCOME-002, VALUE-001 and VALUE-002. The KPI journeys declare effort through `/measurement/effort`; the timing events and the other side's effort are planted, because the contracts' durations span days. The outcome and business-case journeys read reports over planted registers. The assurance owner, who never acts, reads each contract's views at `/reporting/contract-views/<contract>/kpi-view` and `/audit-export`.
+`src/campaign/scenarios/reporting.ts` holds the synthetic reporting journeys.
+Their observations use `/reporting/views/<kind>/<dataset>/<surface>`, where
+kind is `kpis`, `outcomes` or `business-case` and surface is `kpi-view` or
+`audit-export`. Views use the currently authorized cases in a configured dataset;
+the audit surface requires a separate assignment. Missing dataset items remain
+visible as incomplete coverage rather than invented cases.
 
-```sh
-node --test tests/campaign/reporting.test.mjs tests/end-to-end/contract-views.test.mjs
-# Judge the preserved evidence with the oracle's campaign step (needs Python and jsonschema), from the repository root:
-KEEP_CAMPAIGN_EVIDENCE=/tmp/reporting-evidence node --test procurement-system/tests/campaign/reporting.test.mjs
-python -m oracle.campaign --evidence-dir /tmp/reporting-evidence --campaign REPORT01 --out visible.json --report report.json
-```
-
-Oracle campaign step on 2026-12-06, profile `ci-local`, both modes: all six contracts pass (KPI-001 3/3, KPI-002 6/6, OUTCOME-001 6/6, OUTCOME-002 6/6, VALUE-001 7/7, VALUE-002 7/7). The local runs use a stand-in for the model-driven actor and unprotected evidence, so they are a cross-check, not acceptance.
-
-How each observation is derived, under the oracle's evidence conventions:
-
-- **Field observations.** Almost every entry renames a value a product calculator already computes: counts, hours, means, medians, fractions, source identifiers and the product's own status words (`missing`, `unavailable`, `not-applicable`, `unknown`, `not established`). Source event identifiers are reported in the order the product's audit export records them.
-- **Projections**, where `contract-views.ts` emits a phrase or flag itself:
-  - KPI-002 `status: "not-applicable"` on supplier effort, only when the class has no started response;
-  - KPI-002 `status: "not-applicable"` on the publication interval, only when every procedure in the class is recorded as not published;
-  - VALUE-001 `forecast_or_selected_target`: false only when the report says the scenarios are neither a forecast or expected return nor weighted, true when it says forecast, otherwise unavailable.
-- **Shape rules.** Some fields appear only in some states: `unavailable_missing_initiation` when it is not zero, `excluded_not_applicable_no_publication` when a class has non-published procedures, and a guardrail rule's coverage and compliance assessment when some applicable checks returned no result. These rules follow the contracts' views.
-- **Product constants.** `compliance_assessment`, `roi`, `payback`, `npv` and the "not cash" flags are fixed values in the calculators. Their checks show that the product makes no such claim; they cannot fail unless the product changes.
-
-`tests/end-to-end/contract-views.test.mjs` shows, for each projection and shape rule, another state that yields a different value or nothing. The scenario module declares a `derivation` for every evidence name: `projection` for the four that carry a projection or shape rule (the KPI-001 population, the KPI-002 roll-ups, the OUTCOME-002 guardrail summary and the VALUE-001 planning assumptions), `field` for the rest. A campaign runner that records derivations writes them into `oracle-observations.json`, where the oracle's campaign step reads them.
+The earlier local oracle run on 2026-12-06 passed all six reporting contracts
+before this record-driven refactor; it does not establish that the revised
+campaign passes. Outcome and business-case contract datasets are not yet
+seeded, and the missing-data KPI contract assumes response-population
+completeness not established by the records. The independent campaign remains
+unverified; see the [fixture boundary decision](../docs/decisions/fixture-seed-boundary.md).
 
 ### Synthetic business case (#104)
 
-The read-only local JSON views `/reporting/business-case/VALUE-001` and
-`/reporting/business-case/VALUE-002` are restricted to the mock
-`programme-owner` and `assurance-owner`; each `/audit` export is restricted
-to `assurance-owner`. Mock identities are not production access control.
-
-```sh
-curl -H 'Cookie: mock_session=programme-owner' http://127.0.0.1:3000/reporting/business-case/VALUE-001
-curl -H 'Cookie: mock_session=assurance-owner' http://127.0.0.1:3000/reporting/business-case/VALUE-002/audit
-```
-
-Each view uses a separate closed fictional fixture, not the KPI, outcome or
-operational stores. It reports by workflow, buyer context, value band and
-period, with a fixed 2026-03-01T00:00:00Z snapshot. Optional `as_of` must match
-that instant with an explicit offset. The export links effort, financial and
-price records to synthetic sources, cases and responses, and identifies missing
-reports and evidence. No national extrapolation is performed. Buyer effort and
-supplier effort are separate; started, unsubmitted responses remain in the
-supplier denominator. Missing reports are not zero. The individual-case
-comparison requires the same workflow, buyer, band, period, post-reform status,
-and a no-agent case; its difference is descriptive capacity, not cash or
-causal attribution. Recorded spending avoidance and programme expenditure
-are separate; even when both exist, ROI, payback and NPV remain unknown, and
-attribution is "not established" with a comparable comparator and "unknown"
-without one. Supplier effort is not a government return. Freed hours do not
-automatically become cash, and recorded prices are not forecast benefits.
-The 20%/35%/50% effort and 3/5/7-year adoption assumptions are unweighted
-illustrations, not forecasts or expected returns.
-
-All records, money and evidence references are synthetic, not actual
-measurements, independent evidence, Azure, Fabric or live procurement.
-VALUE-001 and VALUE-002 had no approval records on this branch when tested.
-Local scripted tests use hand-calculated expectations; no approved-contract
-run, model-driven journey, independent observer or protected evidence is
-provided. This does not constitute qualification or acceptance; #104 remains
-open. No contracts or oracle are run or changed.
+`/reporting/business-case` reads selected, authorized workspace case and
+effort records; `?case=<reference>` narrows the selection. The separate
+`/audit` route requires audit permission and includes provenance. A configured
+dataset can be selected by path, but the historical synthetic business-case
+datasets are not currently configured. Missing effort is not zero; a
+comparator, programme costs, cash savings, attribution and returns remain
+unknown where the records do not establish them. The synthetic profile and
+mock identities do not authorize real use.
 
 ### Synthetic outcomes and guardrails (#103)
 
@@ -2927,30 +2891,14 @@ curl -H 'Cookie: mock_session=programme-owner' http://127.0.0.1:3000/reporting/o
 curl -H 'Cookie: mock_session=assurance-owner' http://127.0.0.1:3000/reporting/outcomes/audit
 ```
 
-The fixture sections use a **closed fictional snapshot** as of 2026-03-01T00:00:00Z;
-the response names that snapshot. The separate `disputeRegister` section is
-current register data and has its own `asOf` and explicitly limited population.
-Optional
-`as_of` must be offset-qualified and match the snapshot instant; earlier or
-later instants are rejected. The populations,
-buyer contexts, source register, calculation version and event provenance are
-synthetic. Competition counts distinct submitted bidders per case, and the
-SME participation fraction is unknown if any applicable case could still
-have an SME bid. Pending recommendations are excluded from the final-decision
-denominator; unknown SME status, unknown applicability, unreported effort,
-inconclusive checks, missing evidence and unperformed checks remain distinct.
-The synthetic registers are assumed complete only for this closed fixture.
-The effort fixture separately covers two explicitly observed started responses
-in OPEN-SYN-001, not all bids or a complete supplier-effort population for
-the competition fixture. Check coverage uses the known-applicable denominator
-and displays unknown applicability separately.
-The fixture workflow groups are not linked to the operational register; their
-dispute values are marked not-associated. Results are grouped by workflow and fictional buyer;
-guardrail results also retain those dimensions. The assurance export includes
-synthetic observation classifications and source-event references, not bid
-content. A pass or zero observed breaches is never a compliance finding;
-suspected and confirmed incidents are separately recorded, not inferred from
-check counts. Mock identities do not provide production access control.
+The report uses selected workspace case, measurement, offer and
+review-application records. `?case=<reference>` narrows the selection and
+`as_of` accepts a non-future offset-qualified timestamp. Accepted submissions
+are observations, not proof of a complete bidder population; competition
+coverage and compliance remain unknown without supporting evidence. The audit
+export includes scoped provenance, not bid content. The historical synthetic
+outcome datasets are not yet configured, and the incident register cannot
+establish case-scoped suspected or confirmed counts.
 
 ### Synthetic review-application register (#151)
 

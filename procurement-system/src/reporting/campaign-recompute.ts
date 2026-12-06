@@ -26,13 +26,20 @@ export function recomputeCampaignKpis(manifestPath: string, asOf: string): Recom
     const db = new DatabaseSync(path, { readOnly: true });
     try {
       const needCase = unit.fixtures?.needCase ?? unit.case, tender = unit.fixtures?.limitsTender ?? unit.tenderId ?? needCase;
+      const reviewTender = unit.fixtures?.reviewTender ?? tender;
       const has = (table: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
+      const scopedAwards = has("award_decisions") && has("award_signatures") &&
+        db.prepare("PRAGMA table_info(award_decisions)").all().some((column) => column.name === "tender_id");
+      const signed = scopedAwards ? `(SELECT s.signed_at FROM award_decisions d JOIN award_signatures s ON s.award_id = d.award_id
+        WHERE d.tender_id = :reviewTender
+          AND d.id = (SELECT MAX(id) FROM award_decisions WHERE tender_id = :reviewTender)
+          AND julianday(s.signed_at) <= julianday(:asOf))` : "NULL";
       const timing = db.prepare(`SELECT c.created_at AS initiated,
         (SELECT MIN(created_at) FROM notice_events WHERE case_reference = c.reference AND type = 'platform-publication'
           AND julianday(created_at) <= julianday(:asOf)) AS published,
-        (SELECT s.signed_at FROM award_decisions d JOIN award_signatures s ON s.award_id = d.award_id
-          WHERE d.id = (SELECT MAX(id) FROM award_decisions) AND julianday(s.signed_at) <= julianday(:asOf)) AS signed
-        FROM cases c WHERE c.reference = :case AND julianday(c.created_at) <= julianday(:asOf)`).get({ case: needCase, asOf });
+        ${signed} AS signed
+        FROM cases c WHERE c.reference = :case AND julianday(c.created_at) <= julianday(:asOf)`)
+        .get({ case: needCase, asOf, ...(scopedAwards ? { reviewTender } : {}) });
       if (!timing) continue;
       const context = has("case_measurement_context")
         ? db.prepare("SELECT workflow, unit_type FROM case_measurement_context WHERE case_reference = ?").get(needCase) : undefined;
@@ -44,10 +51,13 @@ export function recomputeCampaignKpis(manifestPath: string, asOf: string): Recom
         fullFlowHours: [], publicationToSignatureHours: [], publicationNotApplicable: 0 };
       totals.units += 1;
       const hours = (from: unknown) => Math.round((Date.parse(String(timing.signed)) - Date.parse(String(from))) / 36) / 100000;
-      if (timing.signed) totals.fullFlowHours.push(hours(timing.initiated));
+      if (timing.signed && Date.parse(String(timing.signed)) >= Date.parse(String(timing.initiated)))
+        totals.fullFlowHours.push(hours(timing.initiated));
       const applicable = unit.publicationApplicable !== undefined ? unit.publicationApplicable : timing.published ? true : null;
       if (applicable === false) totals.publicationNotApplicable += 1;
-      if (applicable === true && timing.signed && timing.published) totals.publicationToSignatureHours.push(hours(timing.published));
+      if (applicable === true && timing.signed && timing.published &&
+        Date.parse(String(timing.signed)) >= Date.parse(String(timing.published)))
+        totals.publicationToSignatureHours.push(hours(timing.published));
       const add = (side: { observed: number; totalHours: number | null }, subject: string) => {
         const row = has("effort_reports") ? db.prepare(activeHours).get({ case: needCase, subject, asOf }) : undefined;
         if (!row || !Number(row.reports)) return;
