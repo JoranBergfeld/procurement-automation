@@ -88,9 +88,23 @@ Cost Management data can trail usage by about a day. The figure covers the resou
 
 **Impact if false:** Controlled-phase cost is understated.
 
-**Evidence:** The figure recorded for the first deployed campaign (USD 5.89) was read about twelve minutes after the campaign export, so it holds almost none of that campaign's consumption.
+**Evidence:** The figure recorded for the first deployed campaign (USD 5.89) was read about twelve minutes after the campaign export, and the figure recorded for the final campaign (USD 7.85) five minutes after its export, so neither holds its own campaign's consumption.
 
 **Validation:** Re-run `npm run costs:azure` at least two days after the campaign ends. Owner: coordinator session.
+
+### The campaign's declared run status and endings are taken as given
+
+**Status:** Working assumption for campaign exports; unverified.
+
+The manifest's `journeyStatus`, `plannedEnding` and `observedEnding` are the campaign runner's own account of each run. The reports show them as declared labels and use one of them: a run whose status is not `completed` has unknown competition, because it may have stopped before any supplier could respond. They are not derived from the workspace image.
+
+**Evidence:** On the final deployed campaign the labels agree with the images on every run: the five runs declared `award-signed` hold a signed award, and no other run does. The one run declared `incomplete` holds an approved requirement proposal that was never applied and no later activity.
+
+**Inference:** A run declared `completed` reached every stage its scenario plans. The reports do not check that.
+
+**Impact if false:** A partial run labelled `completed` would have its missing bids read as zero bids, and a complete run labelled otherwise would lose its competition figure.
+
+**Validation:** Compare the declared status with stage records in the run's own evidence. Owner unknown; trigger: the next campaign export.
 
 ## Sources
 

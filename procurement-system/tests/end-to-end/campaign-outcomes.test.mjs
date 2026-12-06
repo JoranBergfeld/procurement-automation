@@ -128,3 +128,12 @@ test("a run with no offer stage has unobserved bids, which is unknown competitio
     competition.sme.participationFraction], [0, 1, 0, "unknown", "unknown"]);
   assert.ok(report.limitations.some((line) => /no offer stage/.test(line)));
 });
+
+test("a run the campaign declares incomplete has unknown competition, never zero bids", () => {
+  const { manifestPath, manifest } = syntheticCampaign();
+  manifest.units[1].journeyStatus = "incomplete";
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const competition = campaignOutcomes(loadCampaign(manifestPath)).outcomes["model-driven"]["open-procedure"]["municipal-A"].competition;
+  assert.deepEqual([competition.applicable, competition.unknownApplicability, competition.zeroBids, competition.exactlyOneFraction],
+    [0, 1, 0, "unknown"]);
+});

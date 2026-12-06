@@ -49,6 +49,21 @@ test("a declared image digest that does not match, or a unit missing from its im
   assert.equal(report.datasets["model-driven"].units.length, 1);
 });
 
+test("the campaign's declared run status and endings are listed beside what the image shows, and an incomplete run is flagged", () => {
+  const { manifestPath, manifest } = syntheticCampaign();
+  Object.assign(manifest.units[0], { scenario: "tender-a", journeyStatus: "completed", plannedEnding: "signed-award", observedEnding: "award-signed" });
+  Object.assign(manifest.units[1], { scenario: "tender-a", journeyStatus: "incomplete", plannedEnding: "signed-award", observedEnding: "no-award-decided" });
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const report = campaignKpis(loadCampaign(manifestPath));
+  assert.deepEqual(report.runs.slice(0, 2).map((r) => [r.id, r.scenario, r.journeyStatus, r.plannedEnding, r.observedEnding, r.signedAwardInImage]), [
+    ["ws-a-scripted", "tender-a", "completed", "signed-award", "award-signed", true],
+    ["ws-a-model", "tender-a", "incomplete", "signed-award", "no-award-decided", false],
+  ]);
+  assert.deepEqual([report.runs[2].journeyStatus, report.runs[2].plannedEnding, report.runs[2].observedEnding], [null, null, null]);
+  assert.equal(report.limitations.filter((l) => l.includes("ws-a-model") && l.includes("incomplete")).length, 1);
+  assert.equal(report.limitations.some((l) => l.includes("ws-a-scripted")), false);
+});
+
 test("a separate SQL recompute over the images agrees with the calculator and catches a changed figure", () => {
   const { manifestPath } = syntheticCampaign();
   const campaign = loadCampaign(manifestPath);

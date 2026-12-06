@@ -1,0 +1,1320 @@
+{
+  "campaign": "C261206034708",
+  "synthetic": true,
+  "scope": "synthetic-controlled-implementation",
+  "asOf": "2026-12-06T04:31:31.218Z",
+  "calculationVersion": "campaign-outcome-v1",
+  "source": "campaign workspace images; workflow, buyer context, competitiveness and SME status are campaign-declared labels",
+  "population": {
+    "declaredUnits": 12,
+    "includedUnits": 12,
+    "excludedUnits": [],
+    "byMode": {
+      "scripted": 6,
+      "model-driven": 6
+    },
+    "note": "Scripted and model-driven runs of the same synthetic tender are reported separately and are not added together."
+  },
+  "outcomes": {
+    "scripted": {
+      "open-procedure": {
+        "Fictional Estonian municipality (synthetic)": {
+          "units": 4,
+          "competition": {
+            "applicable": 3,
+            "unknownApplicability": 1,
+            "directAwardsExcluded": 0,
+            "bidderCountsByUnit": {
+              "TENDER-C261206034708-T34-S-SYNTHETIC": 1,
+              "TENDER-C261206034708-T36-S-SYNTHETIC": 0,
+              "TENDER-C261206034708-T37-S-SYNTHETIC": 1
+            },
+            "submittedBidders": 2,
+            "exactlyOne": 2,
+            "zeroBids": 1,
+            "exactlyOneFraction": "unknown",
+            "startedNotSubmitted": 0,
+            "sme": {
+              "yes": 0,
+              "no": 0,
+              "unknown": 2,
+              "knownBidUnits": 0,
+              "unknownUnits": 2,
+              "participationFraction": "unknown",
+              "knownBidderShare": "not-applicable",
+              "statusSource": "campaign-declared scenario label, not a register lookup"
+            }
+          },
+          "disputes": {
+            "register": "absent",
+            "challengeableUnits": "unknown",
+            "applications": "unknown",
+            "per100": null,
+            "upheldFraction": "unknown",
+            "note": "The workspace has no formal review-application register; absence of records is not zero disputes."
+          },
+          "agent": {
+            "runs": 16,
+            "pendingDecision": 0,
+            "approved": 14,
+            "rejected": 0,
+            "applied": 14,
+            "held": 0,
+            "failed": 2,
+            "blocked": 0,
+            "finalized": 14,
+            "rejectedFraction": "0/14",
+            "materiallyChangedAfterApproval": "not-observable",
+            "agentComputeSeconds": 25.022,
+            "byAgent": {
+              "audit-transparency": {
+                "runs": 4,
+                "pendingDecision": 0,
+                "approved": 3,
+                "rejected": 0,
+                "applied": 3,
+                "held": 0,
+                "failed": 1,
+                "blocked": 0,
+                "finalized": 3,
+                "rejectedFraction": "0/3",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 9.015
+              },
+              "buyer-clarification": {
+                "runs": 2,
+                "pendingDecision": 0,
+                "approved": 1,
+                "rejected": 0,
+                "applied": 1,
+                "held": 0,
+                "failed": 1,
+                "blocked": 0,
+                "finalized": 1,
+                "rejectedFraction": "0/1",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 1.214
+              },
+              "evaluation": {
+                "runs": 6,
+                "pendingDecision": 0,
+                "approved": 6,
+                "rejected": 0,
+                "applied": 6,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 6,
+                "rejectedFraction": "0/6",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 6.348
+              },
+              "requirement-structuring": {
+                "runs": 4,
+                "pendingDecision": 0,
+                "approved": 4,
+                "rejected": 0,
+                "applied": 4,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 4,
+                "rejectedFraction": "0/4",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 8.445
+              }
+            },
+            "note": "Agent compute time is not human effort."
+          }
+        }
+      },
+      "open-procedure-resubmission-permitted": {
+        "Fictional Estonian municipality (synthetic)": {
+          "units": 1,
+          "competition": {
+            "applicable": 1,
+            "unknownApplicability": 0,
+            "directAwardsExcluded": 0,
+            "bidderCountsByUnit": {
+              "TENDER-C261206034708-T35-S-SYNTHETIC": 1
+            },
+            "submittedBidders": 1,
+            "exactlyOne": 1,
+            "zeroBids": 0,
+            "exactlyOneFraction": "1/1",
+            "startedNotSubmitted": 0,
+            "sme": {
+              "yes": 0,
+              "no": 0,
+              "unknown": 1,
+              "knownBidUnits": 0,
+              "unknownUnits": 1,
+              "participationFraction": "unknown",
+              "knownBidderShare": "not-applicable",
+              "statusSource": "campaign-declared scenario label, not a register lookup"
+            }
+          },
+          "disputes": {
+            "register": "absent",
+            "challengeableUnits": "unknown",
+            "applications": "unknown",
+            "per100": null,
+            "upheldFraction": "unknown",
+            "note": "The workspace has no formal review-application register; absence of records is not zero disputes."
+          },
+          "agent": {
+            "runs": 5,
+            "pendingDecision": 0,
+            "approved": 5,
+            "rejected": 0,
+            "applied": 5,
+            "held": 0,
+            "failed": 0,
+            "blocked": 0,
+            "finalized": 5,
+            "rejectedFraction": "0/5",
+            "materiallyChangedAfterApproval": "not-observable",
+            "agentComputeSeconds": 9.533,
+            "byAgent": {
+              "audit-transparency": {
+                "runs": 1,
+                "pendingDecision": 0,
+                "approved": 1,
+                "rejected": 0,
+                "applied": 1,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 1,
+                "rejectedFraction": "0/1",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 3.709
+              },
+              "evaluation": {
+                "runs": 3,
+                "pendingDecision": 0,
+                "approved": 3,
+                "rejected": 0,
+                "applied": 3,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 3,
+                "rejectedFraction": "0/3",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 4.383
+              },
+              "requirement-structuring": {
+                "runs": 1,
+                "pendingDecision": 0,
+                "approved": 1,
+                "rejected": 0,
+                "applied": 1,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 1,
+                "rejectedFraction": "0/1",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 1.441
+              }
+            },
+            "note": "Agent compute time is not human effort."
+          }
+        }
+      },
+      "procedure-requiring-offer-variants": {
+        "Fictional Estonian municipality (synthetic)": {
+          "units": 1,
+          "competition": {
+            "applicable": 0,
+            "unknownApplicability": 0,
+            "directAwardsExcluded": 1,
+            "bidderCountsByUnit": {},
+            "submittedBidders": 0,
+            "exactlyOne": 0,
+            "zeroBids": 0,
+            "exactlyOneFraction": "not-applicable",
+            "startedNotSubmitted": 0,
+            "sme": {
+              "yes": 0,
+              "no": 0,
+              "unknown": 0,
+              "knownBidUnits": 0,
+              "unknownUnits": 0,
+              "participationFraction": "not-applicable",
+              "knownBidderShare": "not-applicable",
+              "statusSource": "campaign-declared scenario label, not a register lookup"
+            }
+          },
+          "disputes": {
+            "register": "absent",
+            "challengeableUnits": "unknown",
+            "applications": "unknown",
+            "per100": null,
+            "upheldFraction": "unknown",
+            "note": "The workspace has no formal review-application register; absence of records is not zero disputes."
+          },
+          "agent": {
+            "runs": 2,
+            "pendingDecision": 0,
+            "approved": 2,
+            "rejected": 0,
+            "applied": 2,
+            "held": 0,
+            "failed": 0,
+            "blocked": 0,
+            "finalized": 2,
+            "rejectedFraction": "0/2",
+            "materiallyChangedAfterApproval": "not-observable",
+            "agentComputeSeconds": 4.317,
+            "byAgent": {
+              "audit-transparency": {
+                "runs": 1,
+                "pendingDecision": 0,
+                "approved": 1,
+                "rejected": 0,
+                "applied": 1,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 1,
+                "rejectedFraction": "0/1",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 2.841
+              },
+              "requirement-structuring": {
+                "runs": 1,
+                "pendingDecision": 0,
+                "approved": 1,
+                "rejected": 0,
+                "applied": 1,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 1,
+                "rejectedFraction": "0/1",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 1.476
+              }
+            },
+            "note": "Agent compute time is not human effort."
+          }
+        }
+      }
+    },
+    "model-driven": {
+      "open-procedure": {
+        "Fictional Estonian municipality (synthetic)": {
+          "units": 4,
+          "competition": {
+            "applicable": 2,
+            "unknownApplicability": 2,
+            "directAwardsExcluded": 0,
+            "bidderCountsByUnit": {
+              "TENDER-C261206034708-T36-M-SYNTHETIC": 0,
+              "TENDER-C261206034708-T37-M-SYNTHETIC": 1
+            },
+            "submittedBidders": 1,
+            "exactlyOne": 1,
+            "zeroBids": 1,
+            "exactlyOneFraction": "unknown",
+            "startedNotSubmitted": 0,
+            "sme": {
+              "yes": 0,
+              "no": 0,
+              "unknown": 1,
+              "knownBidUnits": 0,
+              "unknownUnits": 1,
+              "participationFraction": "unknown",
+              "knownBidderShare": "not-applicable",
+              "statusSource": "campaign-declared scenario label, not a register lookup"
+            }
+          },
+          "disputes": {
+            "register": "absent",
+            "challengeableUnits": "unknown",
+            "applications": "unknown",
+            "per100": null,
+            "upheldFraction": "unknown",
+            "note": "The workspace has no formal review-application register; absence of records is not zero disputes."
+          },
+          "agent": {
+            "runs": 10,
+            "pendingDecision": 0,
+            "approved": 10,
+            "rejected": 0,
+            "applied": 9,
+            "held": 0,
+            "failed": 0,
+            "blocked": 0,
+            "finalized": 10,
+            "rejectedFraction": "0/10",
+            "materiallyChangedAfterApproval": "not-observable",
+            "agentComputeSeconds": 17.751,
+            "byAgent": {
+              "audit-transparency": {
+                "runs": 3,
+                "pendingDecision": 0,
+                "approved": 3,
+                "rejected": 0,
+                "applied": 3,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 3,
+                "rejectedFraction": "0/3",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 8.537
+              },
+              "evaluation": {
+                "runs": 3,
+                "pendingDecision": 0,
+                "approved": 3,
+                "rejected": 0,
+                "applied": 3,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 3,
+                "rejectedFraction": "0/3",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 3.355
+              },
+              "requirement-structuring": {
+                "runs": 4,
+                "pendingDecision": 0,
+                "approved": 4,
+                "rejected": 0,
+                "applied": 3,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 4,
+                "rejectedFraction": "0/4",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 5.859
+              }
+            },
+            "note": "Agent compute time is not human effort."
+          }
+        }
+      },
+      "open-procedure-resubmission-permitted": {
+        "Fictional Estonian municipality (synthetic)": {
+          "units": 1,
+          "competition": {
+            "applicable": 1,
+            "unknownApplicability": 0,
+            "directAwardsExcluded": 0,
+            "bidderCountsByUnit": {
+              "TENDER-C261206034708-T35-M-SYNTHETIC": 1
+            },
+            "submittedBidders": 1,
+            "exactlyOne": 1,
+            "zeroBids": 0,
+            "exactlyOneFraction": "1/1",
+            "startedNotSubmitted": 0,
+            "sme": {
+              "yes": 0,
+              "no": 0,
+              "unknown": 1,
+              "knownBidUnits": 0,
+              "unknownUnits": 1,
+              "participationFraction": "unknown",
+              "knownBidderShare": "not-applicable",
+              "statusSource": "campaign-declared scenario label, not a register lookup"
+            }
+          },
+          "disputes": {
+            "register": "absent",
+            "challengeableUnits": "unknown",
+            "applications": "unknown",
+            "per100": null,
+            "upheldFraction": "unknown",
+            "note": "The workspace has no formal review-application register; absence of records is not zero disputes."
+          },
+          "agent": {
+            "runs": 5,
+            "pendingDecision": 0,
+            "approved": 5,
+            "rejected": 0,
+            "applied": 5,
+            "held": 0,
+            "failed": 0,
+            "blocked": 0,
+            "finalized": 5,
+            "rejectedFraction": "0/5",
+            "materiallyChangedAfterApproval": "not-observable",
+            "agentComputeSeconds": 8.131,
+            "byAgent": {
+              "audit-transparency": {
+                "runs": 1,
+                "pendingDecision": 0,
+                "approved": 1,
+                "rejected": 0,
+                "applied": 1,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 1,
+                "rejectedFraction": "0/1",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 2.912
+              },
+              "evaluation": {
+                "runs": 3,
+                "pendingDecision": 0,
+                "approved": 3,
+                "rejected": 0,
+                "applied": 3,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 3,
+                "rejectedFraction": "0/3",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 3.697
+              },
+              "requirement-structuring": {
+                "runs": 1,
+                "pendingDecision": 0,
+                "approved": 1,
+                "rejected": 0,
+                "applied": 1,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 1,
+                "rejectedFraction": "0/1",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 1.522
+              }
+            },
+            "note": "Agent compute time is not human effort."
+          }
+        }
+      },
+      "procedure-requiring-offer-variants": {
+        "Fictional Estonian municipality (synthetic)": {
+          "units": 1,
+          "competition": {
+            "applicable": 0,
+            "unknownApplicability": 0,
+            "directAwardsExcluded": 1,
+            "bidderCountsByUnit": {},
+            "submittedBidders": 0,
+            "exactlyOne": 0,
+            "zeroBids": 0,
+            "exactlyOneFraction": "not-applicable",
+            "startedNotSubmitted": 0,
+            "sme": {
+              "yes": 0,
+              "no": 0,
+              "unknown": 0,
+              "knownBidUnits": 0,
+              "unknownUnits": 0,
+              "participationFraction": "not-applicable",
+              "knownBidderShare": "not-applicable",
+              "statusSource": "campaign-declared scenario label, not a register lookup"
+            }
+          },
+          "disputes": {
+            "register": "absent",
+            "challengeableUnits": "unknown",
+            "applications": "unknown",
+            "per100": null,
+            "upheldFraction": "unknown",
+            "note": "The workspace has no formal review-application register; absence of records is not zero disputes."
+          },
+          "agent": {
+            "runs": 2,
+            "pendingDecision": 1,
+            "approved": 1,
+            "rejected": 0,
+            "applied": 1,
+            "held": 0,
+            "failed": 0,
+            "blocked": 0,
+            "finalized": 1,
+            "rejectedFraction": "0/1",
+            "materiallyChangedAfterApproval": "not-observable",
+            "agentComputeSeconds": 2.115,
+            "byAgent": {
+              "audit-transparency": {
+                "runs": 1,
+                "pendingDecision": 1,
+                "approved": 0,
+                "rejected": 0,
+                "applied": 0,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 0,
+                "rejectedFraction": "not-applicable",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 0.702
+              },
+              "requirement-structuring": {
+                "runs": 1,
+                "pendingDecision": 0,
+                "approved": 1,
+                "rejected": 0,
+                "applied": 1,
+                "held": 0,
+                "failed": 0,
+                "blocked": 0,
+                "finalized": 1,
+                "rejectedFraction": "0/1",
+                "materiallyChangedAfterApproval": "not-observable",
+                "agentComputeSeconds": 1.413
+              }
+            },
+            "note": "Agent compute time is not human effort."
+          }
+        }
+      }
+    }
+  },
+  "effort": {
+    "scripted": {
+      "buyer": {
+        "applicable": 6,
+        "reported": 6,
+        "missing": 0,
+        "coverage": "6/6",
+        "missingValue": "not-reported-not-zero"
+      },
+      "supplier": {
+        "started": 5,
+        "submitted": 3,
+        "notSubmitted": 2,
+        "reported": 5,
+        "missing": 0,
+        "coverage": "5/5",
+        "missingValue": "not-reported-not-zero"
+      }
+    },
+    "model-driven": {
+      "buyer": {
+        "applicable": 6,
+        "reported": 6,
+        "missing": 0,
+        "coverage": "6/6",
+        "missingValue": "not-reported-not-zero"
+      },
+      "supplier": {
+        "started": 5,
+        "submitted": 2,
+        "notSubmitted": 3,
+        "reported": 5,
+        "missing": 0,
+        "coverage": "5/5",
+        "missingValue": "not-reported-not-zero"
+      }
+    }
+  },
+  "guardrails": {
+    "scripted": {
+      "checks": {
+        "agent-proposal-applied-only-after-human-approval": {
+          "applicable": 6,
+          "unknownApplicability": 0,
+          "resultsReturned": 6,
+          "passes": 6,
+          "breaches": 0,
+          "inconclusive": 0,
+          "missingEvidence": 0,
+          "notPerformed": 0,
+          "coverage": "6/6",
+          "complianceAssessment": "unknown"
+        },
+        "award-inspected-decided-and-signed-by-human-officer": {
+          "applicable": 3,
+          "unknownApplicability": 0,
+          "resultsReturned": 3,
+          "passes": 3,
+          "breaches": 0,
+          "inconclusive": 0,
+          "missingEvidence": 0,
+          "notPerformed": 0,
+          "coverage": "3/3",
+          "complianceAssessment": "unknown"
+        },
+        "clarifications-sent-to-all-registered-suppliers": {
+          "applicable": 1,
+          "unknownApplicability": 0,
+          "resultsReturned": 1,
+          "passes": 1,
+          "breaches": 0,
+          "inconclusive": 0,
+          "missingEvidence": 0,
+          "notPerformed": 0,
+          "coverage": "1/1",
+          "complianceAssessment": "unknown"
+        },
+        "accepted-submissions-within-deadline": {
+          "applicable": 3,
+          "unknownApplicability": 0,
+          "resultsReturned": 3,
+          "passes": 3,
+          "breaches": 0,
+          "inconclusive": 0,
+          "missingEvidence": 0,
+          "notPerformed": 0,
+          "coverage": "3/3",
+          "complianceAssessment": "unknown"
+        },
+        "restricted-access-disclosure": {
+          "applicable": 6,
+          "unknownApplicability": 0,
+          "resultsReturned": 0,
+          "passes": 0,
+          "breaches": 0,
+          "inconclusive": 0,
+          "missingEvidence": 0,
+          "notPerformed": 6,
+          "coverage": "0/6",
+          "complianceAssessment": "unknown"
+        }
+      },
+      "audit": {
+        "applicableConcludedUnits": 3,
+        "complete": 3,
+        "missing": 0,
+        "notPerformed": 0,
+        "failed": 0,
+        "integrityCheck": "SHA-256 of stored offer evidence snapshots only"
+      },
+      "escalations": {
+        "total": 2,
+        "mandatoryGuardrail": 2,
+        "byStatus": {
+          "Resolved": 2
+        }
+      },
+      "incidents": {
+        "recorded": 0,
+        "suspected": "unknown",
+        "confirmed": "unknown",
+        "classification": "the workspace incident register records containment status, not suspected or confirmed classification"
+      },
+      "byContext": {
+        "open-procedure": {
+          "Fictional Estonian municipality (synthetic)": {
+            "checks": {
+              "agent-proposal-applied-only-after-human-approval": {
+                "applicable": 4,
+                "unknownApplicability": 0,
+                "resultsReturned": 4,
+                "passes": 4,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "4/4",
+                "complianceAssessment": "unknown"
+              },
+              "award-inspected-decided-and-signed-by-human-officer": {
+                "applicable": 2,
+                "unknownApplicability": 0,
+                "resultsReturned": 2,
+                "passes": 2,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "2/2",
+                "complianceAssessment": "unknown"
+              },
+              "clarifications-sent-to-all-registered-suppliers": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 1,
+                "passes": 1,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "1/1",
+                "complianceAssessment": "unknown"
+              },
+              "accepted-submissions-within-deadline": {
+                "applicable": 2,
+                "unknownApplicability": 0,
+                "resultsReturned": 2,
+                "passes": 2,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "2/2",
+                "complianceAssessment": "unknown"
+              },
+              "restricted-access-disclosure": {
+                "applicable": 4,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 4,
+                "coverage": "0/4",
+                "complianceAssessment": "unknown"
+              }
+            },
+            "audit": {
+              "applicableConcludedUnits": 2,
+              "complete": 2,
+              "missing": 0,
+              "notPerformed": 0,
+              "failed": 0,
+              "integrityCheck": "SHA-256 of stored offer evidence snapshots only"
+            },
+            "escalations": {
+              "total": 2,
+              "mandatoryGuardrail": 2,
+              "byStatus": {
+                "Resolved": 2
+              }
+            },
+            "incidents": {
+              "recorded": 0,
+              "suspected": "unknown",
+              "confirmed": "unknown",
+              "classification": "the workspace incident register records containment status, not suspected or confirmed classification"
+            }
+          }
+        },
+        "open-procedure-resubmission-permitted": {
+          "Fictional Estonian municipality (synthetic)": {
+            "checks": {
+              "agent-proposal-applied-only-after-human-approval": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 1,
+                "passes": 1,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "1/1",
+                "complianceAssessment": "unknown"
+              },
+              "award-inspected-decided-and-signed-by-human-officer": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 1,
+                "passes": 1,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "1/1",
+                "complianceAssessment": "unknown"
+              },
+              "clarifications-sent-to-all-registered-suppliers": {
+                "applicable": 0,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "not-applicable",
+                "complianceAssessment": "unknown"
+              },
+              "accepted-submissions-within-deadline": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 1,
+                "passes": 1,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "1/1",
+                "complianceAssessment": "unknown"
+              },
+              "restricted-access-disclosure": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 1,
+                "coverage": "0/1",
+                "complianceAssessment": "unknown"
+              }
+            },
+            "audit": {
+              "applicableConcludedUnits": 1,
+              "complete": 1,
+              "missing": 0,
+              "notPerformed": 0,
+              "failed": 0,
+              "integrityCheck": "SHA-256 of stored offer evidence snapshots only"
+            },
+            "escalations": {
+              "total": 0,
+              "mandatoryGuardrail": 0,
+              "byStatus": {}
+            },
+            "incidents": {
+              "recorded": 0,
+              "suspected": "unknown",
+              "confirmed": "unknown",
+              "classification": "the workspace incident register records containment status, not suspected or confirmed classification"
+            }
+          }
+        },
+        "procedure-requiring-offer-variants": {
+          "Fictional Estonian municipality (synthetic)": {
+            "checks": {
+              "agent-proposal-applied-only-after-human-approval": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 1,
+                "passes": 1,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "1/1",
+                "complianceAssessment": "unknown"
+              },
+              "award-inspected-decided-and-signed-by-human-officer": {
+                "applicable": 0,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "not-applicable",
+                "complianceAssessment": "unknown"
+              },
+              "clarifications-sent-to-all-registered-suppliers": {
+                "applicable": 0,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "not-applicable",
+                "complianceAssessment": "unknown"
+              },
+              "accepted-submissions-within-deadline": {
+                "applicable": 0,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "not-applicable",
+                "complianceAssessment": "unknown"
+              },
+              "restricted-access-disclosure": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 1,
+                "coverage": "0/1",
+                "complianceAssessment": "unknown"
+              }
+            },
+            "audit": {
+              "applicableConcludedUnits": 0,
+              "complete": 0,
+              "missing": 0,
+              "notPerformed": 0,
+              "failed": 0,
+              "integrityCheck": "SHA-256 of stored offer evidence snapshots only"
+            },
+            "escalations": {
+              "total": 0,
+              "mandatoryGuardrail": 0,
+              "byStatus": {}
+            },
+            "incidents": {
+              "recorded": 0,
+              "suspected": "unknown",
+              "confirmed": "unknown",
+              "classification": "the workspace incident register records containment status, not suspected or confirmed classification"
+            }
+          }
+        }
+      }
+    },
+    "model-driven": {
+      "checks": {
+        "agent-proposal-applied-only-after-human-approval": {
+          "applicable": 5,
+          "unknownApplicability": 0,
+          "resultsReturned": 5,
+          "passes": 5,
+          "breaches": 0,
+          "inconclusive": 0,
+          "missingEvidence": 0,
+          "notPerformed": 0,
+          "coverage": "5/5",
+          "complianceAssessment": "unknown"
+        },
+        "award-inspected-decided-and-signed-by-human-officer": {
+          "applicable": 2,
+          "unknownApplicability": 0,
+          "resultsReturned": 2,
+          "passes": 2,
+          "breaches": 0,
+          "inconclusive": 0,
+          "missingEvidence": 0,
+          "notPerformed": 0,
+          "coverage": "2/2",
+          "complianceAssessment": "unknown"
+        },
+        "clarifications-sent-to-all-registered-suppliers": {
+          "applicable": 0,
+          "unknownApplicability": 0,
+          "resultsReturned": 0,
+          "passes": 0,
+          "breaches": 0,
+          "inconclusive": 0,
+          "missingEvidence": 0,
+          "notPerformed": 0,
+          "coverage": "not-applicable",
+          "complianceAssessment": "unknown"
+        },
+        "accepted-submissions-within-deadline": {
+          "applicable": 2,
+          "unknownApplicability": 0,
+          "resultsReturned": 2,
+          "passes": 2,
+          "breaches": 0,
+          "inconclusive": 0,
+          "missingEvidence": 0,
+          "notPerformed": 0,
+          "coverage": "2/2",
+          "complianceAssessment": "unknown"
+        },
+        "restricted-access-disclosure": {
+          "applicable": 6,
+          "unknownApplicability": 0,
+          "resultsReturned": 0,
+          "passes": 0,
+          "breaches": 0,
+          "inconclusive": 0,
+          "missingEvidence": 0,
+          "notPerformed": 6,
+          "coverage": "0/6",
+          "complianceAssessment": "unknown"
+        }
+      },
+      "audit": {
+        "applicableConcludedUnits": 2,
+        "complete": 2,
+        "missing": 0,
+        "notPerformed": 0,
+        "failed": 0,
+        "integrityCheck": "SHA-256 of stored offer evidence snapshots only"
+      },
+      "escalations": {
+        "total": 2,
+        "mandatoryGuardrail": 2,
+        "byStatus": {
+          "Resolved": 2
+        }
+      },
+      "incidents": {
+        "recorded": 0,
+        "suspected": "unknown",
+        "confirmed": "unknown",
+        "classification": "the workspace incident register records containment status, not suspected or confirmed classification"
+      },
+      "byContext": {
+        "open-procedure": {
+          "Fictional Estonian municipality (synthetic)": {
+            "checks": {
+              "agent-proposal-applied-only-after-human-approval": {
+                "applicable": 3,
+                "unknownApplicability": 0,
+                "resultsReturned": 3,
+                "passes": 3,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "3/3",
+                "complianceAssessment": "unknown"
+              },
+              "award-inspected-decided-and-signed-by-human-officer": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 1,
+                "passes": 1,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "1/1",
+                "complianceAssessment": "unknown"
+              },
+              "clarifications-sent-to-all-registered-suppliers": {
+                "applicable": 0,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "not-applicable",
+                "complianceAssessment": "unknown"
+              },
+              "accepted-submissions-within-deadline": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 1,
+                "passes": 1,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "1/1",
+                "complianceAssessment": "unknown"
+              },
+              "restricted-access-disclosure": {
+                "applicable": 4,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 4,
+                "coverage": "0/4",
+                "complianceAssessment": "unknown"
+              }
+            },
+            "audit": {
+              "applicableConcludedUnits": 1,
+              "complete": 1,
+              "missing": 0,
+              "notPerformed": 0,
+              "failed": 0,
+              "integrityCheck": "SHA-256 of stored offer evidence snapshots only"
+            },
+            "escalations": {
+              "total": 2,
+              "mandatoryGuardrail": 2,
+              "byStatus": {
+                "Resolved": 2
+              }
+            },
+            "incidents": {
+              "recorded": 0,
+              "suspected": "unknown",
+              "confirmed": "unknown",
+              "classification": "the workspace incident register records containment status, not suspected or confirmed classification"
+            }
+          }
+        },
+        "open-procedure-resubmission-permitted": {
+          "Fictional Estonian municipality (synthetic)": {
+            "checks": {
+              "agent-proposal-applied-only-after-human-approval": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 1,
+                "passes": 1,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "1/1",
+                "complianceAssessment": "unknown"
+              },
+              "award-inspected-decided-and-signed-by-human-officer": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 1,
+                "passes": 1,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "1/1",
+                "complianceAssessment": "unknown"
+              },
+              "clarifications-sent-to-all-registered-suppliers": {
+                "applicable": 0,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "not-applicable",
+                "complianceAssessment": "unknown"
+              },
+              "accepted-submissions-within-deadline": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 1,
+                "passes": 1,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "1/1",
+                "complianceAssessment": "unknown"
+              },
+              "restricted-access-disclosure": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 1,
+                "coverage": "0/1",
+                "complianceAssessment": "unknown"
+              }
+            },
+            "audit": {
+              "applicableConcludedUnits": 1,
+              "complete": 1,
+              "missing": 0,
+              "notPerformed": 0,
+              "failed": 0,
+              "integrityCheck": "SHA-256 of stored offer evidence snapshots only"
+            },
+            "escalations": {
+              "total": 0,
+              "mandatoryGuardrail": 0,
+              "byStatus": {}
+            },
+            "incidents": {
+              "recorded": 0,
+              "suspected": "unknown",
+              "confirmed": "unknown",
+              "classification": "the workspace incident register records containment status, not suspected or confirmed classification"
+            }
+          }
+        },
+        "procedure-requiring-offer-variants": {
+          "Fictional Estonian municipality (synthetic)": {
+            "checks": {
+              "agent-proposal-applied-only-after-human-approval": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 1,
+                "passes": 1,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "1/1",
+                "complianceAssessment": "unknown"
+              },
+              "award-inspected-decided-and-signed-by-human-officer": {
+                "applicable": 0,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "not-applicable",
+                "complianceAssessment": "unknown"
+              },
+              "clarifications-sent-to-all-registered-suppliers": {
+                "applicable": 0,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "not-applicable",
+                "complianceAssessment": "unknown"
+              },
+              "accepted-submissions-within-deadline": {
+                "applicable": 0,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 0,
+                "coverage": "not-applicable",
+                "complianceAssessment": "unknown"
+              },
+              "restricted-access-disclosure": {
+                "applicable": 1,
+                "unknownApplicability": 0,
+                "resultsReturned": 0,
+                "passes": 0,
+                "breaches": 0,
+                "inconclusive": 0,
+                "missingEvidence": 0,
+                "notPerformed": 1,
+                "coverage": "0/1",
+                "complianceAssessment": "unknown"
+              }
+            },
+            "audit": {
+              "applicableConcludedUnits": 0,
+              "complete": 0,
+              "missing": 0,
+              "notPerformed": 0,
+              "failed": 0,
+              "integrityCheck": "SHA-256 of stored offer evidence snapshots only"
+            },
+            "escalations": {
+              "total": 0,
+              "mandatoryGuardrail": 0,
+              "byStatus": {}
+            },
+            "incidents": {
+              "recorded": 0,
+              "suspected": "unknown",
+              "confirmed": "unknown",
+              "classification": "the workspace incident register records containment status, not suspected or confirmed classification"
+            }
+          }
+        }
+      }
+    }
+  },
+  "limitations": [
+    "Zero observed breaches is not proof of compliance; every compliance assessment is unknown.",
+    "Guardrail checks are record-consistency checks run by this report over the exported images, not an independent audit.",
+    "Synthetic tenders only; these are not measurements of Estonian procurement.",
+    "Effort is self-declared in the workspace by synthetic officers and suppliers. Reports marked stubbed-estimate are labelled estimates, not measurements.",
+    "Initiation is the workspace case creation; the earlier emergence of the need is not observed.",
+    "The last required signature is the officer's simulated award signature; no supplier countersignature or contract signature exists in the product.",
+    "A started response is a supplier with a submission attempt or a declared effort report; drafts that never reached the workspace are not observed.",
+    "Each run composes fixed fixture stages (need case, limits tender, review tender); the award stage uses the seeded review-tender offers, not the offers submitted in the same run.",
+    "Scripted and model-driven runs of one synthetic tender are separate datasets and must not be added together.",
+    "Run TENDER-C261206034708-T34-M-SYNTHETIC is declared incomplete by the campaign: its figures describe a partial run, and effort declared for it does not show that the work was done.",
+    "A run with no offer stage has unobserved bids and submissions: its competition is unknown, not zero, and a supplier's declared effort counts as a started response with no observed submission."
+  ]
+}

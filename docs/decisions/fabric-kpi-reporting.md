@@ -1,6 +1,6 @@
 # Fabric KPI reporting
 
-**Status:** Implemented for synthetic data. Verified live on the Fabric trial capacity on 2026-12-06 with the contract fixtures and the first deployed campaign (`C261206004139`): the workspace `procurement-kpis-synthetic` now holds that campaign's two datasets instead of fixture campaign data.
+**Status:** Implemented for synthetic data. Verified live on the Fabric trial capacity on 2026-12-06 with the contract fixtures and both deployed campaigns: the workspace `procurement-kpis-synthetic` now holds the two datasets of the final campaign (`C261206034708`), which replaced those of the first (`C261206004139`).
 
 ## Decision
 
@@ -59,7 +59,7 @@ The report's visuals are checked, not only the model's measures:
 - `fabric:apply` runs each visual's own query against the refreshed model and compares the rows with the local source.
 - `scripts/fabric-report-visuals.mjs` renders the report in headless Edge through the Power BI embed API, exports the data each rendered visual shows, and saves a screenshot. Cards are compared by displayed value and tables by row count. It needs two optional packages (`npm i --no-save playwright-core powerbi-client`).
 
-On the first deployed campaign, the live run passed every check: KPI-001 5 of 5, KPI-002 8 of 8, each campaign dataset 3 of 3 (source digest, recompute, SQL recompute), 7 of 7 visual queries, and the stored report matched its definition. The rendered page showed 4 datasets, 205 source observations, 19 checks passed and 0 failed.
+On each deployed campaign, the live run passed every check, with the same counts both times: KPI-001 5 of 5, KPI-002 8 of 8, each campaign dataset 3 of 3 (source digest, recompute, SQL recompute), 7 of 7 visual queries, and the stored report matched its definition. The rendered page showed 4 datasets, 205 source observations, 19 checks passed and 0 failed.
 
 Inspecting the rendered page changed the design. The first version had cards that summed eligible, observed and missing units across every dataset and metric, which mixed procedures with responses and added separate runs of one tender. The measures matched the source, so no value check could have caught it. Those cards were removed. The page now carries a caution on the canvas, shows counts without decimals, names the dataset on every reconciliation row, and keeps the `passed` column in view. With real campaign data, elapsed means of a few seconds all read as 0.01 hours, so elapsed means and medians now show four decimals.
 

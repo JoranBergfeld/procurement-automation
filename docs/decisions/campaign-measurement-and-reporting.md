@@ -1,6 +1,6 @@
 # Campaign measurement and reporting
 
-**Status:** Implemented for synthetic campaign exports and run on the first deployed campaign (`C261206004139`, prod-sim, 2026-12-06): 12 tender runs measured, none excluded, and the SQL recompute agrees. A second campaign will run on the final build.
+**Status:** Implemented for synthetic campaign exports and run on both deployed campaigns in prod-sim on 2026-12-06. The final one (`C261206034708`, build `2de008c`) is current: 12 tender runs measured, none excluded, one flagged as incomplete, and the SQL recompute agrees. The first (`C261206004139`) is kept for reference.
 
 ## Decision
 
@@ -13,6 +13,8 @@ The decisions below were made by the implementing session under the owner's dele
 3. **Scripted and model-driven runs are separate datasets.** Each scenario runs twice as a matched pair. The two runs are one synthetic tender, so reports never add them together.
 4. **A run that cannot be verified is excluded, not estimated.** A run whose image digest differs from the manifest, or whose case is not in its image, is listed under excluded runs and contributes to no figure.
 4a. **A run with no offer stage has unknown bids.** Some tenders have no offer stage (the manifest gives no offer tender). Their bids and submissions were not part of the run, so competition for that run is unknown applicability, never zero bids, and the single-bid share of its class is unknown. A supplier's declared effort still counts as a started response, with no observed submission. This was found on the first deployed campaign, where the earlier reading reported such a run as a zero-bid procedure.
+
+4b. **A run the campaign declares incomplete is measured, flagged, and has unknown competition.** The manifest carries each run's scenario, journey status, planned ending and observed ending. They are campaign-declared labels, not product state. The KPI report lists them beside whether the image holds a signed award, and adds a limitation for every run whose status is not `completed`. Such a run stays in the population, because its workspace image is real, but its competition is unknown, never zero bids: it may have stopped before any supplier could respond. Effort declared for it is still reported, as a labelled estimate, and does not show that the work was done. This was found on the final deployed campaign, where a model-driven run completed none of its 14 stages and the campaign still declared 6 buyer hours and 3 supplier hours for it. Decided by the implementing session under the owner's delegation, pending ratification. Rejected: excluding the run, which would hide a real failure and make the model-driven figures look better than they are.
 5. **Table mapping.** Initiation is the creation of the need case. Publication is the `platform-publication` notice event. The last required signature is the officer's simulated award signature, and it is complete only when the latest award decision is signed. A started response is a supplier organisation with a submission attempt on the run's offer tender or a declared effort report; a submitted response has an accepted submission. Seeded fixture rows outside the run's declared cases are ignored.
 6. **Guardrail checks are record-consistency checks.** The outcomes report runs four checks over each image: an applied agent proposal has a prior human approval of the same output; a signed award was inspected, decided and signed by a human officer; each common clarification reached every registered supplier; accepted submissions precede the deadline. A fifth rule, restricted access and disclosure, is listed as not performed so that the gap stays visible. Every compliance assessment is `unknown`.
 7. **Audit evidence.** For a concluded run, the report requires approved current requirements, a publication event where publication applies, and a signed award. It verifies the SHA-256 of stored offer evidence snapshots. The statuses complete, missing, not performed and failed stay separate.
@@ -41,7 +43,7 @@ The existing reports used closed fictional fixtures and stated that a future ada
 ## Consequences
 
 - A refresh for a new campaign takes about 15 minutes of machine time: pull the evidence artifact (about 3 minutes), `costs:azure` and `report:campaign` (under a minute), `fabric:apply` with the manifest (about 7 minutes) and the headless render (about 1 minute). The documented figures are then updated by hand from `summary.md`.
-- The campaign's own lifecycle facts, read from the product's audit views, agree with this adapter on which runs reached a signed award (2 of 6 per mode) and on accepted submissions per run. That is a cross-check between two readers of the same product, not independent evidence.
+- The campaign's own lifecycle facts, read from the product's audit views, agree with this adapter on which runs reached a signed award (on the final campaign, 3 of 6 scripted and 2 of 6 model-driven) and on accepted submissions per run. That is a cross-check between two readers of the same product, not independent evidence.
 - Effort has coverage only where the campaign posted declared effort to a deployment that includes the effort store. Otherwise it is reported as missing.
 - The award stage of a run uses seeded review-tender offers, not the offers submitted in the same run. Competition counts and award records therefore describe different offers, and the reports say so.
 - Campaign figures have no oracle contract. They are checked by a separately written SQL recompute, which is not independent evidence. See [Fabric KPI reporting](fabric-kpi-reporting.md).
@@ -52,7 +54,7 @@ The existing reports used closed fictional fixtures and stated that a future ada
 
 ## Open questions
 
-- The figures come from one campaign. They are replaced when the second campaign runs on the final build. Owner: coordinator session.
+- The figures come from one campaign, the final deployed one. A run declared incomplete keeps its declared effort and its started response in the KPI figures; whether declared effort should be dropped for a run that did no work is open. Owner: unknown.
 - Why one run per mode ended without a signed award (the revision and withdrawal tender when scripted, the late-offer tender when model-driven). Owner: campaign session.
 - Contract acceptance for KPI-001/002, OUTCOME-001/002 and VALUE-001/002 needs journeys run in the deployed environment with real models and independently protected evidence. The local runs used a stand-in for the model-driven actor.
 - See the [campaign measurement assumptions](../assumptions/campaign-measurement.md).
