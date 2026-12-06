@@ -2430,6 +2430,9 @@ resources, with no grants or retirements. The default adoption manifest and
 application promotion remain unchanged. Bootstrap inventories each pre-existing
 group, refuses present targets or incomplete/unresolved Create predictions, and
 binds the full Create configuration to the repeated approved plan. It is not a
+hash-only review: allowlisted network/authentication/identity/model settings are
+shown, required fields cannot be omitted, and repeated account/project IDs must
+have identical full predictions across model targets. It is not a
 retry path for partially created resources. See the
 [bootstrap contract and owner prerequisites](../docs/decisions/shared-resource-deployment.md#explicit-fresh-resource-bootstrap-157).
 Second-subscription access, available names/quota, scoped grants and all live

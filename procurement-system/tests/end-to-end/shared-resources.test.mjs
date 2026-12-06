@@ -61,6 +61,50 @@ function bootstrapManifest() {
   return fresh;
 }
 
+function createPrediction(input, target, item) {
+  const after = {
+    name: item.name, type: item.type,
+    tags: { "data-classification": "synthetic-only", "not-production": "true" },
+    properties: { configuration: "reviewed" },
+  };
+  if (item.type.endsWith("/deployments")) {
+    after.sku = { name: "DataZoneStandard", capacity: target.parameters.capacity };
+    Object.assign(after.properties, {
+      model: { format: "OpenAI", name: target.parameters.modelName, version: target.parameters.modelVersion },
+      versionUpgradeOption: "NoAutoUpgrade", raiPolicyName: "Microsoft.DefaultV2",
+    });
+  } else {
+    after.location = "swedencentral";
+    if (item.type.endsWith("/registries")) {
+      after.sku = { name: target.template === "shared-registry" ? "Premium" : "Basic" };
+      Object.assign(after.properties, {
+        adminUserEnabled: false, anonymousPullEnabled: false, publicNetworkAccess: "Enabled",
+        roleAssignmentMode: "LegacyRegistryPermissions",
+        ...(target.template === "shared-registry" ? { networkRuleSet: { defaultAction: "Allow" } } : {
+          encryption: { status: "disabled" },
+          policies: { azureADAuthenticationAsArmPolicy: { status: "enabled" } },
+        }),
+      });
+    } else {
+      after.identity = { type: "SystemAssigned" };
+      if (item.type.endsWith("/accounts")) {
+        after.kind = "AIServices";
+        after.sku = { name: "S0" };
+        Object.assign(after.properties, {
+          disableLocalAuth: true, allowProjectManagement: true,
+          publicNetworkAccess: target.parameters.publicNetworkAccess ?? "Enabled",
+          customSubDomainName: input.foundry.accountName, networkAcls: { defaultAction: "Allow" },
+        });
+      } else {
+        Object.assign(after.properties, {
+          displayName: "Procurement agents (synthetic)", description: "Synthetic inference only",
+        });
+      }
+    }
+  }
+  return after;
+}
+
 function bootstrapAzure(input, { inventory = [], mutate = () => {} } = {}) {
   const calls = [];
   return {
@@ -75,7 +119,7 @@ function bootstrapAzure(input, { inventory = [], mutate = () => {} } = {}) {
       assert.equal(args[2], "what-if");
       const response = { status: "Succeeded", changes: target.expected.map((item) => ({
         resourceId: id(target, item), changeType: "Create",
-        after: { name: item.name, properties: { configuration: "reviewed" } },
+        after: createPrediction(input, target, item),
       })) };
       mutate(response, target);
       return JSON.stringify(response);
@@ -93,6 +137,15 @@ test("an explicit bootstrap manifest creates only absent reviewed resources thro
   assert.equal(plan.foundryInventory.missing.length, input.targets.length - 2);
   assert.ok(plan.targets.every((target) => target.changes.every((change) =>
     change.changeType === "Create" && /^[0-9a-f]{64}$/.test(change.afterSha256))));
+  const accountSettings = plan.targets.find((target) => target.name === "foundry-product").changes
+    .find((change) => change.resourceId.endsWith(`/accounts/${input.foundry.accountName}`)).createSettings;
+  assert.equal(accountSettings["properties.publicNetworkAccess"], "Enabled");
+  assert.equal(accountSettings["properties.disableLocalAuth"], true);
+  assert.equal(accountSettings["identity.type"], "SystemAssigned");
+  assert.equal(accountSettings["properties.networkAcls.defaultAction"], "Allow");
+  const registrySettings = plan.targets[0].changes[0].createSettings;
+  assert.equal(registrySettings["properties.adminUserEnabled"], false);
+  assert.equal(registrySettings["properties.anonymousPullEnabled"], false);
   assert.doesNotMatch(JSON.stringify(plan), /configuration|reviewed/);
   calls.length = 0;
   applyBundle(bundle, subscription, plan, runner);
@@ -185,6 +238,64 @@ test("bootstrap refuses unresolved ARM expressions inside Create configuration",
   } });
   assert.throws(() => planBundle(bundle, subscription, live.runner), /unresolved ARM expression/);
   assert.ok(!live.calls.some((args) => args[2] === "create"));
+});
+
+test("conflicting repeated Foundry account or project predictions stop bootstrap before any create", (t) => {
+  for (const type of ["accounts", "projects"]) {
+    const input = bootstrapManifest();
+    const { bundle } = fixture(t, input);
+    const initial = bootstrapAzure(input);
+    const approved = planBundle(bundle, subscription, initial.runner);
+    if (type === "accounts") {
+      input.targets.find((target) => target.name === "foundry-actors").parameters.publicNetworkAccess = "Disabled";
+    }
+    const conflictingBundle = fixture(t, input).bundle;
+    const conflicting = bootstrapAzure(input, { mutate(response, target) {
+      if (target.name !== "foundry-actors") return;
+      const change = response.changes.find((item) => type === "accounts"
+        ? item.resourceId.endsWith(`/accounts/${input.foundry.accountName}`)
+        : item.resourceId.includes("/projects/"));
+      if (type === "projects") change.after.identity.type = "UserAssigned";
+    } });
+    assert.throws(() => planBundle(conflictingBundle, subscription, conflicting.runner), /incompatible repeated resource predictions/);
+    assert.throws(() => applyBundle(conflictingBundle, subscription, approved, conflicting.runner), /incompatible repeated resource predictions/);
+    assert.equal(conflicting.calls.filter((args) => args[2] === "create").length, 0);
+  }
+});
+
+test("bootstrap rejects empty or partial Create configuration for every managed resource type", (t) => {
+  const input = bootstrapManifest();
+  const { bundle } = fixture(t, input);
+  for (const type of [
+    "Microsoft.ContainerRegistry/registries", "Microsoft.CognitiveServices/accounts",
+    "Microsoft.CognitiveServices/accounts/projects", "Microsoft.CognitiveServices/accounts/deployments",
+  ]) {
+    for (const after of [{}, { name: "partial", type, properties: {} }]) {
+      const incomplete = bootstrapAzure(input, { mutate(response, target) {
+        for (const item of target.expected.filter((item) => item.type === type)) {
+          response.changes.find((change) => change.resourceId === id(target, item)).after = after;
+        }
+      } });
+      assert.throws(() => planBundle(bundle, subscription, incomplete.runner), /incomplete Create configuration/);
+      assert.equal(incomplete.calls.filter((args) => args[2] === "create").length, 0);
+    }
+  }
+  for (const [type, path] of [
+    ["Microsoft.ContainerRegistry/registries", ["properties", "adminUserEnabled"]],
+    ["Microsoft.CognitiveServices/accounts", ["properties", "disableLocalAuth"]],
+    ["Microsoft.CognitiveServices/accounts/projects", ["identity", "type"]],
+    ["Microsoft.CognitiveServices/accounts/deployments", ["properties", "model", "version"]],
+  ]) {
+    const incomplete = bootstrapAzure(input, { mutate(response, target) {
+      for (const item of target.expected.filter((item) => item.type === type)) {
+        const after = response.changes.find((change) => change.resourceId === id(target, item)).after;
+        const parent = path.slice(0, -1).reduce((value, key) => value[key], after);
+        delete parent[path.at(-1)];
+      }
+    } });
+    assert.throws(() => planBundle(bundle, subscription, incomplete.runner), /incomplete Create configuration/);
+    assert.equal(incomplete.calls.filter((args) => args[2] === "create").length, 0);
+  }
 });
 
 const legacyDeployment = {
