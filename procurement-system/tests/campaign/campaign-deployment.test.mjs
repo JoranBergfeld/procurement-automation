@@ -80,7 +80,8 @@ test("the deployed app has Foundry inference configured and the campaign job run
   assert.equal(env.SYNTHETIC_ACCESS_KEY, "secret:[variables('accessKeySecret')]", "the access key comes from the vault, never a literal");
   assert.equal(env.CAMPAIGN_EVIDENCE_REGISTRY, "[parameters('evidenceRegistryLoginServer')]");
   assert.equal(env.CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION, undefined, "a deployed campaign never uses the local confirmation simulation");
-  assert.match(template.parameters.evidenceRegistryLoginServer.defaultValue, /^[a-z0-9]+\.azurecr\.io$/);
+  assert.equal(template.parameters.evidenceRegistryLoginServer.defaultValue, "");
+  assert.match(template.variables.resolvedEvidenceRegistry, /variables\('sharedResources'\)\.targets\[1\]/);
   assert.equal(template.outputs.CAMPAIGN_JOB_NAME !== undefined, true);
   // Container Apps job names are capped at 32 characters; the workflow derives the same name.
   for (const environment of ["test", "qualification", "prod-sim"]) assert.ok(campaignJob(environment).job.length <= 32, environment);
@@ -137,6 +138,23 @@ const fakeRunner = (statuses, { startExit = 0 } = {}) => {
 const deployed = (overrides) => runDeployedCampaign({
   environment: "prod-sim", subscriptionId: "sub-1", registry: "crevidence.azurecr.io", output: "out", sleep: async () => {},
   pull: async () => ({ digest: `sha256:${"a".repeat(64)}`, files: ["campaigns/C1/summary.json"] }), ...overrides,
+});
+
+test("deployed campaigns use explicit fresh job and resource group names", async () => {
+  const commands = [];
+  const result = await deployed({
+    jobName: "job-c-procurement-psim-pri-ab12", resourceGroup: "rg-procurement-prod-sim-ab12",
+    runner: async (_command, args) => {
+      commands.push(args);
+      return { exitCode: 0, stderr: "", stdout: JSON.stringify(args.includes("start")
+        ? { name: "job-c-procurement-psim-pri-ab12-run" } : { properties: { status: "Succeeded" } }) };
+    },
+  });
+  assert.equal(result.status, "evidence-retrieved");
+  for (const args of commands) {
+    assert.equal(args[args.indexOf("--name") + 1], "job-c-procurement-psim-pri-ab12");
+    assert.equal(args[args.indexOf("--resource-group") + 1], "rg-procurement-prod-sim-ab12");
+  }
 });
 
 test("the workflow starts the environment's campaign job, waits for it and retrieves the evidence tagged with its execution", async () => {

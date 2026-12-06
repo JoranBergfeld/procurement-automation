@@ -16,6 +16,9 @@ param owner string = 'JoranBergfeld'
 @allowed(['Basic', 'Standard', 'Premium'])
 param sku string = 'Basic'
 
+@description('Fresh default; shared-resources.json explicitly pins the adopted evidence registry.')
+param registryName string = 'crprocevid${take(uniqueString(subscription().id, resourceGroup().id), 4)}'
+
 @description('Promoted environments whose journey identity writes evidence and whose release identity retrieves it.')
 param environments string[] = ['test', 'qualification', 'prod-sim']
 
@@ -41,7 +44,7 @@ resource releases 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' 
 }]
 
 resource registry 'Microsoft.ContainerRegistry/registries@2025-06-01-preview' = {
-  name: 'crprocevid${take(uniqueString(resourceGroup().id), 8)}'
+  name: registryName
   location: location
   tags: tags
   sku: { name: sku }

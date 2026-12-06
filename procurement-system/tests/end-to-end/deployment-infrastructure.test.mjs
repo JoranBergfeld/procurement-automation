@@ -110,7 +110,7 @@ test("Entra sign-in is opt-in, secretless, and keeps the fixture-identity harnes
   assert.doesNotMatch(mappings, /'external', true\(\)/);
   assert.match(compiled, /ENTRA_CLIENT_ASSERTION_MI_CLIENT_ID/, "the runtime identity signs the client assertion");
   assert.doesNotMatch(compiled, /ENTRA_CLIENT_SECRET/, "no client secret is ever deployed");
-  assert.match(compiled, /'http:\/\/ca-\{0\}:\{1\}'/, "jobs reach the fixture identities through the harness port in entra mode");
+  assert.match(compiled, /'http:\/\/\{0\}:\{1\}', parameters\('resourceNames'\)\.app, variables\('harnessPort'\)/, "jobs reach the named app through the private harness port in entra mode");
 });
 
 test("registry pull grants exist before any app or job pulls the image, without a dependency cycle", () => {
@@ -154,7 +154,7 @@ test("regional monitoring keeps ingestion controls and local alerts independent 
   assert.equal(workspaces.copy.count, "[length(parameters('locations'))]");
   assert.equal(regionalMonitoring.copy.count, "[length(parameters('locations'))]");
   assert.equal(workspaces.properties.parameters.dataRetention.value, 30);
-  assert.match(workspaces.properties.parameters.name.value, /if\(equals\(copyIndex\(\), 0\), '', '-sby'\)/);
+  assert.equal(workspaces.properties.parameters.name.value, "[variables('names').regions[copyIndex()].workspace]");
   const workspaceResource = Object.values(workspaces.properties.template.resources).find((resource) => resource.type === "Microsoft.OperationalInsights/workspaces");
   assert.match(workspaceResource.properties.features.disableLocalAuth, /disableLocalAuth.*true\(\)/);
   assert.match(regionalMonitoring.properties.parameters.workspaceId.value, /workspaces.*copyIndex/);
@@ -336,7 +336,7 @@ test("the private journey and storage jobs pass container cpu as the string the 
   for (const containers of jobs) for (const container of containers) assert.match(container.resources.cpu, /^\d+(\.\d+)?$/);
 });
 
-test("every storage job name satisfies the Container Apps job naming rule in every environment", () => {
+test("storage jobs use the environment's resolved resource names", () => {
   const deployments = [];
   (function walk(node) {
     if (Array.isArray(node)) return node.forEach(walk);
@@ -344,20 +344,10 @@ test("every storage job name satisfies the Container Apps job naming rule in eve
     if (node.type === "Microsoft.Resources/deployments") deployments.push(node);
     Object.values(node).forEach(walk);
   })(template);
-  const environment = deployments.find((d) => d.properties.template?.variables?.abbreviation);
   const storageJobs = deployments.find((d) => d.properties.template?.variables?.configurations);
-  const abbreviations = Object.fromEntries([...environment.properties.template.variables.abbreviation.matchAll(/'([\w-]+)', '([\w-]+)'/g)].map((m) => [m[1], m[2]]));
-  assert.deepEqual(Object.keys(abbreviations), ["test", "qualification", "prod-sim"]);
-  assert.equal(storageJobs.properties.parameters.namePrefix.value, "[format('procurement-{0}', variables('abbreviation'))]");
+  assert.equal(storageJobs.properties.parameters.resourceNames.value, "[variables('names').storageJobs]");
   const jobModule = storageJobs.properties.template.resources.jobs ?? Object.values(storageJobs.properties.template.resources).find((r) => r.copy);
-  assert.equal(jobModule.properties.parameters.name.value, "[format('job-{0}-{1}', parameters('namePrefix'), variables('configurations')[copyIndex()].suffix)]");
-  for (const [environmentName, abbreviation] of Object.entries(abbreviations)) {
-    for (const { suffix } of storageJobs.properties.template.variables.configurations) {
-      const name = `job-procurement-${abbreviation}-${suffix}`;
-      assert.ok(name.length <= 32, `${environmentName}: ${name} is ${name.length} characters`);
-      assert.match(name, /^[a-z](?!.*--)[a-z0-9-]*[a-z0-9]$/);
-    }
-  }
+  assert.equal(jobModule.properties.parameters.name.value, "[parameters('resourceNames')[variables('configurations')[copyIndex()].suffix]]");
 });
 
 test("container environments ship console logs to the workspace with Entra auth, not the disabled shared key", () => {

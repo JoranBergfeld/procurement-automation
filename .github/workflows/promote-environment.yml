@@ -49,6 +49,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
+      - name: Resolve shared resource configuration
+        env:
+          PROCUREMENT_IMAGE_REGISTRY_NAME: ${{ vars.PROCUREMENT_IMAGE_REGISTRY_NAME }}
+          PROCUREMENT_IMAGE_REGISTRY_RESOURCE_GROUP: ${{ vars.PROCUREMENT_IMAGE_REGISTRY_RESOURCE_GROUP }}
+          PROCUREMENT_EVIDENCE_REGISTRY_NAME: ${{ vars.PROCUREMENT_EVIDENCE_REGISTRY_NAME }}
+          PROCUREMENT_FOUNDRY_ACCOUNT_NAME: ${{ vars.PROCUREMENT_FOUNDRY_ACCOUNT_NAME }}
+          PROCUREMENT_RESOURCE_GROUP: ${{ vars.PROCUREMENT_RESOURCE_GROUP }}
+        run: node scripts/shared-resource-config.mjs
       - uses: Azure/setup-azd@413f112a14d9b57e38ed09d704c451124cd4ff08 # v2
         with:
           version: "1.23.0"
@@ -58,7 +66,7 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - name: Authenticate to the attestation registry
-        run: az acr login --name crprocurementsyndc66ej --subscription "$AZURE_SUBSCRIPTION_ID"
+        run: az acr login --name "$IMAGE_REGISTRY_NAME" --subscription "$AZURE_SUBSCRIPTION_ID"
       - name: Authenticate azd with OIDC
         run: azd auth login --client-id "$AZURE_CLIENT_ID" --tenant-id "$AZURE_TENANT_ID" --federated-credential-provider github
       - name: Initialize isolated azd environment
@@ -76,8 +84,10 @@ jobs:
             }
           '
           azd env new "$TARGET_ENVIRONMENT" --subscription "$AZURE_SUBSCRIPTION_ID" --location "$AZURE_LOCATION" --no-prompt
-          azd env set AZURE_RESOURCE_GROUP "rg-procurement-${TARGET_ENVIRONMENT}-synthetic" -e "$TARGET_ENVIRONMENT"
-          azd env set PROCUREMENT_REGISTRY_RESOURCE_ID "/subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/rg-procurement-shared-synthetic/providers/Microsoft.ContainerRegistry/registries/crprocurementsyndc66ej" -e "$TARGET_ENVIRONMENT"
+          azd env set AZURE_RESOURCE_GROUP "$TARGET_RESOURCE_GROUP" -e "$TARGET_ENVIRONMENT"
+          azd env set PROCUREMENT_REGISTRY_RESOURCE_ID "/subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/${IMAGE_REGISTRY_RESOURCE_GROUP}/providers/Microsoft.ContainerRegistry/registries/${IMAGE_REGISTRY_NAME}" -e "$TARGET_ENVIRONMENT"
+          azd env set PROCUREMENT_FOUNDRY_OPENAI_ENDPOINT "$FOUNDRY_OPENAI_ENDPOINT" -e "$TARGET_ENVIRONMENT"
+          azd env set PROCUREMENT_EVIDENCE_REGISTRY_LOGIN_SERVER "$EVIDENCE_REGISTRY" -e "$TARGET_ENVIRONMENT"
           azd env set MONITORING_OWNER_EMAIL "$MONITORING_OWNER_EMAIL" -e "$TARGET_ENVIRONMENT"
           azd env set MONITORING_ACTION_GROUP_ID "$MONITORING_ACTION_GROUP_ID" -e "$TARGET_ENVIRONMENT"
           azd env set PROCUREMENT_COST_CENTER "$PROCUREMENT_COST_CENTER" -e "$TARGET_ENVIRONMENT"
