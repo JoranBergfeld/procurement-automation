@@ -58,6 +58,7 @@ import { initializeTelemetry, observeRequest, startHeartbeat, shutdownTelemetry 
 
 const runtimeMode = resolveRuntimeMode(process.env);
 const authConfig = resolveAuthConfig(process.env, runtimeMode.kind === "private-deployment");
+if (process.env.NODE_ENV === "production") throw new Error("Refusing production: real-data controls and approvals are not implemented");
 const frontDoorOrigin = resolveFrontDoorOrigin(process.env);
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {

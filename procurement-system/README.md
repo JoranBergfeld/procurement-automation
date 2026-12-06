@@ -6,6 +6,13 @@ people or provide real signatures. Mock identities and permissions are fixed in
 the application; anyone with local access can impersonate them. The server
 binds to loopback only. Do not expose it on a network or use it for real data.
 
+`DATA_HANDLING_MODE` defaults to `synthetic-only`; any other value, including
+`real-data`, refuses startup. If set, `SYNTHETIC_ONLY` must be `true` and
+`REAL_RIA_CONNECTION` must be `false`, including on loopback. `NODE_ENV=production`
+is refused even with Entra sign-in. These checks do not inspect or classify
+inputs: operators must not supply real data. Real-data controls and approvals
+are not implemented; see the [draft assessment](../docs/personal-data-handling-dpia.md).
+
 **Scenario approval status (2026-12-05):** The maintainer has accepted all 64
 exact scenario versions. The 62 new approval assertions and catalogue were
 recorded in the separate [scenario-only commit](https://github.com/JoranBergfeld/procurement-automation/commit/3a7c7e1ef5c3dbf2eec967cf65198ddda4a10974)
@@ -30,6 +37,10 @@ npm run typecheck
 npm test
 npm start
 ```
+
+The lockfile uses public npm registry URLs. The release Dockerfile pins both
+Node base images by digest; Dependabot proposes Docker digest updates weekly.
+Pull-request CI checks the pins and builds the image without publishing it.
 
 `npm test` first runs `scripts/prepare-eforms-sdk.mjs`, which downloads the
 pinned eForms SDK and SchXslt from Maven Central, verifies their SHA-256 and
@@ -1127,7 +1138,7 @@ deployments belong to it and were made on 2026-12-06:
 
 ```sh
 az deployment group create --subscription <id> --resource-group rg-procurement-evidence-synthetic \
-  --template-file infrastructure/evidence-registry.bicep
+  --template-file infrastructure/evidence-registry.bicep --parameters costCenter=<approved-cost-center> owner=<accountable-team>
 az deployment group create --subscription <id> --resource-group rg-procurement-foundry-synthetic \
   --template-file infrastructure/foundry-access.bicep
 ```
@@ -1544,6 +1555,10 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 - The durable adapter below is a bounded checkpoint prototype, not a native
   relational port. SQL permission/migration selectors remain `null` without
   successful, matching-identity SQL probes for every environment.
+  The delegated target architecture and side-by-side migration plan are in
+  [System of record for real use](../docs/decisions/system-of-record-real-use.md);
+  owner ratification, the relational application path, load testing and Ledger
+  verification remain open.
 - Each stage now migrates before it creates the application revision (see
   `deploy:promote` above); this has not yet run live, including the first
   provision of an empty environment. The collector reports
@@ -1580,6 +1595,13 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 - Real recovery timing is wall-clock and is not a production SLA.
 
 Bootstrap order (only after an approved target subscription):
+
+Cost allocation tags use interim delegated defaults `cost-center=procurement-synthetic`
+and `owner=JoranBergfeld`, pending owner ratification. Protected environment variables
+`PROCUREMENT_COST_CENTER` and `PROCUREMENT_RESOURCE_OWNER` optionally override them;
+unset or empty variables do not block promotion. Current deployments and alert gaps are described in the
+[cost decision](../docs/decisions/cost-tags-and-alerts.md); do not use manual
+deployment commands in place of the gated, attested-promotion workflow.
 
 1. Create `rg-procurement-shared-synthetic` and deploy `shared-registry.bicep`.
 2. Bootstrap the protected GitHub environments and Azure OIDC identities below.
@@ -1653,6 +1675,10 @@ this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
   Checkpoint DML is explicitly denied to it. The runtime has only
   `SELECT`/`UPDATE` on the checkpoint, no schema DDL, and no ledger DML.
   These intended grants are not live evidence until probed.
+- `verify-ledger`: verifies a Ledger-enabled database against its configured
+  external digest locations and prints content-free verification evidence.
+  It fails if Ledger or digest storage is not configured. This command is not
+  wired into promotion, and has not run against a live Ledger database.
 - `probe`: each identity reports its own effective SQL permissions and SID;
   the runtime also attempts a transactional `CREATE TABLE` which must be
   rejected. The migration probe exports its ledger. The collector reads only
@@ -2085,6 +2111,8 @@ $contributor = 'b24988ac-6180-42a0-ab88-20f7382dd24c'
 $rbacAdmin = 'f58310d9-a9f6-439a-9e8d-f62e7b41a168'
 $acrPull = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
 $secretsUser = '4633458b-17de-408a-b874-0445c86b69e6'
+# Monitoring Metrics Publisher: monitoring.bicep grants it to runtime and journey identities on Application Insights.
+$metricsPublisher = '3913510d-42f4-4e42-8a64-420c390055eb'
 function Limit-Roles([string]$roles) {
   "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$roles})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$roles}))"
 }
@@ -2119,7 +2147,7 @@ foreach ($stage in @('build', 'test', 'qualification', 'prod-sim')) {
   } else {
     $scope = "/subscriptions/$subscription/resourceGroups/$group"
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role Contributor --scope $scope --subscription $subscription
-    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $scope --condition-version '2.0' --condition (Limit-Roles "$contributor, $rbacAdmin, $acrPull, $secretsUser") --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $scope --condition-version '2.0' --condition (Limit-Roles "$contributor, $rbacAdmin, $acrPull, $secretsUser, $metricsPublisher") --subscription $subscription
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $roleName --scope $shared --subscription $subscription
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role AcrPull --scope $registry --subscription $subscription
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $registry --condition-version '2.0' --condition (Limit-Roles $acrPull) --subscription $subscription

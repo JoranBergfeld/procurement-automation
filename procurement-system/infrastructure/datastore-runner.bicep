@@ -1,6 +1,10 @@
 targetScope = 'resourceGroup'
 
 param location string = 'swedencentral'
+@minLength(1)
+param costCenter string = 'procurement-synthetic'
+@minLength(1)
+param owner string = 'JoranBergfeld'
 param name string
 @allowed(['bootstrap', 'migrate', 'probe', 'verify-cas', 'verify-persistence', 'verify-offer-fence', 'offer-fence-check', 'geo-scenario-check'])
 param command string
@@ -20,7 +24,7 @@ param persistenceProbeReference string = 'DATASTORE-PROBE-20261204'
 resource runner 'Microsoft.ContainerInstance/containerGroups@2023-05-01' = {
   name: name
   location: location
-  tags: { 'data-classification': 'synthetic-only', 'not-production': 'true', purpose: 'datastore-validation' }
+  tags: { 'cost-center': costCenter, owner: owner, 'data-classification': 'synthetic-only', 'not-production': 'true', purpose: 'datastore-validation' }
   identity: { type: 'UserAssigned', userAssignedIdentities: { '${identityId}': {} } }
   properties: {
     osType: 'Linux'

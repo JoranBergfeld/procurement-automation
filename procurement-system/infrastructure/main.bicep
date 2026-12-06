@@ -4,6 +4,14 @@ targetScope = 'resourceGroup'
 @allowed(['test', 'qualification', 'prod-sim'])
 param environmentName string
 
+@description('Cost allocation identifier. The interim synthetic default is pending owner ratification.')
+@minLength(1)
+param costCenter string = 'procurement-synthetic'
+
+@description('Accountable team or role, not a personal email address.')
+@minLength(1)
+param owner string = 'JoranBergfeld'
+
 @description('Primary region. Decision #29/#39: Sweden Central.')
 param primaryLocation string = 'swedencentral'
 
@@ -97,6 +105,8 @@ resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing =
 }
 
 var tags = {
+  'cost-center': costCenter
+  owner: owner
   'azd-env-name': environmentName
   'procurement-environment': environmentName
   'data-classification': 'synthetic-only'
@@ -189,7 +199,11 @@ output SQL_MIGRATION_JOB_NAME string = environment.outputs.storageJobNames[1]
 output SQL_RUNTIME_PROBE_JOB_NAME string = environment.outputs.storageJobNames[2]
 output SQL_MIGRATION_PROBE_JOB_NAME string = environment.outputs.storageJobNames[3]
 output APPLICATION_INSIGHTS_RESOURCE_ID string = environment.outputs.applicationInsightsResourceId
+output APPLICATION_INSIGHTS_RESOURCE_IDS string[] = environment.outputs.applicationInsightsResourceIds
+output MONITORING_WORKSPACE_RESOURCE_IDS string[] = environment.outputs.monitoringWorkspaceResourceIds
 output MONITORING_DRILL_JOB_NAME string = environment.outputs.monitoringDrillJobName
+output MONITORING_DRILL_JOB_NAMES string[] = environment.outputs.monitoringDrillJobNames
 output MONITORING_ALERT_RESOURCE_IDS string[] = environment.outputs.monitoringAlertResourceIds
 output MONITORING_ACTION_GROUP_RESOURCE_ID string = environment.outputs.monitoringActionGroupResourceId
 output MONITORING_WORKBOOK_RESOURCE_ID string = environment.outputs.monitoringWorkbookResourceId
+output MONITORING_WORKBOOK_RESOURCE_IDS string[] = environment.outputs.monitoringWorkbookResourceIds

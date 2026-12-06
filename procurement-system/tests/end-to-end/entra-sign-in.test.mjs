@@ -147,6 +147,10 @@ test("Entra mode refuses to start without complete, safe configuration", async (
   await production.stop();
   assert.equal(production.started, undefined);
   assert.match(production.stderr, /AUTH_MODE must be entra/);
+  const productionEntra = await start({ ...entraEnv(), NODE_ENV: "production" });
+  await productionEntra.stop();
+  assert.equal(productionEntra.started, undefined);
+  assert.match(productionEntra.stderr, /Refusing production/);
 });
 
 test("deployed Entra mode refuses client secrets and keeps the harness behind the access key", async () => {

@@ -14,7 +14,8 @@ or output.
 
 -EnableIncidentResponse connects the environment Application Insights resources
 and Log Analytics workspace, makes Azure Monitor the incident platform and adds the
-incident filter. Use it only after the monitoring of issue #131 is deployed. Run
+incident filter. The filter accepts only test alerts (titleContainsAny in config.json).
+Use it only after the monitoring of issue #131 is deployed. Run
 -DisableIncidentResponse to stop alert intake without deleting the agent.
 
 .EXAMPLE
@@ -26,8 +27,8 @@ $env:AZURE_CONFIG_DIR = '<config dir>'
 
 .EXAMPLE
 ./apply-config.ps1 -SubscriptionId <id> -EnableIncidentResponse `
-  -ApplicationInsightsResourceIds <tst id>,<qual id>,<psim id> `
-  -LogAnalyticsWorkspaceResourceId <workspace id>
+  -ApplicationInsightsResourceIds <tst id> `
+  -LogAnalyticsWorkspaceResourceId <tst workspace id>
 #>
 [CmdletBinding(DefaultParameterSetName = 'Base')]
 param(
