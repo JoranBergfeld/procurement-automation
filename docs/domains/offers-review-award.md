@@ -34,7 +34,7 @@ The domain is four slices of the officer workspace server. Each slice has its ow
    - The officer records eligibility and a score for each offer.
    - A comparison ranks the eligible offers, or refuses with a reason.
    - The officer inspects the comparison, records a reasoned award decision and applies a simulated signature.
-   - The officer then records an administrative case close on the latest decision, which prompts for buyer effort. It has no legal effect.
+   - The officer then records an administrative case close on the latest decision, which prompts a signed-in person for buyer effort. It has no legal effect. Synthetic personas are also prompted after the simulated signature.
    - A correction creates a new decision that is linked to the prior one.
 4. **Review-application register** ([review-applications.ts](../../procurement-system/src/officer-workspace/review-applications.ts)).
    - An append-only register of review applications (disputes) and of how complete the register's coverage is.
@@ -302,7 +302,7 @@ flowchart TB
 **Export and survey.**
 
 - The auditor export `GET /audit/award-cases/:group` groups the rubric results, the recommendation state and the current submissions, including their gateway exchanges.
-- After the administrative case close, the award portal page shows a buyer effort survey, which feeds [measurement and business case](./measurement-and-business-case.md). Signing alone does not show it.
+- After the administrative case close, the award portal page shows a buyer effort survey, which feeds [measurement and business case](./measurement-and-business-case.md). For a person signed in with Entra, signing alone does not show it. The synthetic persona workflow (mock identities) also shows it after a simulated signature, as its stand-in prompt point. Entra accounts reach the award routes, including `award/close`, only once case-scoped routing (#241) admits them; until then those routes fail closed.
 
 **Recorded results.** These come from the [review/award decision](../decisions/review-award-contract-tenders.md), which is pending owner ratification.
 

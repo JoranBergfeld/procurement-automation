@@ -50,7 +50,7 @@ function evaluationPanels(db: DatabaseSync, caseId: string, prefix: string): str
   }).join("");
 }
 
-function portal(db: DatabaseSync, tender: ReviewTender, review: Row): string {
+function portal(db: DatabaseSync, tender: ReviewTender, review: Row, realUser: boolean): string {
   const caseId = tender.id;
   const prefix = `/officer/cases/${caseId}/award`;
   const button = (path: string, label: string) => `<form method="post" action="${path}"><button>${label}</button></form>`;
@@ -114,8 +114,11 @@ function portal(db: DatabaseSync, tender: ReviewTender, review: Row): string {
     <form method="post" action="${prefix}/close"><input type="hidden" name="award_id" value="${escape(latestAward.award_id)}">
     <label>Closure note <textarea name="reason" required></textarea></label><button>Close case on award ${escape(latestAward.award_id)}</button></form>` : "";
   const complete = db.prepare("SELECT 1 FROM effort_completeness WHERE case_reference = ? AND subject = 'buyer'").get(caseId);
-  // The buyer is asked for effort at the recorded case close, never at the simulated signature.
-  const effortSurvey = closed && !complete ? effortPrompt(caseId, "buyer", "case-close", {
+  // A signed-in person is asked for effort only at the recorded case close; a simulated signature is never a close for
+  // them. The synthetic persona workflow keeps its stand-in prompt point at the simulated signature.
+  const signed = !realUser && db.prepare(`SELECT 1 FROM award_decisions d JOIN award_signatures s ON s.award_id = d.award_id
+    WHERE d.tender_id = ? LIMIT 1`).get(caseId);
+  const effortSurvey = (closed || signed) && !complete ? effortPrompt(caseId, "buyer", "case-close", {
     title: "Buyer effort self-report", question: "How much time did you spend on this case?",
     hours: "Hours", submit: "Save self-report", saved: "Thank you. The self-report was saved.",
     failed: "The self-report was not saved.",
@@ -257,7 +260,7 @@ function unusableComparison(db: DatabaseSync, caseId: string, id: string): Recor
 }
 
 export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
-  inference: InferenceClient = createInferenceClientFromEnv()): Promise<boolean> {
+  inference: InferenceClient = createInferenceClientFromEnv(), realUser = false): Promise<boolean> {
   const group = /^\/audit\/award-cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (group) {
     // One read-only export for the tenders that a scenario contract describes together.
@@ -282,7 +285,7 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
   let review = reviewState(db, caseId);
   if (req.method === "GET" && !audit && url.pathname === `${prefix}/portal`) {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-    const content = portal(db, tender, review);
+    const content = portal(db, tender, review, realUser);
     const surveyScript = content.includes("data-effort-prompt") ? effortSubmissionScript : "";
     res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Synthetic award</title></head><body>
       ${content}${observedEffortTracking(caseId, "award-review")}${surveyScript}</body></html>`); return true;

@@ -830,6 +830,7 @@ test("fixture-only and unmigrated case routes fail closed for Entra accounts", a
       ["POST", "/escalations/{case}-ESC-1/decision"], ["GET", "/cases/{case}/audit-agent"],
       ["GET", "/officer/cases/{case}/deadline-snapshot"], ["GET", "/officer/cases/{case}/offer-register"],
       ["GET", "/officer/cases/{case}/award"], ["POST", "/officer/cases/{case}/award/sign"],
+      ["POST", "/officer/cases/{case}/award/close"],
       ["GET", "/audit/cases/{case}"], ["GET", "/audit/offers/{case}"], ["GET", "/audit/negotiation/{case}"],
       ["GET", "/audit/clarifications/{case}"], ["GET", "/audit/a2a/{case}"],
       ["GET", "/audit/transparency/{case}"], ["GET", "/audit/offer-history/{case}"],

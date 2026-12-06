@@ -77,10 +77,16 @@ which must still rest on a current comparison not blocked by an award
 escalation, and carries a closure note. It is stored in `case_closures` with
 `outcome: awarded`, `closure_kind: administrative-workspace-closure` and
 `legal_effect: none`. It does not need or replace the simulated award
-signature, which stays legally invalid and no longer prompts anyone. After
-closure the case's award routes refuse further changes, because the workspace
-has no reopening process. The buyer effort prompt appears only on a closed case
-whose buyer effort is not yet declared complete.
+signature, which stays legally invalid. After closure the case's award routes
+refuse further changes, because the workspace has no reopening process.
+
+The prompt point depends on who is signed in. A person signed in with Entra is
+shown the buyer effort prompt only on a closed case whose buyer effort is not
+yet declared complete; a simulated signature never prompts them. The synthetic
+persona workflow (mock identities) keeps its stand-in prompt point: it is
+prompted after a simulated signature or after the close. Entra accounts cannot
+yet reach the award routes at all: they fail closed until case-scoped routing
+(#241) admits them, and that routing must also admit `award/close`.
 
 **Assumption:** The legally effective award, such as an award notice or contract
 signature, is made outside this workspace. The officer's administrative close
