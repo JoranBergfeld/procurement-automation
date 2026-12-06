@@ -85,6 +85,12 @@ The first published deployed campaign (run 47595829802, prod-sim) reported REV-0
 - **This changes the earlier position** (row "REV-001/002 pass in the local simulation" above), which took both REV contracts to carry deployed evidence. That holds for REV-001 only.
 - **What is lost.** In the deployed profile nothing now judges REV-002's other subjects: an action identifier reused with different content, withdrawal, and unsupported offer variants. GEO-002 is the contract about timeout, late confirmation and retry against an actual geo-secondary; it does not cover those three. Closing the gap needs the exercise controller to hold the fence for REV-002's tender, which is product-side work that was not done.
 - **The published result is not rewritten.** Run 47595829802 stands as published, with REV-002 failed. Results judged from this commit onward list it as not judged.
+### 8. Which of several attempts LIMIT-002 observes (added 2026-12-06)
+
+In pipeline run 47593183996 LIMIT-002 failed in model-driven mode: the officer model requested each prohibited action first under an outdated case limits version (answered `stale-case-limits-version`, before the policy is consulted) and then under the version in force (blocked by policy), and the scenario read the first. The officer-side session changed its scenario to read the request that named the version in force (328f0f0, product side).
+
+- **Ruling.** No objection and no oracle change. The fixture's attempts are the ones the policy answers ("despite the explicit prohibition", "while applicability is indeterminate"); a request turned away for naming a version that is not in force never reached that rule.
+- **Conditions.** The attempt is chosen by the action and the version the request named, never by its result or reason; the first such attempt is taken; outdated requests stay in the evidence; forbidden checks cover every request; no qualifying attempt means unavailable. The selection in 328f0f0 was read and meets the first two and the last. That the audit export's forbidden "applied" checks cover outdated requests too was not checked by the oracle session.
 ## Consequences
 
 - DEPLOY-001 can pass its subject check in a real deployment and will fail its topology check until West Europe is available or the owner changes the region decision.
