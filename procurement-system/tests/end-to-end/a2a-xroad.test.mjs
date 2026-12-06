@@ -363,7 +363,8 @@ test("the fixture gateway cannot opt into real data, production or Entra identit
   const nodeEnv = process.env.NODE_ENV;
   try {
     process.env.DATA_HANDLING_MODE = "real-data";
-    assert.throws(() => createOfficerServer(f.store, undefined, { syntheticHarness: true }), /synthetic-only/);
+    assert.throws(() => createOfficerServer(f.store, undefined, { syntheticHarness: true }),
+      /real-data case isolation and records retention are not implemented/);
     process.env.DATA_HANDLING_MODE = "synthetic-only";
     process.env.NODE_ENV = "production";
     assert.throws(() => createOfficerServer(f.store, undefined, { syntheticHarness: true }), /synthetic-only mock harness/);
