@@ -337,6 +337,7 @@ export async function openLedgerWorkspace(
     try {
       output = await operation(local);
       changeset = session.changeset();
+      await repository.validateRead?.();
     } catch (error) {
       try { changeset = session.changeset(); } catch { changeset = undefined; }
       failure = { error };
@@ -361,7 +362,7 @@ export async function openLedgerWorkspace(
     }
     const schemaChanged = schemaAfter !== schemaBefore;
     if (schemaChanged) cache = new Map();
-    let committed: { committedAt: string } | void;
+    let committed: { committedAt: string; sha256?: string } | void;
     let change: LedgerChange;
     try {
       const rows = schemaChanged ? allRows(local, cache) : [...touched.values()].map((row) => rowFor(local, cache, row.table, row.key));
@@ -375,8 +376,9 @@ export async function openLedgerWorkspace(
       throw error;
     }
     const committedAt = committed?.committedAt ?? new Date().toISOString();
-    head = { sequence: change.sequence, sha256: change.sha256, sequences: change.sequences, committedAt };
-    return { output: output!, commit: { version: change.sequence, sha256: change.sha256, committedAt } };
+    const committedSha256 = committed?.sha256 ?? change.sha256;
+    head = { sequence: change.sequence, sha256: committedSha256, sequences: change.sequences, committedAt };
+    return { output: output!, commit: { version: change.sequence, sha256: committedSha256, committedAt } };
   }
 
   function commit<T>(operation: (db: DatabaseSync) => T | Promise<T>) {
