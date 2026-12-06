@@ -1469,6 +1469,9 @@ is set together with `SYNTHETIC_ONLY=true`, `REAL_RIA_CONNECTION=false`, a
 32+ character `SYNTHETIC_ACCESS_KEY`, a digest `RELEASE_IMAGE`, `AGENT_VERSION`
 and `DEPLOYMENT_ENVIRONMENT`. In that mode every request except `/healthz`
 needs the `x-synthetic-access-key` header. Never expose it publicly.
+The [Front Door origin hand-off](../docs/decisions/front-door-origin-handoff.md)
+describes the default-disabled private-origin opt-in and its authentication,
+origin restriction and approval gates; it does not authorize public exposure.
 
 What is deployed (`infrastructure/main.bicep`, Azure Verified Modules plus explicit SQL/private-link resources):
 
