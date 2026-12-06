@@ -45,6 +45,7 @@ import { caseProcedureTypes, caseProductContext, handleProductData, saveCaseProd
 import { agentAssignment, agentsOff } from "./agent-assignment.ts";
 import { contractViewIds, contractViews, type ContractViewId } from "../reporting/contract-views.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
+import { inferenceCallPreservation } from "../agent-runtime/runtime.ts";
 import {
   TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, createTenderWorkspace, exportTenderWorkspace,
   listTenderWorkspaces, releaseTenderWorkspace, tenderWorkspaceStore,
@@ -842,7 +843,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (!["sqlite", "azure-sql-checkpoint"].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
   const harness = harnessPort();
   const store = storageMode === "azure-sql-checkpoint"
-    ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env), initializeWorkspace)
+    ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env), initializeWorkspace,
+      { preserveOnDiscard: inferenceCallPreservation })
     : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
   const inference = createInferenceClientFromEnv();
   const server = createOfficerServer(store, inference);

@@ -152,6 +152,71 @@ test("concurrent writers reject a stale checkpoint and restart from the committe
   }
 });
 
+test("a model call survives when its checkpoint operation fails, conflicts or cannot be recovered", async () => {
+  const { runAgent, inferenceCallPreservation } = await import("../../src/agent-runtime/runtime.ts");
+  const directory = await mkdtemp(join(tmpdir(), "procurement-checkpoint-"));
+  const path = join(directory, "seed.sqlite");
+  const db = new DatabaseSync(path);
+  initializeWorkspace(db);
+  db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run("CALL-LEDGER-SYNTHETIC", "synthetic need", "officer-case-001", "2026-12-01T08:00:00Z");
+  db.close();
+  let state = { version: 1, bytes: await readFile(path) };
+  let conflictNext = false, failCommits = false;
+  const repository = {
+    async load() { return { ...state }; },
+    async compareExchange(expected, bytes) {
+      if (failCommits) throw new Error("datastore unavailable");
+      if (conflictNext) { conflictNext = false; state = { ...state, version: state.version + 1 }; }
+      if (state.version !== expected) throw new Error("Checkpoint conflict");
+      state = { version: state.version + 1, bytes };
+    },
+    async close() {},
+  };
+  const lost = [];
+  const store = await openCheckpointWorkspace(repository, initializeWorkspace,
+    { preserveOnDiscard: { preserve: inferenceCallPreservation.preserve, lost: (error) => lost.push(error) } });
+  const agent = {
+    agentId: "ledger-test", agentVersion: "ledger-test@1", instructions: "Return JSON.", permittedActions: ["noop"],
+    outputSchema: { type: "object" }, renderInput: () => "synthetic", proposeActions: () => [{ action: "noop", summary: "noop", payload: {} }],
+  };
+  const inference = { binding: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" },
+    async complete() { return { content: "{}", servedModel: null, usage: { inputTokens: 9, outputTokens: 3 } }; } };
+  const run = (db) => runAgent(agent, {}, { db, caseReference: "CALL-LEDGER-SYNTHETIC", requestedBy: "officer-case-001", requesterAuthorised: true, inference });
+  try {
+    await assert.rejects(store.run(async (db) => { await run(db); throw new Error("handler failed after inference"); }), /handler failed/);
+    conflictNext = true;
+    await assert.rejects(store.run(run), /Checkpoint conflict/);
+    const stored = () => {
+      const copy = join(directory, `read-${state.version}.sqlite`);
+      return import("node:fs/promises").then(({ writeFile }) => writeFile(copy, state.bytes)).then(() => {
+        const read = new DatabaseSync(copy, { readOnly: true });
+        try {
+          return {
+            calls: read.prepare("SELECT case_reference, recovery_reason, usage_json FROM inference_calls ORDER BY started_at, call_id").all(),
+            runs: read.prepare("SELECT COUNT(*) AS n FROM agent_runs").get().n,
+          };
+        } finally { read.close(); }
+      });
+    };
+    const { calls, runs } = await stored();
+    assert.equal(runs, 0, "the discarded operations' run records are not committed");
+    assert.deepEqual(calls.map((call) => [call.case_reference, call.recovery_reason]),
+      [["CALL-LEDGER-SYNTHETIC", "operation-failed"], ["CALL-LEDGER-SYNTHETIC", "commit-failed"]]);
+    assert.ok(calls.every((call) => JSON.parse(call.usage_json).inputTokens === 9));
+    assert.deepEqual(lost, []);
+
+    const before = state.version;
+    failCommits = true;
+    await assert.rejects(store.run(async (db) => { await run(db); throw new Error("handler failed again"); }), /handler failed again/);
+    assert.equal(lost.length, 1, "an unrecoverable call is reported rather than silently dropped");
+    assert.equal(state.version, before);
+  } finally {
+    failCommits = false;
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a checkpoint seeded before newer workspace tables existed still serves the private journey", async () => {
   const { createOfficerServer } = await import("../../src/officer-workspace/server.ts");
   const { once } = await import("node:events");
