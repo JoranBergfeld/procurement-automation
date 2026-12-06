@@ -225,10 +225,10 @@ test("synthetic reporting evidence requires an explicit profile and one-time see
       }
       assert.equal(dataset.source_kind, "synthetic");
       assert.ok(Date.parse(dataset.recorded_at) >= start && Date.parse(dataset.recorded_at) <= end);
-      assert.equal(db.prepare("SELECT 1 FROM cases WHERE reference = 'KPI002-OPEN-D'").get(), undefined,
-        "publication is not evidence of a case initiation");
-      assert.equal(db.prepare(`SELECT workflow FROM reporting_dataset_unavailable_items
-        WHERE dataset_id = 'KPI-002' AND item_reference = 'KPI002-OPEN-D'`).get().workflow, "open-procedure");
+      assert.ok(db.prepare("SELECT 1 FROM case_initiation_unobserved WHERE case_reference = 'KPI002-OPEN-D'").get(),
+        "publication is not evidence of a case initiation, so the initiation is recorded as unobserved");
+      assert.equal(db.prepare(`SELECT 1 FROM reporting_dataset_unavailable_items
+        WHERE dataset_id = 'KPI-002' AND item_reference = 'KPI002-OPEN-D'`).get(), undefined);
       const evidence = workspaceReportingEvidence(db, ["KPI002-OPEN-A"], late);
       assert.equal(evidence.profile, "synthetic-or-test");
       assert.ok(evidence.units[0].responseSources.every((source) => /synthetic/.test(source.source)));
@@ -242,79 +242,57 @@ test("synthetic reporting evidence requires an explicit profile and one-time see
   }
 });
 
-test("legacy reporting snapshots are synthetic-only and respect reporting assignments", async () => {
-  for (const profile of ["empty", "minimal", "test"]) {
-    const store = await openLocalWorkspace(":memory:", (db) =>
-      initializeWorkspace(db, profile === "minimal" ? { fixtures: false } : profile));
+test("recorded source registers are served only to whole-scope reporting assignments", async () => {
+  for (const profile of ["empty", "test"]) {
+    const store = await openLocalWorkspace(":memory:", (db) => initializeWorkspace(db, profile));
     await store.run((db) => {
       db.prepare(`INSERT INTO workspace_mock_principals
-        VALUES ('snapshot-reader', 0, 0, 0, 0, 0, 1, 'Procurement.Auditor', '/cases', 'active')`).run();
+        VALUES ('register-reader', 0, 0, 0, 0, 0, 1, 'Procurement.Auditor', '/cases', 'active')`).run();
       db.prepare(`INSERT INTO workspace_mock_principals
-        VALUES ('snapshot-other', 0, 0, 0, 0, 0, 1, 'Procurement.Auditor', '/cases', 'active')`).run();
-      db.prepare("INSERT INTO workspace_case_permissions VALUES ('snapshot-reader', '*', 'reporting-kpis', 'active')").run();
+        VALUES ('register-other', 0, 0, 0, 0, 0, 1, 'Procurement.Auditor', '/cases', 'active')`).run();
+      db.prepare("INSERT INTO workspace_case_permissions VALUES ('register-reader', '*', 'reporting-outcomes', 'active')").run();
     });
     const server = createOfficerServer(store, undefined, { keyRequired: false, syntheticHarness: true });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     try {
       const base = `http://127.0.0.1:${server.address().port}`;
-      const path = "/campaign/reporting/contract-views/KPI-001/kpi-view";
-      const get = (identity, suffix = "") => fetch(base + path + suffix, {
+      const get = (path, identity = "register-reader") => fetch(base + path, {
         headers: identity ? { cookie: `mock_session=${identity}` } : {},
       });
+      const path = "/reporting/views/outcomes/synthetic-outcome-registers/kpi-view";
+      assert.equal((await get("/campaign/reporting/contract-views/KPI-001/kpi-view")).ok, false, "the legacy adapter is removed");
       if (profile !== "test") {
-        assert.equal((await get("snapshot-reader")).status, 404);
+        assert.equal((await get(path)).status, 404, "registers are seeded only in synthetic profiles");
         continue;
       }
-      assert.equal((await get()).status, 401);
-      assert.equal((await get("snapshot-other")).status, 403);
-      const response = await get("snapshot-reader");
+      assert.equal((await get(path, null)).status, 401);
+      assert.equal((await get(path, "register-other")).status, 403);
+      const response = await get(path);
       assert.equal(response.status, 200);
       const report = await response.json();
-      assert.equal(report.scope, "synthetic-local-only");
-      assert.ok(report.evidence["workflow-rollups"]);
-      assert.equal((await get("snapshot-reader", "?as_of=bad")).status, 400);
-      assert.equal((await get("snapshot-reader", "?as_of=2026-03-01T00:00:00Z")).status, 400);
-      assert.equal((await get("snapshot-reader", "?case=KPI001-OPEN-A")).status, 400);
-      assert.equal((await fetch(base + "/campaign/reporting/outcomes", {
-        headers: { cookie: "mock_session=snapshot-reader" },
-      })).status, 403);
-      assert.equal((await fetch(base + "/campaign/reporting/business-case/VALUE-999", {
-        headers: { cookie: "mock_session=snapshot-reader" },
-      })).status, 404);
-      assert.equal((await fetch(base + path, { method: "POST", headers: { cookie: "mock_session=snapshot-reader" } })).status, 405);
-      const auditPath = "/campaign/reporting/contract-views/KPI-001/audit-export";
-      const audit = () => fetch(base + auditPath, { headers: { cookie: "mock_session=snapshot-reader" } });
-      assert.equal((await audit()).status, 403);
-      await store.run((db) => {
-        db.prepare("INSERT INTO workspace_case_permissions VALUES ('snapshot-reader', '*', 'reporting-audit', 'active')").run();
-        db.prepare("INSERT INTO workspace_case_permissions VALUES ('snapshot-other', 'KPI001-OPEN-A', 'reporting-kpis', 'active')").run();
-      });
-      assert.equal((await audit()).status, 200);
-      assert.equal((await get("snapshot-other")).status, 403, "one case assignment cannot authorize a whole snapshot");
+      assert.equal(report.scope, "reporting-source-register");
+      assert.equal(report.evidence.provenance, undefined);
+      assert.equal((await get("/reporting/views/business-case/synthetic-outcome-registers/kpi-view")).status, 404,
+        "a register is served only as its own report kind");
+      assert.equal((await get("/reporting/kpis/synthetic-outcome-registers")).status, 404, "nor through the case-membership routes");
+      const audit = "/reporting/views/outcomes/synthetic-outcome-registers/audit-export";
+      assert.equal((await get(audit)).status, 403);
       await store.run((db) => db.prepare(
-        "INSERT INTO workspace_case_permissions VALUES ('snapshot-reader', 'KPI001-OPEN-A', 'reporting-audit', 'revoked')",
-      ).run());
-      assert.equal((await audit()).status, 403);
-      assert.equal((await get("snapshot-reader")).status, 200);
-      await store.run((db) => db.prepare(
-        "DELETE FROM reporting_dataset_cases WHERE dataset_id = 'KPI-001' AND case_reference = 'KPI001-OPEN-A'",
-      ).run());
-      assert.equal((await get("snapshot-reader")).status, 409);
+        "INSERT INTO workspace_case_permissions VALUES ('register-reader', '*', 'reporting-audit', 'active')").run());
+      const exported = await get(audit);
+      assert.equal(exported.status, 200);
+      assert.ok((await exported.json()).evidence.provenance.events.length > 0);
       await store.run((db) => {
-        db.prepare("INSERT INTO reporting_dataset_cases VALUES ('KPI-001', 'KPI001-OPEN-A')").run();
-        db.prepare("UPDATE cases SET creator = 'planner' WHERE reference = 'KPI001-OPEN-A'").run();
+        const [reference] = db.prepare(
+          "SELECT DISTINCT case_id AS reference FROM reporting_source_records WHERE dataset_id = 'synthetic-outcome-registers' AND case_id IS NOT NULL",
+        ).all().map((row) => row.reference);
+        db.prepare("INSERT INTO workspace_case_permissions VALUES ('register-reader', ?, 'reporting-outcomes', 'revoked')").run(reference);
       });
-      assert.equal((await get("snapshot-reader")).status, 409, "a colliding case cannot be read as a fixture");
-      await store.run((db) => {
-        db.prepare("UPDATE cases SET creator = 'synthetic-reporting-seed' WHERE reference = 'KPI001-OPEN-A'").run();
-        db.prepare("INSERT INTO workspace_case_permissions VALUES ('snapshot-reader', 'KPI001-OPEN-A', 'reporting-kpis', 'revoked')").run();
-      });
-      assert.equal((await get("snapshot-reader")).status, 403);
+      assert.equal((await get(path)).status, 403, "a revoked case assignment withholds the whole register");
     } finally { await closeWorkspaceServers(store, [server]); }
   }
 });
-
 test("enabling synthetic seeds never adopts or overwrites a pre-existing similarly named case", () => {
   const db = new DatabaseSync(":memory:");
   try {
@@ -332,22 +310,21 @@ test("enabling synthetic seeds never adopts or overwrites a pre-existing similar
   } finally { db.close(); }
 });
 
-test("the unavailable-item migration upgrades older seeded reporting datasets once", () => {
+test("the reporting seed migrations rerun idempotently and keep unobserved initiations as cases", () => {
   const db = new DatabaseSync(":memory:");
   try {
     initializeWorkspace(db, "test");
-    db.prepare("DELETE FROM reporting_dataset_unavailable_items").run();
-    db.prepare("DELETE FROM synthetic_seed_migrations WHERE version = 'reporting-unavailable-v1'").run();
-    assert.ok(db.prepare("SELECT 1 FROM synthetic_seed_migrations WHERE version = 'reporting-v1'").get());
+    const unobserved = () => db.prepare("SELECT COUNT(*) AS n FROM case_initiation_unobserved WHERE case_reference = 'KPI002-OPEN-D'").get().n;
+    const unavailable = () => db.prepare(`SELECT COUNT(*) AS n FROM reporting_dataset_unavailable_items
+      WHERE dataset_id = 'KPI-002' AND item_reference = 'KPI002-OPEN-D'`).get().n;
+    assert.deepEqual([unobserved(), unavailable()], [1, 0]);
+    db.prepare(`DELETE FROM synthetic_seed_migrations
+      WHERE version IN ('reporting-unavailable-v1', 'reporting-measurement-facts-v1', 'reporting-source-registers-v1')`).run();
     initializeWorkspace(db, "test");
-    assert.ok(db.prepare(`SELECT 1 FROM reporting_dataset_unavailable_items
-      WHERE dataset_id = 'KPI-002' AND item_reference = 'KPI002-OPEN-D'`).get());
-    db.prepare("DELETE FROM reporting_dataset_unavailable_items WHERE dataset_id = 'KPI-002'").run();
-    initializeWorkspace(db, "test");
-    assert.equal(db.prepare("SELECT 1 FROM reporting_dataset_unavailable_items WHERE dataset_id = 'KPI-002'").get(), undefined);
+    assert.deepEqual([unobserved(), unavailable()], [1, 0]);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM reporting_source_registers").get().n, 3);
   } finally { db.close(); }
 });
-
 test("the separate gateway audit migration upgrades previously initialized synthetic workspaces once", () => {
   const db = new DatabaseSync(":memory:");
   try {

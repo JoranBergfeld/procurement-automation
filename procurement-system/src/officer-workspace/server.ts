@@ -47,7 +47,7 @@ import { caseProcedureTypes, caseProductContext, handleProductData, saveCaseProd
 import { agentAssignment, agentRestriction, agentsOff, linkWorkflow, workflowLinks } from "./agent-assignment.ts";
 import { reportingViews, type ReportingViewKind } from "../reporting/views.ts";
 import { workspaceReportingEvidence } from "../reporting/campaign.ts";
-import { handleLegacyReporting } from "../campaign/fixtures/legacy-reporting.ts";
+import { sourceRegisterCases, sourceRegisterKind, sourceRegisterReport } from "../reporting/source-registers.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { inferenceCallPreservation } from "../agent-runtime/runtime.ts";
 import { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } from "../agent-runtime/call-journal.ts";
@@ -307,7 +307,6 @@ async function handle(
   if (await handleTenderWorkspaces(db, req, res, url, user, inTender, tenders)) return;
   if (handleGatewayClients(db, req, res, url, user)) return;
   if (user) recordGatewayCall(db, req, url, user);
-  if (!session && handleLegacyReporting(db, req, res, url, user)) return;
   if (await handleQualification(db, req, res, user, url.pathname)) return;
   const businessCaseRoute = /^\/reporting\/business-case(?:\/((?!audit(?:\/|$))[A-Za-z0-9._-]+))?(\/audit)?$/.exec(url.pathname);
   const outcomeRoute = /^\/reporting\/outcomes(\/audit)?$/.exec(url.pathname);
@@ -325,6 +324,23 @@ async function handle(
     const permission: ReportingPermission = businessCaseRoute || reportView?.[1] === "business-case" ? "reporting-business-case"
       : outcomeRoute || reportView?.[1] === "outcomes" ? "reporting-outcomes" : "reporting-kpis";
     const datasetId = businessCaseRoute?.[1] ?? kpiRoute?.[1] ?? reportView?.[2] ?? null;
+    const registerKind = datasetId ? sourceRegisterKind(db, datasetId) : null;
+    if (registerKind && (!reportView || reportView[1] === "kpis")) {
+      return send(res, 404, page("Not found", "The reporting dataset is not configured."));
+    }
+    if (reportView && registerKind) {
+      if (registerKind !== reportView[1]) return send(res, 404, page("Not found", "The reporting dataset is not configured."));
+      const cases = sourceRegisterCases(db, reportView[2]);
+      const allowed = (grant: ReportingPermission) => reportingPermission(db, user, grant, "*") &&
+        cases.every((reference) => reportingPermission(db, user, grant, reference));
+      if (!allowed(permission) || (audit && !allowed("reporting-audit"))) {
+        return send(res, 403, page("Denied", "No reporting assignment for this scope."));
+      }
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(JSON.stringify({ report: reportView[1], surface: reportView[3], scope: "reporting-source-register",
+        dataset: reportView[2], asOf, evidence: sourceRegisterReport(db, reportView[2], asOf, audit) }));
+      return;
+    }
     const selection = reportingSelection(db, user, permission, datasetId, url.searchParams.get("case"), audit);
     if (selection.status !== 200) return send(res, selection.status, page(selection.status === 403 ? "Denied" : "Not found",
       selection.status === 403 ? "No reporting assignment for this scope." : "The reporting dataset or case is not configured."));
