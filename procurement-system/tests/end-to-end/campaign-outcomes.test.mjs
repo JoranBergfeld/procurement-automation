@@ -117,3 +117,14 @@ test("a synthetic no-agent run gives a descriptive difference only, never attrib
     direct.comparison.classification, direct.comparison.attribution], [1.5, 0.5, -1, "descriptive capacity, not cash", "not established"]);
   assert.match(direct.comparison.comparator, /not a post-reform Estonian comparator/);
 });
+
+test("a run with no offer stage has unobserved bids, which is unknown competition and never zero bids", () => {
+  const { manifestPath, manifest } = syntheticCampaign();
+  manifest.units[1].fixtures.limitsTender = null;
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const report = campaignOutcomes(loadCampaign(manifestPath));
+  const competition = report.outcomes["model-driven"]["open-procedure"]["municipal-A"].competition;
+  assert.deepEqual([competition.applicable, competition.unknownApplicability, competition.zeroBids, competition.exactlyOneFraction,
+    competition.sme.participationFraction], [0, 1, 0, "unknown", "unknown"]);
+  assert.ok(report.limitations.some((line) => /no offer stage/.test(line)));
+});

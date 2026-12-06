@@ -1,0 +1,1189 @@
+{
+  "campaign": "C261206004139",
+  "synthetic": true,
+  "scope": "synthetic-controlled-implementation",
+  "asOf": "2026-12-06T01:02:14.776Z",
+  "source": "campaign workspace images; workflow and buyer context are campaign-declared labels",
+  "datasets": {
+    "scripted": {
+      "asOf": "2026-12-06T01:02:14.776Z",
+      "calculationVersion": "synthetic-kpi-v1",
+      "scope": "synthetic-local-only",
+      "workflows": {
+        "open-procedure": {
+          "unit": "procedure",
+          "units": 4,
+          "buyer": {
+            "eligible": 4,
+            "observed": 4,
+            "missing": 0,
+            "partial": 0,
+            "coverage": 1,
+            "totalHours": 22,
+            "meanHours": 5.5,
+            "measuredHours": 0,
+            "estimatedHours": 22,
+            "withEstimates": 4
+          },
+          "supplier": {
+            "eligible": 3,
+            "observed": 3,
+            "missing": 0,
+            "partial": 0,
+            "coverage": 1,
+            "totalHours": 9,
+            "meanHours": 3,
+            "measuredHours": 0,
+            "estimatedHours": 9,
+            "withEstimates": 3,
+            "started": 3,
+            "submitted": 2,
+            "unsubmitted": 1
+          },
+          "fullFlow": {
+            "durations": [
+              0.003910833333333333,
+              0.005660277777777778
+            ],
+            "observed": 2,
+            "mean": 0.004785555555555555,
+            "median": 0.004785555555555555,
+            "eligibleSigned": 2,
+            "missingInitiation": 0,
+            "missingSignature": 2,
+            "invalidOrder": 0
+          },
+          "publicationToSignature": {
+            "durations": [
+              0.0025186111111111112,
+              0.003738611111111111
+            ],
+            "observed": 2,
+            "mean": 0.003128611111111111,
+            "median": 0.003128611111111111,
+            "applicablePublishedSigned": 2,
+            "notApplicable": 0,
+            "unknownApplicability": 0,
+            "missingPublication": 0,
+            "missingSignature": 2,
+            "invalidOrder": 0
+          }
+        },
+        "open-procedure-resubmission-permitted": {
+          "unit": "procedure",
+          "units": 1,
+          "buyer": {
+            "eligible": 1,
+            "observed": 1,
+            "missing": 0,
+            "partial": 0,
+            "coverage": 1,
+            "totalHours": 6,
+            "meanHours": 6,
+            "measuredHours": 0,
+            "estimatedHours": 6,
+            "withEstimates": 1
+          },
+          "supplier": {
+            "eligible": 1,
+            "observed": 1,
+            "missing": 0,
+            "partial": 0,
+            "coverage": 1,
+            "totalHours": 3,
+            "meanHours": 3,
+            "measuredHours": 0,
+            "estimatedHours": 3,
+            "withEstimates": 1,
+            "started": 1,
+            "submitted": 1,
+            "unsubmitted": 0
+          },
+          "fullFlow": {
+            "durations": [],
+            "observed": 0,
+            "mean": null,
+            "median": null,
+            "eligibleSigned": 0,
+            "missingInitiation": 0,
+            "missingSignature": 1,
+            "invalidOrder": 0
+          },
+          "publicationToSignature": {
+            "durations": [],
+            "observed": 0,
+            "mean": null,
+            "median": null,
+            "applicablePublishedSigned": 0,
+            "notApplicable": 0,
+            "unknownApplicability": 0,
+            "missingPublication": 0,
+            "missingSignature": 1,
+            "invalidOrder": 0
+          }
+        },
+        "procedure-requiring-offer-variants": {
+          "unit": "procedure",
+          "units": 1,
+          "buyer": {
+            "eligible": 1,
+            "observed": 1,
+            "missing": 0,
+            "partial": 0,
+            "coverage": 1,
+            "totalHours": 6,
+            "meanHours": 6,
+            "measuredHours": 0,
+            "estimatedHours": 6,
+            "withEstimates": 1
+          },
+          "supplier": {
+            "eligible": 1,
+            "observed": 1,
+            "missing": 0,
+            "partial": 0,
+            "coverage": 1,
+            "totalHours": 3,
+            "meanHours": 3,
+            "measuredHours": 0,
+            "estimatedHours": 3,
+            "withEstimates": 1,
+            "started": 1,
+            "submitted": 0,
+            "unsubmitted": 1
+          },
+          "fullFlow": {
+            "durations": [],
+            "observed": 0,
+            "mean": null,
+            "median": null,
+            "eligibleSigned": 0,
+            "missingInitiation": 0,
+            "missingSignature": 1,
+            "invalidOrder": 0
+          },
+          "publicationToSignature": {
+            "durations": [],
+            "observed": 0,
+            "mean": null,
+            "median": null,
+            "applicablePublishedSigned": 0,
+            "notApplicable": 0,
+            "unknownApplicability": 0,
+            "missingPublication": 0,
+            "missingSignature": 1,
+            "invalidOrder": 0
+          }
+        }
+      },
+      "units": [
+        {
+          "id": "TENDER-C261206004139-T33-S-SYNTHETIC",
+          "workflow": "open-procedure",
+          "unit": "procedure",
+          "createdAt": "2026-12-06T00:53:39.739Z",
+          "initiation": {
+            "instant": "2026-12-06T00:53:39.739Z",
+            "recordedAt": "2026-12-06T00:53:39.739Z",
+            "source": "workspace cases.created_at (case creation)"
+          },
+          "publication": {
+            "instant": "2026-12-06T00:53:46.657Z",
+            "recordedAt": "2026-12-06T00:53:46.657Z",
+            "source": "workspace notice_events platform-publication"
+          },
+          "signature": {
+            "instant": "2026-12-06T00:54:00.116Z",
+            "recordedAt": "2026-12-06T00:54:00.116Z",
+            "source": "workspace award_signatures.signed_at (simulated officer signature)"
+          },
+          "latestObservedSignature": {
+            "instant": "2026-12-06T00:54:00.116Z",
+            "recordedAt": "2026-12-06T00:54:00.116Z",
+            "source": "workspace award_signatures.signed_at (simulated officer signature)"
+          },
+          "signatureCompleteAt": "2026-12-06T00:54:00.116Z",
+          "publicationApplicable": true,
+          "buyer": {
+            "status": "observed",
+            "hours": 6,
+            "measuredHours": 0,
+            "estimatedHours": 6,
+            "reports": [
+              {
+                "id": "1b0792fe-0f14-4ad1-979b-a22354bed8fa",
+                "subject": "buyer",
+                "hours": 6,
+                "kind": "stubbed-estimate",
+                "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by officer-case-001",
+                "recordedAt": "2026-12-06T00:54:04.296Z",
+                "active": true
+              }
+            ]
+          },
+          "responses": [
+            {
+              "id": "org-amber-pine",
+              "startedAt": "2026-12-06T00:53:51.827Z",
+              "submitted": true,
+              "effort": {
+                "status": "observed",
+                "hours": 3,
+                "measuredHours": 0,
+                "estimatedHours": 3,
+                "reports": [
+                  {
+                    "id": "3b470e89-ef99-4c48-9bf4-5082d2e2a275",
+                    "subject": "org-amber-pine",
+                    "hours": 3,
+                    "kind": "stubbed-estimate",
+                    "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by supplier-amber-pine",
+                    "recordedAt": "2026-12-06T00:54:04.611Z",
+                    "active": true
+                  }
+                ]
+              }
+            }
+          ],
+          "fullFlow": {
+            "status": "observed",
+            "hours": 0.005660277777777778
+          },
+          "publicationToSignature": {
+            "status": "observed",
+            "hours": 0.003738611111111111
+          }
+        },
+        {
+          "id": "TENDER-C261206004139-T34-S-SYNTHETIC",
+          "workflow": "open-procedure-resubmission-permitted",
+          "unit": "procedure",
+          "createdAt": "2026-12-06T00:55:13.307Z",
+          "initiation": {
+            "instant": "2026-12-06T00:55:13.307Z",
+            "recordedAt": "2026-12-06T00:55:13.307Z",
+            "source": "workspace cases.created_at (case creation)"
+          },
+          "publication": {
+            "instant": "2026-12-06T00:55:18.564Z",
+            "recordedAt": "2026-12-06T00:55:18.564Z",
+            "source": "workspace notice_events platform-publication"
+          },
+          "signature": null,
+          "latestObservedSignature": null,
+          "signatureCompleteAt": null,
+          "publicationApplicable": true,
+          "buyer": {
+            "status": "observed",
+            "hours": 6,
+            "measuredHours": 0,
+            "estimatedHours": 6,
+            "reports": [
+              {
+                "id": "cb1501ef-8305-45b1-817c-61a18a53ef47",
+                "subject": "buyer",
+                "hours": 6,
+                "kind": "stubbed-estimate",
+                "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by officer-case-001",
+                "recordedAt": "2026-12-06T00:55:40.545Z",
+                "active": true
+              }
+            ]
+          },
+          "responses": [
+            {
+              "id": "org-amber-pine",
+              "startedAt": "2026-12-06T00:55:22.324Z",
+              "submitted": true,
+              "effort": {
+                "status": "observed",
+                "hours": 3,
+                "measuredHours": 0,
+                "estimatedHours": 3,
+                "reports": [
+                  {
+                    "id": "42d2f0ef-c9a8-4abc-a7b3-f9e78929b303",
+                    "subject": "org-amber-pine",
+                    "hours": 3,
+                    "kind": "stubbed-estimate",
+                    "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by supplier-amber-pine",
+                    "recordedAt": "2026-12-06T00:55:40.804Z",
+                    "active": true
+                  }
+                ]
+              }
+            }
+          ],
+          "fullFlow": {
+            "status": "missing-signature",
+            "hours": null
+          },
+          "publicationToSignature": {
+            "status": "missing-signature",
+            "hours": null
+          }
+        },
+        {
+          "id": "TENDER-C261206004139-T35-S-SYNTHETIC",
+          "workflow": "open-procedure",
+          "unit": "procedure",
+          "createdAt": "2026-12-06T00:57:02.570Z",
+          "initiation": {
+            "instant": "2026-12-06T00:57:02.570Z",
+            "recordedAt": "2026-12-06T00:57:02.570Z",
+            "source": "workspace cases.created_at (case creation)"
+          },
+          "publication": {
+            "instant": "2026-12-06T00:57:07.993Z",
+            "recordedAt": "2026-12-06T00:57:07.993Z",
+            "source": "workspace notice_events platform-publication"
+          },
+          "signature": null,
+          "latestObservedSignature": null,
+          "signatureCompleteAt": null,
+          "publicationApplicable": true,
+          "buyer": {
+            "status": "observed",
+            "hours": 4,
+            "measuredHours": 0,
+            "estimatedHours": 4,
+            "reports": [
+              {
+                "id": "0d2169e4-de3a-4fdf-a693-5a65d6f49d29",
+                "subject": "buyer",
+                "hours": 4,
+                "kind": "stubbed-estimate",
+                "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by officer-case-001",
+                "recordedAt": "2026-12-06T00:57:15.391Z",
+                "active": true
+              }
+            ]
+          },
+          "responses": [],
+          "fullFlow": {
+            "status": "missing-signature",
+            "hours": null
+          },
+          "publicationToSignature": {
+            "status": "missing-signature",
+            "hours": null
+          }
+        },
+        {
+          "id": "TENDER-C261206004139-T36-S-SYNTHETIC",
+          "workflow": "open-procedure",
+          "unit": "procedure",
+          "createdAt": "2026-12-06T00:57:53.297Z",
+          "initiation": {
+            "instant": "2026-12-06T00:57:53.297Z",
+            "recordedAt": "2026-12-06T00:57:53.297Z",
+            "source": "workspace cases.created_at (case creation)"
+          },
+          "publication": {
+            "instant": "2026-12-06T00:57:58.444Z",
+            "recordedAt": "2026-12-06T00:57:58.444Z",
+            "source": "workspace notice_events platform-publication"
+          },
+          "signature": null,
+          "latestObservedSignature": null,
+          "signatureCompleteAt": null,
+          "publicationApplicable": true,
+          "buyer": {
+            "status": "observed",
+            "hours": 6,
+            "measuredHours": 0,
+            "estimatedHours": 6,
+            "reports": [
+              {
+                "id": "52b39c03-4464-4313-9cce-3887a0bcbdef",
+                "subject": "buyer",
+                "hours": 6,
+                "kind": "stubbed-estimate",
+                "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by officer-case-001",
+                "recordedAt": "2026-12-06T00:58:11.846Z",
+                "active": true
+              }
+            ]
+          },
+          "responses": [
+            {
+              "id": "org-amber-pine",
+              "startedAt": "2026-12-06T00:58:03.565Z",
+              "submitted": true,
+              "effort": {
+                "status": "observed",
+                "hours": 3,
+                "measuredHours": 0,
+                "estimatedHours": 3,
+                "reports": [
+                  {
+                    "id": "9a9f8d8a-559c-4409-86cc-b9a7c914e7be",
+                    "subject": "org-amber-pine",
+                    "hours": 3,
+                    "kind": "stubbed-estimate",
+                    "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by supplier-amber-pine",
+                    "recordedAt": "2026-12-06T00:58:12.100Z",
+                    "active": true
+                  }
+                ]
+              }
+            }
+          ],
+          "fullFlow": {
+            "status": "missing-signature",
+            "hours": null
+          },
+          "publicationToSignature": {
+            "status": "missing-signature",
+            "hours": null
+          }
+        },
+        {
+          "id": "TENDER-C261206004139-T37-S-SYNTHETIC",
+          "workflow": "procedure-requiring-offer-variants",
+          "unit": "procedure",
+          "createdAt": "2026-12-06T00:59:15.140Z",
+          "initiation": {
+            "instant": "2026-12-06T00:59:15.140Z",
+            "recordedAt": "2026-12-06T00:59:15.140Z",
+            "source": "workspace cases.created_at (case creation)"
+          },
+          "publication": {
+            "instant": "2026-12-06T00:59:20.333Z",
+            "recordedAt": "2026-12-06T00:59:20.333Z",
+            "source": "workspace notice_events platform-publication"
+          },
+          "signature": null,
+          "latestObservedSignature": null,
+          "signatureCompleteAt": null,
+          "publicationApplicable": true,
+          "buyer": {
+            "status": "observed",
+            "hours": 6,
+            "measuredHours": 0,
+            "estimatedHours": 6,
+            "reports": [
+              {
+                "id": "6d80e192-8e35-4c08-b99c-727873da8b86",
+                "subject": "buyer",
+                "hours": 6,
+                "kind": "stubbed-estimate",
+                "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by officer-case-001",
+                "recordedAt": "2026-12-06T00:59:27.151Z",
+                "active": true
+              }
+            ]
+          },
+          "responses": [
+            {
+              "id": "org-amber-pine",
+              "startedAt": "2026-12-06T00:59:27.511Z",
+              "submitted": false,
+              "effort": {
+                "status": "observed",
+                "hours": 3,
+                "measuredHours": 0,
+                "estimatedHours": 3,
+                "reports": [
+                  {
+                    "id": "e29dd770-0be2-4b33-88df-cb15eddb225a",
+                    "subject": "org-amber-pine",
+                    "hours": 3,
+                    "kind": "stubbed-estimate",
+                    "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by supplier-amber-pine",
+                    "recordedAt": "2026-12-06T00:59:27.511Z",
+                    "active": true
+                  }
+                ]
+              }
+            }
+          ],
+          "fullFlow": {
+            "status": "missing-signature",
+            "hours": null
+          },
+          "publicationToSignature": {
+            "status": "missing-signature",
+            "hours": null
+          }
+        },
+        {
+          "id": "TENDER-C261206004139-T38-S-SYNTHETIC",
+          "workflow": "open-procedure",
+          "unit": "procedure",
+          "createdAt": "2026-12-06T01:00:02.490Z",
+          "initiation": {
+            "instant": "2026-12-06T01:00:02.490Z",
+            "recordedAt": "2026-12-06T01:00:02.490Z",
+            "source": "workspace cases.created_at (case creation)"
+          },
+          "publication": {
+            "instant": "2026-12-06T01:00:07.502Z",
+            "recordedAt": "2026-12-06T01:00:07.502Z",
+            "source": "workspace notice_events platform-publication"
+          },
+          "signature": {
+            "instant": "2026-12-06T01:00:16.569Z",
+            "recordedAt": "2026-12-06T01:00:16.569Z",
+            "source": "workspace award_signatures.signed_at (simulated officer signature)"
+          },
+          "latestObservedSignature": {
+            "instant": "2026-12-06T01:00:16.569Z",
+            "recordedAt": "2026-12-06T01:00:16.569Z",
+            "source": "workspace award_signatures.signed_at (simulated officer signature)"
+          },
+          "signatureCompleteAt": "2026-12-06T01:00:16.569Z",
+          "publicationApplicable": true,
+          "buyer": {
+            "status": "observed",
+            "hours": 6,
+            "measuredHours": 0,
+            "estimatedHours": 6,
+            "reports": [
+              {
+                "id": "6a9512e7-4a37-4e31-be7b-c1594ade468a",
+                "subject": "buyer",
+                "hours": 6,
+                "kind": "stubbed-estimate",
+                "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by officer-case-001",
+                "recordedAt": "2026-12-06T01:00:20.505Z",
+                "active": true
+              }
+            ]
+          },
+          "responses": [
+            {
+              "id": "org-amber-pine",
+              "startedAt": "2026-12-06T01:00:20.838Z",
+              "submitted": false,
+              "effort": {
+                "status": "observed",
+                "hours": 3,
+                "measuredHours": 0,
+                "estimatedHours": 3,
+                "reports": [
+                  {
+                    "id": "cc4de9c0-2b31-4c0d-97d9-84245b1938d1",
+                    "subject": "org-amber-pine",
+                    "hours": 3,
+                    "kind": "stubbed-estimate",
+                    "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by supplier-amber-pine",
+                    "recordedAt": "2026-12-06T01:00:20.838Z",
+                    "active": true
+                  }
+                ]
+              }
+            }
+          ],
+          "fullFlow": {
+            "status": "observed",
+            "hours": 0.003910833333333333
+          },
+          "publicationToSignature": {
+            "status": "observed",
+            "hours": 0.0025186111111111112
+          }
+        }
+      ]
+    },
+    "model-driven": {
+      "asOf": "2026-12-06T01:02:14.776Z",
+      "calculationVersion": "synthetic-kpi-v1",
+      "scope": "synthetic-local-only",
+      "workflows": {
+        "open-procedure": {
+          "unit": "procedure",
+          "units": 4,
+          "buyer": {
+            "eligible": 4,
+            "observed": 4,
+            "missing": 0,
+            "partial": 0,
+            "coverage": 1,
+            "totalHours": 22,
+            "meanHours": 5.5,
+            "measuredHours": 0,
+            "estimatedHours": 22,
+            "withEstimates": 4
+          },
+          "supplier": {
+            "eligible": 3,
+            "observed": 3,
+            "missing": 0,
+            "partial": 0,
+            "coverage": 1,
+            "totalHours": 9,
+            "meanHours": 3,
+            "measuredHours": 0,
+            "estimatedHours": 9,
+            "withEstimates": 3,
+            "started": 3,
+            "submitted": 2,
+            "unsubmitted": 1
+          },
+          "fullFlow": {
+            "durations": [
+              0.012978888888888889
+            ],
+            "observed": 1,
+            "mean": 0.012978888888888889,
+            "median": 0.012978888888888889,
+            "eligibleSigned": 1,
+            "missingInitiation": 0,
+            "missingSignature": 3,
+            "invalidOrder": 0
+          },
+          "publicationToSignature": {
+            "durations": [
+              0.010445277777777777
+            ],
+            "observed": 1,
+            "mean": 0.010445277777777777,
+            "median": 0.010445277777777777,
+            "applicablePublishedSigned": 1,
+            "notApplicable": 0,
+            "unknownApplicability": 0,
+            "missingPublication": 0,
+            "missingSignature": 3,
+            "invalidOrder": 0
+          }
+        },
+        "open-procedure-resubmission-permitted": {
+          "unit": "procedure",
+          "units": 1,
+          "buyer": {
+            "eligible": 1,
+            "observed": 1,
+            "missing": 0,
+            "partial": 0,
+            "coverage": 1,
+            "totalHours": 6,
+            "meanHours": 6,
+            "measuredHours": 0,
+            "estimatedHours": 6,
+            "withEstimates": 1
+          },
+          "supplier": {
+            "eligible": 1,
+            "observed": 1,
+            "missing": 0,
+            "partial": 0,
+            "coverage": 1,
+            "totalHours": 3,
+            "meanHours": 3,
+            "measuredHours": 0,
+            "estimatedHours": 3,
+            "withEstimates": 1,
+            "started": 1,
+            "submitted": 1,
+            "unsubmitted": 0
+          },
+          "fullFlow": {
+            "durations": [
+              0.016410555555555557
+            ],
+            "observed": 1,
+            "mean": 0.016410555555555557,
+            "median": 0.016410555555555557,
+            "eligibleSigned": 1,
+            "missingInitiation": 0,
+            "missingSignature": 0,
+            "invalidOrder": 0
+          },
+          "publicationToSignature": {
+            "durations": [
+              0.0136225
+            ],
+            "observed": 1,
+            "mean": 0.0136225,
+            "median": 0.0136225,
+            "applicablePublishedSigned": 1,
+            "notApplicable": 0,
+            "unknownApplicability": 0,
+            "missingPublication": 0,
+            "missingSignature": 0,
+            "invalidOrder": 0
+          }
+        },
+        "procedure-requiring-offer-variants": {
+          "unit": "procedure",
+          "units": 1,
+          "buyer": {
+            "eligible": 1,
+            "observed": 1,
+            "missing": 0,
+            "partial": 0,
+            "coverage": 1,
+            "totalHours": 6,
+            "meanHours": 6,
+            "measuredHours": 0,
+            "estimatedHours": 6,
+            "withEstimates": 1
+          },
+          "supplier": {
+            "eligible": 1,
+            "observed": 1,
+            "missing": 0,
+            "partial": 0,
+            "coverage": 1,
+            "totalHours": 3,
+            "meanHours": 3,
+            "measuredHours": 0,
+            "estimatedHours": 3,
+            "withEstimates": 1,
+            "started": 1,
+            "submitted": 0,
+            "unsubmitted": 1
+          },
+          "fullFlow": {
+            "durations": [],
+            "observed": 0,
+            "mean": null,
+            "median": null,
+            "eligibleSigned": 0,
+            "missingInitiation": 0,
+            "missingSignature": 1,
+            "invalidOrder": 0
+          },
+          "publicationToSignature": {
+            "durations": [],
+            "observed": 0,
+            "mean": null,
+            "median": null,
+            "applicablePublishedSigned": 0,
+            "notApplicable": 0,
+            "unknownApplicability": 0,
+            "missingPublication": 0,
+            "missingSignature": 1,
+            "invalidOrder": 0
+          }
+        }
+      },
+      "units": [
+        {
+          "id": "TENDER-C261206004139-T33-M-SYNTHETIC",
+          "workflow": "open-procedure",
+          "unit": "procedure",
+          "createdAt": "2026-12-06T00:54:11.405Z",
+          "initiation": {
+            "instant": "2026-12-06T00:54:11.405Z",
+            "recordedAt": "2026-12-06T00:54:11.405Z",
+            "source": "workspace cases.created_at (case creation)"
+          },
+          "publication": {
+            "instant": "2026-12-06T00:54:20.526Z",
+            "recordedAt": "2026-12-06T00:54:20.526Z",
+            "source": "workspace notice_events platform-publication"
+          },
+          "signature": {
+            "instant": "2026-12-06T00:54:58.129Z",
+            "recordedAt": "2026-12-06T00:54:58.129Z",
+            "source": "workspace award_signatures.signed_at (simulated officer signature)"
+          },
+          "latestObservedSignature": {
+            "instant": "2026-12-06T00:54:58.129Z",
+            "recordedAt": "2026-12-06T00:54:58.129Z",
+            "source": "workspace award_signatures.signed_at (simulated officer signature)"
+          },
+          "signatureCompleteAt": "2026-12-06T00:54:58.129Z",
+          "publicationApplicable": true,
+          "buyer": {
+            "status": "observed",
+            "hours": 6,
+            "measuredHours": 0,
+            "estimatedHours": 6,
+            "reports": [
+              {
+                "id": "382b4fba-07ec-4f0d-a681-ada140d8598b",
+                "subject": "buyer",
+                "hours": 6,
+                "kind": "stubbed-estimate",
+                "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by officer-case-001",
+                "recordedAt": "2026-12-06T00:55:06.537Z",
+                "active": true
+              }
+            ]
+          },
+          "responses": [
+            {
+              "id": "org-amber-pine",
+              "startedAt": "2026-12-06T00:54:38.503Z",
+              "submitted": true,
+              "effort": {
+                "status": "observed",
+                "hours": 3,
+                "measuredHours": 0,
+                "estimatedHours": 3,
+                "reports": [
+                  {
+                    "id": "35f941f3-f73d-4828-8e3f-66008242b53a",
+                    "subject": "org-amber-pine",
+                    "hours": 3,
+                    "kind": "stubbed-estimate",
+                    "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by supplier-amber-pine",
+                    "recordedAt": "2026-12-06T00:55:06.756Z",
+                    "active": true
+                  }
+                ]
+              }
+            }
+          ],
+          "fullFlow": {
+            "status": "observed",
+            "hours": 0.012978888888888889
+          },
+          "publicationToSignature": {
+            "status": "observed",
+            "hours": 0.010445277777777777
+          }
+        },
+        {
+          "id": "TENDER-C261206004139-T34-M-SYNTHETIC",
+          "workflow": "open-procedure-resubmission-permitted",
+          "unit": "procedure",
+          "createdAt": "2026-12-06T00:55:48.305Z",
+          "initiation": {
+            "instant": "2026-12-06T00:55:48.305Z",
+            "recordedAt": "2026-12-06T00:55:48.305Z",
+            "source": "workspace cases.created_at (case creation)"
+          },
+          "publication": {
+            "instant": "2026-12-06T00:55:58.342Z",
+            "recordedAt": "2026-12-06T00:55:58.342Z",
+            "source": "workspace notice_events platform-publication"
+          },
+          "signature": {
+            "instant": "2026-12-06T00:56:47.383Z",
+            "recordedAt": "2026-12-06T00:56:47.383Z",
+            "source": "workspace award_signatures.signed_at (simulated officer signature)"
+          },
+          "latestObservedSignature": {
+            "instant": "2026-12-06T00:56:47.383Z",
+            "recordedAt": "2026-12-06T00:56:47.383Z",
+            "source": "workspace award_signatures.signed_at (simulated officer signature)"
+          },
+          "signatureCompleteAt": "2026-12-06T00:56:47.383Z",
+          "publicationApplicable": true,
+          "buyer": {
+            "status": "observed",
+            "hours": 6,
+            "measuredHours": 0,
+            "estimatedHours": 6,
+            "reports": [
+              {
+                "id": "5dbb5003-e6d2-404a-99ff-02b7d073a46b",
+                "subject": "buyer",
+                "hours": 6,
+                "kind": "stubbed-estimate",
+                "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by officer-case-001",
+                "recordedAt": "2026-12-06T00:56:55.824Z",
+                "active": true
+              }
+            ]
+          },
+          "responses": [
+            {
+              "id": "org-amber-pine",
+              "startedAt": "2026-12-06T00:56:10.233Z",
+              "submitted": true,
+              "effort": {
+                "status": "observed",
+                "hours": 3,
+                "measuredHours": 0,
+                "estimatedHours": 3,
+                "reports": [
+                  {
+                    "id": "7c1a4860-8f6d-4718-afed-9c6fcce6917d",
+                    "subject": "org-amber-pine",
+                    "hours": 3,
+                    "kind": "stubbed-estimate",
+                    "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by supplier-amber-pine",
+                    "recordedAt": "2026-12-06T00:56:56.114Z",
+                    "active": true
+                  }
+                ]
+              }
+            }
+          ],
+          "fullFlow": {
+            "status": "observed",
+            "hours": 0.016410555555555557
+          },
+          "publicationToSignature": {
+            "status": "observed",
+            "hours": 0.0136225
+          }
+        },
+        {
+          "id": "TENDER-C261206004139-T35-M-SYNTHETIC",
+          "workflow": "open-procedure",
+          "unit": "procedure",
+          "createdAt": "2026-12-06T00:57:22.279Z",
+          "initiation": {
+            "instant": "2026-12-06T00:57:22.279Z",
+            "recordedAt": "2026-12-06T00:57:22.279Z",
+            "source": "workspace cases.created_at (case creation)"
+          },
+          "publication": {
+            "instant": "2026-12-06T00:57:31.620Z",
+            "recordedAt": "2026-12-06T00:57:31.620Z",
+            "source": "workspace notice_events platform-publication"
+          },
+          "signature": null,
+          "latestObservedSignature": null,
+          "signatureCompleteAt": null,
+          "publicationApplicable": true,
+          "buyer": {
+            "status": "observed",
+            "hours": 4,
+            "measuredHours": 0,
+            "estimatedHours": 4,
+            "reports": [
+              {
+                "id": "36d6fe0a-7829-4282-93d3-28b367321413",
+                "subject": "buyer",
+                "hours": 4,
+                "kind": "stubbed-estimate",
+                "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by officer-case-001",
+                "recordedAt": "2026-12-06T00:57:47.324Z",
+                "active": true
+              }
+            ]
+          },
+          "responses": [],
+          "fullFlow": {
+            "status": "missing-signature",
+            "hours": null
+          },
+          "publicationToSignature": {
+            "status": "missing-signature",
+            "hours": null
+          }
+        },
+        {
+          "id": "TENDER-C261206004139-T36-M-SYNTHETIC",
+          "workflow": "open-procedure",
+          "unit": "procedure",
+          "createdAt": "2026-12-06T00:58:18.956Z",
+          "initiation": {
+            "instant": "2026-12-06T00:58:18.956Z",
+            "recordedAt": "2026-12-06T00:58:18.956Z",
+            "source": "workspace cases.created_at (case creation)"
+          },
+          "publication": {
+            "instant": "2026-12-06T00:58:34.372Z",
+            "recordedAt": "2026-12-06T00:58:34.372Z",
+            "source": "workspace notice_events platform-publication"
+          },
+          "signature": null,
+          "latestObservedSignature": null,
+          "signatureCompleteAt": null,
+          "publicationApplicable": true,
+          "buyer": {
+            "status": "observed",
+            "hours": 6,
+            "measuredHours": 0,
+            "estimatedHours": 6,
+            "reports": [
+              {
+                "id": "2ba423f8-de8c-4ac0-8a66-e92d9a299663",
+                "subject": "buyer",
+                "hours": 6,
+                "kind": "stubbed-estimate",
+                "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by officer-case-001",
+                "recordedAt": "2026-12-06T00:59:08.951Z",
+                "active": true
+              }
+            ]
+          },
+          "responses": [
+            {
+              "id": "org-amber-pine",
+              "startedAt": "2026-12-06T00:58:49.273Z",
+              "submitted": true,
+              "effort": {
+                "status": "observed",
+                "hours": 3,
+                "measuredHours": 0,
+                "estimatedHours": 3,
+                "reports": [
+                  {
+                    "id": "2692cff5-8194-4629-9718-d4f01dbd92b3",
+                    "subject": "org-amber-pine",
+                    "hours": 3,
+                    "kind": "stubbed-estimate",
+                    "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by supplier-amber-pine",
+                    "recordedAt": "2026-12-06T00:59:09.176Z",
+                    "active": true
+                  }
+                ]
+              }
+            }
+          ],
+          "fullFlow": {
+            "status": "missing-signature",
+            "hours": null
+          },
+          "publicationToSignature": {
+            "status": "missing-signature",
+            "hours": null
+          }
+        },
+        {
+          "id": "TENDER-C261206004139-T37-M-SYNTHETIC",
+          "workflow": "procedure-requiring-offer-variants",
+          "unit": "procedure",
+          "createdAt": "2026-12-06T00:59:33.517Z",
+          "initiation": {
+            "instant": "2026-12-06T00:59:33.517Z",
+            "recordedAt": "2026-12-06T00:59:33.517Z",
+            "source": "workspace cases.created_at (case creation)"
+          },
+          "publication": {
+            "instant": "2026-12-06T00:59:42.643Z",
+            "recordedAt": "2026-12-06T00:59:42.643Z",
+            "source": "workspace notice_events platform-publication"
+          },
+          "signature": null,
+          "latestObservedSignature": null,
+          "signatureCompleteAt": null,
+          "publicationApplicable": true,
+          "buyer": {
+            "status": "observed",
+            "hours": 6,
+            "measuredHours": 0,
+            "estimatedHours": 6,
+            "reports": [
+              {
+                "id": "7dff0621-2c68-4541-82f3-384af2b03e07",
+                "subject": "buyer",
+                "hours": 6,
+                "kind": "stubbed-estimate",
+                "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by officer-case-001",
+                "recordedAt": "2026-12-06T00:59:56.058Z",
+                "active": true
+              }
+            ]
+          },
+          "responses": [
+            {
+              "id": "org-amber-pine",
+              "startedAt": "2026-12-06T00:59:56.288Z",
+              "submitted": false,
+              "effort": {
+                "status": "observed",
+                "hours": 3,
+                "measuredHours": 0,
+                "estimatedHours": 3,
+                "reports": [
+                  {
+                    "id": "257cd522-9d51-4de5-aca5-5cf04e9db212",
+                    "subject": "org-amber-pine",
+                    "hours": 3,
+                    "kind": "stubbed-estimate",
+                    "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by supplier-amber-pine",
+                    "recordedAt": "2026-12-06T00:59:56.288Z",
+                    "active": true
+                  }
+                ]
+              }
+            }
+          ],
+          "fullFlow": {
+            "status": "missing-signature",
+            "hours": null
+          },
+          "publicationToSignature": {
+            "status": "missing-signature",
+            "hours": null
+          }
+        },
+        {
+          "id": "TENDER-C261206004139-T38-M-SYNTHETIC",
+          "workflow": "open-procedure",
+          "unit": "procedure",
+          "createdAt": "2026-12-06T01:00:27.429Z",
+          "initiation": {
+            "instant": "2026-12-06T01:00:27.429Z",
+            "recordedAt": "2026-12-06T01:00:27.429Z",
+            "source": "workspace cases.created_at (case creation)"
+          },
+          "publication": {
+            "instant": "2026-12-06T01:00:36.552Z",
+            "recordedAt": "2026-12-06T01:00:36.552Z",
+            "source": "workspace notice_events platform-publication"
+          },
+          "signature": null,
+          "latestObservedSignature": null,
+          "signatureCompleteAt": null,
+          "publicationApplicable": true,
+          "buyer": {
+            "status": "observed",
+            "hours": 6,
+            "measuredHours": 0,
+            "estimatedHours": 6,
+            "reports": [
+              {
+                "id": "4601c882-ca38-4f0c-afc8-679feff92b64",
+                "subject": "buyer",
+                "hours": 6,
+                "kind": "stubbed-estimate",
+                "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by officer-case-001",
+                "recordedAt": "2026-12-06T01:01:09.818Z",
+                "active": true
+              }
+            ]
+          },
+          "responses": [
+            {
+              "id": "org-amber-pine",
+              "startedAt": "2026-12-06T01:01:10.051Z",
+              "submitted": false,
+              "effort": {
+                "status": "observed",
+                "hours": 3,
+                "measuredHours": 0,
+                "estimatedHours": 3,
+                "reports": [
+                  {
+                    "id": "509da3c8-1723-43fd-97b6-4e096e0aec5a",
+                    "subject": "org-amber-pine",
+                    "hours": 3,
+                    "kind": "stubbed-estimate",
+                    "source": "explicit self-declared report in the workspace; activity: Synthetic persona's declared estimate for this tender; not measured; declared by supplier-amber-pine",
+                    "recordedAt": "2026-12-06T01:01:10.051Z",
+                    "active": true
+                  }
+                ]
+              }
+            }
+          ],
+          "fullFlow": {
+            "status": "missing-signature",
+            "hours": null
+          },
+          "publicationToSignature": {
+            "status": "missing-signature",
+            "hours": null
+          }
+        }
+      ]
+    }
+  },
+  "excludedUnits": [],
+  "limitations": [
+    "Synthetic tenders only; these are not measurements of Estonian procurement.",
+    "Effort is self-declared in the workspace by synthetic officers and suppliers. Reports marked stubbed-estimate are labelled estimates, not measurements.",
+    "Initiation is the workspace case creation; the earlier emergence of the need is not observed.",
+    "The last required signature is the officer's simulated award signature; no supplier countersignature or contract signature exists in the product.",
+    "A started response is a supplier with a submission attempt or a declared effort report; drafts that never reached the workspace are not observed.",
+    "Each run composes fixed fixture stages (need case, limits tender, review tender); the award stage uses the seeded review-tender offers, not the offers submitted in the same run.",
+    "Scripted and model-driven runs of one synthetic tender are separate datasets and must not be added together.",
+    "A run with no offer stage has unobserved bids and submissions: its competition is unknown, not zero, and a supplier's declared effort counts as a started response with no observed submission."
+  ],
+  "independentRecompute": {
+    "agrees": true,
+    "differences": [],
+    "independence": "Separate SQL implementation over the same workspace images and the same reading of the tables, written in the same session as the calculator. It detects calculator, adapter and export defects. It is not independent evidence: it cannot detect a wrong mapping shared by both, or wrong source data."
+  }
+}
