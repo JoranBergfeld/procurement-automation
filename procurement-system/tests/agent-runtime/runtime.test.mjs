@@ -77,6 +77,32 @@ test("an unavailable model fails closed with no proposal and a recorded run", as
   assert.equal(result.record.status, "failed");
 });
 
+test("a failed provider response retains case-scoped usage without retaining a partial output", async () => {
+  const db = setup();
+  const usage = { inputTokens: 120, outputTokens: 20, cachedInputTokens: 30 };
+  const inference = fakeInference(new InferenceUnavailable("Foundry reply incomplete: length", { usage, servedModel: "observed-model" }));
+  const result = await runAgent(draftAgent, { need: "laptops" }, context(db, inference));
+  assert.equal(result.status, "failed");
+  assert.deepEqual(result.record.usage, usage);
+  assert.equal(result.record.outputHash, null);
+  const row = db.prepare("SELECT case_reference, agent_id, usage_json, output_json, served_model FROM agent_runs WHERE run_id = ?").get(result.runId);
+  assert.equal(row.case_reference, "AGENT-RT-SYNTHETIC");
+  assert.equal(row.agent_id, "test-drafter");
+  assert.deepEqual(JSON.parse(row.usage_json), usage);
+  assert.equal(row.output_json, null);
+  assert.equal(row.served_model, "observed-model");
+});
+
+test("an exception after inference preserves the usage and still propagates the error", async () => {
+  const db = setup();
+  const agent = { ...draftAgent, validateOutput: () => { throw new Error("validation failed"); } };
+  await assert.rejects(runAgent(agent, { need: "laptops" }, context(db, fakeInference({ quantity: 1, rationale: "x" }))), /validation failed/);
+  const row = db.prepare("SELECT status, reason, usage_json FROM agent_runs WHERE case_reference = ?").get("AGENT-RT-SYNTHETIC");
+  assert.equal(row.status, "failed");
+  assert.equal(row.reason, "processing-error");
+  assert.deepEqual(JSON.parse(row.usage_json), { inputTokens: 12, outputTokens: 7 });
+});
+
 test("output that is not JSON, breaks the schema, or fails domain validation fails closed", async () => {
   for (const [reply, problem] of [
     ["not json at all", /JSON/],

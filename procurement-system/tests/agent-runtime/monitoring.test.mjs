@@ -52,7 +52,7 @@ test("a real HTTP request, agent lifecycle and model dependency correlate withou
   const model = createServer((_req, res) => {
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ summary: secret }) } }],
-      usage: { prompt_tokens: 12, completion_tokens: 7 }, model: secret }));
+      usage: { prompt_tokens: 12, completion_tokens: 7, prompt_tokens_details: { cached_tokens: 3 } }, model: secret }));
   });
   const endpoint = await listen(model);
   const client = new FoundryInferenceClient({ endpoint, deployment: "test", modelName: "gpt-4.1-mini", modelVersion: "1", getToken: async () => secret });
@@ -81,6 +81,7 @@ test("a real HTTP request, agent lifecycle and model dependency correlate withou
     assert.equal(run.attributes["action.applied"], false);
     assert.equal(run.attributes["approval.waiting"], true);
     assert.equal(dependency.attributes["model.input_tokens"], 12);
+    assert.equal(dependency.attributes["model.cached_input_tokens"], 3);
     assert.equal(run.attributes["release.digest"], "a".repeat(64));
     assert.ok(recorded.some((span) => span.name === "agent.started" && span.attributes["run.id"] === result.runId));
     assert.ok(!serialise(recorded).includes(secret));

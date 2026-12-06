@@ -1492,6 +1492,21 @@ The [Front Door origin hand-off](../docs/decisions/front-door-origin-handoff.md)
 describes the default-disabled private-origin opt-in and its authentication,
 origin restriction and approval gates; it does not authorize public exposure.
 
+Before changing regional infrastructure, run the opt-in Azure template check. It
+runs read-only preflight validation and what-if for the single-region test and
+two-region qualification environments. It covers `main.bicep` and also checks the
+nested `modules/environment.bicep` directly, because top-level checks do not
+validate nested templates:
+
+```powershell
+az login
+$env:PROCUREMENT_TEMPLATE_WHATIF = '1'
+$env:PROCUREMENT_REGISTRY_RESOURCE_ID = '<shared registry resource ID>'
+node --test tests/end-to-end/deployment-template-whatif.test.mjs
+```
+
+`npm test` skips it without these variables.
+
 What is deployed (`infrastructure/main.bicep`, Azure Verified Modules plus explicit SQL/private-link resources):
 
 - One resource group per environment, `rg-procurement-<test|qualification|prod-sim>-synthetic`,
@@ -2548,7 +2563,7 @@ npm run costs:azure -- --from=2026-10-01 --out=azure-cost-actuals.json   # optio
 npm run report:campaign -- --manifest=<campaign-manifest.json> --costs=azure-cost-actuals.json --out=campaign-report
 ```
 
-`report:campaign` writes `kpis.json`, `outcomes.json`, `outcomes-audit.json`, `business-case.json` and `summary.md`, and exits non-zero if the SQL recompute disagrees with the KPI calculator. The reports:
+`report:campaign` writes `kpis.json`, `outcomes.json`, `outcomes-audit.json`, `business-case.json`, `programme-costs.json` and `summary.md`, and exits non-zero if the SQL recompute disagrees with the KPI calculator. The reports:
 
 - keep scripted and model-driven runs apart, because they are two runs of one synthetic tender;
 - treat workflow, buyer context, competitiveness and SME status as campaign-declared labels;
@@ -2557,6 +2572,14 @@ npm run report:campaign -- --manifest=<campaign-manifest.json> --costs=azure-cos
 - report disputes and incident classification as unknown, because the workspace records neither;
 - run four record-consistency guardrail checks per image and list restricted access and disclosure as not performed; every compliance assessment is `unknown`;
 - label each business-case figure as an observation, a labelled estimate, an assumption or a gap, and leave attribution, ROI, payback and NPV unknown.
+
+For cost per procedure and per-case inference estimates, provide a sourced cost model separately:
+
+```sh
+npm run report:campaign -- --manifest=<campaign-manifest.json> --cost-model=<programme-cost-model.json> --out=campaign-report
+```
+
+See the [programme cost input and allocation guide](../docs/operations/programme-costs.md). Without a model, cost KPIs are unknown; `--costs` is the older, partial Azure consumption input and is not automatically allocated or combined with `--cost-model`. Rate-based inference amounts are estimates, not per-case invoices. Missing coverage, source records, usage, tags or rates must not be interpreted as zero. Reports and inputs containing actual costs belong in authorized storage, not this public repository.
 
 Both deployed campaigns (prod-sim, 2026-12-06) have been processed this way; the final one, `C261206034708`, is current and the first, `C261206004139`, is kept beside it in `docs/evidence/controlled-implementation/`. To refresh for a new campaign: pull its evidence artifact from the evidence registry (about 3 minutes), run the two commands above (under a minute), then `npm run fabric:apply -- --campaign-manifest=<file>` (about 7 minutes) and `node scripts/fabric-report-visuals.mjs` (about 1 minute). The figures quoted in the business-case records are then updated by hand from `summary.md`.
 
