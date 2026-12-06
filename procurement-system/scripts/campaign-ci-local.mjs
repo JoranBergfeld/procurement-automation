@@ -8,7 +8,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { keepAzureLoginFresh, start } from "./campaign-azure.mjs";
+import { keepAzureLoginFresh, refreshAzureLogin, start } from "./campaign-azure.mjs";
 
 const { values } = parseArgs({ options: { evidence: { type: "string" }, scenarios: { type: "string" } } });
 if (!values.evidence) throw new Error("--evidence <directory> is required");
@@ -20,6 +20,7 @@ if (missing.length) throw new Error(`Missing ${missing.join(", ")}`);
 const { AZURE_CLIENT_ID: _unused, ...base } = process.env;
 
 const directory = await mkdtemp(join(tmpdir(), "campaign-ci-local-"));
+await refreshAzureLogin();
 const stopRefresh = keepAzureLoginFresh();
 const server = start(process.execPath, ["src/officer-workspace/server.ts"], {
   env: { ...base, PORT: "0", CASE_DB: join(directory, "workspace.sqlite") }, stdio: ["ignore", "pipe", "inherit"],

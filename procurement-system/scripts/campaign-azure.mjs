@@ -20,7 +20,16 @@ async function signIn(env) {
   const assertion = (await response.json()).value;
   const login = await run("az", ["login", "--service-principal", "--username", env.CAMPAIGN_OIDC_CLIENT_ID, "--tenant", env.AZURE_TENANT_ID,
     "--federated-token", assertion, "--allow-no-subscriptions", "--output", "none"]);
-  return login.exitCode === 0 ? "refreshed" : "az-login-failed";
+  if (login.exitCode !== 0) return "az-login-failed";
+  // The assertion is only valid for minutes: obtain the inference token now, so a later first use finds it cached.
+  await run("az", ["account", "get-access-token", "--resource", "https://cognitiveservices.azure.com", "--output", "none"]);
+  return "refreshed";
+}
+
+/** Signs in once with a fresh assertion, before a step that starts minutes after the workflow's own sign-in. */
+export async function refreshAzureLogin(env = process.env) {
+  const outcome = await signIn(env).catch(() => "failed");
+  if (outcome !== "not-applicable") console.error(`azure sign-in ${outcome}`);
 }
 
 /** Returns a function that stops the refresh. Outside GitHub Actions it does nothing. */

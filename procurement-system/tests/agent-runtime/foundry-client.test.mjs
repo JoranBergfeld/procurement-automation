@@ -11,8 +11,8 @@ async function fakeFoundry(handler) {
     let body = "";
     for await (const chunk of req) body += chunk;
     requests.push({ method: req.method, url: req.url, headers: req.headers, body: body ? JSON.parse(body) : null });
-    const [status, reply] = handler(requests.at(-1));
-    res.writeHead(status, { "content-type": "application/json" });
+    const [status, reply, headers = {}] = handler(requests.at(-1));
+    res.writeHead(status, { "content-type": "application/json", ...headers });
     res.end(JSON.stringify(reply));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -28,7 +28,7 @@ const ok = (content) => [200, {
 function client(endpoint, overrides = {}) {
   return new FoundryInferenceClient({
     endpoint, deployment: "gpt-4.1-mini", modelName: "gpt-4.1-mini", modelVersion: "2025-04-14", apiVersion: "2024-10-21",
-    getToken: async () => "synthetic-token", ...overrides,
+    getToken: async () => "synthetic-token", sleep: async () => {}, ...overrides,
   });
 }
 
@@ -70,6 +70,30 @@ test("provider errors, filtered or truncated replies and token failures all surf
       foundry.close();
     }
   }
+});
+
+test("a rate-limited agent request waits briefly as the provider asks and is then answered; a lasting limit fails closed", async () => {
+  const waits = [];
+  const sleep = async (ms) => { waits.push(ms); };
+  const recovering = await fakeFoundry((request) => recovering.requests.length < 3 ? [429, { error: { code: "429" } }, recovering.requests.length === 1 ? { "retry-after": "4" } : {}] : ok("{}"));
+  try {
+    const result = await client(recovering.endpoint, { sleep }).complete({ messages: [{ role: "user", content: "u" }] });
+    assert.equal(result.content, "{}");
+    assert.deepEqual(waits, [4_000, 5_000], "the provider's wait, then the default when it names none");
+    assert.equal(recovering.requests.length, 3);
+  } finally { recovering.close(); }
+
+  waits.length = 0;
+  const lasting = await fakeFoundry(() => [429, { error: { code: "429" } }, { "retry-after": "600" }]);
+  try {
+    await assert.rejects(client(lasting.endpoint, { sleep }).complete({ messages: [{ role: "user", content: "u" }] }), (error) => {
+      assert.ok(error instanceof InferenceUnavailable);
+      assert.equal(error.message, "Foundry returned HTTP 429");
+      return true;
+    });
+    assert.deepEqual(waits, [20_000, 20_000], "an officer's request never waits longer than this for a rate limit");
+    assert.equal(lasting.requests.length, 3);
+  } finally { lasting.close(); }
 });
 
 test("a provider prompt-shield rejection is reported as a content-filter block, not an outage", async () => {

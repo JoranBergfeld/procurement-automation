@@ -185,7 +185,8 @@ For every run the runner writes, under
 
 - `run-record.json`: status, stages, the content-free list of actions,
   model, cost, versions. Statuses: `completed`, `incomplete`,
-  `infrastructure-failure`.
+  `infrastructure-failure`. `cost.model_throttled_waits` counts how often a
+  model-driven actor waited out the provider's rate limit.
 - `oracle-observations.json`: what the oracle step reads.
 
   ```json

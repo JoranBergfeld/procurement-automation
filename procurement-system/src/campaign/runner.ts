@@ -202,7 +202,7 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
     started_at: new Date().toISOString(), finished_at: null, duration_seconds: null, status: "incomplete", reason: null,
     stages: [] as StageOutcome[], model,
     cost: { currency: null, amount: null, model_calls: 0, input_tokens: mode === "model-driven" ? 0 : null,
-      output_tokens: mode === "model-driven" ? 0 : null, compute_seconds: null },
+      output_tokens: mode === "model-driven" ? 0 : null, model_throttled_waits: mode === "model-driven" ? 0 : null, compute_seconds: null },
     repetitions: 1,
     uncertainty: "One repetition per mode; no variance, statistical significance or production reliability is estimated or claimed",
     lifecycle_facts: null, policy_version: null, evidence: {} as Record<string, EvidenceReference>,
@@ -250,6 +250,7 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
       if (mode === "model-driven") {
         record.cost.input_tokens += run.outcome.input_tokens;
         record.cost.output_tokens += run.outcome.output_tokens;
+        record.cost.model_throttled_waits += run.outcome.throttled_waits ?? 0;
         if (run.outcome.served_model && record.model) record.model.served_name = run.outcome.served_model;
       }
       if (run.outcome.status === "infrastructure-failure") { failure = run.outcome.reason; stopped = "An earlier stage failed for infrastructure reasons"; }
@@ -263,7 +264,9 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
         checkpoints.raw.push(...observed.raw);
         reached.add(stage.id);
       }
-      options.log?.(`${scenario.id}/${mode}/${stage.id}: ${run.outcome.status}`);
+      // Reasons for these two statuses are written by the runner or the scenario and hold no page or offer content.
+      const why = ["incomplete", "infrastructure-failure"].includes(run.outcome.status) && run.outcome.reason ? ` (${run.outcome.reason})` : "";
+      options.log?.(`${scenario.id}/${mode}/${stage.id}: ${run.outcome.status}${why}`);
     }
     client.forgetSessions();
     if (scenario.tender) {
