@@ -7,7 +7,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 ## Current records
 
 - [Microsoft Entra sign-in and accounts](entra-sign-in.md) - implemented for #130, off by default; enabling waits on user creation (User Administrator) and the Front Door host. Role mapping awaits the owner's review.
-- [Application Insights and application alerts](application-insights-and-alerts.md) - delegated implementation; Entra-only sanitized telemetry, interim owner-email routing and provisional thresholds; first promotion blocked by deployer RBAC, with partial deployment and routing retry tracked in the runbook.
+- [Application Insights and application alerts](application-insights-and-alerts.md) - delegated implementation pending owner ratification; regional workspaces, components and local alerts for #161; live failover, shared routing and cost remain unverified.
 - [Front Door private-origin hand-off](front-door-origin-handoff.md) - conditional app/platform contract, deployed test edge inventory and the origin FDID control; public exposure remains gated on #130.
 - [Azure primary region and data boundary](azure-region-and-data-boundary.md) - partial decision; deployment qualification remains open.
 - [Azure deployment envelope](azure-deployment-envelope.md) - completed planning decision; qualification and controlled-implementation gates remain open.

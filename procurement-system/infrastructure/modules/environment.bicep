@@ -33,15 +33,15 @@ param tags object
 var abbreviation = { test: 'tst', qualification: 'qual', 'prod-sim': 'psim' }[environmentName]
 var suffix = take(uniqueString(resourceGroup().id), 6)
 
-module workspace 'br/public:avm/res/operational-insights/workspace:0.16.2' = {
-  name: 'log'
+module workspaces 'br/public:avm/res/operational-insights/workspace:0.16.2' = [for (location, i) in locations: {
+  name: 'log-${location}'
   params: {
-    name: 'log-procurement-${abbreviation}-${suffix}'
-    location: locations[0]
+    name: 'log-procurement-${abbreviation}-${suffix}${i == 0 ? '' : '-sby'}'
+    location: location
     tags: tags
     dataRetention: 30
   }
-}
+}]
 
 module networks 'br/public:avm/res/network/virtual-network:0.10.2' = [
   for (location, i) in locations: {
@@ -60,20 +60,39 @@ module networks 'br/public:avm/res/network/virtual-network:0.10.2' = [
   }
 ]
 
-module monitoring 'monitoring.bicep' = {
-  name: 'monitoring'
-  params: {
-    location: locations[0]
-    environmentName: environmentName
-    namePrefix: 'procurement-${abbreviation}-${suffix}'
-    workspaceId: workspace.outputs.resourceId
-    publisherPrincipalIds: [runtimePrincipalId, journeyPrincipalId]
-    alwaysOnRegions: minReplicas > 0 ? locations : []
-    ownerEmail: monitoringOwnerEmail
-    sharedActionGroupId: monitoringActionGroupId
-    tags: tags
+resource interimGroup 'Microsoft.Insights/actionGroups@2023-01-01' = if (empty(monitoringActionGroupId)) {
+  name: 'ag-procurement-${abbreviation}-${suffix}-owner'
+  location: 'global'
+  tags: union(tags, { ownership: 'interim-workload-notification' })
+  properties: {
+    groupShortName: 'proc-${take(environmentName, 6)}'
+    enabled: true
+    emailReceivers: [{
+      name: 'procurement-owner'
+      emailAddress: empty(monitoringOwnerEmail) ? fail('Provide a secure monitoring owner email or a landing-zone action group ID') : monitoringOwnerEmail
+      useCommonAlertSchema: true
+    }]
   }
 }
+var actionGroupId = empty(monitoringActionGroupId) ? interimGroup!.id : monitoringActionGroupId
+var insightsIds = [for (location, i) in locations: resourceId('Microsoft.Insights/components', 'ai-procurement-${abbreviation}-${suffix}${i == 0 ? '' : '-sby'}')]
+
+module monitoring 'monitoring.bicep' = [for (location, i) in locations: {
+  name: 'monitoring-${location}'
+  params: {
+    location: location
+    environmentName: environmentName
+    namePrefix: 'procurement-${abbreviation}-${suffix}${i == 0 ? '' : '-sby'}'
+    workspaceId: workspaces[i].outputs.resourceId
+    otherWorkspaceIds: length(locations) > 1 ? [workspaces[1 - i].outputs.resourceId] : []
+    allInsightsIds: insightsIds
+    publisherPrincipalIds: [runtimePrincipalId, journeyPrincipalId]
+    alwaysOnRegions: minReplicas > 0 ? [location] : []
+    actionGroupId: actionGroupId
+    primary: i == 0
+    tags: tags
+  }
+}]
 
 module vaultDns 'br/public:avm/res/network/private-dns-zone:0.8.1' = {
   name: 'dns-vault'
@@ -126,8 +145,8 @@ module regions 'region.bicep' = [
       containerAppsSubnetId: networks[i].outputs.subnetResourceIds[0]
       privateEndpointSubnetId: networks[i].outputs.subnetResourceIds[1]
       vaultDnsZoneId: vaultDns.outputs.resourceId
-      workspaceId: workspace.outputs.resourceId
-      applicationInsightsConnectionString: monitoring.outputs.connectionString
+      workspaceId: workspaces[i].outputs.resourceId
+      applicationInsightsConnectionString: monitoring[i].outputs.connectionString
       runtimeIdentityId: runtimeIdentityId
       runtimePrincipalId: runtimePrincipalId
       runtimeClientId: runtimeClientId
@@ -181,7 +200,11 @@ output campaignJobNames string[] = [for (location, i) in locations: regions[i].o
 output storageJobNames string[] = storageJobs.outputs.names
 output sqlServer string = datastore.outputs.server
 output monitoringDrillJobName string = regions[0].outputs.monitoringDrillJobName
-output applicationInsightsResourceId string = monitoring.outputs.resourceId
-output monitoringAlertResourceIds string[] = monitoring.outputs.alertResourceIds
-output monitoringActionGroupResourceId string = monitoring.outputs.actionGroupResourceId
-output monitoringWorkbookResourceId string = monitoring.outputs.workbookResourceId
+output monitoringDrillJobNames string[] = [for (location, i) in locations: regions[i].outputs.monitoringDrillJobName]
+output applicationInsightsResourceId string = monitoring[0].outputs.resourceId
+output applicationInsightsResourceIds string[] = [for (location, i) in locations: monitoring[i].outputs.resourceId]
+output monitoringWorkspaceResourceIds string[] = [for (location, i) in locations: workspaces[i].outputs.resourceId]
+output monitoringAlertResourceIds string[] = concat(monitoring[0].outputs.alertResourceIds, length(locations) > 1 ? monitoring[1].outputs.alertResourceIds : [])
+output monitoringActionGroupResourceId string = actionGroupId
+output monitoringWorkbookResourceId string = monitoring[0].outputs.workbookResourceId
+output monitoringWorkbookResourceIds string[] = [for (location, i) in locations: monitoring[i].outputs.workbookResourceId]

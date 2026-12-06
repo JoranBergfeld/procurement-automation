@@ -16,6 +16,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 
 - [Entra sign-in](entra-sign-in.md)
 - [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; first promotion exposed missing publisher-assignment permission and unresolved routing propagation.
+- [Regional monitoring](regional-monitoring.md) - conditional; standby failover, shared routing and per-region costs await validation.
 - [Front Door origin](front-door-origin.md)
 - [AI Act classification and logging](ai-act-classification.md)
 - [Business case and counterfactual](business-case-and-counterfactual.md)
