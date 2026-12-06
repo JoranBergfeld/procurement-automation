@@ -109,7 +109,7 @@ export async function handleRequirementAgent(db: DatabaseSync, req: IncomingMess
   const send = (status: number, content: string) => {
     res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Requirement Structuring agent</title></head>
-      <body><h1>Requirement Structuring agent (L3)</h1><p>Synthetic local draft only; not official publication or legal assurance. A proposal is offered only when its notice passes
+      <body><h1>Requirement Structuring agent (L2)</h1><p>Synthetic local draft only; not official publication or legal assurance. A proposal is offered only when its notice passes
       local validation with the pinned eForms SDK; that is not TED approval or proof of legal compliance.</p>
       <p>Agents propose; humans approve. Accepting a proposal does not approve requirements or publication.</p>
       ${content}<p><a href="/cases/${options.caseReference}">Back to case</a></p></body></html>`);

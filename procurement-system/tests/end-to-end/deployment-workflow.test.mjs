@@ -57,6 +57,44 @@ test("release builds and attests a digest before sequential environment promotio
   }
 });
 
+test("container CI and promotion reject unpinned bases and keep the release build contract", () => {
+  const ci = workflow("container-image");
+  assert.ok(Object.hasOwn(ci.on, "pull_request"));
+  const steps = ci.jobs["container-image"].steps;
+  const guard = steps.find((step) => step.name === "Check Dockerfile image digests");
+  assert.match(guard.run, /check_dockerfile_digests\.py/);
+  assert.ok(steps.find((step) => step.name === "Test the digest check"));
+  assert.ok(steps.find((step) => step.name === "Verify release workflow contracts"));
+
+  const releaseSteps = workflow("attested-promotion").jobs.build.steps;
+  const releaseGuard = releaseSteps.findIndex((step) => step.name === guard.name);
+  assert.ok(releaseGuard > -1);
+  assert.ok(releaseGuard < releaseSteps.findIndex((step) => step.uses?.startsWith("azure/login@")));
+  const releaseBuild = releaseSteps.find((step) => step.id === "push");
+  const ciBuild = steps.find((step) => step.name === "Build the release image without publishing it");
+  assert.equal(ciBuild.uses, releaseBuild.uses);
+  assert.ok(steps.indexOf(guard) < steps.indexOf(ciBuild));
+  for (const key of ["context", "file", "platforms", "provenance", "sbom"]) {
+    assert.deepEqual(ciBuild.with[key], releaseBuild.with[key], `${key} must match the release build`);
+  }
+  assert.equal(ciBuild.with.push, false);
+  assert.equal(ciBuild.with.load, true);
+
+  const dependabot = parse(readFileSync(new URL("../../../.github/dependabot.yml", import.meta.url), "utf8"));
+  const docker = dependabot.updates.find((entry) => entry["package-ecosystem"] === "docker");
+  assert.equal(docker.directory, "/procurement-system");
+  assert.equal(docker.schedule.interval, "weekly");
+});
+
+test("locked npm tarballs use the public registry", () => {
+  const lock = JSON.parse(readFileSync(new URL("../../package-lock.json", import.meta.url), "utf8"));
+  for (const [name, entry] of Object.entries(lock.packages)) {
+    if (entry.resolved) {
+      assert.equal(new URL(entry.resolved).hostname, "registry.npmjs.org", name);
+    }
+  }
+});
+
 test("monitoring routing reaches the protected step and fails before provisioning when absent", () => {
   const release = workflow("attested-promotion");
   for (const environment of ["test", "qualification", "prod-sim"]) {
@@ -75,12 +113,23 @@ test("monitoring routing reaches the protected step and fails before provisionin
   ]) {
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", guard[1]], {
       encoding: "utf8",
-      env: { ...process.env, MONITORING_OWNER_EMAIL: email, MONITORING_ACTION_GROUP_ID: group },
+      env: { ...process.env, MONITORING_OWNER_EMAIL: email, MONITORING_ACTION_GROUP_ID: group, PROCUREMENT_COST_CENTER: "synthetic", PROCUREMENT_RESOURCE_OWNER: "procurement" },
     });
     assert.equal(result.status, expected, result.stderr);
     if (expected === 1) assert.match(result.stderr, /::error::Configure MONITORING_OWNER_EMAIL or MONITORING_ACTION_GROUP_ID/);
     else assert.equal(result.stdout + result.stderr, "", "never print the notification destination");
   }
+  assert.equal(job.env.PROCUREMENT_COST_CENTER, "${{ vars.PROCUREMENT_COST_CENTER || 'procurement-synthetic' }}");
+  assert.equal(job.env.PROCUREMENT_RESOURCE_OWNER, "${{ vars.PROCUREMENT_RESOURCE_OWNER || 'JoranBergfeld' }}");
+  for (const [costCenter, owner] of [[undefined, undefined], ["", ""], ["synthetic", "procurement"]]) {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", guard[1]], {
+      encoding: "utf8",
+      env: { ...process.env, MONITORING_OWNER_EMAIL: "owner@example.invalid", PROCUREMENT_COST_CENTER: costCenter, PROCUREMENT_RESOURCE_OWNER: owner },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout + result.stderr, "");
+  }
+  assert.doesNotMatch(initialize.run, /cost-anomaly|deployment sub/);
 });
 
 test("each protected environment uses OIDC and the existing verifying, ledger-writing promotion CLI", () => {

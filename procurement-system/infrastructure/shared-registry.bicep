@@ -4,6 +4,11 @@ targetScope = 'resourceGroup'
 
 param location string = 'swedencentral'
 
+@minLength(1)
+param costCenter string = 'procurement-synthetic'
+@minLength(1)
+param owner string = 'JoranBergfeld'
+
 @description('Principal IDs (e.g. each environment\'s deployment identity) allowed to re-grant only AcrPull on this registry.')
 param pullDelegatePrincipalIds string[] = []
 
@@ -28,6 +33,8 @@ module registry 'br/public:avm/res/container-registry/registry:0.13.3' = {
     networkRuleSetDefaultAction: 'Allow'
     exportPolicyStatus: 'enabled'
     tags: {
+      'cost-center': costCenter
+      owner: owner
       'data-classification': 'synthetic-only'
       'not-production': 'true'
     }
