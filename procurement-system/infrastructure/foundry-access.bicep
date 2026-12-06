@@ -7,7 +7,7 @@
 targetScope = 'resourceGroup'
 
 @description('The Foundry account deployed by foundry.bicep in this resource group.')
-param accountName string = 'aif-procurement-syn-sgr7pk'
+param accountName string = loadJsonContent('shared-resources.json').foundry.accountName
 
 param environments string[] = ['test', 'qualification', 'prod-sim']
 

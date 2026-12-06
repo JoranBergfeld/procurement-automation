@@ -50,7 +50,8 @@ test("the deployed app has Foundry inference configured and the campaign job run
   assert.equal(env.SYNTHETIC_ACCESS_KEY, "secret:[variables('accessKeySecret')]", "the access key comes from the vault, never a literal");
   assert.equal(env.CAMPAIGN_EVIDENCE_REGISTRY, "[parameters('evidenceRegistryLoginServer')]");
   assert.equal(env.CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION, undefined, "a deployed campaign never uses the local confirmation simulation");
-  assert.match(template.parameters.evidenceRegistryLoginServer.defaultValue, /^[a-z0-9]+\.azurecr\.io$/);
+  assert.equal(template.parameters.evidenceRegistryLoginServer.defaultValue, "");
+  assert.match(template.variables.resolvedEvidenceRegistry, /variables\('sharedResources'\)\.targets\[1\]/);
   assert.equal(template.outputs.CAMPAIGN_JOB_NAME !== undefined, true);
   // Container Apps job names are capped at 32 characters; the workflow derives the same name.
   for (const environment of ["test", "qualification", "prod-sim"]) assert.ok(campaignJob(environment).job.length <= 32, environment);
