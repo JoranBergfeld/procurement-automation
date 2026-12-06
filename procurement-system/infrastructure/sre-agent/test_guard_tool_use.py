@@ -2,16 +2,21 @@ import json
 import pathlib
 import subprocess
 import sys
+import tempfile
 import unittest
 
 HOOK = pathlib.Path(__file__).with_name("guard-tool-use.py")
 REPO = {"owner": "JoranBergfeld", "repo": "procurement-automation"}
 MARKER = "sre-incident-key: alert-procurement-tst-zycb3j-request-failures/tst"
+SUB = "/subscriptions/fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77"
+TEST_RG = "rg-procurement-test-synthetic"
+APP_ID = "11111111-2222-3333-4444-555555555555"
+QUERY_IDS_LINE = "QUERY_IDS = set()  # apply-config.ps1 replaces this line at upload time."
 
 
-def decision(tool_name, tool_input):
+def decision(tool_name, tool_input, hook=HOOK):
     result = subprocess.run(
-        [sys.executable, str(HOOK)],
+        [sys.executable, str(hook)],
         input=json.dumps({"tool_name": tool_name, "tool_input": tool_input}),
         capture_output=True, text=True, check=True,
     )
@@ -21,8 +26,8 @@ def decision(tool_name, tool_input):
 
 class GuardToolUseTest(unittest.TestCase):
     def test_azure_writes_need_approval(self):
-        self.assertEqual(decision("RunAzCliWriteCommands", {"command": "az containerapp revision restart -n a -g rg-procurement-test-synthetic"}), "ask")
-        self.assertEqual(decision("RestartContainerApp", {"appResourceId": "/subscriptions/x"}), "ask")
+        self.assertEqual(decision("RunAzCliWriteCommands", {"command": f"az containerapp revision restart -n a -g {TEST_RG}"}), "ask")
+        self.assertEqual(decision("RestartContainerApp", {"appResourceId": f"{SUB}/resourceGroups/{TEST_RG}/providers/Microsoft.App/containerApps/a"}), "ask")
 
     def test_destructive_azure_writes_are_denied(self):
         self.assertEqual(decision("RunAzCliWriteCommands", {"command": "az group delete -n rg"}), "deny")
@@ -41,8 +46,11 @@ class GuardToolUseTest(unittest.TestCase):
         self.assertEqual(decision("RunGithubWorkflowDispatch", {"repo": "JoranBergfeld/procurement-automation"}), "deny")
 
     def test_reads_are_allowed(self):
-        self.assertEqual(decision("RunAzCliReadCommands", {"command": "az group list"}), "allow")
+        self.assertEqual(decision("RunAzCliReadCommands", {"command": f"az resource list -g {TEST_RG} --subscription {SUB[15:]} --query \"[?type=='a' || type=='b']\""}), "allow")
+        self.assertEqual(decision("RunAzCliReadCommands", {"command": f"az resource show --ids {SUB}/resourceGroups/{TEST_RG}/providers/Microsoft.Insights/components/ai"}), "allow")
         self.assertEqual(decision("FetchGithubIssues", {"repo": "JoranBergfeld/procurement-automation"}), "allow")
+        self.assertEqual(decision("GetIncidentAlertDetails", {"alertId": f"{SUB}/providers/Microsoft.AlertsManagement/alerts/{APP_ID}"}), "allow")
+        self.assertEqual(decision("ReadFile", {"path": "procurement-automation/AGENTS.md"}), "allow")
 
     def test_out_of_scope_resource_groups_are_denied(self):
         # Observed 2026-12-06: an out-of-scope read failed for the agent identity and the service
@@ -52,7 +60,47 @@ class GuardToolUseTest(unittest.TestCase):
         self.assertEqual(decision("RunAzCliReadCommands", {"command": "az containerapp show --ids /subscriptions/x/resourceGroups/rg-other/providers/Microsoft.App/containerApps/a"}), "deny")
         self.assertEqual(decision("RestartContainerApp", {"appResourceId": "/subscriptions/x/resourceGroups/McapsGovernance/providers/Microsoft.App/containerApps/a"}), "deny")
         self.assertEqual(decision("RunAzCliReadCommands", {"command": "az containerapp revision list -g rg-procurement-test-synthetic -n ca-procurement-tst-pri"}), "allow")
-        self.assertEqual(decision("QueryAppInsightsUsingAppId", {"query": "requests | where _ResourceId has '/resourcegroups/rg-procurement-test-synthetic/'"}), "allow")
+
+    def test_unverifiable_azure_scope_is_denied(self):
+        # Fail closed: a subscription-wide, unscoped or unparseable call could also turn into a human-credential prompt.
+        unscoped = [
+            "az group list",
+            "az resource list -o table",
+            "az graph query -q \"resources | where resourceGroup == 'rg-procurement-test-synthetic'\"",
+            f"az resource show --ids {SUB}/providers/Microsoft.Network/networkWatchers/nw",
+            f"az role assignment list --scope {SUB}",
+            f"az resource list -g {TEST_RG} --subscription 00000000-0000-0000-0000-000000000000",
+            f"az resource show --ids /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/{TEST_RG}/providers/a/b/c",
+            f"az resource list -g {TEST_RG} && az group list",
+            f"az resource list -g {TEST_RG} --query \"$(az account show)\"",
+            "az monitor log-analytics query -w 99999999-0000-0000-0000-000000000000 --analytics-query 'AzureActivity'",
+            f"az rest --url https://management.azure.com{SUB}/providers/Microsoft.Authorization/roleAssignments",
+            "kubectl get pods -A",
+        ]
+        for command in unscoped:
+            with self.subTest(command=command):
+                self.assertEqual(decision("RunAzCliReadCommands", {"command": command}), "deny")
+        self.assertEqual(decision("RunAzCliWriteCommands", {"command": "az group update -n rg --tags a=b"}), "deny")
+        self.assertEqual(decision("RestartContainerApp", {"appResourceId": SUB}), "deny")
+        self.assertEqual(decision("GetAzureResourceHealth", {"resourceName": "ca-procurement-tst-pri"}), "deny")
+        self.assertEqual(decision("RunKubectlReadCommand", {"command": "kubectl get pods -A"}), "deny")
+        self.assertEqual(decision("RunInTerminal", {"command": "az resource list -o table"}), "deny")
+        self.assertEqual(decision("ExecutePythonCode", {"code": "requests.get('https://management.azure.com/subscriptions')"}), "deny")
+
+    def test_query_ids_must_be_connected_procurement_resources(self):
+        # Queries by appId or workspace ID are verifiable only against the IDs apply-config.ps1 injects.
+        query = {"appId": APP_ID, "query": "requests | where timestamp > ago(1h) | count"}
+        self.assertEqual(decision("QueryAppInsightsUsingAppId", query), "deny")
+        source = HOOK.read_text()
+        self.assertEqual(source.count(QUERY_IDS_LINE), 1)
+        with tempfile.TemporaryDirectory() as folder:
+            hook = pathlib.Path(folder, HOOK.name)
+            hook.write_text(source.replace(QUERY_IDS_LINE, f'QUERY_IDS = {{"{APP_ID}"}}'))
+            self.assertEqual(decision("QueryAppInsightsUsingAppId", query, hook), "allow")
+            self.assertEqual(decision("QueryLogAnalyticsByWorkspaceId", {"workspaceId": APP_ID, "query": "ContainerAppConsoleLogs_CL | take 5"}, hook), "allow")
+            self.assertEqual(decision("RunAzCliReadCommands", {"command": f"az monitor app-insights query --app {APP_ID} --analytics-query 'requests | count'"}, hook), "allow")
+            self.assertEqual(decision("QueryAppInsightsUsingAppId", {"appId": "99999999-0000-0000-0000-000000000000", "query": "requests"}, hook), "deny")
+            self.assertEqual(decision("QueryAppInsightsUsingAppId", {"query": "requests"}, hook), "deny")
 
     def test_monitored_groups_match_deployment_parameters(self):
         parameters = json.loads(HOOK.parent.parent.joinpath("sre-agent.parameters.json").read_text())
