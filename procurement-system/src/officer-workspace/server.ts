@@ -6,7 +6,7 @@ import { openLocalWorkspace, type WorkspaceStore } from "../storage/workspace.ts
 import { openCheckpointWorkspace } from "../storage/checkpoint.ts";
 import { initializeWorkspace } from "../storage/initialize.ts";
 import { serveStoredRequest } from "../storage/http.ts";
-import { randomBytes } from "node:crypto";
+import crypto, { randomBytes } from "node:crypto";
 import { handleAccess, knownAccessIdentity } from "./access.ts";
 import { handleAccessAudit } from "./access-audit.ts";
 import {
@@ -503,9 +503,10 @@ async function handle(
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>
       <input type="hidden" name="draft_mode" value="model">
-      <label>Agent mode <select name="agent_mode"><option value="assisted">Agent-assisted</option><option value="off">Agents off</option></select></label>
+      <label>Agent mode <select name="agent_mode"><option value="assisted">Agent-assisted</option><option value="off">Agents off</option>
+      <option value="randomised">Randomised 50/50</option></select></label>
       <label>Assignment reason <input name="assignment_reason" maxlength="500" required></label>
-      <label>Quantity for agents-off manual draft <input name="quantity" type="number" min="1"></label>
+      <label>Quantity for agents-off or randomised assignment <input name="quantity" type="number" min="1"></label>
       <label>Validation context <select name="context">${contextOptions("missing")}</select></label>
       <label>Procedure <select name="procedure_type"><option value="">Derive from validation context, if known</option>
       ${caseProcedureTypes.map((type) => `<option value="${escape(type)}">${escape(type)}</option>`).join("")}</select></label>
@@ -522,29 +523,33 @@ async function handle(
     const need = values.get("need")?.trim() ?? "";
     const quantity = Number(values.get("quantity"));
     const requestedMode = values.get("agent_mode");
-    const agentMode = requestedMode ?? "assisted";
+    const randomised = requestedMode === "randomised";
     const assignmentReason = values.get("assignment_reason")?.trim() ?? "";
-    const modelDriven = values.get("draft_mode") === "model" && agentMode !== "off";
+    const modelRequested = values.get("draft_mode") === "model";
     const validationContext = values.get("context") ?? "missing";
     if (!/^[A-Z0-9-]+-SYNTHETIC$/.test(reference) || !need ||
-      !["off", "assisted"].includes(agentMode) ||
-      (agentMode === "off" && need.length > 4000) ||
+      !["off", "assisted", "randomised"].includes(requestedMode ?? "assisted") ||
+      ((requestedMode === "off" || randomised) && need.length > 4000) ||
       (requestedMode !== null && (!assignmentReason || assignmentReason.length > 500)) ||
-      (!modelDriven && (!Number.isSafeInteger(quantity) || quantity < 1)) ||
-      (modelDriven && validationContext !== "missing" && !Object.hasOwn(noticeContexts, validationContext))) {
-      return send(res, 400, page("Invalid input", "Use a synthetic reference, need and positive integer quantity."));
+      (randomised && !modelRequested) ||
+      ((!modelRequested || requestedMode === "off" || randomised) && (!Number.isSafeInteger(quantity) || quantity < 1)) ||
+      (modelRequested && requestedMode !== "off" && validationContext !== "missing" && !Object.hasOwn(noticeContexts, validationContext))) {
+      return send(res, 400, page("Invalid input", "Check the synthetic reference, need, assignment reason, quantity and validation context."));
     }
     if (db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) return send(res, 409, page("Conflict", "Case already exists."));
     const createdAt = new Date().toISOString();
     const productContext = caseProductContext(db, reference, user, values,
       Object.hasOwn(noticeContexts, validationContext) ? noticeContexts[validationContext] : undefined, createdAt);
     if (!productContext) return send(res, 400, page("Invalid input", "Procedure, competition or buyer context conflicts with the selected facts."));
+    let modelDriven = false;
     db.exec("BEGIN IMMEDIATE");
     try {
       db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(identities[user].create), createdAt);
       saveCaseProductContext(db, productContext);
+      const agentMode = randomised ? (crypto.randomInt(2) === 0 ? "off" : "assisted") : requestedMode ?? "assisted";
+      modelDriven = modelRequested && agentMode !== "off";
       db.prepare("INSERT INTO case_agent_assignments VALUES (?, ?, ?, ?, ?, ?)").run(reference, agentMode,
-        requestedMode === null ? "legacy-default" : "manual-non-randomised",
+        requestedMode === null ? "legacy-default" : randomised ? "randomised-50-50" : "manual-non-randomised",
         requestedMode === null ? "Existing case creation interface" : assignmentReason, user, createdAt);
       if (!modelDriven) db.prepare("INSERT INTO versions VALUES (?, ?, 1, ?, ?, NULL, ?)").run(
         versionId(reference, 1), reference, quantity, agentMode === "off" ? user :

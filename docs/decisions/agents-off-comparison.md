@@ -1,14 +1,18 @@
 # Agents-off comparison
 
 **Status:** Partial synthetic implementation under delegation, pending owner
-ratification. This is not a decision to randomise, an approval for real
-procurements, or an established comparison.
+ratification. This is not an approval for real procurements or an established
+comparison.
 
 ## Decision
 
 New synthetic cases can record an agent-assisted or agents-off assignment at
-creation. Explicit assignments record a human, time, reason and the method
-`manual-non-randomised`; this method does not claim that cases were matched.
+creation. The officer can request independent random assignment with equal
+probability, drawn on the server after input validation and recorded as
+`randomised-50-50` in the same transaction as the case. A reason, responsible
+human and time are recorded. The result cannot be changed through an exposed
+route. The manual option remains `manual-non-randomised`; this method does not
+claim that cases were matched.
 Older creation clients retain their prior assisted behavior and are marked
 `legacy-default`. Existing cases without an assignment remain unknown for
 reporting rather than being backfilled as either arm.
@@ -34,8 +38,16 @@ or establish comparability, matching or causality.
 
 - [#13](https://github.com/JoranBergfeld/procurement-automation/issues/13)
   prefers randomisation only when lawful and feasible; otherwise cases should
-  be matched with uncertainty disclosed. No randomisation is implemented or
-  presumed lawful. Manual assignment is not the matching procedure.
+  be matched with uncertainty disclosed. Following the owner's 2026-12-06
+  direction not to block work on legal review, lawfulness and feasibility are
+  assumed, not verified or approved; see the linked assumptions. Manual
+  assignment is not the matching procedure.
+- The random draw uses the platform's cryptographic random integer source.
+  Assignments are independent, with no balancing or stratification. The
+  selection of which cases enter randomisation is not protected against
+  selection bias, and manual and legacy assignments can coexist with
+  randomised ones. Arm reports do not currently separate these methods.
+  Randomisation alone does not establish a comparable cohort or causality.
 - The campaign currently composes a created need case with separate, seeded
   limits and review fixtures. Assignment of the need case does not assign or
   protect those other identifiers. The campaign has **not** been adapted to
@@ -51,12 +63,9 @@ or establish comparability, matching or causality.
 
 ## Open questions
 
-- Product owner and qualified legal reviewer: determine whether randomised
-  assignment is lawful and operationally feasible; trigger: before any real
-  pilot assignment.
-- Product and measurement owners: choose and validate matching dimensions,
-  allocation, minimum coverage and contamination handling; trigger: before
-  presenting a comparative result. Owners unknown where not assigned.
+- Product and measurement owners: choose and validate cohort selection,
+  allocation, measurement coverage and contamination handling; trigger:
+  before presenting a comparative result. Owners unknown where not assigned.
 - Product owner: ratify or change this partial implementation and define how
   all lifecycle stages share one authoritative case; trigger: #146 integration.
 

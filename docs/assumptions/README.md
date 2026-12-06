@@ -17,7 +17,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Product measurement context and SME declarations](product-measurement-context.md) - conditional self-declaration, case mapping and register-source assumptions require validation.
 - [Resource naming migration](resource-naming-migration.md) - conditional; fresh-name availability, adopted topology and shared Foundry endpoint derivation require owner validation before a new scope or cutover.
 - [Review-application register](review-application-register.md) - conditional coverage, evidence matching, outcome denominator and campaign case-mapping assumptions.
-- [Agents-off comparison](agents-off-comparison.md) - conditional case binding, contamination controls and matching remain unverified.
+- [Agents-off comparison](agents-off-comparison.md) - randomisation lawfulness and feasibility assumed without legal review; case binding, contamination controls and comparability remain unverified.
 - [Regional health model](regional-health-model.md) - conditional thresholds, flow dependencies and interim human routing require validation.
 - [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture, billing tags and complete cohorts require validation.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - conditional; billing allocation and subscription-wide anomaly notification need validation.

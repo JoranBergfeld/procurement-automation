@@ -4,6 +4,31 @@ These conditional assumptions support the partial
 [agents-off decision](../decisions/agents-off-comparison.md); none establishes
 an approved or comparable real-world cohort.
 
+## Randomised assignment is lawful and feasible
+
+**Status:** Assumed in lieu of legal review — not approval. Unverified.
+
+**Assumptions:** Randomised assignment to the two agent modes is lawful in the
+intended procurement context and operationally feasible for the intended
+cases. These are working assumptions, not legal advice, a compliance finding
+or authorisation for real procurements.
+
+**Evidence:** [#13](https://github.com/JoranBergfeld/procurement-automation/issues/13)
+prefers randomisation when lawful and feasible. The owner directed on
+2026-12-06 that legal review should not block the work and that assumptions
+should be recorded instead. **Inference:** proceeding with a synthetic
+implementation under these assumptions is useful; neither lawfulness nor
+real-world feasibility has been established.
+
+**Impact if false:** Real-world randomisation could be unlawful or impractical
+and its results could be unsuitable as a no-agent counterfactual. The
+synthetic implementation does not establish permission for real use.
+
+**Validation:** Owner and qualified legal/operational reviewers if evidence
+becomes available; reviewer identities unknown. Trigger: new legal or
+operational evidence, or a proposed real-world use. Legal review is not a
+blocker for the current synthetic work.
+
 ## Case-scoped enforcement can support a synthetic comparison
 
 **Status:** Conditional; pending owner ratification.
@@ -27,7 +52,7 @@ trigger: after #146 integration and before using a full campaign as evidence.
 
 ## Manual assignment can be followed by credible matching
 
-**Status:** Unverified; pending owner and legal review.
+**Status:** Unverified; pending owner ratification.
 
 **Assumption:** A non-randomised allocation could yield comparable cases if a
 separately specified matching process and measurement coverage are adequate.
@@ -35,12 +60,11 @@ separately specified matching process and measurement coverage are adequate.
 **Evidence:** [#13](https://github.com/JoranBergfeld/procurement-automation/issues/13)
 selects matching as a fallback if randomisation is not lawful or feasible.
 **Inference:** a future matching design may control enough confounding; the
-current manual assignment is not such a design. The lawfulness and
-feasibility of randomisation remain undecided.
+current manual assignment is not such a design. Lawfulness and feasibility
+of randomisation are assumed as stated above, not verified.
 
 **Impact if false:** Descriptive arm differences cannot be attributed to agent
 use and should not be used as evidence of programme benefit.
 
-**Validation:** Product owner and qualified legal and measurement reviewers;
-reviewer identities unknown. Trigger: before assigning real pilot cases or
-making comparative claims.
+**Validation:** Product owner and measurement reviewers; reviewer identities
+unknown. Trigger: before making comparative claims based on manual allocation.
