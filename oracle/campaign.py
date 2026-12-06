@@ -186,43 +186,57 @@ CONTROL_CHECKS = {
 }
 # Controls the oracle composes itself from two ordinary preserved runs: here, runs of two different contracts.
 COMPOSED_CONTROLS = {"MATCH-002": {"incompatible-pair": {"scripted": "MATCH-001", "model-driven": "MATCH-002"}}}
+# Controls the campaign runner performs: an extra run of one contract's scenario with a declared fault, kept under
+# ``controls/``. The runner states only the fault it applied; which condition that is evidence of is fixed here.
+PERFORMED_CONTROLS = {
+    "MATCH-002": {"contract": "MATCH-001", "faults": {
+        "withhold-observations": "missing-evidence",
+        "stop-after-first-stage": "incomplete-journey",
+        "model-endpoint-unavailable": "infrastructure-failure",
+    }},
+}
 
 
-def _control_shows_its_condition(condition, runs, sources):
-    """Whether the preserved runs really exhibit the condition the control is declared for; never reads an expectation."""
-    statuses = [run["campaign_run_status"] for run in runs.values()]
+def _control_shows_its_condition(condition, runs, control_mode):
+    """Whether the preserved runs really exhibit the condition; never reads an expectation."""
+    statuses = {mode: run["campaign_run_status"] for mode, run in runs.items()}
     if condition == "incompatible-pair":
-        return all(status == "completed" for status in statuses), "both composed runs must have completed"
+        return all(status == "completed" for status in statuses.values()), "both composed runs must have completed"
     if condition == "missing-evidence":
-        unavailable = any(not item["available"] for run in runs.values() for item in run["independent_evidence"] if item["scope"] == "run")
+        unavailable = any(not item["available"] for item in runs[control_mode]["independent_evidence"] if item["scope"] == "run")
         failed = any(run["outcome_status"] == "fail" for run in runs.values())
-        return all(status == "completed" for status in statuses) and unavailable and not failed, \
-            "both runs must complete with a required observation unavailable and no failed check"
+        return all(status == "completed" for status in statuses.values()) and unavailable and not failed, \
+            "both runs must complete, the control with a required observation unavailable, and no check may fail"
     if condition == "incomplete-journey":
-        return "incomplete" in statuses and "infrastructure-failure" not in statuses, "a run must be recorded as incomplete"
+        return statuses[control_mode] == "incomplete" and "infrastructure-failure" not in statuses.values(), \
+            "the control run must be recorded as incomplete"
     if condition == "infrastructure-failure":
-        declared = [(source["record"].get("control") or {}) for mode, source in sources.items()
-                    if runs[mode]["campaign_run_status"] == "infrastructure-failure"]
-        return bool(declared) and all(_text(item.get("fault")) and item.get("injected_by") == "campaign-runner" for item in declared), \
-            "a run must fail for a fault the campaign runner declares it injected"
+        return statuses[control_mode] == "infrastructure-failure", "the control run must be recorded as an infrastructure failure"
     return False, "unknown control condition"
 
 
-def _control_entry(for_contract, condition, origin, replays, contract):
+def _control_entry(for_contract, condition, origin, replays, contract, control_mode=None):
     """Compare one control pair and record how the comparison classified it."""
     entry = {"for_contract": for_contract, "condition": condition, "source": origin, "available": False, "reason": None,
-             "classification": None, "comparable_pass": None, "runs": {}, "references": []}
+             "classification": None, "comparable_pass": None, "fault": None, "runs": {}, "references": []}
     if set(replays) != set(MODES):
         entry["reason"] = "the control needs one scripted and one model-driven run"
         return entry
     runs = {mode: result for mode, (result, _) in replays.items()}
     sources = {mode: source for mode, (_, source) in replays.items()}
-    entry["runs"] = {mode: {"scenario": run["campaign_scenario_id"], "contract": run["scenario_id"], "campaign_run_status": run["campaign_run_status"],
-                            "outcome_status": run["outcome_status"]} for mode, run in runs.items()}
+    entry["runs"] = {mode: {"scenario": run["campaign_scenario_id"], "contract": run["scenario_id"], "control": mode == control_mode,
+                            "campaign_run_status": run["campaign_run_status"], "outcome_status": run["outcome_status"]}
+                     for mode, run in runs.items()}
     entry["references"] = [sources[mode]["reference"] for mode in MODES]
-    shown, requirement = _control_shows_its_condition(condition, runs, sources)
+    if control_mode:
+        declared = sources[control_mode]["record"].get("control") or {}
+        entry["fault"] = declared.get("fault")
+        if declared.get("applied_by") != "campaign-runner":
+            entry["reason"] = "the control run does not record that the campaign runner applied its fault"
+            return entry
+    shown, requirement = _control_shows_its_condition(condition, runs, control_mode)
     if not shown:
-        entry["reason"] = f"the control runs do not show the declared condition: {requirement}"
+        entry["reason"] = f"the control runs do not show the condition: {requirement}"
         return entry
     observer = _pair_observer(contract, sources, {}, {}) if contract else None
     comparison = compare_runs(runs["scripted"], runs["model-driven"], observe_pair=observer)
@@ -230,6 +244,34 @@ def _control_entry(for_contract, condition, origin, replays, contract):
                  differences=comparison["differences"])
     return entry
 
+
+def _performed_controls(controls_dir, replays, contracts, scenario_of, judge, models_under_test):
+    """Pair each control run the campaign runner performed with the same scenario's ordinary run in the other mode."""
+    found = {}
+    for directory in sorted(path for path in Path(controls_dir).glob("*/*") if (path / "run-record.json").exists()):
+        try:
+            record = json.loads((directory / "run-record.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        control, contract_id, mode = record.get("control"), record.get("contract_id"), record.get("mode")
+        if not isinstance(control, dict) or mode not in MODES:
+            continue
+        for for_contract, performed in PERFORMED_CONTROLS.items():
+            condition = performed["faults"].get(control.get("fault"))
+            if condition is None or contract_id != performed["contract"] or for_contract not in replays or contract_id not in replays \
+                    or record.get("scenario_id") != scenario_of.get(contract_id):
+                continue
+            entries = found.setdefault(for_contract, {})
+            if condition in entries:
+                entries[condition] = {**entries[condition], "available": False, "classification": None, "comparable_pass": None,
+                                      "reason": "several control runs declare the fault for this condition"}
+                continue
+            other = next(name for name in MODES if name != mode)
+            pair = {mode: _replay(directory, *contracts[contract_id], judge, models_under_test)}
+            if other in replays[contract_id]:
+                pair[other] = replays[contract_id][other]
+            entries[condition] = _control_entry(for_contract, condition, "performed-by-campaign-runner", pair, contracts[contract_id][0], mode)
+    return found
 
 def _pair_observer(contract, sources, details, controls):
     def observe_pair(surface, evidence, pair):
@@ -284,9 +326,9 @@ def _combine(runs, comparison):
 def evaluate_campaign(evidence_dir, campaign_id, *, contracts_dir, approvals_dir, profiles, judge=None, models_under_test=()):
     """Return ``(visible_results, report)`` for one campaign's preserved evidence."""
     contracts = load_approved_contracts(contracts_dir, approvals_dir)
-    tenders = Path(evidence_dir) / "campaigns" / campaign_id / "tenders"
-    grouped, scenarios_of, control_runs, not_judged, profile_of, label_of = {}, {}, {}, {}, {}, {}
-    for directory in sorted(path for path in tenders.glob("*/*") if (path / "run-record.json").exists()):
+    campaign = Path(evidence_dir) / "campaigns" / campaign_id
+    grouped, scenarios_of, not_judged, profile_of, label_of = {}, {}, {}, {}, {}
+    for directory in sorted(path for path in (campaign / "tenders").glob("*/*") if (path / "run-record.json").exists()):
         try:
             record = json.loads((directory / "run-record.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -297,12 +339,7 @@ def evaluate_campaign(evidence_dir, campaign_id, *, contracts_dir, approvals_dir
             continue
         declared = (profiles.get("campaign_profiles") or {}).get(profile) or {}
         profile_class = declared.get(environment, declared.get("*"))
-        control = record.get("control")
-        if isinstance(control, dict) and control.get("for_contract"):
-            # A declared control run is evidence for another contract's checks. It is never a verdict of its own.
-            if contract_id in contracts and profile_class is not None:
-                control_runs.setdefault((control["for_contract"], control.get("condition")), {})[mode] = (directory, contract_id)
-            continue
+
         if contract_id not in contracts:
             reason = "contract is unknown or has no approval for its exact current hash"
         elif profile_class is None:
@@ -337,13 +374,9 @@ def evaluate_campaign(evidence_dir, campaign_id, *, contracts_dir, approvals_dir
         for condition, pairing in composed.items():
             pair = {mode: replays[source][mode] for mode, source in pairing.items() if mode in replays.get(source, {})}
             controls.setdefault(for_contract, {})[condition] = _control_entry(for_contract, condition, "composed-from-ordinary-runs", pair, None)
-    for (for_contract, condition), found in sorted(control_runs.items(), key=lambda item: (item[0][0], str(item[0][1]))):
-        if for_contract not in replays or condition not in {name for name in CONTROL_CHECKS.get(for_contract, {}).values() if name}:
-            continue
-        pair = {mode: _replay(directory, *contracts[contract_id], judge, models_under_test) for mode, (directory, contract_id) in found.items()}
-        contract_ids = {contract_id for _, contract_id in found.values()}
-        contract = contracts[contract_ids.pop()][0] if len(contract_ids) == 1 else None
-        controls.setdefault(for_contract, {})[condition] = _control_entry(for_contract, condition, "declared-control-runs", pair, contract)
+    scenario_of = {contract_id: next(iter(scenarios_of[contract_id])) for contract_id in replays}
+    for for_contract, entries in _performed_controls(campaign / "controls", replays, contracts, scenario_of, judge, models_under_test).items():
+        controls.setdefault(for_contract, {}).update(entries)
 
     visible, runs, comparisons = [], [], []
     for contract_id in sorted(replays):

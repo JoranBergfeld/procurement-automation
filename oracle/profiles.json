@@ -28,7 +28,7 @@
       "not_judged": {
         "SUBMIT-001": "fixture precondition (controlled confirmation stub) absent in this profile",
         "SUBMIT-002": "fixture precondition (controlled confirmation stub) absent in this profile",
-        "MATCH-002": "control runs for this contract (control journeys and a controlled runner fault) are produced only in the local simulation",
+        "MATCH-002": "control runs for this contract (declared runner faults) are produced only in the local simulation",
         "DEPLOY-002": "fixture precondition (controlled simulated clock and the prescribed exercise record) absent in this profile; a real drill is reported as measured evidence and is not judged against this contract"
       }
     },
@@ -41,7 +41,7 @@
         "GEO-002": "fixture precondition (two-region environment) absent in this profile",
         "REV-001": "expects acknowledgement after geo-secondary confirmation; this environment has no geo-secondary",
         "REV-002": "expects acknowledgement after geo-secondary confirmation; this environment has no geo-secondary",
-        "MATCH-002": "control runs for this contract (control journeys and a controlled runner fault) are produced only in the local simulation",
+        "MATCH-002": "control runs for this contract (declared runner faults) are produced only in the local simulation",
         "DEPLOY-002": "fixture precondition (controlled simulated clock and the prescribed exercise record) absent in this profile; a real drill is reported as measured evidence and is not judged against this contract"
       }
     }
