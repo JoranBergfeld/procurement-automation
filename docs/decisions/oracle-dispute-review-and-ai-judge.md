@@ -68,6 +68,15 @@ The weakness is recorded, not solved: projections are written by scenario author
 
 MATCH-001's two pair-level checks are observed on the oracle side, clause by clause, from the two preserved campaign run records and observation files. A record that omits a precondition or a measurement fails the check. Other pair-level checks stay inconclusive.
 
+### 6. MATCH-002 is judged on declared control runs (added 2026-12-06)
+
+MATCH-002 has no check about a single run; its five checks ask how the comparison export classifies controlled pairs, and its fixture calls for "controlled synthetic run records exercised separately". The decisions:
+
+- **What the controls are.** An incompatible pair is composed by the oracle from two ordinary preserved runs of different contracts (MATCH-001 scripted, MATCH-002 model-driven). The other three are extra runs of the MATCH-001 journey that the campaign runner performs with a fault it applies itself: observations withheld, the journey stopped after its first stage, and the model endpoint unreachable. Each is written outside `tenders/`, under `controls/`, and the oracle pairs it with the same scenario's ordinary run in the other mode. This mechanism was proposed by the campaign session and replaces an earlier design of separate control scenarios, which needed more product code and placed controls among ordinary runs.
+- **Who may author them.** The scenario declares the controls; the runner applies and records them; the actor never chooses one. The runner records only the fault. The mapping from fault to condition and from condition to check is oracle code under custody, and the oracle uses a control only when the runner recorded that it applied the fault and the preserved runs really show the condition.
+- **More than one scenario per contract.** Not allowed for ordinary runs: two ordinary scenarios bound to one contract in a campaign make that contract not judged. Controls are extra runs of an existing scenario, not further scenarios.
+- **A controlled runner fault.** It must really happen: a real request to an unreachable endpoint that fails through the normal path. A thrown stand-in error, a typed status or a relabelled record is not accepted. The oracle cannot verify this from the record; it is a rule for the runner and is recorded as an assumption ([AI judge for qualitative checks](../assumptions/ai-judge-qualitative-checks.md), item 5). Controls are produced in the local simulation only; MATCH-002 is not judged in the deployed profiles.
+- **What the verdict means.** The comparison under test is the oracle's own `compare_runs`. A MATCH-002 pass says the harness classified four controlled pairs as the contract requires. It is a self-check, labelled as such, and is not judged where controls are not produced.
 ## Consequences
 
 - DEPLOY-001 can pass its subject check in a real deployment and will fail its topology check until West Europe is available or the owner changes the region decision.
