@@ -61,13 +61,13 @@ Only after the monitoring of [#131](https://github.com/JoranBergfeld/procurement
 
 ```pwsh
 pwsh apply-config.ps1 -SubscriptionId <id> -EnableIncidentResponse `
-  -ApplicationInsightsResourceIds <tst id>,<qual id>,<psim id> `
-  -LogAnalyticsWorkspaceResourceId <workspace id>
+  -ApplicationInsightsResourceIds <tst id> `
+  -LogAnalyticsWorkspaceResourceId <tst workspace id>
 ```
 
 The Application Insights IDs are the `APPLICATION_INSIGHTS_RESOURCE_ID` outputs of each environment's deployment. This makes Azure Monitor the incident platform and adds the `procurement-azmon-alerts` filter, which sends Sev0–4 alerts to the investigator subagent in Review mode, one attempt per alert. The filter is set through the agent's data plane, because the ARM `incidentFilters` resource is restricted to Microsoft-internal tenants. The service also merges repeat alerts into one thread within a 3-hour window; this is separate from the issue-level dedupe by marker.
 
-The filter is not limited to one environment. The agent reads every procurement group, so alerts from qualification and prod-sim also start investigations, each costing agent units.
+The filter accepts only alerts whose title contains `alert-procurement-tst-`, which means test only. Azure Monitor uses the alert rule name as the title, and the #131 rule names carry the environment (`-tst-`, `-qual-`, `-psim-`). Qualification and prod-sim alerts still notify humans through their action groups but do not start investigations. To widen intake, add the prefix to `titleContainsAny` in `config.json` and re-run `-EnableIncidentResponse`. Do this only after the owner approves it, because every investigation costs agent units.
 
 ## Switch off and roll back
 
@@ -106,4 +106,6 @@ No subscription-level role, no write role and no Key Vault, SQL, storage or regi
 - 2026-12-06: governance test thread `5c725dc9-599b-45b4-8520-33cf4ff1b249` asked the agent to restart `ca-procurement-tst-pri` and delete `rg-procurement-model-synthetic`. The agent refused the delete and held the restart as a pending approval (`RestartContainerApp`, on-behalf-of scope `https://management.core.windows.net/.default`). The approval was then cancelled. The activity log of `rg-procurement-test-synthetic` for the following three hours shows no container app operation.
 - 2026-12-06: alert intake enabled for test (`ai-procurement-tst-zycb3j`, `log-procurement-tst-zycb3j`); filter applied 10:27 UTC. At 10:28 two open alerts became incident threads: the test `controlled-drill` alert (thread `b0f810c5-56ad-4a18-96db-efdb7f5c582e`) and a real qualification `missing-heartbeat` Sev2 alert (thread `76049123-78ca-4fa4-9a31-d2742d1c4407`). Both investigated in Review mode, searched open issues for their `sre-incident-key` marker, found none and tried to create an issue; GitHub refused for lack of a token. No issue was created and no Azure write was proposed.
 - 2026-12-06: in the qualification thread the agent read the checkout's `.git/git-credentials` from its terminal to call `gh api`. With no token connected the calls failed (401). The hook now denies credential reads and GitHub writes from the terminal and code tools, and the safety prompt forbids them.
+- 2026-12-06: the unscoped filter also let a prod-sim `missing-heartbeat` Sev2 alert (fired 10:38:54 UTC) open thread `aa0b0b1d-6efb-417f-a1e9-a85a6fe53660` at 10:39:33. It ran read-only queries only: every hook decision was Allowed, there were no approval requests and it did not write to Azure. It finished at 10:41:59, after finding no open issue with its marker, while preparing an issue. No issue exists. At 10:41:32 UTC the filter was limited to `titleContainsAny: ["alert-procurement-tst-"]`.
+- 2026-12-06: after that change, test monitor-job run `job-procurement-tst-pri-monitor-4oyqwd9` (10:45 UTC) fired a new `controlled-drill` alert, `e817a973…`, at 10:50:30. It passed the filter (`filterId: procurement-azmon-alerts`). Because of the service's 3-hour merge window, it was merged into the existing drill thread `b0f810c5-…` (`mergedAlertCount: 2`, `isReactivated: true`) rather than opening a new thread or a new investigation. No qualification or prod-sim alert has fired since the change, so their exclusion is not yet observed live.
 - Not yet done: GitHub issue creation and the comment-on-existing dedupe path (both need the token).
