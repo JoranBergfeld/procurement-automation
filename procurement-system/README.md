@@ -339,7 +339,10 @@ access events with each actor's role, the assignments and the queued edits.
 the portal would give that person's next action (`allowed`, `denied` or
 `denied-revoked`). `gateway-log-auditor` reads the X-Road stub's message log
 at `/gateway/message-log/<caller>`: every `/gateway/` exchange of that caller
-with the member, the outcome and the answer given. These identities can
+with the member, the outcome and the answer given. The entry is written from
+the answer actually sent, so an offer action that waits for the geo-secondary
+is logged with its final answer, and a withheld acknowledgement as 503
+`not-completed`. These identities can
 change nothing and are as impersonable as every other mock identity.
 
 ## Synthetic supplier SDK (#91)
@@ -1424,7 +1427,9 @@ What the fixture tenders add:
   `GET /officer/cases/<tender>/reviews/window` for the deadline and the
   product's current time, and can open only after the deadline. The award
   audit export lists `current_submissions`, each with the exchange the X-Road
-  stub's message log holds for it, or none.
+  stub's message log holds for it, or none: the exchange that told the caller
+  the submission was accepted, or failing that the first one that carried the
+  action.
 - **Record references.** An officer may pass `review_reference`,
   `comparison_reference` or `award_reference` to name a new record instead of
   receiving a generated identifier. A malformed or used reference is refused.
@@ -1754,6 +1759,10 @@ An offer submission, revision or withdrawal then runs as follows:
 4. An acceptance is released only once the secondary also holds the commit that
    recorded it. Otherwise the caller gets HTTP 503 `acknowledgement-withheld`
    and replays the same action ID.
+5. On a gateway route the exchange is then written to the X-Road stub's message
+   log from the answer about to be sent, in one more commit for an acceptance or
+   a withheld acknowledgement, and in the outcome's commit otherwise. If that
+   cannot be written the answer is not sent and the caller replays.
 
 Clients see the same statuses as before plus `pending-confirmation` (only on a
 replay or read while an action is unresolved) and the 503 above. A request can

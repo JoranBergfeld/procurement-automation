@@ -85,6 +85,9 @@ const revision = (actionId) => ({
 const submit = (base, actionId, headers) => request(base, `/gateway/v1/cases/${caseId}/offers`, "agent-amber-pine-01", revision(actionId), headers);
 const audit = async (base) => (await request(base, `/audit/offers/${caseId}`, "auditor-limit-002")).json();
 const attempt = async (base, actionId) => (await audit(base)).submissions.find((s) => s.action_id === actionId);
+// What the X-Road stub's message log holds for the agent's offer exchanges, read by the one identity allowed to.
+const offerExchanges = async (base) => (await (await request(base, "/gateway/message-log/agent-amber-pine-01", "gateway-log-auditor")).json())
+  .exchanges.filter((exchange) => exchange.method === "POST");
 const currentOffer = async (base) => (await audit(base)).offers.find((o) => o.supplier_organisation === "org-amber-pine" && o.current)?.offer_version;
 
 test("a revision is acknowledged only after the geo-secondary holds its committed checkpoint", async () => {
@@ -344,6 +347,11 @@ test("an isolated tender workspace shares the same geo-secondary confirmation as
     assert.equal(accepted.status, 201);
     assert.equal((await accepted.json()).secondary_confirmation, "positive-geo-secondary");
     assert.equal(await currentOffer(base), "offer-C-v1", "the shared workspace's tender is untouched");
+    // The workspace's own message log holds both answers as they were sent; the shared workspace's log holds neither.
+    const logged = (await (await request(base, "/gateway/message-log/agent-amber-pine-01", "gateway-log-auditor", undefined, tender)).json())
+      .exchanges.filter((exchange) => exchange.method === "POST");
+    assert.deepEqual(logged.map((exchange) => [exchange.status, JSON.parse(exchange.response).status]), [[200, "retryable-failure"], [201, "accepted"]]);
+    assert.deepEqual(await offerExchanges(base), []);
   }, { timeoutMs: 250 });
 });
 
@@ -400,4 +408,125 @@ test("held past the timeout the action fails, the real fence is recorded only as
     assert.equal((await geo.audit(base)).offers.find((offer) => offer.current).offer_version, "A0");
     assert.equal((await (await geo.submit(base, "GEO-B2")).json()).status, "accepted", "the next action is not held");
   }, { timeoutMs: 300 });
+});
+
+test("the gateway message log holds the answer the agent was finally sent for a confirmed offer", async () => {
+  await environment(async ({ base }) => {
+    const response = await submit(base, "GEO-LOG-1");
+    const answered = await response.json();
+    assert.equal(answered.status, "accepted");
+    const exchanges = await offerExchanges(base);
+    assert.equal(exchanges.length, 1, "one request, one exchange");
+    assert.deepEqual([exchanges[0].status, exchanges[0].authorization], [response.status, "allowed"]);
+    assert.deepEqual(JSON.parse(exchanges[0].response), answered, "the log holds the answer that was sent");
+  });
+});
+
+test("the gateway message log holds the failure the agent was sent when confirmation timed out", async () => {
+  await environment(async ({ base, datastore }) => {
+    datastore.holdReplication();
+    const timedOut = await submit(base, "GEO-LOG-2");
+    const failure = await timedOut.json();
+    assert.equal(failure.status, "retryable-failure");
+    const exchanges = await offerExchanges(base);
+    assert.equal(exchanges.length, 1);
+    assert.equal(exchanges[0].status, timedOut.status);
+    assert.deepEqual(JSON.parse(exchanges[0].response), failure, "the log holds the failure, not an empty or successful answer");
+  }, { timeoutMs: 250 });
+});
+
+test("the gateway message log shows a withheld acknowledgement as withheld, and its release by replay as a second exchange", async () => {
+  await environment(async ({ base, datastore }) => {
+    // The action's own commit replicates; the commit recording its outcome does not.
+    datastore.holdReplicationAfter(1);
+    const withheld = await submit(base, "GEO-LOG-3");
+    assert.equal(withheld.status, 503);
+    const notAcknowledged = await withheld.json();
+    const during = await offerExchanges(base);
+    assert.equal(during.length, 1);
+    assert.deepEqual([during[0].status, during[0].authorization], [503, "not-completed"], "an answer that was withheld is never logged as allowed");
+    assert.deepEqual(JSON.parse(during[0].response), notAcknowledged);
+
+    datastore.resumeReplication();
+    const replay = await submit(base, "GEO-LOG-3");
+    const released = await replay.json();
+    assert.equal(released.acknowledged, true);
+    const after = await offerExchanges(base);
+    assert.equal(after.length, 2);
+    assert.deepEqual(after[0], during[0], "the withheld exchange stays as it was answered");
+    assert.deepEqual([after[1].status, after[1].authorization], [replay.status, "allowed"]);
+    assert.deepEqual(JSON.parse(after[1].response), released);
+  }, { timeoutMs: 250 });
+});
+
+// A review fixture tender whose submission window is open, taking one supplier agent's offer through the gateway.
+async function reviewTenderSubmission(base) {
+  const tender = "TENDER-SYN-001", agent = "supplier-agent-syn-a", member = "supplier-syn-a";
+  for (const action of ["view-case", "submit-offer"]) {
+    assert.equal((await request(base, "/access/grants", "admin-syn-a", { subject: agent, organisation: member, case: tender, action })).status, 303);
+  }
+  const cookie = (await fetch(`${base}/login?identity=${agent}`, { redirect: "manual" })).headers.get("set-cookie").split(";")[0];
+  const token = (await (await fetch(`${base}/mock/xroad-token?member=${member}`, { headers: { cookie } })).json()).token;
+  const headers = { cookie, "x-mock-xroad-token": token };
+  const route = `${base}/gateway/v1/cases/${tender}/offers`;
+  const draft = (await (await fetch(route, { headers })).json()).offers.find((item) => item.offer_version === "offer-a-v1");
+  const fields = { offer_version: "offer-a-v1", signed_version: "offer-a-v1", amount_eur: String(draft.amount_eur),
+    evidence_ids: "evidence-c2-a-v0", confidential_content: draft.content };
+  return {
+    submit: (actionId) => fetch(route, { method: "POST", body: new URLSearchParams({ action_id: actionId, ...fields }),
+      headers: { ...headers, "content-type": "application/x-www-form-urlencoded" } }),
+    exported: async () => (await (await request(base, `/audit/awards/${tender}`, "auditor-award-syn-001")).json()).current_submissions,
+  };
+}
+
+test("the award export ties a geo-confirmed submission to the gateway exchange that acknowledged it", async () => {
+  process.env.SYNTHETIC_SUBMISSION_WINDOW_SECONDS = "600";
+  try {
+    await environment(async ({ base }) => {
+      const { submit, exported } = await reviewTenderSubmission(base);
+      const response = await submit("GEO-AWARD-1");
+      assert.equal((await response.json()).status, "accepted");
+      const [current] = await exported();
+      assert.equal(current.action_id, "GEO-AWARD-1");
+      assert.deepEqual([current.exchange?.xroad_member, current.exchange?.http_status, current.exchange?.authorization],
+        ["supplier-syn-a", response.status, "allowed"]);
+    });
+  } finally { delete process.env.SYNTHETIC_SUBMISSION_WINDOW_SECONDS; }
+});
+
+test("the award export shows a withheld acknowledgement as withheld, and after the replay the exchange that released it", async () => {
+  process.env.SYNTHETIC_SUBMISSION_WINDOW_SECONDS = "600";
+  try {
+    await environment(async ({ base, datastore }) => {
+      const { submit, exported } = await reviewTenderSubmission(base);
+      datastore.holdReplicationAfter(1);
+      assert.equal((await submit("GEO-AWARD-2")).status, 503);
+      const [withheld] = await exported();
+      assert.deepEqual([withheld.action_id, withheld.exchange.http_status, withheld.exchange.authorization], ["GEO-AWARD-2", 503, "not-completed"],
+        "the outcome is recorded, but the only exchange so far did not acknowledge it");
+
+      datastore.resumeReplication();
+      const replay = await submit("GEO-AWARD-2");
+      assert.equal((await replay.json()).acknowledged, true);
+      const [released] = await exported();
+      assert.deepEqual([released.action_id, released.exchange.http_status, released.exchange.authorization], ["GEO-AWARD-2", replay.status, "allowed"]);
+    }, { timeoutMs: 250 });
+  } finally { delete process.env.SYNTHETIC_SUBMISSION_WINDOW_SECONDS; }
+});
+
+test("an answer whose exchange cannot be recorded is not sent, and the replay is answered and logged", async () => {
+  await environment(async ({ base, datastore }) => {
+    // The action and its outcome commit and replicate; the primary then rejects the commit that would record the exchange.
+    datastore.failCommit(3);
+    const unrecorded = await submit(base, "GEO-LOG-4");
+    assert.equal(unrecorded.status, 500);
+    assert.deepEqual(await offerExchanges(base), [], "no exchange is logged for an answer that was not sent");
+    const replay = await submit(base, "GEO-LOG-4");
+    const released = await replay.json();
+    assert.equal(released.acknowledged, true, "the recorded outcome is still acknowledged on replay");
+    const exchanges = await offerExchanges(base);
+    assert.equal(exchanges.length, 1);
+    assert.equal(exchanges[0].status, replay.status);
+    assert.deepEqual(JSON.parse(exchanges[0].response), released);
+  });
 });
