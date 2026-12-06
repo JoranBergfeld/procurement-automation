@@ -165,7 +165,7 @@ For each environment it then:
 1. Runs `gh attestation verify oci://<digest>` twice, once for build provenance and once with the SPDX predicate, with `--deny-self-hosted-runners` and `--signer-workflow` pinned to `attested-promotion.yml`. Only that workflow's build job may sign a promotable image. Either failure records `verification-failed` and stops.
 2. Sets `AZURE_SUBSCRIPTION_ID`, `PROCUREMENT_IMAGE_REFERENCE` and `PROCUREMENT_AGENT_VERSION` in the `azd` environment.
 3. Provisions the `datastore` phase and reads `RELEASE_IMAGE` back from the deployment outputs. A mismatch with the requested digest stops the run (`release-image-mismatch`).
-4. Starts the storage-bootstrap and schema-migration Container Apps jobs and polls each execution every 10 seconds until it leaves `Running`, `Processing` or `Unknown`.
+4. Starts the storage-bootstrap and schema-migration Container Apps jobs, then the bootstrap job again (`storage-grants`) so grants that name tables the migration just created apply before the application revision. It polls each execution every 10 seconds until it leaves `Running`, `Processing` or `Unknown`.
 5. Provisions the `application` phase and checks `RELEASE_IMAGE` again.
 6. Runs the runtime and migration datastore probes and then the private journey. Any status other than `Succeeded` stops the run; later environments are never touched.
 

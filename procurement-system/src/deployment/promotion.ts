@@ -26,7 +26,7 @@ export const dataResourceGroup = (releaseResourceGroup: string) => `${releaseRes
 export type PromotionRecord = {
   recorded_by: "promotion-pipeline";
   environment: EnvironmentName;
-  step: "attestation-verification" | "provision" | "storage-bootstrap" | "schema-migration" | "datastore-probe" | "private-journey";
+  step: "attestation-verification" | "provision" | "storage-bootstrap" | "schema-migration" | "storage-grants" | "datastore-probe" | "private-journey";
   outcome: string;
   image: string;
   at: string;
@@ -171,6 +171,8 @@ export async function promote(input: PromotionInput) {
       if (!(await runJobs(undefined, [
         { name: values.SQL_BOOTSTRAP_JOB_NAME, step: "storage-bootstrap" },
         { name: values.SQL_MIGRATION_JOB_NAME, step: "schema-migration" },
+        // Bootstrap grants only on tables that exist, so it reruns once the migration has created this release's tables.
+        { name: values.SQL_BOOTSTRAP_JOB_NAME, step: "storage-grants" },
       ]))) return stopped;
       if (!(await provisionPhase("application"))) return stopped;
       if (!(await runJobs(undefined, [
@@ -222,6 +224,8 @@ export async function promote(input: PromotionInput) {
       if (!(await runJobs("data", [
         { name: values.SQL_BOOTSTRAP_JOB_NAME, step: "storage-bootstrap" },
         { name: values.SQL_MIGRATION_JOB_NAME, step: "schema-migration" },
+        // Bootstrap grants only on tables that exist, so it reruns once the migration has created this release's tables.
+        { name: values.SQL_BOOTSTRAP_JOB_NAME, step: "storage-grants" },
       ]))) return stopped;
       if (!(await deployPhase("application"))) return stopped;
       if (!(await runJobs("data", [
