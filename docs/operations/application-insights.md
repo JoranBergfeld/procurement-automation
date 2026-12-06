@@ -225,6 +225,40 @@ Record evidence without connection strings, notification addresses or payloads.
   deployment, regional ingestion, cross-workspace query, alert or outage drill
   is claimed. Confirm the already-delegated Monitoring Metrics Publisher
   assignment permissions cover the new standby component before promotion.
+- #161 live check (read-only, 2026-12-06 12:30–12:55Z) after promotion
+  [47645052975](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47645052975)
+  at `c2e453d` (includes #171 and the single-region fix #184). Evidence was
+  captured while follow-up promotion 47649629079 was running; nothing below
+  depends on its outcome.
+  - Inventory: qualification and prod-sim each have a primary (Sweden Central)
+    and `-sby` (France Central) workspace, component, nine scheduled-query
+    rules and workbook; test has one region and its `cross-region-failures`
+    rule is disabled. Every rule scopes its own regional workspace and uses the
+    environment's owner action group.
+  - Both standby workspaces: 30-day retention, local auth disabled, no daily
+    cap (`-1`). Both standby components: local auth disabled, 30-day retention,
+    linked to the local workspace, two Monitoring Metrics Publisher assignments.
+  - Every deployed #161 rule query (45 across three environments) ran through
+    the Log Analytics query API against its scoped workspace without KQL,
+    schema or access errors. Only test `controlled-drill` returned rows.
+  - Cross-workspace access: a non-fuzzy union of `AppRequests` and
+    `AppDependencies` across both workspaces succeeded from each of the four
+    two-region workspaces. `cross-region-failures` itself uses
+    `isfuzzy=true`, so a zero-row result alone would not prove access.
+  - Regional ingestion: France Central telemetry stopped arriving in the
+    primary component (qualification last 12:10:59Z, prod-sim 12:26:46Z) and
+    arrives in the `-sby` component since, with requests and heartbeat
+    dependencies tagged `deployment.region=francecentral`.
+  - Standby `missing-heartbeat` fired on first standby deployment
+    (qualification 12:07:50Z–12:28:55Z, prod-sim 12:19:51Z–12:40:55Z) in the
+    standby workspace, and alert history records the owner action group
+    executing on fire and resolve. This repeats the bootstrap noise noted
+    below for #131.
+  - Not verified: human receipt; the planned primary-monitoring outage drill
+    (needs an owner-approved fault, and standby drill jobs exist only in a test
+    deployed with standby enabled); workbook rendering; SRE Agent intake of
+    standby alerts, because its filter matches only `alert-procurement-tst-`
+    and test has no standby region.
 - Shared action-group notification and the primary-hosted SRE Agent are not
   independent failover paths. Human receipt and SRE investigation during
   primary monitoring loss remain unverified; #162 owns the health model and
