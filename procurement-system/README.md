@@ -1495,6 +1495,21 @@ The [Front Door origin hand-off](../docs/decisions/front-door-origin-handoff.md)
 describes the default-disabled private-origin opt-in and its authentication,
 origin restriction and approval gates; it does not authorize public exposure.
 
+Before changing regional infrastructure, run the opt-in Azure template check. It
+runs read-only preflight validation and what-if for the single-region test and
+two-region qualification environments. It covers `main.bicep` and also checks the
+nested `modules/environment.bicep` directly, because top-level checks do not
+validate nested templates:
+
+```powershell
+az login
+$env:PROCUREMENT_TEMPLATE_WHATIF = '1'
+$env:PROCUREMENT_REGISTRY_RESOURCE_ID = '<shared registry resource ID>'
+node --test tests/end-to-end/deployment-template-whatif.test.mjs
+```
+
+`npm test` skips it without these variables.
+
 What is deployed (`infrastructure/main.bicep`, Azure Verified Modules plus explicit SQL/private-link resources):
 
 - One resource group per environment, `rg-procurement-<test|qualification|prod-sim>-synthetic`,
