@@ -3,6 +3,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { authorization, recordOfferView, supplierIdentity } from "./access.ts";
 import { completeOfferAction, offerConfirmationPolicy, recordOfferAction } from "./offers.ts";
+import { recordResponseSme, supplierSme } from "./product-data.ts";
+import { effortPrompt, effortSubmissionScript, observedEffortTracking } from "./effort.ts";
 
 // The portal's secondary-confirmation boundary is a local simulator only; it never receives a real geo-secondary
 // receipt. SYNTHETIC_SECONDARY_CONFIRMATION=late or missing simulates a confirmation that misses the timeout.
@@ -40,6 +42,13 @@ const words = {
     invalidQuantity: "Kogus peab olema positiivne täisarv.",
     return: "Tagasi töölauda", openCurrent: "Ava kehtiv versioon", empty: "Määratud kirjeid ei ole.", languageLabel: "Vali tööruumi keel",
     welcome: "Vali fiktiivne kasutaja", officerLogin: "Sisene hankijana", supplierLogin: "Sisene pakkujana (Amber Pine)",
+    smeTitle: "Organisatsiooni VKE staatus", smeNote: "Organisatsiooni enda deklaratsioon, mitte registri kinnitus.",
+    smeResponse: "Kinnita VKE staatus selle pakkumuse jaoks", smeChoose: "Vali staatus",
+    smeYes: "Jah", smeNo: "Ei", smeUnknown: "Teadmata", smeSave: "Salvesta VKE deklaratsioon",
+    smeInvalid: "Vali kehtiv VKE staatus.", smeConflict: "Selle toimingu VKE kinnitus on juba salvestatud.",
+    effortTitle: "Pakkuja tööaja eneseraport", effortQuestion: "Kui palju aega kulus selle vastuse ettevalmistamiseks?",
+    effortHours: "Tunnid", effortSubmit: "Salvesta eneseraport", effortSaved: "Aitäh. Eneseraport salvestati.", effortFailed: "Eneseraportit ei salvestatud.",
+    reviews: "Vaidlustuste register",
   },
   en: {
     name: "Procurement review centre", local: "Local demonstration with fictional data, not a real procurement.",
@@ -65,6 +74,13 @@ const words = {
     invalidQuantity: "Quantity must be a positive whole number.",
     return: "Back to workspace", openCurrent: "Open the current version", empty: "No assigned records.", languageLabel: "Choose workspace language",
     welcome: "Choose a fictional user", officerLogin: "Enter as officer", supplierLogin: "Enter as supplier (Amber Pine)",
+    smeTitle: "Organisation SME status", smeNote: "Self-declared by the organisation; not a register determination.",
+    smeResponse: "Reconfirm SME status for this offer", smeChoose: "Choose a status",
+    smeYes: "Yes", smeNo: "No", smeUnknown: "Unknown", smeSave: "Save SME declaration",
+    smeInvalid: "Choose a valid SME status.", smeConflict: "SME confirmation for this action has already been recorded.",
+    effortTitle: "Supplier effort self-report", effortQuestion: "How much time did you spend preparing this response?",
+    effortHours: "Hours", effortSubmit: "Save self-report", effortSaved: "Thank you. The self-report was saved.", effortFailed: "The self-report was not saved.",
+    reviews: "Review-application register",
   },
 } as const;
 
@@ -100,13 +116,18 @@ function redirect(res: ServerResponse, path: string): void {
 }
 
 // `back` is where the language selector returns to. A refused POST has no page of its own, so its caller names one.
-function page(req: IncomingMessage, res: ServerResponse, status: number, title: string, content: string, role: "officer" | "supplier" | "visitor", back?: string): void {
+type EffortTracking = { caseReference: string; activity: string; responseReference?: string };
+export function page(req: IncomingMessage, res: ServerResponse, status: number, title: string, content: string,
+  role: "officer" | "supplier" | "visitor", back?: string, tracking?: EffortTracking): void {
   const lang = locale(req), t = words[lang];
   const path = back ?? (req.method === "GET" ? new URL(req.url ?? "/", "http://localhost").pathname : "/workspace");
   // Someone who has not entered in a role is offered only the way back to the start, never a page that would refuse them.
   const start = `<a href="/workspace">${t.welcome}</a>`;
   const nav = role === "officer" ? `<a href="/workspace/officer">${t.cases}</a>${start}`
     : role === "supplier" ? `<a href="/workspace/supplier">${t.supplier}</a>${start}` : start;
+  const effortTracking = tracking ? observedEffortTracking(tracking.caseReference, tracking.activity,
+    tracking.responseReference, lang) : "";
+  const promptScript = tracking && content.includes("data-effort-prompt") ? effortSubmissionScript : "";
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
     ...(OUTCOME.test(req.headers.cookie ?? "") ? { "set-cookie": "workspace_outcome=; SameSite=Strict; Path=/; Max-Age=0" } : {}) });
   res.end(`<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -123,7 +144,8 @@ function page(req: IncomingMessage, res: ServerResponse, status: number, title: 
     <nav aria-label="${t.nav}">${nav}</nav><form class="language" method="post" action="/workspace/language" aria-label="${t.languageLabel}">
     <input type="hidden" name="return" value="${escape(path)}">
     <button name="language" value="et" lang="et"${lang === "et" ? ' aria-current="true"' : ""}>Eesti</button>
-    <button name="language" value="en" lang="en"${lang === "en" ? ' aria-current="true"' : ""}>English</button></form></div></header><main id="main" tabindex="-1"><h1>${escape(title)}</h1>${content}</main></body></html>`);
+    <button name="language" value="en" lang="en"${lang === "en" ? ' aria-current="true"' : ""}>English</button></form></div></header><main id="main" tabindex="-1"><h1>${escape(title)}</h1>${content}</main>
+    ${effortTracking}${promptScript}</body></html>`);
 }
 
 /** `reason` says why a requirements action was refused with a conflict, so the page can name that one reason. */
@@ -207,7 +229,9 @@ export async function handleWorkspace(
       <p>${t.need}: ${escape(item.need)}</p><p>${t.version}: ${escape(version.id)}</p><p>${t.quantity}: ${escape(version.quantity)}</p>
       <p role="status"${focusOutcome(req, "saved", "approved")}>${t.status}: ${approved ? t.approved : t.draft}</p>
       ${permissions.edit ? `<form method="post" action="/cases/${reference}/edit">${hidden}<label>${t.correct} <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label><button>${t.save}</button></form>` : ""}
-      ${permissions.approve && !approved ? `<form method="post" action="/cases/${reference}/approve">${hidden}<button>${t.approve}</button></form>` : ""}</section>`, "officer"); return true;
+      ${permissions.approve && !approved ? `<form method="post" action="/cases/${reference}/approve">${hidden}<button>${t.approve}</button></form>` : ""}</section>
+      ${user === "officer-case-001" ? `<p><a href="/review-applications/page?case=${encodeURIComponent(reference)}">${t.reviews}</a></p>` : ""}`,
+    "officer", undefined, { caseReference: reference, activity: "case-review" }); return true;
   }
   const supplier = /^\/workspace\/supplier(?:\/(SYN-LIMIT-00[12])\/([A-Za-z0-9-]+)(\/sign|\/submit)?)?$/.exec(url.pathname);
   if (supplier) {
@@ -219,7 +243,14 @@ export async function handleWorkspace(
       const rows = db.prepare("SELECT tender_id, offer_version FROM offer_versions WHERE supplier_org = ? AND status = 'draft' AND tender_id IN ('SYN-LIMIT-001', 'SYN-LIMIT-002') ORDER BY tender_id, offer_version").all(person.organisation) as Row[];
       const links = rows.filter((row) => authorization(db, user, row.tender_id, "view-case") === "allowed")
         .map((row) => `<li><a href="/workspace/supplier/${escape(row.tender_id)}/${escape(row.offer_version)}">${escape(row.tender_id)} — ${escape(row.offer_version)}</a></li>`).join("");
-      page(req, res, 200, t.supplier, `<section class="card"><h2>${t.offers}</h2>${links ? `<ul>${links}</ul>` : `<p>${t.empty}</p>`}</section>`, "supplier"); return true;
+      const currentSme = supplierSme(db, person.organisation).status;
+      const smeLabel = currentSme === "yes" ? t.smeYes : currentSme === "no" ? t.smeNo : t.smeUnknown;
+      page(req, res, 200, t.supplier, `<section class="card"><h2>${t.smeTitle}</h2><p>${t.smeNote}</p>
+        <p>${t.status}: ${smeLabel}</p><form method="post" action="/supplier/organisation/sme">
+        <input type="hidden" name="return_to" value="supplier-workspace"><label>${t.smeTitle}
+        <select name="status" required><option value="">${t.smeChoose}</option><option value="yes">${t.smeYes}</option>
+        <option value="no">${t.smeNo}</option><option value="unknown">${t.smeUnknown}</option></select></label><button>${t.smeSave}</button></form></section>
+        <section class="card"><h2>${t.offers}</h2>${links ? `<ul>${links}</ul>` : `<p>${t.empty}</p>`}</section>`, "supplier"); return true;
     }
     if (!caseId || authorization(db, user, caseId, "view-case") !== "allowed") { page(req, res, 403, t.denied, "", "supplier"); return true; }
     const offer = db.prepare("SELECT * FROM offer_versions WHERE tender_id = ? AND supplier_org = ? AND offer_version = ?").get(caseId, person.organisation, version) as Row | undefined;
@@ -244,6 +275,13 @@ export async function handleWorkspace(
         page(req, res, 409, t.notSigned, `<p><a href="${path}">${t.return}</a></p>`, "supplier", path); return true;
       }
       const actionId = values.get("action_id") ?? "";
+      if (values.has("sme_status")) {
+        const recorded = recordResponseSme(db, caseId, person.organisation, actionId, values.get("sme_status") ?? "", user);
+        if (recorded === "invalid" || recorded === "conflict") {
+          page(req, res, recorded === "invalid" ? 400 : 409, recorded === "invalid" ? t.smeInvalid : t.smeConflict,
+            `<p><a href="${path}">${t.return}</a></p>`, "supplier", path); return true;
+        }
+      }
       completeOfferAction(db, res, recordOfferAction(db, caseId, person.organisation, user, new URLSearchParams({
         action_id: actionId, action: "submit", offer_version: version, signed_version: values.get("version") ?? "",
         evidence_ids: values.getAll("evidence_id").join(","), amount_eur: String(offer.amount_eur),
@@ -271,7 +309,17 @@ export async function handleWorkspace(
         <input type="hidden" name="content_hash" value="${hash(offer)}"><fieldset><legend>${t.evidence}</legend>
         ${evidence.map((e) => e.available
           ? `<label><input type="checkbox" name="evidence_id" value="${escape(e.evidence_id)}" checked> ${escape(e.evidence_id)} — ${escape(e.content)}</label>`
-          : `<p>${escape(e.evidence_id)} — ${t.unavailable}</p>`).join("")}</fieldset><button>${t.submit}</button></form>` : "";
+          : `<p>${escape(e.evidence_id)} — ${t.unavailable}</p>`).join("")}</fieldset>
+        <label>${t.smeResponse}<select name="sme_status" required><option value="">${t.smeChoose}</option>
+        <option value="yes">${t.smeYes}</option><option value="no">${t.smeNo}</option><option value="unknown">${t.smeUnknown}</option></select></label>
+        <button>${t.submit}</button></form>` : "";
+      const effortComplete = db.prepare("SELECT 1 FROM effort_completeness WHERE case_reference = ? AND subject = ?")
+        .get(caseId, person.organisation);
+      const effortSurvey = shown?.status === "accepted" && !effortComplete
+        ? effortPrompt(caseId, person.organisation, "response-submission", {
+          title: t.effortTitle, question: t.effortQuestion, hours: t.effortHours, submit: t.effortSubmit,
+          saved: t.effortSaved, failed: t.effortFailed,
+        }) : "";
       page(req, res, 200, t.offer, `<p><a href="/workspace/supplier">${t.back}</a></p><section class="card">
         <p>${t.cases}: ${escape(caseId)}</p><p>${t.version}: ${escape(version)}</p><p>${t.status}: ${offer.status === "draft" ? t.draft : offer.status === "accepted" ? t.accepted : escape(offer.status)}</p>
         <p>${t.content}: ${escape(offer.content)}</p><p>${t.amount}: ${escape(offer.amount_eur)} EUR</p><p><strong>${t.disclaimer}</strong></p>
@@ -280,7 +328,8 @@ export async function handleWorkspace(
         ${shown ? `<p role="status"${url.searchParams.has("action") ? FOCUSED : ""}>${t.submission}: ${outcome(shown)} — ${escape(shown.action_id)}</p>` : ""}
         ${attempts.length > 1 ? `<ul>${attempts.filter((a) => a !== shown).map((a) => `<li>${outcome(a)} — ${escape(a.action_id)}</li>`).join("")}</ul>` : ""}
         ${offer.status === "draft" && !signed && mayAct ? `<form method="post" action="${path}/sign"><input type="hidden" name="version" value="${escape(version)}"><input type="hidden" name="content_hash" value="${hash(offer)}"><button>${t.sign}</button></form>` : ""}
-        ${submitForm}</section>`, "supplier"); return true;
+        ${submitForm}</section>${effortSurvey}`, "supplier", path,
+      { caseReference: caseId, activity: "response-preparation", responseReference: version }); return true;
     }
   }
   page(req, res, 404, t.missing, "", "officer"); return true;

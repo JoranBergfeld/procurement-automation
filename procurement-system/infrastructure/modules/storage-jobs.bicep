@@ -1,7 +1,7 @@
 targetScope = 'resourceGroup'
 
 param location string
-param namePrefix string
+param resourceNames object
 param environmentResourceId string
 param imageReference string
 param registryLoginServer string
@@ -28,7 +28,7 @@ var configurations = [
 module jobs 'br/public:avm/res/app/job:0.7.2' = [for configuration in configurations: {
   name: 'sql-${configuration.suffix}'
   params: {
-    name: 'job-${namePrefix}-${configuration.suffix}'
+    name: resourceNames[configuration.suffix]
     location: location
     tags: union(tags, { 'procurement-store-job': configuration.store })
     environmentResourceId: environmentResourceId

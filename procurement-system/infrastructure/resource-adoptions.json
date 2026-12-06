@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "environments": {
+    "fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77/rg-procurement-test-synthetic": {
+      "environmentName": "test",
+      "resourceGroup": "rg-procurement-test-synthetic",
+      "suffix": "zycb3j",
+      "secondarySqlSuffix": ""
+    },
+    "fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77/rg-procurement-qualification-synthetic": {
+      "environmentName": "qualification",
+      "resourceGroup": "rg-procurement-qualification-synthetic",
+      "suffix": "pcx3je",
+      "secondarySqlSuffix": "dmo5ko"
+    },
+    "fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77/rg-procurement-prod-sim-synthetic": {
+      "environmentName": "prod-sim",
+      "resourceGroup": "rg-procurement-prod-sim-synthetic",
+      "suffix": "iy5p6g",
+      "secondarySqlSuffix": "g6ggbp"
+    }
+  },
+  "validation": {
+    "fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77/rg-procurement-datastore-synthetic": {
+      "serverNames": ["sql-procurement-durable-pri-fzhudo", "sql-procurement-durable-sby-he6qev"],
+      "failoverGroupName": "sql-procurement-durable-fog"
+    }
+  }
+}

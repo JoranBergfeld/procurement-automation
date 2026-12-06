@@ -110,7 +110,7 @@ test("Entra sign-in is opt-in, secretless, and keeps the fixture-identity harnes
   assert.doesNotMatch(mappings, /'external', true\(\)/);
   assert.match(compiled, /ENTRA_CLIENT_ASSERTION_MI_CLIENT_ID/, "the runtime identity signs the client assertion");
   assert.doesNotMatch(compiled, /ENTRA_CLIENT_SECRET/, "no client secret is ever deployed");
-  assert.match(compiled, /'http:\/\/ca-\{0\}:\{1\}'/, "jobs reach the fixture identities through the harness port in entra mode");
+  assert.match(compiled, /'http:\/\/\{0\}:\{1\}', parameters\('resourceNames'\)\.app, variables\('harnessPort'\)/, "jobs reach the named app through the private harness port in entra mode");
 });
 
 test("registry pull grants exist before any app or job pulls the image, without a dependency cycle", () => {
@@ -154,14 +154,15 @@ test("regional monitoring keeps ingestion controls and local alerts independent 
   assert.equal(workspaces.copy.count, "[length(parameters('locations'))]");
   assert.equal(regionalMonitoring.copy.count, "[length(parameters('locations'))]");
   assert.equal(workspaces.properties.parameters.dataRetention.value, 30);
-  assert.match(workspaces.properties.parameters.name.value, /if\(equals\(copyIndex\(\), 0\), '', '-sby'\)/);
+  assert.equal(workspaces.properties.parameters.name.value, "[variables('names').regions[copyIndex()].workspace]");
   const workspaceResource = Object.values(workspaces.properties.template.resources).find((resource) => resource.type === "Microsoft.OperationalInsights/workspaces");
   assert.match(workspaceResource.properties.features.disableLocalAuth, /disableLocalAuth.*true\(\)/);
   assert.match(regionalMonitoring.properties.parameters.workspaceId.value, /workspaces.*copyIndex/);
   assert.match(regions.properties.parameters.workspaceId.value, /workspaces.*copyIndex/);
   assert.match(regions.properties.parameters.applicationInsightsConnectionString.value, /monitoring.*copyIndex/);
   assert.match(regionalMonitoring.properties.parameters.alwaysOnRegions, /minReplicas.*locations.*copyIndex/);
-  assert.match(regionalMonitoring.properties.parameters.otherWorkspaceIds, /sub\(1, copyIndex\(\)\)/);
+  assert.match(regionalMonitoring.properties.parameters.otherWorkspaceIds.value, /take\(variables\('workspaceIds'\), copyIndex\(\)\), skip\(variables\('workspaceIds'\), add\(copyIndex\(\), 1\)\)/);
+  assert.doesNotMatch(regionalMonitoring.properties.parameters.otherWorkspaceIds.value, /reference\(/);
   const resources = Object.values(monitoring.resources);
   const insights = resources.find((resource) => resource.type === "Microsoft.Insights/components");
   assert.equal(insights.properties.DisableLocalAuth, true);
@@ -198,6 +199,52 @@ test("regional monitoring keeps ingestion controls and local alerts independent 
   for (const output of ["APPLICATION_INSIGHTS_RESOURCE_ID", "APPLICATION_INSIGHTS_RESOURCE_IDS", "MONITORING_WORKSPACE_RESOURCE_IDS", "MONITORING_ALERT_RESOURCE_IDS", "MONITORING_WORKBOOK_RESOURCE_IDS", "MONITORING_DRILL_JOB_NAMES"]) {
     assert.ok(template.outputs[output], output);
   }
+});
+
+test("health alerts use the local model and human action group; workbooks include each region", () => {
+  const monitoring = nestedDeployments(template).find(({ key }) => key === "monitoring").deployment.properties.template;
+  const alerts = monitoring.resources.healthAlerts;
+  assert.equal(alerts.type, "Microsoft.Insights/scheduledQueryRules");
+  assert.deepEqual(alerts.properties.scopes, ["[parameters('workspaceId')]"]);
+  assert.deepEqual(alerts.properties.actions.actionGroups, ["[parameters('actionGroupId')]"]);
+  assert.equal(alerts.properties.autoMitigate, true);
+  assert.match(alerts.name, /alert-\{0\}-health-\{1\}/);
+  assert.match(alerts.properties.criteria.allOf[0].query, /localHealth/);
+  assert.doesNotMatch(monitoring.variables.localHealth, /otherWorkspaceIds|workspace\(/);
+  const workbookItems = monitoring.variables.copy.find(({ name }) => name === "healthWorkbookItems");
+  assert.match(JSON.stringify(workbookItems), /allLocations/);
+  assert.match(JSON.stringify(workbookItems), /allWorkspaceIds/);
+  assert.deepEqual(monitoring.variables.healthSeverities.map(({ state, severity }) => [state, severity]), [
+    ["unhealthy", 2], ["degraded", 3],
+  ]);
+});
+
+// ARM validates every reference() in an unconditional nested template when the deployment starts, even inside a false if().
+// A single-region deployment has only copy index 0, so any other index fails there (promotion run 47642186088).
+test("no unconditional template expression references a regional copy other than its own or the primary", () => {
+  const violations = [];
+  (function scan(scope, path) {
+    const regional = new Set(Object.entries(scope.resources ?? {}).filter(([, resource]) => /length\(parameters\('locations'\)\)/.test(String(resource.copy?.count))).map(([symbol]) => symbol));
+    (function walk(node, at) {
+      if (Array.isArray(node)) return node.forEach((item, i) => walk(item, `${at}[${i}]`));
+      if (typeof node === "string") {
+        for (const [, symbol, index] of node.matchAll(/reference\('(\w+)\[(\d+)\]'/g)) if (regional.has(symbol) && index !== "0") violations.push(`${at}: ${symbol}[${index}]`);
+        for (const [, symbol, index] of node.matchAll(/reference\(format\('(\w+)\[\{0\}\]', ((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g)) {
+          if (regional.has(symbol) && !/^(?:copyIndex\((?:'\w+')?\)|0)$/.test(index)) violations.push(`${at}: ${symbol}[${index}]`);
+        }
+        return;
+      }
+      if (!node || typeof node !== "object") return;
+      if (node.condition !== undefined) return;
+      if (node.type === "Microsoft.Resources/deployments" && node.properties?.template) {
+        const { template: inner, ...rest } = node.properties;
+        walk({ ...node, properties: rest }, at);
+        return scan(inner, `${at}.template`);
+      }
+      for (const [key, value] of Object.entries(node)) walk(value, `${at}.${key}`);
+    })({ resources: scope.resources, outputs: scope.outputs, variables: scope.variables }, path);
+  })(template, "main");
+  assert.deepEqual(violations, []);
 });
 
 test("azd never builds or pushes images by tag and validates the digest before provisioning", async () => {
@@ -289,7 +336,7 @@ test("the private journey and storage jobs pass container cpu as the string the 
   for (const containers of jobs) for (const container of containers) assert.match(container.resources.cpu, /^\d+(\.\d+)?$/);
 });
 
-test("every storage job name satisfies the Container Apps job naming rule in every environment", () => {
+test("storage jobs use the environment's resolved resource names", () => {
   const deployments = [];
   (function walk(node) {
     if (Array.isArray(node)) return node.forEach(walk);
@@ -297,20 +344,10 @@ test("every storage job name satisfies the Container Apps job naming rule in eve
     if (node.type === "Microsoft.Resources/deployments") deployments.push(node);
     Object.values(node).forEach(walk);
   })(template);
-  const environment = deployments.find((d) => d.properties.template?.variables?.abbreviation);
   const storageJobs = deployments.find((d) => d.properties.template?.variables?.configurations);
-  const abbreviations = Object.fromEntries([...environment.properties.template.variables.abbreviation.matchAll(/'([\w-]+)', '([\w-]+)'/g)].map((m) => [m[1], m[2]]));
-  assert.deepEqual(Object.keys(abbreviations), ["test", "qualification", "prod-sim"]);
-  assert.equal(storageJobs.properties.parameters.namePrefix.value, "[format('procurement-{0}', variables('abbreviation'))]");
+  assert.equal(storageJobs.properties.parameters.resourceNames.value, "[variables('names').storageJobs]");
   const jobModule = storageJobs.properties.template.resources.jobs ?? Object.values(storageJobs.properties.template.resources).find((r) => r.copy);
-  assert.equal(jobModule.properties.parameters.name.value, "[format('job-{0}-{1}', parameters('namePrefix'), variables('configurations')[copyIndex()].suffix)]");
-  for (const [environmentName, abbreviation] of Object.entries(abbreviations)) {
-    for (const { suffix } of storageJobs.properties.template.variables.configurations) {
-      const name = `job-procurement-${abbreviation}-${suffix}`;
-      assert.ok(name.length <= 32, `${environmentName}: ${name} is ${name.length} characters`);
-      assert.match(name, /^[a-z](?!.*--)[a-z0-9-]*[a-z0-9]$/);
-    }
-  }
+  assert.equal(jobModule.properties.parameters.name.value, "[parameters('resourceNames')[variables('configurations')[copyIndex()].suffix]]");
 });
 
 test("container environments ship console logs to the workspace with Entra auth, not the disabled shared key", () => {

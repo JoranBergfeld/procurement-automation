@@ -77,6 +77,32 @@ test("an unavailable model fails closed with no proposal and a recorded run", as
   assert.equal(result.record.status, "failed");
 });
 
+test("a failed provider response retains case-scoped usage without retaining a partial output", async () => {
+  const db = setup();
+  const usage = { inputTokens: 120, outputTokens: 20, cachedInputTokens: 30 };
+  const inference = fakeInference(new InferenceUnavailable("Foundry reply incomplete: length", { usage, servedModel: "observed-model" }));
+  const result = await runAgent(draftAgent, { need: "laptops" }, context(db, inference));
+  assert.equal(result.status, "failed");
+  assert.deepEqual(result.record.usage, usage);
+  assert.equal(result.record.outputHash, null);
+  const row = db.prepare("SELECT case_reference, agent_id, usage_json, output_json, served_model FROM agent_runs WHERE run_id = ?").get(result.runId);
+  assert.equal(row.case_reference, "AGENT-RT-SYNTHETIC");
+  assert.equal(row.agent_id, "test-drafter");
+  assert.deepEqual(JSON.parse(row.usage_json), usage);
+  assert.equal(row.output_json, null);
+  assert.equal(row.served_model, "observed-model");
+});
+
+test("an exception after inference preserves the usage and still propagates the error", async () => {
+  const db = setup();
+  const agent = { ...draftAgent, validateOutput: () => { throw new Error("validation failed"); } };
+  await assert.rejects(runAgent(agent, { need: "laptops" }, context(db, fakeInference({ quantity: 1, rationale: "x" }))), /validation failed/);
+  const row = db.prepare("SELECT status, reason, usage_json FROM agent_runs WHERE case_reference = ?").get("AGENT-RT-SYNTHETIC");
+  assert.equal(row.status, "failed");
+  assert.equal(row.reason, "processing-error");
+  assert.deepEqual(JSON.parse(row.usage_json), { inputTokens: 12, outputTokens: 7 });
+});
+
 test("output that is not JSON, breaks the schema, or fails domain validation fails closed", async () => {
   for (const [reply, problem] of [
     ["not json at all", /JSON/],
@@ -110,6 +136,18 @@ test("an unauthorised requester cannot start an agent and the model is never cal
   assert.equal(result.status, "blocked");
   assert.equal(result.reason, "requester-not-authorised");
   assert.equal(inference.calls.length, 0);
+});
+
+test("the shared runtime refuses every agent on an agents-off case before model access", async () => {
+  const db = setup();
+  db.prepare("INSERT INTO case_agent_assignments VALUES (?, 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)")
+    .run("AGENT-RT-SYNTHETIC", new Date().toISOString());
+  const inference = fakeInference({ quantity: 1, rationale: "x" });
+  const result = await runAgent(draftAgent, { need: "x" }, context(db, inference));
+  assert.equal(result.status, "blocked");
+  assert.equal(result.reason, "agents-off");
+  assert.equal(inference.calls.length, 0);
+  assert.equal(agentPin(db, "AGENT-RT-SYNTHETIC", "test-drafter"), null);
 });
 
 test("a paused agent, case or runtime blocks runs before inference", async () => {
@@ -262,6 +300,17 @@ test("an approved proposal is applied once, and only if still allowed at apply t
   pauseAgents(db2, { scope: "agent", agentId: "test-drafter", pausedBy: "authority-holder-001", reason: "drill" });
   const paused = await applyProposal(db2, { runId: run2.runId, appliedBy: "officer-case-001", apply: () => { throw new Error("must not run"); } });
   assert.equal(paused.reason, "agent-paused");
+});
+
+test("an agents-off assignment blocks application of an earlier approved proposal", async () => {
+  const db = setup();
+  const run = await proposedRun(db);
+  decideProposal(db, { runId: run.runId, decidedBy: "officer-case-001", authorised: true, decision: "approved", outputHash: run.record.outputHash });
+  db.prepare("INSERT INTO case_agent_assignments VALUES (?, 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)")
+    .run("AGENT-RT-SYNTHETIC", new Date().toISOString());
+  const outcome = await applyProposal(db, { runId: run.runId, appliedBy: "officer-case-001", apply: () => { throw new Error("must not run"); } });
+  assert.equal(outcome.status, "blocked");
+  assert.equal(outcome.reason, "agents-off");
 });
 
 test("a rejected proposal is never applied", async () => {

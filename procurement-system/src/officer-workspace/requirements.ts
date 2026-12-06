@@ -18,6 +18,9 @@ export function initRequirements(db: DatabaseSync): void {
       version_id TEXT PRIMARY KEY REFERENCES versions(id), description TEXT NOT NULL,
       uncertainties_json TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES agent_runs(run_id)
     );
+    CREATE TABLE IF NOT EXISTS manual_requirement_descriptions (
+      version_id TEXT PRIMARY KEY REFERENCES versions(id), description TEXT NOT NULL
+    );
   `);
 }
 
