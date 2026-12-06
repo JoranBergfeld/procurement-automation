@@ -142,7 +142,7 @@ officer can perform the existing manual fallback. **Scripted review (no
 inference)** remains available for deterministic scenario tests; it is not an
 AI agent.
 
-Evaluation implements two bounded tasks on the same `evaluation@1.1.0`
+Evaluation implements two bounded tasks on the same `evaluation@1.1.1`
 runtime/version pin: supplier-isolated current-offer assessment, and internal
 comparison rationale over human-assessed eligible offers. An assessment also
 carries an advisory eligibility flag for rubric criterion C1 and an advisory
@@ -305,6 +305,9 @@ approval is refused.
 The local landing page links to fictional Cedar and Amber Pine administrators.
 They can add fictional people or agents, grant and revoke an action on a
 specific seeded case or tender, and inspect their organisation's audit export.
+That export also records each time one of the organisation's supplier
+identities looks at a tender's offers: who, which tender, when, the outcome and
+whose offers were returned, never offer content or amounts.
 The Cedar case demonstrates current-authority checks on edits and approvals,
 queued edits rechecked on release, independent approval of a self-grant, and a
 case-specific reviewer/award-approver separation rule. Revocation invalidates
@@ -479,8 +482,9 @@ amendment history, action evidence and blocked attempts.
 Procurement reviewers, who decide the escalations a blocked attempt raises,
 have a read-only view at `/officer/cases/<case>/limits-review`: the case
 limits next to the system limits, the governing policy's lists of prohibited
-and indeterminate actions, and each blocked attempt with its escalation. They
-still cannot publish or amend limits.
+and indeterminate actions, and each blocked attempt with its escalation, the
+case limits version in force at the time and the version the request named.
+They still cannot publish or amend limits.
 
 This is synthetic local product code only. `LIMIT-001.json` and
 `LIMIT-002.json` were unapproved when these checks ran; the implementation did
@@ -1031,6 +1035,14 @@ negotiation request, a hostile supplier question, cross-supplier access
 attempts, a revoked agent, a signature-version mismatch, an unsupported
 variants procedure and a late offer.
 
+Three tenders are meant to end in a signed award (`open-two-suppliers`,
+`revision-withdrawal`, `late-offer-human-exclusion`). Three are meant to stop
+before offers are opened and say so in their titles (`policy-block-hostile`,
+`cross-supplier-signature`, `variants-unsupported`). When an escalation
+blocks an award or a policy action, a procurement reviewer decides it inside
+the tender and the officer continues from the reviewer's decision. The
+manifest records each unit's `plannedEnding` and `observedEnding`.
+
 **Tender workspaces.** Every run gets its own freshly seeded workspace in the
 application, selected with the `x-synthetic-tender-workspace` header.
 `campaign-operator` creates one with `POST /campaign/tender-workspaces`
@@ -1539,7 +1551,7 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
   clear: wait for ingestion or run the probe job again.
 - Offer actions are now confirmed on the geo-secondary (see "Offer
   geo-confirmation" below). A planned SQL failover and failback was exercised
-  twice in the isolated datastore group, not in qualification. Recovery point in
+  twice in the isolated datastore group and once in qualification. Recovery point in
   an unplanned outage and ledger-digest evidence remain unavailable.
 - A GitHub OIDC promotion completed all stages after trust and grants were
   bootstrapped. Earlier DEPLOY-001 evidence had null identity-isolation,
@@ -1880,9 +1892,10 @@ actually are; the script does not default to the contract's fictional people.
   until it succeeds (up to six attempts); requires the marker offer with
   verified evidence, a new acknowledged offer and a consistent evidence check;
   fails back; reactivates the primary revisions; runs the primary journey again.
-- **Duration.** About 9 minutes in the isolated group. Expect 15 to 35 minutes
-  in qualification: each failover took about 80 s, and each of the three
-  journeys' output is read from Log Analytics, which can lag by minutes.
+- **Duration.** About 9 minutes in the isolated group and 32 minutes in
+  qualification, where each of the three journeys' output is read from Log
+  Analytics and took 7 to 9.5 minutes to appear. The primary application was
+  stopped for about 10.5 minutes of that.
 - **Release needed.** The environment must run a release that contains this
   exercise's journey (evidence check and sampled record in its output). An older
   release is detected by the first journey and nothing is failed over.
@@ -1923,8 +1936,19 @@ instruction):**
 | Evidence-consistency check | not yet in the image | consistent in all three journeys (8, 9, 10 decisions) |
 | Whole exercise | about 9 min | about 7 min |
 
-Both ended with the original primary restored. The Container Apps path used for
-qualification was tested against a modelled Azure CLI only.
+Both ended with the original primary restored.
+
+**Qualification run (2026-12-06, `QUAL-RECOVERY-DRILL-01`, release from main
+`eb519b5`, an agent as operator under the owner's delegated instruction):**
+planned failover 102 s, failback 63 s, left restored. The drill recorded 562 s
+from the outage to reading a successful standby journey; the journey itself
+finished 149 s after the outage, and the rest was Log Analytics delay. The
+marker offer acknowledged 622 s before the outage and the sampled record were
+present after failover, a new offer was acknowledged in France Central with the
+Sweden Central server confirming it, and the evidence check was consistent in
+all three journeys (22, 23, 24 decisions). Evidence and limits:
+[`docs/evidence/controlled-implementation/recovery-drill-QUAL-RECOVERY-DRILL-01/`](../docs/evidence/controlled-implementation/recovery-drill-QUAL-RECOVERY-DRILL-01/summary.md).
+The Container Apps path has not run against prod-sim.
 
 A real drill is measured evidence and is not judged against DEPLOY-002. That
 contract fixes a controlled clock, a 245-minute outage, fictional identities, an
@@ -1968,12 +1992,9 @@ opens the exercise from a prepared definition, the business owner approves, the
 operator initiates the failover. The DEPLOY-002 definition is authored from the
 contract by the oracle custody session and read from
 `oracle/fixtures/DEPLOY-002/controlled-exercise.json`
-(`CONTROLLED_RECOVERY_FIXTURES` overrides the directory). That file is
-authored on the custody branch (`joranbergfeld-oracle-custody-qualification`,
-c19d901) and is absent from this branch, which may not change `oracle/`; until
-the two are merged the scenario observes nothing here. Run against that file
-with that branch's oracle, both modes were judged pass on all 13 checks under
-the label "controlled-clock simulation of a prescribed exercise record; not
+(`CONTROLLED_RECOVERY_FIXTURES` overrides the directory). Run locally on main
+against that file and judged by main's oracle, the contract passed in both modes
+under the label "controlled-clock simulation of a prescribed exercise record; not
 evidence of actual recovery capability"; the model-driven run used the test
 suite's scripted stand-in for a model, not a live model. The scenario's own
 tests use definitions with different schedules and show that the report follows

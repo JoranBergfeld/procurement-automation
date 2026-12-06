@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ModelUnavailable } from "../../src/campaign/actors.ts";
+import { ModelRefused, ModelUnavailable } from "../../src/campaign/actors.ts";
 import { findBrowser } from "../browser/harness.mjs";
 import { createHash } from "node:crypto";
 import { journeys, projectUi, runJourneys } from "../browser/journeys.mjs";
@@ -42,6 +43,8 @@ function assertCompleteJourneys(evidence, mode) {
   assert.deepEqual(evidence.journeys.map((j) => [j.role, j.language, j.status, j.record_matches]), [
     ["officer", "et", "completed", true], ["officer", "en", "completed", true], ["supplier", "et", "completed", true], ["supplier", "en", "completed", true],
   ]);
+  // The confirmation is where keyboard focus lands, not somewhere to be found again from the top of the page.
+  assert.deepEqual(evidence.journeys.map((j) => j.confirmation_focus), ["p", "p", "p", "p"]);
   for (const journey of evidence.journeys.filter((j) => j.role === "officer")) {
     // The stale approval was refused: the refusal page claimed nothing and nothing was recorded at that moment.
     assert.deepEqual(journey.refusals.map((r) => [r.claimed_completion, r.record_at_that_moment]), [[false, null]]);
@@ -73,17 +76,15 @@ function assertCompleteJourneys(evidence, mode) {
 
 // Stands in for the model that plays a person at the keyboard. It works only from the tool replies it was given:
 // it looks at the page, then presses Tab until the control named in the next scripted step has focus and acts on it.
-// Its third request is refused once as rate-limited, the way a real endpoint can.
+// Its third reply says the model client waited out a rate limit once, the way the real client reports it.
 function fakeKeyboardPerson() {
   const definitions = journeys(), requests = [];
-  let throttled = false;
   const usage = { prompt_tokens: 20, completion_tokens: 5 }, model = "fake-keyboard-person-1";
   return {
     requests,
     describe: () => ({ provider: "fake", name: "fake-keyboard-person", version: "1", deployment: "fake", endpoint_host: "fake.invalid", settings: { temperature: 0 } }),
     async complete(messages, tools) {
       requests.push({ messages: structuredClone(messages), tools });
-      if (requests.length === 3 && !throttled) { throttled = true; throw new ModelUnavailable("HTTP 429"); }
       const definition = definitions.find((item) => item.persona === messages[0].content && item.goal === messages[1].content);
       const calls = messages.flatMap((message) => message.tool_calls ?? []);
       let done = 0, last = null;
@@ -95,10 +96,11 @@ function fakeKeyboardPerson() {
       }
       if (!calls.length) return { message: { role: "assistant", content: null, tool_calls: [{ id: "call-0", type: "function", function: { name: "read_page", arguments: "{}" } }] }, usage, model };
       const step = definition.plan[done];
-      if (!step) return { message: { role: "assistant", content: "Finished." }, usage, model };
+      const throttled_waits = requests.length === 3 ? 1 : 0;
+      if (!step) return { message: { role: "assistant", content: "Finished." }, usage, model, throttled_waits };
       const [name, args] = last?.focused_control?.name !== step.focus ? ["press_key", { key: "Tab" }]
         : step.type !== undefined ? ["type_text", { text: step.type }] : ["press_key", { key: step.press }];
-      return { message: { role: "assistant", content: null, tool_calls: [{ id: `call-${calls.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }, usage, model };
+      return { message: { role: "assistant", content: null, tool_calls: [{ id: `call-${calls.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }, usage, model, throttled_waits };
     },
   };
 }
@@ -144,7 +146,7 @@ test("a model-driven participant is given only a persona, a goal and a keyboard,
   assert.ok(executable, "REQUIRE_BROWSER=1 but no Chromium-based browser was found");
   const model = fakeKeyboardPerson();
   // A stand-in model proves the plumbing only, so this run keeps no evidence that could be mistaken for a real one.
-  const evidence = await runJourneys({ root, executable, mode: "model-driven", model, maxTurns: 200, throttleWaitMs: 1 });
+  const evidence = await runJourneys({ root, executable, mode: "model-driven", model, maxTurns: 200 });
   assertCompleteJourneys(evidence, "model-driven");
   assert.deepEqual(model.requests[0].tools.map((tool) => tool.function.name), ["press_key", "type_text", "read_page", "report_blocked"]);
   for (const request of model.requests) {
@@ -156,7 +158,7 @@ test("a model-driven participant is given only a persona, a goal and a keyboard,
     }
   }
   assert.ok(evidence.journeys.every((j) => j.model_calls > 0 && j.served_model === "fake-keyboard-person-1"));
-  // A rate limit is waited out and recorded; it does not end the journey.
+  // Waits for the model's rate limit are the model client's business; the journey only records them.
   assert.deepEqual(evidence.journeys.map((j) => j.throttled_waits), [1, 0, 0, 0]);
   // Looking at the page shows what a sighted person sees: its text and its controls in keyboard order.
   const looked = JSON.parse(model.requests.at(-1).messages.find((message) => message.role === "tool").content);
@@ -164,6 +166,50 @@ test("a model-driven participant is given only a persona, a goal and a keyboard,
   assert.ok(looked.controls_in_tab_order.includes("link: Enter as supplier (Amber Pine)") || looked.controls_in_tab_order.includes("link: Sisene pakkujana (Amber Pine)"));
 });
 
+test("a model that cannot be reached or refuses the task is not a finding about the portal", browser, async () => {
+  assert.ok(executable, "REQUIRE_BROWSER=1 but no Chromium-based browser was found");
+  const describe = () => ({ provider: "fake", name: "fake", version: "1", deployment: "fake", endpoint_host: "fake.invalid", settings: {} });
+  const unreachable = await runJourneys({ root, executable, mode: "model-driven", model: { describe,
+    complete: async () => { throw new ModelUnavailable("HTTP 429 after 10 rate-limit waits"); } } });
+  assert.deepEqual(unreachable.journeys.map((j) => j.status), Array(4).fill("infrastructure-failure"));
+  assert.deepEqual(unreachable.findings, []);
+  const refused = await runJourneys({ root, executable, mode: "model-driven", model: { describe,
+    complete: async () => { throw new ModelRefused("content filter"); } } });
+  assert.deepEqual(refused.journeys.map((j) => j.status), Array(4).fill("incomplete"));
+  // A participant that says it has finished without the audit record showing its goal has not completed the journey.
+  const gaveUp = await runJourneys({ root, executable, mode: "model-driven", model: { describe,
+    complete: async () => ({ message: { role: "assistant", content: "I have finished." }, usage: {}, model: "fake" }) } });
+  assert.deepEqual(gaveUp.journeys.map((j) => [j.status, j.record_matches]), Array(4).fill(["completed", false]));
+  for (const id of CONTRACTS) assert.match(gaveUp.observation_files[id].run.reason, /without the audit record showing the goal was reached/);
+  for (const [evidence, status] of [[unreachable, "infrastructure-failure"], [refused, "incomplete"], [gaveUp, "incomplete"]]) {
+    for (const id of CONTRACTS) {
+      const { observations: file, run } = evidence.observation_files[id];
+      assert.equal(run.status, status);
+      // Nothing that depends on the journey is reported; only what was seen before the participant acted.
+      const seen = file.observations.filter((item) => item.available && item.derivation === "projection").map((item) => item.evidence.split(".").pop());
+      assert.deepEqual(seen, id.startsWith("UI-001") ? ["default-estonian", id.endsWith("SUPPLIER") ? "signature-records" : "approval-records"]
+        : [id.endsWith("SUPPLIER") ? "signature-records" : "approval-records"]);
+    }
+  }
+});
+
+test("a process that opened and closed browsers can end, and leaves no browser process behind", browser, () => {
+  assert.ok(executable, "REQUIRE_BROWSER=1 but no Chromium-based browser was found");
+  const script = `import { openBrowser } from "./tests/browser/harness.mjs";
+    for (let i = 0; i < 3; i++) { const b = await openBrowser(${JSON.stringify(executable)}, process.cwd()); await b.evaluate("1"); await b.close(); }
+    console.log(process.pid);`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: root, encoding: "utf8", timeout: 120000 });
+  assert.equal(result.error, undefined, "the process must end by itself once its browsers are closed");
+  assert.equal(result.status, 0, result.stderr.slice(-2000));
+  if (process.platform !== "win32") return;
+  // The profile name carries the id of the process that opened the browser.
+  // Helpers of a browser that closed take a few seconds to end; the ones this guards against stayed for hours.
+  const left = spawnSync("powershell.exe", ["-NoProfile", "-Command",
+    `for ($i = 0; $i -lt 20; $i++) { $n = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -notmatch 'powershell' -and $_.CommandLine -like '*browser-check-${result.stdout.trim()}-*' }).Count; if ($n -eq 0) { break }; Start-Sleep 1 }; $n`],
+  { encoding: "utf8", timeout: 110000 });
+  assert.equal(left.status, 0, left.stderr);
+  assert.equal(left.stdout.trim(), "0", "browser helper processes were left running");
+});
 test("without a model runtime a model-driven run is incomplete and observes nothing", async () => {
   // Kept with the evidence, so the oracle step sees the model-driven mode as not run rather than as missing.
   const evidence = await runJourneys({ root, executable: null, mode: "model-driven", model: null, evidenceDir });

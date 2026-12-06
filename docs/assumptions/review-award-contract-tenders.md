@@ -49,12 +49,21 @@ independent reviewer. They support the
     working days; the officer's correction to 3 is the officer's own judgement given in the journey. *Inference:*
     that a real model follows the anchors. *If false:* `material-correction-is-attributable-and-preserved` fails on
     the original AI score with a real model. The contract's evidence fixture is described as supporting 3 of 5; the
-    seeded evidence does not itself say so.
+    seeded evidence does not itself say so. *Evidence (2026-12-06):* `gpt-4.1-mini` proposed 4 in every probe and in
+    one local scripted run, after the fixture criteria, rubric and offers were given concrete quantities.
 11. **A 600-second submission window is long enough for model-driven supplier stages and short enough to wait out.**
     *Evidence:* none; local runs with a fake model need a few seconds. *If false:* late submissions are refused and
     the AWARD-001 journey ends incomplete.
 12. **The journey's host and the product agree on when the deadline has passed.** The officer's wait follows the
     deadline and the current time that the product itself reports, so only the product's clock decides.
+13. **A real Evaluation agent flags AWARD-002's conflicting offer "ineligible".** The contract's fixture states that
+    flag. *Evidence (2026-12-06):* false for `gpt-4.1-mini`, which flags it `unresolved` in 5 of 5 probes. *Status:*
+    contradicted; the check fails with that model and the agent was not steered. *If it stays false:* the contract
+    or the fixture needs a custody decision.
+14. **Concrete fixture quantities do not tell the agent the outcome.** The AWARD criteria, rubric and offers now state
+    memory, price and delivery days so that a compliant offer leaves no uncertainty. *Inference:* that stating the
+    facts an evaluator needs is fixture content, not coaching. *If false:* the fixtures should be reviewed by the
+    contract author.
 
 ## Validation
 

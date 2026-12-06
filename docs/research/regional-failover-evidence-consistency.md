@@ -2,8 +2,8 @@
 
 - **Question (issue #28):** Does regional failover need an explicit check that procurement evidence referenced by recovered decisions is available and consistent with the recovered workflow state? If so, what should it cover, when should it run, and how should missing evidence be handled?
 - **Access date for every source:** 2026-12-05. Microsoft Learn pages, page text read. Repository state at commit `c1d7453` plus the changes of the same branch.
-- **Also used:** two planned failovers and failbacks of the isolated sandbox failover group on 2026-12-05 (section 5). They are two observations, not a measurement series.
-- **Out of scope / not done:** no unplanned (forced) failover, no Blob Storage or SQL Ledger deployment, no measurement of replication lag, no legal assessment of what counts as evidence. The shared environments were not touched.
+- **Also used:** two planned failovers and failbacks of the isolated sandbox failover group on 2026-12-05 (section 5). A third, in the synthetic qualification environment on 2026-12-06, was added afterwards. They are three observations, not a measurement series.
+- **Out of scope / not done:** no unplanned (forced) failover, no Blob Storage or SQL Ledger deployment, no measurement of replication lag, no legal assessment of what counts as evidence. The shared environments were not touched for the original research; the qualification drill of 2026-12-06 was run later on the coordinator's instruction.
 
 ## 1. Verdict
 
@@ -65,6 +65,8 @@ On 2026-12-05 the isolated sandbox group (`rg-procurement-datastore-synthetic`, 
 - In each run a marker offer acknowledged about half a minute before the failover was readable in the standby region with its evidence hash verified. A second offer was then acknowledged there with the confirmation running in the reverse direction.
 - An ordinary record written about half a minute before each failover was present afterwards.
 - In the second run the check of section 6 ran in each region: consistent before the outage (8 decisions), after failover (9) and after failback (10).
+
+**Added 2026-12-06, qualification.** One planned failover (102 s) and failback (63 s) in the synthetic qualification environment, on a store that held campaign-era records: the check was consistent before the outage (22 decisions), after failover (23) and after failback (24). The marker offer and the sampled record, both written 622 s before the outage, were present afterwards. Evidence: [recovery drill QUAL-RECOVERY-DRILL-01](../evidence/controlled-implementation/recovery-drill-QUAL-RECOVERY-DRILL-01/summary.md).
 
 This shows the single-store design behaving as section 3 predicts in a planned failover. It says nothing about a forced failover, and nothing about a second store.
 

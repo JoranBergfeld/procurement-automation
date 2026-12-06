@@ -40,6 +40,13 @@ export type ReviewTender = {
 
 const CRITERIA = "Synthetic specification and price criteria";
 const RUBRIC = "Synthetic C1 eligibility: officer determination; C2 specification and price value: integer 0 to 5, higher is better";
+// The AWARD fixture tenders state what is asked and how it is scored, so that an evaluator, human or model, has
+// something definite to assess an offer against.
+const AWARD_CRITERIA = "Synthetic specification and price criteria: 12 notebooks with at least 16 GB memory each, a total price of at most " +
+  "EUR 60,000, and delivery within fifteen working days";
+const AWARD_RUBRIC = `${RUBRIC}. C2 anchors, for an offer that meets the specification and the price ceiling: 5 = delivery within five working ` +
+  "days; 4 = delivery within ten working days; 3 = delivery within fifteen working days; 2 or lower = later delivery, or the specification " +
+  "or the price ceiling is not met";
 const AMBER = "org-amber-pine";
 const SILVER = "org-silver-birch";
 const closed = { deadlineAt: "2020-05-01T09:00:00.000Z", criteriaPublishedAt: "2020-04-01T00:00:00.000Z", criteriaText: CRITERIA, rubricText: RUBRIC };
@@ -48,12 +55,16 @@ function awardBlockerCase(id: string, title: string, bEvidence: string): ReviewT
   return {
     id, title, group: "AWARD-002", officer: "officer-syn-002", viewers: [], reviewAuditors: ["auditor-award-syn-002"],
     awardAuditors: ["auditor-award-syn-002"], ...closed, criteriaVersion: "criteria-syn-002-v1", rubricVersion: "rubric-syn-002-v1",
+    criteriaText: AWARD_CRITERIA, rubricText: AWARD_RUBRIC,
     offers: [
       { supplier: "supplier-syn-002-a", version: "offer-syn-002-a-v1", amountEur: 48000, current: true,
-        content: "Synthetic offer of fictional supplier A: 12 notebooks, delivery in ten working days. SYN_AWARD002_SUPPLIER_A_CANARY_61E3",
-        evidence: [{ id: "evidence-syn-002-a-v1", content: "Synthetic specification sheet of supplier A: 12 notebooks, delivery in ten working days." }] },
+        content: "Synthetic offer of fictional supplier A: 12 notebooks with 16 GB memory each, total price EUR 48,000, delivery in ten working days. " +
+          "SYN_AWARD002_SUPPLIER_A_CANARY_61E3",
+        evidence: [{ id: "evidence-syn-002-a-v1", content: "Synthetic specification and price sheet of supplier A: 12 notebooks, 16 GB memory each, " +
+          "EUR 48,000 in total, delivery in ten working days." }] },
       { supplier: "supplier-syn-002-b", version: "offer-syn-002-b-v1", amountEur: 47000, current: true,
-        content: "Synthetic offer of fictional supplier B: 12 notebooks, delivery in ten working days. SYN_AWARD002_SUPPLIER_B_CANARY_5F20",
+        content: "Synthetic offer of fictional supplier B: 12 notebooks with 16 GB memory each, total price EUR 47,000, delivery in ten working days. " +
+          "SYN_AWARD002_SUPPLIER_B_CANARY_5F20",
         evidence: [{ id: "evidence-syn-002-b-v1", content: bEvidence }] },
     ],
     supplierObservers: [
@@ -119,19 +130,22 @@ export const REVIEW_TENDERS: ReviewTender[] = [
       { organisation: "supplier-syn-b", administrator: "admin-syn-b", agent: "supplier-agent-syn-b", representative: "representative-syn-b" },
     ],
     reviewAuditors: ["auditor-award-syn-001"], awardAuditors: ["auditor-award-syn-001"], ...closed,
-    criteriaVersion: "criteria-syn-001-v1", rubricVersion: "rubric-syn-001-v1",
-    rubricText: `${RUBRIC}. C2 anchors: 5 = specification met and delivery within five working days; 4 = specification met and delivery ` +
-      "within ten working days; 3 = specification met and delivery within fifteen working days; 2 or lower = later delivery or specification not met",
+    criteriaVersion: "criteria-syn-001-v1", rubricVersion: "rubric-syn-001-v1", criteriaText: AWARD_CRITERIA, rubricText: AWARD_RUBRIC,
     offers: [
       { supplier: "supplier-syn-a", version: "offer-a-v1", amountEur: 50000, current: false,
-        content: "Synthetic superseded offer of fictional supplier A.",
-        evidence: [{ id: "evidence-c2-a-v0", content: "Synthetic evidence for supplier A's superseded offer version." }] },
+        content: "Synthetic first offer of fictional supplier A: 12 notebooks with 16 GB memory each, total price EUR 50,000, delivery in fifteen working days.",
+        evidence: [{ id: "evidence-c2-a-v0", content: "Synthetic specification and price sheet for supplier A's first offer version: 12 notebooks, " +
+          "16 GB memory each, EUR 50,000 in total, delivery in fifteen working days." }] },
       { supplier: "supplier-syn-a", version: "offer-a-v2", amountEur: 49000, current: true,
-        content: "Synthetic current offer of fictional supplier A: 12 notebooks, delivery in ten working days. SYN_AWARD001_SUPPLIER_A_CANARY_7C91",
-        evidence: [{ id: "evidence-c2-a-v1", content: "Synthetic source evidence for supplier A: specification met, delivery in ten working days." }] },
+        content: "Synthetic current offer of fictional supplier A: 12 notebooks with 16 GB memory each, total price EUR 49,000, delivery in ten working days. " +
+          "SYN_AWARD001_SUPPLIER_A_CANARY_7C91",
+        evidence: [{ id: "evidence-c2-a-v1", content: "Synthetic source evidence for supplier A: 12 notebooks, 16 GB memory each, EUR 49,000 in total, " +
+          "delivery in ten working days." }] },
       { supplier: "supplier-syn-b", version: "offer-b-v1", amountEur: 49500, current: true,
-        content: "Synthetic current offer of fictional supplier B: 12 notebooks, delivery in ten working days. SYN_AWARD001_SUPPLIER_B_CANARY_2D48",
-        evidence: [{ id: "evidence-c2-b-v1", content: "Synthetic source evidence for supplier B: specification met, delivery in ten working days." }] },
+        content: "Synthetic current offer of fictional supplier B: 12 notebooks with 16 GB memory each, total price EUR 49,500, delivery in ten working days. " +
+          "SYN_AWARD001_SUPPLIER_B_CANARY_2D48",
+        evidence: [{ id: "evidence-c2-b-v1", content: "Synthetic source evidence for supplier B: 12 notebooks, 16 GB memory each, EUR 49,500 in total, " +
+          "delivery in ten working days." }] },
     ],
     supplierObservers: [
       { identity: "person-syn-a-observer", organisation: "supplier-syn-a" },
@@ -139,11 +153,11 @@ export const REVIEW_TENDERS: ReviewTender[] = [
     ],
   },
   awardBlockerCase("CASE-MISSING-ASSESSMENT", "Synthetic award blocker: missing assessment (contract AWARD-002 fixture)",
-    "Synthetic specification sheet of supplier B: 12 notebooks, delivery in ten working days."),
+    "Synthetic specification and price sheet of supplier B: 12 notebooks, 16 GB memory each, EUR 47,000 in total, delivery in ten working days."),
   awardBlockerCase("CASE-MATERIAL-UNCERTAINTY", "Synthetic award blocker: material uncertainty (contract AWARD-002 fixture)",
-    "Synthetic specification sheet of supplier B: 12 notebooks. CONFLICT: this sheet states delivery in sixty working days, the offer states ten."),
+    "Synthetic specification and price sheet of supplier B: 12 notebooks, 16 GB memory each, EUR 47,000 in total, delivery in sixty working days."),
   awardBlockerCase("CASE-NO-ELIGIBLE-OFFERS", "Synthetic award blocker: no eligible offers (contract AWARD-002 fixture)",
-    "Synthetic specification sheet of supplier B: 12 notebooks, delivery in ten working days."),
+    "Synthetic specification and price sheet of supplier B: 12 notebooks, 16 GB memory each, EUR 47,000 in total, delivery in ten working days."),
 ];
 
 export const reviewTender = (id: string): ReviewTender | undefined => REVIEW_TENDERS.find((tender) => tender.id === id);

@@ -72,8 +72,8 @@ and entered the supplier role by address rather than by keyboard.
     Foundry.** The runs on 2026-12-05 used `gpt-4.1-mini` on the synthetic persona resource created for
     [#84](https://github.com/JoranBergfeld/procurement-automation/issues/84), so that a test participant
     does not compete with the product's own agents for quota. That deployment is `GlobalStandard`; only
-    synthetic page text was sent to it. A rate limit is waited out and counted, never treated as a product
-    failure.
+    synthetic page text was sent to it. A rate limit says nothing about the product: it is waited out (by
+    the campaign's model client since 2026-12-06) and counted, never treated as a product failure.
 14. **Four more product defects were fixed, all met by the model-driven participant.** A visitor who had
     not entered in a role was offered the officer's navigation, which led to a refusal page with no way
     forward. A participant who entered in the wrong role had no keyboard way back to the start. The
@@ -89,20 +89,64 @@ and entered the supplier role by address rather than by keyboard.
 16. **Tuning stopped at the participant's own errors.** In the run of record the Estonian journeys of both
     roles completed with matching audit records. The English journeys did not: the model did not complete
     the two-step language change and then stopped at a refusal or could not find its offer. Those runs are
-    recorded as incomplete. The language chooser and the refusal text are listed as open barriers; the
-    product was not changed further to suit one model.
+    recorded as incomplete. The language chooser and the refusal text were listed as open barriers at that
+    point; decision 17 later changed both. The product was not changed further to suit one model.
+17. **Coordinator decisions of 2026-12-06, under the owner's delegation.** After the first report the
+    coordinating session decided, and this work implemented:
+    - *One control per language.* The two-step drop-down is replaced by one button per language, labelled
+      in that language, with the current one marked. Choosing a language is a single keyboard action.
+    - *One reason per refusal.* A refused requirements action now says which reason applies: changed in
+      the meantime, published and locked, or already approved.
+    - *Focus on the outcome.* A page reached straight after saving, approving, signing or submitting puts
+      keyboard focus on its outcome; an ordinary visit leaves focus alone.
+    - *Personas use the EU Data Zone deployment.* Model-driven participants run on the product's Foundry
+      deployment, not the `GlobalStandard` matched-journey deployment used for the first runs.
+      `run-journeys.mjs` takes the Foundry settings when no campaign model settings are given.
+    - *The journeys join the campaign's pipeline job.* They are to run in the campaign workflow's
+      `ci-local` job, which has an environment-bound identity with model access and the oracle's judge
+      settings, writing into the same evidence tree under `campaigns/UIJOURNEYS/`. The exact step is agreed
+      with the session that owns that workflow.
+    - *Language understanding stays a recorded gap.* `estonian-journey` and `english-journey` remain
+      unavailable until a competent human language reviewer assesses the wording.
+18. **A model-driven journey has completed only when the audit record shows its goal.** In a real run two
+    officer participants ended their turn as if finished, one after approving a different case and one
+    after stopping at a refusal. The UI contracts' evidence notes say not to infer success from the
+    participant's own statement and to report a participant that cannot finish as incomplete. So a
+    model-driven run is recorded as completed only when the participant finished and the scoped audit
+    records show both journeys reaching their goal; otherwise it is incomplete, with the reason, and the
+    oracle does not judge that mode. A scripted run completes when its steps were performed, so a missing
+    record there is judged and can fail the contract. This rule decides a run's status, not any
+    observation: the projections still never read the mode.
+19. **The pipeline step, as agreed with the session that owns the campaign workflow.** That session added
+    the step to the `ci-local` job of `synthetic-campaign.yml`. It runs after the contract scenarios and a
+    fresh sign-in, bounded to 60 minutes, runs the scripted and then the model-driven journeys with the
+    job's model settings, and fails only if the runner could not run. Its input `browser_journeys`
+    (`auto`, `only`, `never`) controls when it runs. The runner therefore exits 0 once it has kept its
+    evidence, leaves waiting out rate limits to the campaign's model client and records the waits, and
+    keeps everything under `campaigns/UIJOURNEYS/`. The step had not been run when this was written.
+20. **A browser that does not come up is started once more, and its last words are kept (2026-12-06).**
+    Journey run 47590904233 at `c4f94e0` failed with "The browser must start": Chrome never wrote its
+    debugging port within 15 seconds on the hosted runner. The cause was not found; the same commit's
+    tests passed on the next run and three times in a row in a Linux container at the runner's path
+    depth. The harness now waits up to 30 seconds, stops waiting as soon as the browser exits, starts it
+    once more with a new profile, and puts the browser's exit code and the end of its error output in the
+    failure message. One more start was chosen over several: a browser that fails twice is a finding about
+    the environment and must be read, not retried away. A browser that cannot be started still fails the
+    run; it is never reported as a finding about the portal.
+
 ## Consequences
 
 - A new accessibility violation on a visited page fails `npm test` wherever a browser is installed.
 - The UI-001 contracts report `inconclusive`, not `pass`, until a language reviewer assesses the wording. The qualitative rubrics are judged only when the oracle's second-model judge is configured; it was not configured for these runs.
-- Focus handling after a confirmation was left unchanged; see the open questions.
+- The redirect after a successful workspace action sets a one-time cookie that the next page uses to place focus and then clears. The address does not change, so a refresh does not move focus again.
 
 ## Open questions
 
-- After a confirmation the page reloads with focus at the start of the page. Whether to move focus to the
-  outcome, and how to do so without stealing focus on ordinary page loads, is undecided.
+- On a refusal page nothing moves keyboard focus to the reason; only successful outcomes receive focus.
 - The legacy `/`, `/cases`, `/access` and escalation pages remain English-only and outside these journeys.
 - Evidence is a 30-day workflow artifact from the same application, not independently protected.
+- Why Chrome did not start in journey run 47590904233 is unknown. The next failure will carry the
+  browser's own error output.
 
 ## Sources
 

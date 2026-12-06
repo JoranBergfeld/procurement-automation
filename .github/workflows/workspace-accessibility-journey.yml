@@ -60,7 +60,7 @@ jobs:
         env:
           BILINGUAL_EVIDENCE_DIR: ${{ runner.temp }}/bilingual-evidence
         run: |
-          if [ ! -f "$BILINGUAL_EVIDENCE_DIR/scripted/journey.json" ]; then
+          if [ ! -f "$BILINGUAL_EVIDENCE_DIR/campaigns/UIJOURNEYS/journeys/scripted/journey.json" ]; then
             echo "No journey evidence was produced; see the test step." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -68,7 +68,7 @@ jobs:
             "Browser: \(.browser). axe-core \(.axe.version), rules tagged \(.axe.tags | join(", ")). Findings: \(.findings | length).", "",
             "| Role | Language | Fixture | Journey | Audit record matches | Pages checked |", "|---|---|---|---|---|---|",
             (.journeys[] | "| \(.role) | \(.language) | \(.fixture) | \(.status) | \(.record_matches) | \(.pages | length) |")' \
-            "$BILINGUAL_EVIDENCE_DIR/scripted/journey.json" >> "$GITHUB_STEP_SUMMARY"
+            "$BILINGUAL_EVIDENCE_DIR/campaigns/UIJOURNEYS/journeys/scripted/journey.json" >> "$GITHUB_STEP_SUMMARY"
           {
             echo ""
             echo "Observations kept for the scenario oracle:"

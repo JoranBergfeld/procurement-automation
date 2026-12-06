@@ -72,10 +72,16 @@ test("a procurement reviewer reads a case's effective limits and blocked attempt
     const { attempt_id, created_at, ...attempt } = view.json.blocked_attempts[0];
     assert.deepEqual(attempt, {
       action: "record-value-commitment", status: "blocked", reason: "case-limit-exceeded", case_limits_version: "case-limits-v1",
-      attempted_by: "officer-case-001",
+      requested_case_limits_version: "case-limits-v1", attempted_by: "officer-case-001",
       escalation: { id: "SYN-LIMIT-001-ESC-1", status: "Open", reason: "case-limit-exceeded", responsible_role: "procurement-reviewer",
         blocking_scope: ["consequential-action"] },
     });
+
+    // A request that names a version other than the one in force shows both, so the two can be told apart.
+    await post("officer-case-001", "/limits/SYN-LIMIT-001/actions", { action: "record-value-commitment", value_eur: "100", case_limits_version: "case-limits-v0" });
+    const outdated = (await get("reviewer-esc-001", "/officer/cases/SYN-LIMIT-001/limits-review")).json.blocked_attempts.at(-1);
+    assert.deepEqual([outdated.reason, outdated.case_limits_version, outdated.requested_case_limits_version],
+      ["stale-case-limits-version", "case-limits-v1", "case-limits-v0"]);
 
     for (const identity of ["supplier-case-001", "staff-case-002", "auditor-limit-001", "agent-amber-pine-01"]) {
       assert.equal((await get(identity, "/officer/cases/SYN-LIMIT-001/limits-review")).status, 403, `${identity} has no reviewer view`);

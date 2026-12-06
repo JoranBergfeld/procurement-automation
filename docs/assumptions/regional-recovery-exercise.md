@@ -22,11 +22,15 @@ is validated for real use.
 5. **Marker offers represent supplier offers for durability.** They use the
    same lifecycle, fence and storage, but a fictional operator submits them
    without supplier gateway authorisation.
-6. **The delegated instruction is the approval.** The sandbox run recorded the
-   repository owner's delegated instruction as the business-owner approval and
-   an agent as operator. No named human approved the specific failover.
+6. **The delegated instruction is the approval.** The sandbox runs and the
+   qualification run of 2026-12-06 recorded the repository owner's delegated
+   instruction as the business-owner approval and an agent as operator. No
+   named human approved the specific failover.
 7. **The qualification environment behaves like the validation group.** Same
-   SQL design, different journey mechanism. Unverified until the exercise is run there.
+   SQL design, different journey mechanism. *Evidence:* the exercise ran there
+   once on 2026-12-06 and completed; discovery and log reading worked, and
+   failover took 102 s against 54 to 82 s in the validation group. One run;
+   prod-sim is still unverified.
 8. **Evidence and decisions stay in one store.** The consistency check covers
    that store only. A separate evidence store would need the check extended
    ([research](../research/regional-failover-evidence-consistency.md)).
@@ -39,6 +43,12 @@ is validated for real use.
 10. **The operator's type comes from the exercise definition.** In the
     controlled exercise the acting mock identity is recorded with the type its
     entry in the authorised list declares. Mock identities are impersonable.
+11. **Reading the standby journey's output marks the workflow as restored.**
+    The drill's recovery time ends when it has read a successful standby
+    journey from Log Analytics, not when the journey finished. *Evidence:* in
+    the qualification run that read came 413 s after the journey ended. The
+    recorded time is therefore an upper bound on this run's recovery, taken as
+    acceptable for a first measurement.
 
 ## Impact if false
 
@@ -49,10 +59,11 @@ is validated for real use.
 - 7: the first qualification run may fail on discovery or log reading rather than on recovery.
 - 8: decisions could reference evidence that was not recovered without the check noticing.
 - 9, 10: a DEPLOY-002 verdict would be read as recovery or attribution evidence, which it is not.
+- 11: the recorded recovery time would overstate or, if the log source were ever faster than the workflow, misstate when service returned.
 
 ## Validation
 
-Owner: Unknown. Triggers: the first exercise against qualification; any change
+Owner: Unknown. Triggers: the first exercise against prod-sim; any change
 of the evidence store; before real use, an exercise with a named human operator
 and business owner, and a decision on unplanned-failover testing.
 

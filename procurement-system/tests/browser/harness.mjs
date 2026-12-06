@@ -1,6 +1,6 @@
 // Drives a locally installed Chromium-based browser over the DevTools protocol, using keyboard input only.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, resolve } from "node:path";
@@ -39,7 +39,18 @@ export async function startPortal(root) {
 
 let launches = 0;
 
+class BrowserDidNotStart extends Error {}
+
+/** Starts the browser. A browser that does not come up is started once more before the failure is reported. */
 export async function openBrowser(executable, root) {
+  try { return await launch(executable, root); } catch (error) {
+    if (!(error instanceof BrowserDidNotStart)) throw error;
+    process.emitWarning(`${error.message}; starting the browser once more`);
+    return launch(executable, root);
+  }
+}
+
+async function launch(executable, root) {
   // One throwaway profile per launch, so a profile that could not be removed never blocks the next browser.
   const dir = resolve(root, `.browser-check-${process.pid}-${++launches}`);
   mkdirSync(dir);
@@ -47,11 +58,26 @@ export async function openBrowser(executable, root) {
     "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "about:blank"],
   // On Linux the browser keeps a socket under TMPDIR, and a socket path has a short length limit. Reaching the
   // profile through the working directory keeps that path short however deep the checkout is.
-  { cwd: root, env: { ...process.env, TMPDIR: `/proc/self/cwd/${basename(dir)}` }, stdio: "ignore" });
+  { cwd: root, env: { ...process.env, TMPDIR: `/proc/self/cwd/${basename(dir)}` }, stdio: ["ignore", "ignore", "pipe"] });
+  // What the browser said on its way down is the only clue when it does not start.
+  let said = "";
+  browser.stderr.on("data", (chunk) => { said = (said + chunk).slice(-1500); });
+  const exited = new Promise((done) => browser.once("exit", done));
+  const running = () => browser.exitCode === null && browser.signalCode === null;
   let socket;
+  let quit;
   const close = async () => {
+    // Ask the browser to close first: it then ends its own helper processes. A killed browser leaves helpers behind
+    // on Windows, and they hold the profile directory and the error pipe.
+    if (running() && quit) await Promise.race([quit().then(() => exited, () => {}), new Promise((r) => setTimeout(r, 5000).unref())]);
     socket?.close();
-    if (browser.exitCode === null && browser.signalCode === null) { browser.kill(); await once(browser, "exit"); }
+    if (running()) {
+      if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(browser.pid), "/T", "/F"], { stdio: "ignore" });
+      if (running()) browser.kill();
+      await exited;
+    }
+    // A helper that is still alive holds the error pipe open; an open pipe would keep this process from ending.
+    browser.stderr.destroy();
     // The browser's helper processes can hold profile files for a while after it exits. A profile that cannot be
     // removed is left behind (it is ignored by git) with a warning; it must never fail or hang a journey.
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 }); } catch (error) {
@@ -59,12 +85,32 @@ export async function openBrowser(executable, root) {
     }
   };
   try {
+    // The browser writes its debugging port to a file and starts listening a moment later. Wait for a complete
+    // port number and for the endpoint to answer, not just for the file to appear.
     const portFile = resolve(dir, "DevToolsActivePort");
-    for (let i = 0; i < 150 && !existsSync(portFile); i++) await new Promise((r) => setTimeout(r, 100));
-    assert.ok(existsSync(portFile), "The browser must start");
-    const port = readFileSync(portFile, "utf8").split("\n")[0];
-    const version = (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()).Browser;
-    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    const pause = () => new Promise((r) => setTimeout(r, 100));
+    let port = "";
+    for (let i = 0; i < 300 && !/^\d+$/.test(port) && browser.exitCode === null && browser.signalCode === null; i++) {
+      // On Windows the browser can still hold the file while it writes it; a busy file is read again on the next turn.
+      if (existsSync(portFile)) {
+        try { port = readFileSync(portFile, "utf8").split("\n")[0].trim(); }
+        catch (error) { if (error.code !== "EBUSY") throw error; }
+      }
+      if (!/^\d+$/.test(port)) await pause();
+    }
+    if (!/^\d+$/.test(port)) {
+      throw new BrowserDidNotStart(`The browser must start (exit code ${browser.exitCode}, signal ${browser.signalCode}): ${said.trim() || "it said nothing"}`);
+    }
+    const endpoint = async (path) => {
+      for (let attempt = 0; ; attempt++) {
+        try { return await (await fetch(`http://127.0.0.1:${port}${path}`)).json(); } catch (error) {
+          if (attempt >= 50) throw error;
+          await pause();
+        }
+      }
+    };
+    const version = (await endpoint("/json/version")).Browser;
+    const targets = await endpoint("/json/list");
     socket = new WebSocket(targets.find((target) => target.type === "page").webSocketDebuggerUrl);
     await once(socket, "open");
     let id = 0;
@@ -86,6 +132,7 @@ export async function openBrowser(executable, root) {
       pending.set(current, { resolve: (value) => { clearTimeout(timeout); resolve(value); }, reject: (error) => { clearTimeout(timeout); reject(error); } });
       socket.send(JSON.stringify({ id: current, method, params }));
     });
+    quit = () => cmd("Browser.close");
     const evaluate = async (expression) => {
       const { result, exceptionDetails } = await cmd("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
       if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);

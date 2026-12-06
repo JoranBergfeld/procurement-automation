@@ -233,11 +233,21 @@ function blockingEscalation(db: DatabaseSync, caseId: string): boolean {
   });
 }
 
-function currentComparison(db: DatabaseSync, caseId: string, id: string): Row | undefined {
+// The latest comparison of unchanged inputs, whether or not an escalation blocks its use.
+function latestUnchangedComparison(db: DatabaseSync, caseId: string, id: string): Row | undefined {
   const comparison = db.prepare("SELECT * FROM award_comparisons WHERE comparison_id = ? AND tender_id = ?").get(id, caseId) as Row | undefined;
   const latest = db.prepare("SELECT comparison_id FROM award_comparisons WHERE tender_id = ? ORDER BY id DESC LIMIT 1").get(caseId) as Row | undefined;
-  return comparison && latest?.comparison_id === id && comparison.input_hash === hash(selectedInputs(db, caseId)) &&
-    !blockingEscalation(db, caseId) ? comparison : undefined;
+  return comparison && latest?.comparison_id === id && comparison.input_hash === hash(selectedInputs(db, caseId)) ? comparison : undefined;
+}
+
+function currentComparison(db: DatabaseSync, caseId: string, id: string): Row | undefined {
+  return blockingEscalation(db, caseId) ? undefined : latestUnchangedComparison(db, caseId, id);
+}
+
+// Why a comparison cannot be used: an open escalation blocks an unchanged comparison; otherwise it is out of date.
+// An officer who is told "stale" rebuilds in vain while an escalation is what stands in the way.
+function unusableComparison(db: DatabaseSync, caseId: string, id: string): Record<string, string> {
+  return latestUnchangedComparison(db, caseId, id) ? { status: "blocked", reason: "open award escalation" } : { status: "stale-comparison" };
 }
 
 export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
@@ -315,7 +325,7 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
   }
   if (url.pathname === `${prefix}/agent`) {
     const comparison = currentComparison(db, caseId, values.get("comparison_id") ?? "");
-    if (!comparison) { json(res, 409, { status: "stale-comparison" }); return true; }
+    if (!comparison) { json(res, 409, unusableComparison(db, caseId, values.get("comparison_id") ?? "")); return true; }
     const snapshot = JSON.parse(comparison.snapshot);
     const input: ComparisonInput = {
       comparisonId: comparison.comparison_id, criteriaVersion: snapshot.criteria_version,
@@ -406,7 +416,7 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
   }
   if (url.pathname === `${prefix}/inspect`) {
     const comparison = currentComparison(db, caseId, values.get("comparison_id") ?? "");
-    if (!comparison) { json(res, 409, { status: "stale-comparison" }); return true; }
+    if (!comparison) { json(res, 409, unusableComparison(db, caseId, values.get("comparison_id") ?? "")); return true; }
     db.prepare("INSERT INTO award_inspections (comparison_id, officer, inspected_at, tender_id) VALUES (?, ?, ?, ?)")
       .run(comparison.comparison_id, user, now, caseId);
     json(res, 201, { status: "inspected", comparison_id: comparison.comparison_id, comparison: JSON.parse(comparison.snapshot) }); return true;
