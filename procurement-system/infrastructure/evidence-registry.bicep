@@ -2,11 +2,15 @@
 // One content-addressed OCI artifact per campaign. Each environment's journey identity may push; its release
 // (CI) identity may pull; the product runtime identities have no role here. A storage account cannot serve this
 // purpose in the sandbox: a tenant policy forces storage public network access off, so a hosted runner could not read it.
-//   az deployment group create --subscription <id> --resource-group rg-procurement-evidence-synthetic \
-//     --template-file infrastructure/evidence-registry.bicep
+// The shared-resource pipeline deploys the registry with environments=[]; grants remain an owner action.
 targetScope = 'resourceGroup'
 
 param location string = 'swedencentral'
+
+@minLength(1)
+param costCenter string = 'procurement-synthetic'
+@minLength(1)
+param owner string = 'JoranBergfeld'
 
 @description('Basic is enough for synthetic evidence. The registry stays reachable by hosted runners and by the private jobs.')
 @allowed(['Basic', 'Standard', 'Premium'])
@@ -19,6 +23,8 @@ var abbreviation = { test: 'tst', qualification: 'qual', 'prod-sim': 'psim' }
 var acrPush = '8311e382-0749-4cb8-b61a-304f252e45ec'
 var acrPull = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
 var tags = {
+  'cost-center': costCenter
+  owner: owner
   'data-classification': 'synthetic-only'
   'not-production': 'true'
   purpose: 'campaign-evidence'
@@ -34,14 +40,25 @@ resource releases 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' 
   name: 'id-procurement-${environment}-release'
 }]
 
-resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
+resource registry 'Microsoft.ContainerRegistry/registries@2025-06-01-preview' = {
   name: 'crprocevid${take(uniqueString(resourceGroup().id), 8)}'
   location: location
   tags: tags
   sku: { name: sku }
   properties: {
     adminUserEnabled: false
+    anonymousPullEnabled: false
+    dataEndpointEnabled: false
     publicNetworkAccess: 'Enabled'
+    roleAssignmentMode: 'LegacyRegistryPermissions'
+    encryption: {
+      status: 'disabled'
+    }
+    policies: {
+      azureADAuthenticationAsArmPolicy: {
+        status: 'enabled'
+      }
+    }
   }
 }
 

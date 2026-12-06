@@ -83,7 +83,7 @@ class SupplierAgentTests(unittest.TestCase):
                             and event["result"] == "allowed"
                             for event in json.loads(audit)["events"]))
 
-    def test_scoped_agent_submits_exact_simulated_signed_offer_through_v1_gateway(self):
+    def test_scoped_sdk_submission_does_not_require_reference_agent_approval(self):
         self.grant("agent-amber-pine-01", "org-amber-pine", "SYN-LIMIT-001", "submit-offer")
         status, _, limits = self.request("/limits/SYN-LIMIT-001/publish", self.login("officer-case-001"), {
             "policy_version": "policy-limits-v3",

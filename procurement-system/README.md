@@ -2,7 +2,9 @@
 
 This is a local demonstration for #82, not a procurement service. Use fictional
 data only. It does not publish notices, make legal decisions, authenticate real
-people or provide real signatures. Mock identities and permissions are fixed in
+people or provide legally valid procurement signatures. The optional
+[signed A2A/X-Road prototype](docs/a2a-xroad-profile.md) verifies cryptographic
+signatures for synthetic messages only. Mock identities and permissions are fixed in
 the application; anyone with local access can impersonate them. The server
 binds to loopback only. Do not expose it on a network or use it for real data.
 
@@ -38,6 +40,10 @@ npm test
 npm start
 ```
 
+The lockfile uses public npm registry URLs. The release Dockerfile pins both
+Node base images by digest; Dependabot proposes Docker digest updates weekly.
+Pull-request CI checks the pins and builds the image without publishing it.
+
 `npm test` first runs `scripts/prepare-eforms-sdk.mjs`, which downloads the
 pinned eForms SDK and SchXslt from Maven Central, verifies their SHA-256 and
 compiles the SDK rules into `.eforms-sdk/` (ignored by Git). The first run
@@ -47,9 +53,11 @@ the tests; without the prepared rules every notice validation is inconclusive.
 
 Open `http://127.0.0.1:3000`, select the fictional officer, and create a
 synthetic case. A reference must end in `-SYNTHETIC`. The agent is a
-model-driven Requirement Structuring agent (L3) using the shared Foundry
-inference runtime. The case creation form requests a proposal, not an applied
-draft. Review its description, quantity, notice title and uncertainties at
+model-driven Requirement Structuring agent (L2) using the shared Foundry
+inference runtime; the [autonomy decision](../docs/decisions/agent-autonomy.md)
+records the remaining historical prompt-label discrepancy. The case creation
+form requests a proposal, not an applied draft. Review its description,
+quantity, notice title and uncertainties at
 `/cases/<reference>/requirements-agent`; explicitly accept the exact proposal,
 then apply it as **unapproved** requirements and notice drafts. Correct the
 requirements and explicitly approve the current version. Edits create new
@@ -139,9 +147,10 @@ and qualitative results; neither an agent run nor human draft acceptance
 qualifies a release.
 
 `FOUNDRY_LIVE_TEST=1 npm run test:live-foundry` opts into live smoke tests.
-Use only authorised synthetic inputs and the approved sandbox scope. The L3
-smoke makes no human approval and does not apply or publish anything; it is
-inference evidence, not scenario acceptance or production qualification.
+Use only authorised synthetic inputs and the approved sandbox scope. The
+Requirement Structuring smoke makes no human approval and does not apply or
+publish anything; it is inference evidence, not scenario acceptance or
+production qualification.
 
 ## Foundry Evaluation agent (L2, #96 and #99)
 
@@ -516,8 +525,10 @@ service is used.
 
 ### Model-driven Buyer Negotiation agent: clarification task
 
-The case-study L3 buyer agent is `src/agents/buyer-clarification.ts`. It uses
-the shared `AgentDefinition`/`runAgent` runtime and centrally configured
+The L2 clarification task is `src/agents/buyer-clarification.ts`; the
+[autonomy decision](../docs/decisions/agent-autonomy.md) describes the
+per-action boundaries. It uses the shared `AgentDefinition`/`runAgent`
+runtime and centrally configured
 Foundry inference (`FOUNDRY_OPENAI_ENDPOINT`, `FOUNDRY_MODEL_DEPLOYMENT`,
 `FOUNDRY_MODEL_NAME`, `FOUNDRY_MODEL_VERSION`). An unconfigured or unavailable
 model fails closed; there is no deterministic drafting fallback.
@@ -1125,14 +1136,9 @@ lifecycle facts.
 `job-procurement-<tst|qual|psim>-pri-tenders` that runs the campaign in the
 `deployed` profile as the journey identity against the internal app and
 pushes one evidence artifact to the evidence registry. Two one-off
-deployments belong to it and were made on 2026-12-06:
-
-```sh
-az deployment group create --subscription <id> --resource-group rg-procurement-evidence-synthetic \
-  --template-file infrastructure/evidence-registry.bicep
-az deployment group create --subscription <id> --resource-group rg-procurement-foundry-synthetic \
-  --template-file infrastructure/foundry-access.bicep
-```
+deployments were made on 2026-12-06. The registry configuration now belongs to
+the shared-resource promotion path below. The existing evidence and Foundry
+role grants remain an owner action; that path does not replay or change RBAC.
 
 **Workflow.** `.github/workflows/synthetic-campaign.yml` ("Synthetic tender
 campaign") is manual. Inputs: `environment` (`prod-sim`, `qualification` or
@@ -1508,7 +1514,8 @@ What is deployed (`infrastructure/main.bicep`, Azure Verified Modules plus expli
 - The image is referenced by digest only; `azure.yaml` has no `services` and its
   preprovision hook (`scripts/preprovision-check.mjs`) refuses tags, unknown
   environments and unexpected resource groups.
-- `infrastructure/shared-registry.bicep` bootstraps the Premium registry once.
+- `infrastructure/shared-registry.bicep` defines the existing Premium registry;
+  its shared-resource promotion is separate from application promotion.
 
 Executable paths (dry run unless `--execute`; every Azure call names `--subscription`):
 
@@ -1585,15 +1592,27 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
   was waiting for test-environment approval.
 - Real recovery timing is wall-clock and is not a production SLA.
 
-Bootstrap order (only after an approved target subscription):
+Bootstrap order for the existing sandbox (only after an approved target subscription):
 
-1. Create `rg-procurement-shared-synthetic` and deploy `shared-registry.bicep`.
-2. Bootstrap the protected GitHub environments and Azure OIDC identities below.
-3. After approval, manually dispatch `Attested synthetic promotion` from a
+Cost allocation tags use interim delegated defaults `cost-center=procurement-synthetic`
+and `owner=JoranBergfeld`, pending owner ratification. Protected environment variables
+`PROCUREMENT_COST_CENTER` and `PROCUREMENT_RESOURCE_OWNER` optionally override them
+for application promotion; unset or empty variables do not block promotion. For
+shared resources, overrides belong in the reviewed `shared-resources.json` target
+parameters instead. Current deployments and alert gaps are described in the
+[cost decision](../docs/decisions/cost-tags-and-alerts.md); do not use manual
+deployment commands in place of the gated, attested-promotion workflow.
+
+1. The owner configures the shared-resource environments, identities and scoped
+   permissions described in the shared-resource decision below.
+2. The owner reviews the shared-resource what-if and, when ready, dispatches and
+   approves the `shared` target of `Attested synthetic promotion`.
+3. Bootstrap the application environments and their Azure OIDC identities below.
+4. After approval, manually dispatch the `application` target from a
    reviewed ref. It builds once and promotes the same digest through all stages.
    Each stage waits for SQL bootstrap, migration and both permission probes
    before running the private journey.
-4. Download the three promotion ledger artifacts and pass them to
+5. Download the three promotion ledger artifacts and pass them to
    `deploy:collect` as repeated `--ledger` options in promotion order (earlier
    runs' ledgers first) to observe the real resources in all environments. A successful workflow alone
    does not approve the contracts or establish qualification.
@@ -2034,10 +2053,92 @@ tests use definitions with different schedules and show that the report follows
 the input (210 minutes is reported as met, 270 as unmet, an unauthorised
 operator is refused).
 
+### Shared-resource promotion and drift
+
+The `shared` target of `.github/workflows/attested-promotion.yml` compiles the
+templates and manifest in `infrastructure/shared-resources.json`, attests the
+bundle's provenance and SPDX SBOM, and verifies both before producing a what-if.
+After the owner reviews that plan and approves the protected `shared` environment,
+the workflow verifies the same bundle and repeats the what-if. It stops before
+deployment if the plan changed, an existing target would be recreated, an
+unexpected resource would be affected, or a Foundry deployment is unmanaged.
+Deployments are incremental and do not write role assignments.
+
+The owner must first set up `shared-preview` and `shared`, their separate OIDC
+identities and the exact scoped grants in the
+[shared-resource decision](../docs/decisions/shared-resource-deployment.md).
+Neither environment nor any Azure permissions were created by this change.
+After setup, the owner dispatches from `main` and approves the `build` and
+`shared` gates:
+
+```powershell
+gh workflow run attested-promotion.yml --ref main -f target=shared --repo JoranBergfeld/procurement-automation
+```
+
+`.github/workflows/shared-resource-what-if.yml` previews same-repository pull
+requests that change infrastructure or the shared workflows, and checks drift
+daily at 04:37 UTC with the separate preview identity. Fork pull requests in
+that scope fail explicitly rather than receive that identity. Reports
+show resource IDs, property paths and selected non-sensitive values; other values
+are hashed. The current ARM baseline predicts cost-tag changes to both registries
+and Foundry resources, plus shared-registry and provider-managed Foundry fields.
+The scheduled check will fail until those predictions are resolved; it must not
+be interpreted as a clean baseline.
+
+Before approving `shared`, inspect the full what-if privately with an authorised
+Azure identity. Use the run ID, attempt and full source SHA from the pending
+workflow run; this downloads and verifies its exact bundle, then runs the same
+read-only what-if for every target. Do not publish the raw output.
+
+```powershell
+$run = "<run-id>"; $attempt = "<run-attempt>"; $sha = "<full-source-sha>"
+$work = Join-Path ([IO.Path]::GetTempPath()) "shared-resource-review-$run-$attempt"
+New-Item -ItemType Directory -Path $work -ErrorAction Stop | Out-Null
+gh run download $run --repo JoranBergfeld/procurement-automation `
+  --name "shared-resources-$run-$attempt" --dir $work
+if ($LASTEXITCODE -ne 0) { throw "Bundle download failed" }
+$archive = Join-Path $work "shared-resources.tar"
+foreach ($type in @("https://slsa.dev/provenance/v1", "https://spdx.dev/Document/v2.3")) {
+  gh attestation verify $archive --repo JoranBergfeld/procurement-automation `
+    --signer-workflow "JoranBergfeld/procurement-automation/.github/workflows/attested-promotion.yml" `
+    --source-digest $sha --source-ref "refs/heads/main" --deny-self-hosted-runners --predicate-type $type
+  if ($LASTEXITCODE -ne 0) { throw "Bundle attestation verification failed" }
+}
+tar -xf $archive -C $work
+if ($LASTEXITCODE -ne 0) { throw "Bundle extraction failed" }
+$manifest = Get-Content (Join-Path $work "manifest.json") -Raw | ConvertFrom-Json
+foreach ($target in $manifest.targets) {
+  $values = @{}
+  foreach ($property in $target.parameters.PSObject.Properties) {
+    $values[$property.Name] = @{ value = $property.Value }
+  }
+  $parameters = @{
+    '$schema' = "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#"
+    contentVersion = "1.0.0.0"
+    parameters = $values
+  }
+  $parameterFile = Join-Path $work "$($target.name)-parameters.json"
+  [IO.File]::WriteAllText($parameterFile, ($parameters | ConvertTo-Json -Depth 100), [Text.UTF8Encoding]::new($false))
+  $template = Join-Path (Join-Path $work "templates") "$($target.template).json"
+  az deployment group what-if --subscription "fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77" `
+    --resource-group $target.resourceGroup --name "shared-$($target.name)" `
+    --template-file $template --parameters "@$parameterFile" --mode Incremental `
+    --no-prompt --validation-level ProviderNoRbac --output json
+  if ($LASTEXITCODE -ne 0) { throw "What-if failed for $($target.name)" }
+}
+```
+
+This adopts the two existing registries and the shared Foundry account and its
+product and judge deployments in place. It does not create missing registries or
+accounts, manage the protected held-out registry, grant RBAC, replace the
+separate Global Standard persona deployment (#160), or implement the naming
+migration (#155). The active West Europe FTL4 Fabric trial remains a documented
+synthetic-only exception; the paid F2 template is not deployed by this workflow.
+
 ### Attested promotion workflow: one-time setup and execution
 
-`.github/workflows/attested-promotion.yml` is manual-only (`workflow_dispatch`).
-Its `build` environment pushes a Linux/amd64 image **by digest without a release
+`.github/workflows/attested-promotion.yml` is manual-only (`workflow_dispatch`);
+`application` remains the default target. Its `build` environment pushes a Linux/amd64 image **by digest without a release
 tag**, signs GitHub build provenance, scans that exact digest for an SPDX JSON
 SBOM, and signs the SBOM. Both attestations are stored in GitHub and ACR.
 `test` -> `qualification` -> `prod-sim` call `promote-environment.yml` with the
@@ -2358,7 +2459,7 @@ Configuration is read from environment variables:
 | `FABRIC_WORKSPACE_ADMIN_OBJECT_IDS` | Comma-separated Entra object IDs to grant workspace Admin. |
 | `FABRIC_AZURE_CAPACITY_RESOURCE_ID` | Set this to use the paid F2 capacity from `infrastructure/fabric-capacity.bicep`. The script resumes it and always suspends it again. Creating or resizing that capacity needs a cost approval. |
 
-Fabric holds rebuildable synthetic analytics only. It is not the authoritative store. See [the decision](../docs/decisions/fabric-kpi-reporting.md) and [the assumptions](../docs/assumptions/fabric-kpi-reporting.md).
+Fabric holds rebuildable analytics, not the authoritative store. System and campaign data are synthetic; an optional public-source baseline is labelled separately. See [the decision](../docs/decisions/fabric-kpi-reporting.md) and [the assumptions](../docs/assumptions/fabric-kpi-reporting.md).
 
 `fabric:apply` also publishes a tender campaign export when given `--campaign-manifest=<file>` or `FABRIC_CAMPAIGN_MANIFEST`. Each run mode becomes its own dataset. Campaign data has no oracle contract, so it is reconciled against its source digest, the round-trip recompute and a separately written SQL recompute over the workspace images. That SQL recompute is a second implementation by the same session over the same images; it is not independent evidence.
 
@@ -2370,6 +2471,65 @@ node scripts/fabric-report-visuals.mjs --evidence=fabric-kpi-evidence.json
 ```
 
 This renders the report in headless Edge, exports what each visual shows (card values, table row counts) and saves a screenshot next to the evidence file. The tenant disables the Power BI export-to-image API, so this is the only render path.
+
+### External public-data baseline (#149)
+
+The [source assessment](../docs/research/issue-149-comparator-sources.md)
+compares the register, TED and the Scoreboard. TED does not establish whether
+agents were used, the original publication or start, last signature, review
+applications or human effort. Its records are **candidates**, not a verified
+no-agent counterfactual. The source's tender count and the system's distinct
+bidder count can have different definitions.
+
+Retrieve Estonian standard TED calls and results into a new snapshot **outside
+the repository**. Node and the locked project dependencies are required:
+
+```powershell
+node scripts\ingest-ted-baseline.mjs --output=C:\baseline\ted-snapshot.json
+# Optional historical publication cutoff: --through=2026-12-06
+```
+
+The output file must not already exist. The job retains only public references,
+matching dimensions, permitted aggregate fields and provenance; it does not
+copy supplier names, bids, audit records or free text. It uses point-in-time
+iteration independently for each notice type, rejects incomplete pagination,
+and paces XML downloads; TED's fair-use limits also apply to other users of
+the same IP. Calls are deduplicated by procedure; only
+unambiguous, consistent single-call, single-result, single-lot XML statistics
+are used.
+The earliest retrieved post-reform call is not necessarily the original.
+
+The Fabric exporter has an external-baseline integration for
+`--baseline=<snapshot>` or `FABRIC_EXTERNAL_BASELINE`, but **refuses external
+publication** under the current [synthetic-only data gate](../docs/decisions/personal-data-release-gate.md).
+The local table builders and fake-port tests remain usable; no flag bypasses
+the gate. The optional `--comparison-contexts=<file>` or
+`FABRIC_COMPARISON_CONTEXTS` is supplied alongside a campaign manifest. Context is keyed by
+campaign unit ID and declares `procedureType`, `estimatedValueEurExVat`,
+`contractNature` and `buyerType`; the codes must match TED's codes exactly.
+An optional `sourceRecordId` excludes that same TED procedure. For example:
+
+```json
+{
+  "synthetic-unit-id": {
+    "procedureType": "open",
+    "estimatedValueEurExVat": 80000,
+    "contractNature": "services",
+    "buyerType": "body-pl"
+  }
+}
+```
+
+These are supplemental synthetic declarations, not product fields. Missing or
+conflicting dimensions do not match. The report shows the external candidate
+mean beside each system KPI, both definitions, observed/eligible counts,
+unknown applicability, source terms, as-of and match limitations. Empty cells
+are not zero. Publication needs both an approved data-handling decision and an
+authorised gated promotion path; the current application-promotion workflow
+does not run this exporter. Local fake-port and Parquet checks are not a live
+Fabric deployment. See the
+[decision](../docs/decisions/public-data-no-agent-baseline.md) and
+[assumptions](../docs/assumptions/public-data-no-agent-baseline.md).
 
 ### Explicit effort and campaign reports (#100, #103, #104)
 

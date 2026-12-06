@@ -14,17 +14,22 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 
 ## Current records
 
+- [Cost tags and alerts](cost-tags-and-alerts.md) - conditional; billing allocation and subscription-wide anomaly notification need validation.
 - [Personal-data release](personal-data-release.md) - conditional; accountable authority and future approval-verification mechanism remain unknown.
 - [Entra sign-in](entra-sign-in.md)
 - [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; Sandbox Entra ingestion validated in all three environments, thresholds and noise await owner acceptance.
+- [Regional monitoring](regional-monitoring.md) - conditional; standby failover, shared routing and per-region costs await validation.
 - [Front Door origin](front-door-origin.md)
 - [AI Act classification and logging](ai-act-classification.md)
+- [Agent autonomy and meaningful oversight](agent-autonomy.md) - conditional; human approval alone has not been shown to provide effective oversight.
 - [Business case and counterfactual](business-case-and-counterfactual.md)
+- [Public-data no-agent baseline](public-data-no-agent-baseline.md) - conditional matching bands, quarter and post-reform publication proxy; comparability remains unverified.
 - [Successor platform sequencing](successor-platform-sequencing.md) - conditional sequencing premises; real-use approval and benefits remain unverified.
 - [Campaign measurement](campaign-measurement.md)
 - [Fabric KPI reporting](fabric-kpi-reporting.md)
 - [eForms notice validation](eforms-notice-validation.md)
 - [Foundry inference](foundry-inference.md)
+- [Shared synthetic resource deployment](shared-resource-deployment.md)
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)
 - [Negotiation policy](negotiation-policy.md)
@@ -34,10 +39,12 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Qualification report: protected oracle results](qualification-protected-results.md)
 - [Procurement records and retention](records-and-retention.md)
 - [X-Road service scope and registration](xroad-service.md)
+- [X-Road A2A transport](xroad-a2a-transport.md) - conditional Security Server, hosting, supplier trust and evidence assumptions; local stand-in only.
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)
 - [Synthetic tender campaign](synthetic-tender-campaign.md)
 - [Review evidence delivery](review-evidence-delivery.md)
 - [Security maintenance](security-maintenance.md)
+- [Container base image and npm registry](container-base-and-registry.md)
 - [Supplier-side campaign observations](supplier-side-campaign-observations.md)
 - [Held-out independence and custody](held-out-independence.md)
 - [AI judge for qualitative checks](ai-judge-qualitative-checks.md)

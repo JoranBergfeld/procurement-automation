@@ -5,8 +5,8 @@ Audience: the repository and product owners deciding whether and how to run a re
 Status: research input only. It is not a decision, a licence, a legal assessment or permission to process data. The related [partial decision record](../decisions/published-procurement-replay.md) is pending the owner's ratification.
 
 - **Question.** Can already-published Estonian procurements be replayed end to end (structured need, published notice, synthetic supplier responses derived from the published documents, the real award criteria, then comparison with the published outcome, with no seeded offers) [S2]? Which stages are observably public, under what terms, and where offers and evaluations are not public, what would have to be requested from the Ministry of Finance (MoF) and RTK?
-- **Sources accessed:** first-party public material only: the Public Procurement Register (RHR, *Riigihangete register*) website and its public (non-secure) web interface, its open-data files, the national open-data portal record, and RTK's published download restrictions. No account, login, secure API or account-gated view was used. No procurement document was downloaded. Nobody was contacted and nothing was sent.
-- **Not done (marked [U] where it matters):** TED; the primary law texts on Riigi Teataja; decisions of the Public Procurement Review Committee (VAKO); the content of any procurement document or clarification thread; the eForms SDK; the register's website terms of use. This is a feasibility check on five procedures, not a survey. It does not establish that any procurement or record has been fully examined.
+- **Sources accessed:** first-party public material only: the Public Procurement Register (RHR, *Riigihangete register*) website and its public (non-secure) web interface, its open-data files, the national open-data portal record, RTK's published download restrictions, and TED's legal notice and developer guidance. No account, login, secure API or account-gated view was used. No procurement document was downloaded. Nobody was contacted and nothing was sent.
+- **Not done (marked [U] where it matters):** TED coverage of the five candidates; the primary law texts on Riigi Teataja; decisions of the Public Procurement Review Committee (VAKO); the content of any procurement document or clarification thread; the eForms SDK; the register's website terms of use. This is a feasibility check on five procedures, not a survey. It does not establish that any procurement or record has been fully examined.
 - **Hygiene for this public repository ([S1]):** the note contains no bidder or winner names, no persons, no bid content, no raw records and no credentials. A candidate is identified by its public reference number, internal register ID and public link. Values of identity fields are not recorded. Replay data must stay outside this repository (§10).
 - **Not legal advice.** Nothing here is a compliance determination. Points that need confirmation by the authority or counsel are marked **(C)**. Estonian text is authoritative. Translations, including paraphrases of the register's help text, are my own working translations.
 - **Tags:** **[V]** observed first-hand in a first-party source on 2026-12-06; **[calc]** my count or arithmetic from observed data; **[I]** inference; **[U]** unknown or not verified in this research; **(C)** needs confirmation from the authority or counsel.
@@ -101,7 +101,7 @@ Value bands are coarse bands of the contract cost as displayed; the VAT basis is
 | **Register help-text service** [S5] | 405 entries; the source of the visibility rules used here | None stated. I paraphrase and cite field codes | Guidance can lag the system; the 3.0 versus 4.0 licence mismatch shows it can [I] |
 | **National open-data portal record** [S3] | Publisher RTK; access public; updated daily; coverage from 2017-09-01; licence CC BY-SA 4.0; record updated 2026-12-01; applicable legislation: Open Data Directive. Lists eForms notices (English where supplied), search results for procurements, contracts and disputes, and procurement plans. Does not list procurement documents | Licence field: CC BY-SA 4.0 | Describes the dataset, not the content licence of each document. Contact route: the register's functional mailbox (not used) |
 | **RTK "Restrictions on downloading data" (PDF)** [S4] | English and Estonian versions, created 2026-11-23 | The restrictions themselves (§5.2) | The operator may block addresses and amend the terms. Whether a repository URL satisfies the user-agent contact requirement is unknown [U] |
-| **TED** | Not checked [U] | Not checked [U] | Above-threshold notices are expected there and sub-threshold ones like 306402 are not [I]. Sequencing rules between TED and the register are in [S13] (not re-verified) |
+| **TED** | Its developer guidance describes anonymous search, notice downloads and fair-use limits [V][S18]. The related #149 assessment sampled notices for baseline coverage [S19]. The five candidates were not checked on TED [U] | The legal notice permits reuse of procurement notices unless otherwise noted; it separately specifies CC BY 4.0 for editorial content and CC0 for SIMAP metadata [V][S17] | Third-party and personal-data rights may apply [S17]. Candidate coverage and terms for linked procurement documents remain unknown [U]. Sequencing rules are in [S13] (not re-verified) |
 | **Riigi Teataja (primary law)** | Not read [U] | Not read [U] | RHS section numbers in this note are as cited by the register's help text or by repo notes [S11][S13] (not re-verified) |
 | **VAKO decisions** | Not checked [U] | Not checked [U] | A dispute decision-file endpoint is referenced in the web-app code [S8] but was not called |
 | **eForms SDK and codelists** | Not used here [U] | Not checked [U] | Code meanings seen in XML (for example a result code `selec-w`) were not verified |
@@ -166,7 +166,7 @@ This repository must not contain confidential source material, personal data, su
 | CAN structure | Winner's amount and statistics; no losing offers | [S6] |
 | Evaluation view | Criteria and method; no per-tender score field was noted | [S7] |
 
-**Conclusion.** No offer content or its scoring was obtained from the public views checked [V]. This does not exclude other public channels, such as VAKO decisions or TED, which were not checked [U]. Account-gated register views exist for participants and are out of scope; they were not used.
+**Conclusion.** No offer content or its scoring was obtained from the public views checked [V]. This does not exclude other public channels, such as VAKO decisions or TED records for these cases, which were not checked [U]. Account-gated register views exist for participants and are out of scope; they were not used.
 
 ## 8. What a public-data replay can and cannot show
 
@@ -226,7 +226,7 @@ These extend the partial decision record [S15] and [S1]. They are research recom
 
 ## 12. Unverified or unknown
 
-- TED coverage, API and licence terms for any candidate [U].
+- TED coverage of these candidates and terms for their linked procurement documents [U].
 - Primary law: RHS provisions on publication, tender confidentiality and access to procurement documents; Public Information Act; Personal Data Protection Act and GDPR; Copyright Act; Commercial Secrets Act. Names are for orientation; no text was read [U] (C).
 - Content licence and reuse terms of procurement documents and Q&A text, and the register's website terms of use [U] (C).
 - Q&A thread content and completeness [U].
@@ -272,3 +272,6 @@ Accessed 2026-12-06 unless stated. Repo notes are cited for context and were not
 - [S14] [Draft enquiry](published-procurement-replay-request.md): not sent; recipients and contact route unconfirmed.
 - [S15] [Partial decision record](../decisions/published-procurement-replay.md): pending the owner's ratification.
 - [S16] [Glossary](../../GLOSSARY.md): product vocabulary.
+- [S17] TED [legal notice](https://ted.europa.eu/en/legal-notice): reuse and privacy terms.
+- [S18] TED [developer guidance](https://ted.europa.eu/en/simap/developers-corner-for-reusers): anonymous access and fair-use limits.
+- [S19] [#149 comparator source assessment](issue-149-comparator-sources.md): independently researched baseline coverage, not a replay assessment.
