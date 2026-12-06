@@ -159,10 +159,10 @@ test("a checkpoint seeded before newer workspace tables existed still serves the
   const path = join(directory, "seed.sqlite");
   const db = new DatabaseSync(path);
   initializeWorkspace(db);
-  // Model a checkpoint bootstrapped by an earlier release, before the agent runtime and requirement tables.
+  // Model a checkpoint bootstrapped before the agent runtime, requirement and privacy audit tables.
   db.exec(`DROP TABLE agent_pauses; DROP TABLE agent_pin_changes; DROP TABLE agent_version_pins;
     DROP TABLE agent_run_applications; DROP TABLE agent_run_decisions; DROP TABLE agent_runs;
-    DROP TABLE structured_requirements; DROP TABLE requirement_proposal_inputs;
+    DROP TABLE structured_requirements; DROP TABLE requirement_proposal_inputs; DROP TABLE privacy_access_events;
     INSERT INTO common_clarifications (id, case_reference, question_id, text, actor, created_at,
       case_limits_version, policy_version, policy_source) VALUES
       ('legacy-clarification', 'SYN-LIMIT-001', 'legacy-question', 'Previously published text',
@@ -195,10 +195,12 @@ test("a checkpoint seeded before newer workspace tables existed still serves the
     const restored = await store.run((restoredDb) => ({
       legacy: restoredDb.prepare("SELECT text, disclosure_clearance_id FROM common_clarifications WHERE id = ?").get("legacy-clarification"),
       reviews: restoredDb.prepare("SELECT count(*) AS count FROM clarification_disclosure_clearances").get().count,
+      privacyEvents: restoredDb.prepare("SELECT count(*) AS count FROM privacy_access_events").get().count,
     }));
     assert.equal(restored.legacy.text, "Previously published text");
     assert.equal(restored.legacy.disclosure_clearance_id, null);
     assert.equal(restored.reviews, 0);
+    assert.equal(restored.privacyEvents, 0);
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

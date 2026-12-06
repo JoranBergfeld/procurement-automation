@@ -73,12 +73,29 @@ belongs to [#160](https://github.com/JoranBergfeld/procurement-automation/issues
 
 ## Remaining gaps
 
-Fresh-subscription live creation, name availability, identity grants, general
-literal-name enforcement and full live migration remain open. The gated shared
+Fresh-subscription live creation, name availability, identity grants and
+full live migration remain open. The gated shared
 planner still deliberately rejects new accounts and registries: new template
 defaults are not permission to bypass its adoption guard. Cross-subscription
 behavior is tested by offline snapshots, not a live deployment. Environment
 recreation and address changes remain with #140.
+
+Literal names are now enforced. `scripts/check-resource-literals.mjs` scans
+tracked workflows and infrastructure, script and source code (not docs or
+tests). It fails on any subscription, resource group, suffix or resource name
+recorded in `resource-adoptions.json`, `shared-resources.json` or
+`sre-agent.parameters.json`, and on literal `/subscriptions/<id>`,
+`rg-procurement-*-synthetic` and Azure service hosts. Exceptions need a reason
+and an exact per-file count in `scripts/resource-literal-allowlist.json`; the
+`Resource literal checks` workflow runs it on every pull request. Interpolated
+conventions such as `rg-procurement-${environment}-synthetic` are not live
+literals and are not flagged; they are listed below. Run against main before
+this change, the guard reported 23 literals in 11 files. Owner scripts now
+derive the subscription and environment resource groups from the adoption
+manifest, the deployment collector takes an explicit resource group, the SRE
+agent name moved into its parameters file, and the model inventory check reads
+the retired account from the shared manifest. The guard does not prove a fresh
+deployment works; that still needs a live run.
 
 Deliberately retained names and references:
 
@@ -86,7 +103,9 @@ Deliberately retained names and references:
 | --- | --- |
 | Adoption manifests | Existing workload suffixes, validation SQL names, shared registry/account/project/model names and scope IDs pin live resources. |
 | `foundry-access.bicep`, `evidence-registry.bicep` grants | Legacy environment resource groups and release/managed identity names remain in the owner-operated access helpers; the gated shared manifest passes `environments=[]`. Fresh access must be explicitly planned from deployment outputs. |
-| `entra-app-registration.mjs`, SRE and validation runbooks | Existing subscription, environment, identity and resource-group references are owner-operated administration/recovery paths; no Entra or SRE migration is authorized here. |
+| `entra-app-registration.mjs`, SRE and validation runbooks | The subscription and resource groups now come from the adoption manifest; the `id-procurement-<abbreviation>-runtime` identity convention and Markdown runbooks remain owner-operated administration/recovery paths; no Entra or SRE migration is authorized here. |
+| Allowlisted literals | `sre-agent/guard-tool-use.py` carries its subscription and monitored groups because the hook runs inside the agent without the repository (a unit test keeps the groups in sync). `sre-agent/issue-drill.ps1` keeps the Azure-generated agent endpoint and the drill's test resource group. |
+| Deployment collector release identity | `id-procurement-<environment>-release` is the owner-created release identity convention used to find federated credentials. |
 | `src/campaign/deployed.ts` | Pure API compatibility defaults remain legacy; fresh callers pass both explicit names, and the CLI resolves actual deployment outputs. |
 | Provider child resources | Private DNS zone names, subnets, SQL database, secret, billing-feature and private DNS zone-group names are stable child/protocol identifiers. Role assignments and workbooks retain required GUID names. |
 | AVM nested deployments | Provider module-generated deployment/child names remain stable; the vault private endpoint explicitly preserves its prior AVM name in adopted scopes. |

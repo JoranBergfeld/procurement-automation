@@ -12,8 +12,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { adoptedSubscription, environmentResourceGroup } from "./environment-resources.mjs";
 
-export const SUBSCRIPTION = "fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77";
+export const SUBSCRIPTION = adoptedSubscription();
 export const ENVIRONMENTS = { test: "tst", qualification: "qual", "prod-sim": "psim" };
 
 export const ROLES = [
@@ -57,7 +58,7 @@ export function registrationPlan({ environment, tenantId, publicBaseUrl, runtime
     appRoles: appRoles(),
     servicePrincipal: { appRoleAssignmentRequired: true },
     runtimeIdentity: `id-procurement-${abbreviation}-runtime`,
-    resourceGroup: `rg-procurement-${environment}-synthetic`,
+    resourceGroup: environmentResourceGroup(environment, SUBSCRIPTION),
     federatedCredential: {
       name: `runtime-${environment}`,
       issuer: `https://login.microsoftonline.com/${tenantId}/v2.0`,
@@ -96,7 +97,7 @@ async function main() {
   const tenantId = az(["account", "show", "--query", "tenantId"]);
   const abbreviation = ENVIRONMENTS[environment];
   const runtimePrincipalId = abbreviation
-    ? az(["identity", "show", "--subscription", SUBSCRIPTION, "--resource-group", `rg-procurement-${environment}-synthetic`, "--name", `id-procurement-${abbreviation}-runtime`, "--query", "principalId"])
+    ? az(["identity", "show", "--subscription", SUBSCRIPTION, "--resource-group", environmentResourceGroup(environment, SUBSCRIPTION), "--name", `id-procurement-${abbreviation}-runtime`, "--query", "principalId"])
     : undefined;
   const plan = registrationPlan({ environment, tenantId, publicBaseUrl, runtimePrincipalId });
   if (!apply) {

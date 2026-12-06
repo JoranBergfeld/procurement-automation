@@ -21,7 +21,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Regional health model](regional-health-model.md) - conditional thresholds, flow dependencies, probe thresholds, read-only flow probes, undeployed components and interim human routing require validation.
 - [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture, billing tags and complete cohorts require validation.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - conditional; billing allocation and subscription-wide anomaly notification need validation.
-- [Personal-data release](personal-data-release.md) - conditional; accountable authority and future approval-verification mechanism remain unknown.
+- [Personal-data release](personal-data-release.md) - conditional assumptions in lieu of legal/DPIA review, not approval; partial synthetic audit controls and real-data technical gaps.
 - [Entra sign-in](entra-sign-in.md)
 - [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; Sandbox Entra ingestion validated in all three environments; post-deployment heartbeat grace and drill representativeness added; thresholds and noise await owner acceptance.
 - [Regional monitoring](regional-monitoring.md) - conditional; standby failover, shared routing and per-region costs await validation.

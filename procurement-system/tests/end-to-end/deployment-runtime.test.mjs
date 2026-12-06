@@ -80,6 +80,17 @@ test("data handling settings fail closed before startup in loopback and private 
   }
 });
 
+test("privacy access auditing refuses mock identities", async () => {
+  const server = await start({
+    AUTH_MODE: "mock", PRIVACY_AUDIT_ENABLED: "true", PRIVACY_AUDIT_HMAC_KEY: "a1".repeat(32),
+    SYNTHETIC_PRIVATE_DEPLOYMENT: undefined,
+  });
+  await server.stop();
+  assert.equal(server.started, undefined);
+  assert.notEqual(server.exitCode, 0);
+  assert.match(server.stderr, /Privacy access auditing requires AUTH_MODE=entra/);
+});
+
 test("without private deployment configuration the server stays on loopback", async () => {
   const server = await start({ SYNTHETIC_PRIVATE_DEPLOYMENT: undefined, DATA_HANDLING_MODE: "synthetic-only" });
   await server.stop();

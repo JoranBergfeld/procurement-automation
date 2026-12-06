@@ -27,6 +27,7 @@ import { initTenderWorkspaces } from "./tender-workspaces.ts";
 import { initRecoverySimulation } from "../officer-workspace/recovery-simulation.ts";
 import { initGatewayLog } from "../officer-workspace/gateway-log.ts";
 import { initAuth } from "../identity/accounts.ts";
+import { initPrivacyAudit } from "../identity/privacy-audit.ts";
 import { initA2AXRoad } from "../officer-workspace/a2a-xroad.ts";
 import { initProductData } from "../officer-workspace/product-data.ts";
 import { initAgentAssignments } from "../officer-workspace/agent-assignment.ts";
@@ -106,6 +107,7 @@ export function initializeWorkspace(db: DatabaseSync): void {
   initRecoverySimulation(db);
   initGatewayLog(db);
   initAuth(db);
+  initPrivacyAudit(db);
   initA2AXRoad(db);
   initProductData(db);
 }
