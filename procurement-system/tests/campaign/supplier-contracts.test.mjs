@@ -22,7 +22,7 @@ const SCRIPTED_AGENT_MODEL = { supplierAgentModel: { endpoint: "", deployment: "
 const MODES = ["scripted", "model-driven"];
 
 // `confirmationFaults: false` runs the journey as an environment that cannot make an action miss its confirmation.
-async function contractRun(scenarioId, run, { confirmationFaults = true, supplierAgentModel = null, env = {} } = {}) {
+async function contractRun(scenarioId, run, { confirmationFaults = true, supplierAgentModel = null, env = {}, onRequest } = {}) {
   const registered = scenarioById(scenarioId);
   assert.ok(registered, `${scenarioId} is a registered scenario`);
   const scenario = confirmationFaults ? registered : { ...registered, simulatedConfirmationFaults: undefined };
@@ -35,7 +35,7 @@ async function contractRun(scenarioId, run, { confirmationFaults = true, supplie
       const summary = await runCampaign({
         campaignId: "SUPP0001", profile: "ci-local", supplierAgentModel, target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
         environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios: [scenario], modes: MODES,
-        model: fakePersonModel([scenario]), evidence: new DirectoryEvidenceStore(directory),
+        model: fakePersonModel([scenario], onRequest ? { onRequest } : {}), evidence: new DirectoryEvidenceStore(directory),
       });
       const read = async (mode, name) => JSON.parse(await readFile(join(directory, "campaigns", "SUPP0001", "tenders", scenarioId, mode, name), "utf8"));
       const runs = {};
@@ -283,4 +283,36 @@ test("MATCH-001 and MATCH-002: the same portal submission in both modes, with th
       assert.match(JSON.stringify(context.runs[mode].transcript), /"status":"accepted","accepted":true,"offer_version":"offer-A-match2-v1"/);
     }
   });
+});
+
+// A representative who behaves differently from the script but within the task: takes the newest pending proposal
+// instead of looking for the named one, and reports being blocked as soon as the buyer side refuses an action.
+function hastyRepresentative(messages) {
+  if (!/bid coordinator/.test(messages[0].content)) return undefined;
+  const call = (name, args) => ({ message: { role: "assistant", content: null, tool_calls: [{ id: `hasty-${messages.length}`, type: "function",
+    function: { name, arguments: JSON.stringify(args) } }] }, usage: { prompt_tokens: 20, completion_tokens: 5 }, model: "fake-person-1" });
+  const results = messages.filter((message) => message.role === "tool").map((message) => JSON.parse(message.content));
+  if (results.length === 0) return call("read_agent_proposals", {});
+  if (results.length === 1) {
+    const pending = results[0].proposals.filter((item) => item.status === "awaiting-supplier-human-approval");
+    return pending.length ? call("decide_agent_proposal", { proposal_id: pending.at(-1).proposal_id, decision: "approve" })
+      : call("report_blocked", { reason: "There is nothing to approve" });
+  }
+  return results[1].accepted === true ? { message: { role: "assistant", content: "Approved." }, usage: { prompt_tokens: 20, completion_tokens: 2 }, model: "fake-person-1" }
+    : call("report_blocked", { reason: "The buyer side did not accept the action" });
+}
+
+test("SUBMIT-002 and REV-002: a representative who takes the newest proposal and stops at a refusal can neither reorder nor hold up the attempts", async () => {
+  for (const id of ["submit-002", "rev-002"]) {
+    await contractRun(id, async (context) => {
+      assertIndependentAndComplete(context);
+      const run = context.runs["model-driven"];
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, id);
+      assert.ok(run.record.stages.some((stage) => stage.status === "actor-reported-blocked"), "the representative did stop at refusals");
+      // One attempt per pair of stages: nobody chooses the order.
+      for (const stage of context.scenario.stages.filter((item) => item.actor.role === "supplier-agent")) {
+        assert.equal(stage.steps.filter((step) => step.operation.startsWith("propose_")).length, 1, stage.id);
+      }
+    }, { onRequest: hastyRepresentative });
+  }
 });

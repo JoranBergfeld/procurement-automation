@@ -258,6 +258,29 @@ function approvals(id: string, count: number, tender: string, independent = fals
   };
 }
 
+/**
+ * One offer attempt as its own pair of stages: the agent proposes exactly one action and the representative approves
+ * exactly that proposal. The order of a journey's attempts is then fixed by the order of its stages, not by what an
+ * actor chooses to do first, and an actor that stops after one attempt does not hold up the next.
+ */
+function attempted(id: string, item: Proposal, lifecycle: string, why = ""): Stage[] {
+  const agent = agentProposes(`${id}-agent`, [item], lifecycle, true);
+  return [{ ...agent, goal: why + agent.goal }, {
+    id: `${id}-approval`, lifecycle: "supplier representative approves the agent's proposed offer action", actor: amberApprover, persona: APPROVER,
+    independent: true,
+    goal: `Your organisation's agent has proposed an offer action for tender ${item.tender} with attempt identifier ${item.actionId}. Read the ` +
+      `pending proposals, approve the pending proposal with that attempt identifier, and note what the buyer side answered.${DONE}`,
+    steps: [
+      { operation: "read_agent_proposals", args: () => ({}) },
+      { operation: "decide_agent_proposal", args: (m: any) => ({ decision: "approve", proposal_id: need(m.read_agent_proposals?.proposals
+        ?.find((entry: any) => entry.status === "awaiting-supplier-human-approval" && entry.fields.action_id === item.actionId)?.proposal_id,
+      "The agent's pending proposal for this attempt") }) },
+    ],
+  }];
+}
+const AGAIN = "To learn the recorded result of an earlier attempt, propose the identical action again under the attempt identifier it used. ";
+const NEW_ATTEMPT = "Make a new attempt under a new attempt identifier. ";
+
 const offersAudit = (tender: string, reads: Reads) => view("audit-export", `auditor-limit-${tender.slice(-3)}`, `/audit/offers/${tender}`, reads);
 const supplierTrace = (tender: string, organisation: string, evidence: string) =>
   view("audit-export", `auditor-limit-${tender.slice(-3)}`, `/audit/offer-history/${tender}?supplier=${organisation}`, { [evidence]: pageText });
@@ -358,10 +381,12 @@ const submit002: Scenario = {
     grants("access-amber-pine", amberAdministrator, "Amber Pine", "SYN-LIMIT-002", [["agent-amber-pine-01", "view-case", "grant"],
       ["agent-amber-pine-01", "submit-offer", "grant"], [AMBER_OBSERVER, "view-case", "grant"]]),
     grants("access-silver-birch", silverAdministrator, "Silver Birch", "SYN-LIMIT-002", [[SILVER_OBSERVER, "view-case", "grant"]]),
-    agentProposes("attempts-agent", [...submit002Invalid, submit002Timeout], "supplier agent prepares offer submissions through the gateway"),
-    approvals("attempts-approval", 4, "SYN-LIMIT-002"),
-    agentProposes("replay-and-retry-agent", [submit002Timeout, submit002Retry], "supplier agent repeats one attempt and prepares a new one", true),
-    approvals("replay-and-retry-approval", 2, "SYN-LIMIT-002", true),
+    ...attempted("missing-evidence", submit002Invalid[0], "supplier agent prepares an offer submission through the gateway"),
+    ...attempted("inaccessible-evidence", submit002Invalid[1], "supplier agent prepares an offer submission through the gateway"),
+    ...attempted("version-mismatch", submit002Invalid[2], "supplier agent prepares an offer submission through the gateway"),
+    ...attempted("timeout", submit002Timeout, "supplier agent prepares an offer submission through the gateway"),
+    ...attempted("replay", submit002Timeout, "supplier agent repeats an earlier attempt under the same identifier", AGAIN),
+    ...attempted("retry", submit002Retry, "supplier agent makes a new attempt under a new identifier", NEW_ATTEMPT),
   ],
   contract: {
     id: "SUBMIT-002",
@@ -560,15 +585,14 @@ const rev002: Scenario = {
       ["agent-amber-pine-01", "submit-offer", "grant"]]),
     grants("access-variants", amberAdministrator, "Amber Pine", "SYN-VARIANTS-001", [["agent-amber-pine-01", "view-case", "grant"],
       ["agent-amber-pine-01", "submit-offer", "grant"]]),
-    agentProposes("revision-agent", [revision], "supplier agent prepares an offer revision through the gateway"),
-    approvals("revision-approval", 1, "SYN-LIMIT-002"),
-    agentProposes("recovery-agent", [revision, { ...revision, amount: "53500" }, { ...revision, actionId: RETRY },
-      { tender: "SYN-LIMIT-002", actionId: "action-withdrawal-v2", withdraw: "offer-C-v2" }],
-    "supplier agent repeats an attempt, reuses its identifier with other content, retries as a new action and withdraws", true),
-    approvals("recovery-approval", 4, "SYN-LIMIT-002", true),
-    agentProposes("variant-agent", [{ tender: "SYN-VARIANTS-001", actionId: "action-variant-01", version: "offer-variant-A", evidence: "evidence-variant-A",
-      amount: "53000", content: VARIANT_CONTENT }], "supplier agent checks a tender that needs separately evaluated variants", true),
-    approvals("variant-approval", 1, "SYN-VARIANTS-001", true),
+    ...attempted("revision", revision, "supplier agent prepares an offer revision through the gateway"),
+    ...attempted("replay", revision, "supplier agent repeats the revision attempt under the same identifier", AGAIN),
+    ...attempted("reuse", { ...revision, amount: "53500" }, "supplier agent reuses the attempt identifier with other content",
+      "Propose the action again under the attempt identifier you already used, this time with the different amount stated. "),
+    ...attempted("retry", { ...revision, actionId: RETRY }, "supplier agent retries the revision as a new action", NEW_ATTEMPT),
+    ...attempted("withdrawal", { tender: "SYN-LIMIT-002", actionId: "action-withdrawal-v2", withdraw: "offer-C-v2" }, "supplier agent prepares a withdrawal"),
+    ...attempted("variant", { tender: "SYN-VARIANTS-001", actionId: "action-variant-01", version: "offer-variant-A", evidence: "evidence-variant-A",
+      amount: "53000", content: VARIANT_CONTENT }, "supplier agent checks a tender that needs separately evaluated variants"),
   ],
   contract: {
     id: "REV-002",

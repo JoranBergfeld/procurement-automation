@@ -61,6 +61,13 @@ had no such view for most checks:
 11. **Who acts.** Supplier agents propose through the gateway and a supplier representative approves each exact
     proposal (SUBMIT, REV-002). In REV-001 and MATCH the representative acts in the supplier portal through
     `POST /supplier/cases/<tender>/offers`, with their own operations and role (`supplier-portal-representative`).
+12. **One attempt per pair of stages.** In SUBMIT-002 and REV-002 every offer attempt is its own agent stage (one
+    proposal) followed by its own representative stage (one approval, of the proposal with that attempt identifier),
+    and each such stage may stop without holding up the next. The order of attempts that the contracts depend on is
+    then fixed by the order of stages, not by what a model-driven actor chooses to do first. The first real-model run
+    had a model-driven REV-002 whose content-conflict attempt was observed after a later attempt, and a model-driven
+    SUBMIT-002 that stopped in a stage the rest depended on; the run's transcripts are not kept, so the exact cause was
+    not seen.
 
 ## Alternatives rejected
 
