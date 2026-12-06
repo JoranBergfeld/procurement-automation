@@ -583,7 +583,7 @@ async function handle(
     const workspace = values.get("workspace") === "1";
     if (operation === "edit") {
       if (!identities[user].edit) return workspace ? officerError(req, res, 403, reference) : send(res, 403, page("Denied", "No permission to edit requirements."));
-      if (db.prepare("SELECT 1 FROM notices WHERE case_reference = ? AND published = 1").get(reference)) return workspace ? officerError(req, res, 409, reference) : send(res, 409, page("Conflict", "Published requirements are locked; a formal amendment is not supported."));
+      if (db.prepare("SELECT 1 FROM notices WHERE case_reference = ? AND published = 1").get(reference)) return workspace ? officerError(req, res, 409, reference, "published") : send(res, 409, page("Conflict", "Published requirements are locked; a formal amendment is not supported."));
       if (submitted !== version.id) return workspace ? officerError(req, res, 409, reference) : send(res, 409, page("Conflict", "The requirements have changed. Review the current version."));
       const quantity = Number(values.get("quantity"));
       if (!Number.isSafeInteger(quantity) || quantity < 1) return workspace ? officerError(req, res, 400, reference) : send(res, 400, page("Invalid input", "Quantity must be a positive integer."));
@@ -617,9 +617,9 @@ async function handle(
         throw error;
       }
       if (result === "denied") return workspace ? officerError(req, res, 403, reference) : send(res, 403, page("Denied", "No permission to approve requirements."));
-      if (result === "conflict") return workspace ? officerError(req, res, 409, reference) : send(res, 409, page("Conflict", "Review the current unapproved version."));
+      if (result === "conflict") return workspace ? officerError(req, res, 409, reference, submitted !== version.id ? "changed" : "alreadyApproved") : send(res, 409, page("Conflict", "Review the current unapproved version."));
     }
-    res.writeHead(303, { location: workspace ? `/workspace/officer/${reference}` : `/cases/${reference}` });
+    res.writeHead(303, { location: workspace ? `/workspace/officer/${reference}?outcome=${action[2] === "edit" ? "saved" : "approved"}` : `/cases/${reference}` });
     res.end();
     return;
   }

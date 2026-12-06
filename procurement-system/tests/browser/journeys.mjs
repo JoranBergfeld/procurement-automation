@@ -305,7 +305,11 @@ export async function runJourneys({
           }
           const confirmation = definition.role === "officer" ? L.approved : L.signed;
           const claims = record.status_messages.some((text) => text.includes(confirmation));
-          if (record.path === definition.home && claims) context.confirmation_shown = true;
+          if (record.path === definition.home && claims) {
+            context.confirmation_shown = true;
+            // Where keyboard focus was when the confirmation first appeared.
+            context.confirmation_focus ??= record.focus_on_load;
+          }
           // A refused action answers on the address it was posted to, not on the case or offer page.
           const refused = definition.role === "officer" ? record.path.startsWith("/cases/") : /\/(sign|submit)$/.test(record.path);
           if (refused) {

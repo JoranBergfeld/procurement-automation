@@ -59,12 +59,26 @@ export async function openBrowser(executable, root) {
     }
   };
   try {
+    // The browser writes its debugging port to a file and starts listening a moment later. Wait for a complete
+    // port number and for the endpoint to answer, not just for the file to appear.
     const portFile = resolve(dir, "DevToolsActivePort");
-    for (let i = 0; i < 150 && !existsSync(portFile); i++) await new Promise((r) => setTimeout(r, 100));
-    assert.ok(existsSync(portFile), "The browser must start");
-    const port = readFileSync(portFile, "utf8").split("\n")[0];
-    const version = (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()).Browser;
-    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    const pause = () => new Promise((r) => setTimeout(r, 100));
+    let port = "";
+    for (let i = 0; i < 150 && !/^\d+$/.test(port); i++) {
+      if (existsSync(portFile)) port = readFileSync(portFile, "utf8").split("\n")[0].trim();
+      if (!/^\d+$/.test(port)) await pause();
+    }
+    assert.match(port, /^\d+$/, "The browser must start");
+    const endpoint = async (path) => {
+      for (let attempt = 0; ; attempt++) {
+        try { return await (await fetch(`http://127.0.0.1:${port}${path}`)).json(); } catch (error) {
+          if (attempt >= 50) throw error;
+          await pause();
+        }
+      }
+    };
+    const version = (await endpoint("/json/version")).Browser;
+    const targets = await endpoint("/json/list");
     socket = new WebSocket(targets.find((target) => target.type === "page").webSocketDebuggerUrl);
     await once(socket, "open");
     let id = 0;

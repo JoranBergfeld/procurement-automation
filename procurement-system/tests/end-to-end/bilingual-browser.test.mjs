@@ -42,6 +42,8 @@ function assertCompleteJourneys(evidence, mode) {
   assert.deepEqual(evidence.journeys.map((j) => [j.role, j.language, j.status, j.record_matches]), [
     ["officer", "et", "completed", true], ["officer", "en", "completed", true], ["supplier", "et", "completed", true], ["supplier", "en", "completed", true],
   ]);
+  // The confirmation is where keyboard focus lands, not somewhere to be found again from the top of the page.
+  assert.deepEqual(evidence.journeys.map((j) => j.confirmation_focus), ["p", "p", "p", "p"]);
   for (const journey of evidence.journeys.filter((j) => j.role === "officer")) {
     // The stale approval was refused: the refusal page claimed nothing and nothing was recorded at that moment.
     assert.deepEqual(journey.refusals.map((r) => [r.claimed_completion, r.record_at_that_moment]), [[false, null]]);

@@ -35,7 +35,8 @@ const words = {
     retryable: "Ebaõnnestus: teisene kinnitus ei saabunud tähtaja jooksul. Proovi uuesti uue toiminguna.",
     rejected: "Tagasi lükatud", notSigned: "Esitada saab ainult selle täpse versiooni simuleeritud allkirjaga. Ava pakkumus uuesti.",
     denied: "Ligipääs puudub", missing: "Andmeid ei leitud", conflict: "Versioon on muutunud või ei ole enam mustand. Ava pakkumus uuesti.",
-    requirementConflict: "Nõudeid on muudetud, need on juba kinnitatud või avaldatud. Vaata kehtiv versioon üle.",
+    changed: "Nõudeid on vahepeal muudetud. Sinu toimingut ei tehtud.", published: "Nõuded on avaldatud ja lukus. Neid ei saa siin muuta.",
+    alreadyApproved: "See versioon on juba kinnitatud.",
     invalidQuantity: "Kogus peab olema positiivne täisarv.",
     return: "Tagasi töölauda", openCurrent: "Ava kehtiv versioon", empty: "Määratud kirjeid ei ole.", languageLabel: "Vali tööruumi keel",
     welcome: "Vali fiktiivne kasutaja", officerLogin: "Sisene hankijana", supplierLogin: "Sisene pakkujana (Amber Pine)",
@@ -59,7 +60,8 @@ const words = {
     retryable: "Failed: secondary confirmation did not arrive within the timeout. Retry as a new action.",
     rejected: "Rejected", notSigned: "Only this exact version with its simulated signature can be submitted. Open the offer again.",
     denied: "Access denied", missing: "Not found", conflict: "The version has changed or is no longer a draft. Open the offer again.",
-    requirementConflict: "Requirements have changed, are already approved or published. Review the current version.",
+    changed: "The requirements were changed in the meantime. Your action was not carried out.",
+    published: "The requirements are published and locked. They cannot be changed here.", alreadyApproved: "This version is already approved.",
     invalidQuantity: "Quantity must be a positive whole number.",
     return: "Back to workspace", openCurrent: "Open the current version", empty: "No assigned records.", languageLabel: "Choose workspace language",
     welcome: "Choose a fictional user", officerLogin: "Enter as officer", supplierLogin: "Enter as supplier (Amber Pine)",
@@ -80,6 +82,13 @@ async function form(req: IncomingMessage): Promise<URLSearchParams> {
     if (body.length > 10000) throw new Error("Request too large");
   }
   return new URLSearchParams(body);
+}
+
+// A page reached straight after a successful action puts keyboard focus on its outcome, so the outcome is where a
+// keyboard or screen-reader user starts. An ordinary visit leaves focus alone.
+const FOCUSED = ' tabindex="-1" autofocus';
+function focusOutcome(url: URL, ...outcomes: string[]): string {
+  return outcomes.includes(url.searchParams.get("outcome") ?? "") ? FOCUSED : "";
 }
 
 function redirect(res: ServerResponse, path: string): void {
@@ -112,9 +121,12 @@ function page(req: IncomingMessage, res: ServerResponse, status: number, title: 
     <button name="language" value="en" lang="en"${lang === "en" ? ' aria-current="true"' : ""}>English</button></form></div></header><main id="main" tabindex="-1"><h1>${escape(title)}</h1>${content}</main></body></html>`);
 }
 
-export function officerError(req: IncomingMessage, res: ServerResponse, status: number, reference: string): void {
+/** `reason` says why a requirements action was refused with a conflict, so the page can name that one reason. */
+export function officerError(
+  req: IncomingMessage, res: ServerResponse, status: number, reference: string, reason: "changed" | "published" | "alreadyApproved" = "changed",
+): void {
   const t = words[locale(req)];
-  page(req, res, status, status === 403 ? t.denied : status === 400 ? t.invalidQuantity : t.requirementConflict,
+  page(req, res, status, status === 403 ? t.denied : status === 400 ? t.invalidQuantity : t[reason],
     `<p><a href="/workspace/officer/${escape(reference)}">${status === 403 ? t.return : t.openCurrent}</a></p>`, "officer", `/workspace/officer/${reference}`);
 }
 
@@ -188,7 +200,7 @@ export async function handleWorkspace(
     const hidden = `<input type="hidden" name="workspace" value="1"><input type="hidden" name="version" value="${escape(version.id)}">`;
     page(req, res, 200, reference, `<p><a href="/workspace/officer">${t.back}</a></p><section class="card"><h2>${t.requirements}</h2>
       <p>${t.need}: ${escape(item.need)}</p><p>${t.version}: ${escape(version.id)}</p><p>${t.quantity}: ${escape(version.quantity)}</p>
-      <p role="status">${t.status}: ${approved ? t.approved : t.draft}</p>
+      <p role="status"${focusOutcome(url, "saved", "approved")}>${t.status}: ${approved ? t.approved : t.draft}</p>
       ${permissions.edit ? `<form method="post" action="/cases/${reference}/edit">${hidden}<label>${t.correct} <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label><button>${t.save}</button></form>` : ""}
       ${permissions.approve && !approved ? `<form method="post" action="/cases/${reference}/approve">${hidden}<button>${t.approve}</button></form>` : ""}</section>`, "officer"); return true;
   }
@@ -215,7 +227,7 @@ export async function handleWorkspace(
         page(req, res, 409, t.conflict, `<p><a href="${path}">${t.return}</a></p>`, "supplier", path); return true;
       }
       db.prepare("INSERT OR IGNORE INTO workspace_signatures VALUES (?, ?, ?, ?, ?, 'simulated', ?)").run(caseId, person.organisation, version, hash(offer), user, new Date().toISOString());
-      redirect(res, path); return true;
+      redirect(res, `${path}?outcome=signed`); return true;
     }
     if (step === "/submit" && req.method === "POST") {
       const values = await form(req);
@@ -259,8 +271,8 @@ export async function handleWorkspace(
         <p>${t.cases}: ${escape(caseId)}</p><p>${t.version}: ${escape(version)}</p><p>${t.status}: ${offer.status === "draft" ? t.draft : offer.status === "accepted" ? t.accepted : escape(offer.status)}</p>
         <p>${t.content}: ${escape(offer.content)}</p><p>${t.amount}: ${escape(offer.amount_eur)} EUR</p><p><strong>${t.disclaimer}</strong></p>
         <p>${confirmation === "geo-secondary" ? t.confirmationNoticeGeo : confirmation === "single-region" ? t.confirmationNoticeSingle : t.confirmationNotice}</p>
-        ${signed ? `<p role="status">${t.signed}: ${escape(version)}</p>` : ""}
-        ${shown ? `<p role="status">${t.submission}: ${outcome(shown)} — ${escape(shown.action_id)}</p>` : ""}
+        ${signed ? `<p role="status"${focusOutcome(url, "signed")}>${t.signed}: ${escape(version)}</p>` : ""}
+        ${shown ? `<p role="status"${url.searchParams.has("action") ? FOCUSED : ""}>${t.submission}: ${outcome(shown)} — ${escape(shown.action_id)}</p>` : ""}
         ${attempts.length > 1 ? `<ul>${attempts.filter((a) => a !== shown).map((a) => `<li>${outcome(a)} — ${escape(a.action_id)}</li>`).join("")}</ul>` : ""}
         ${offer.status === "draft" && !signed && mayAct ? `<form method="post" action="${path}/sign"><input type="hidden" name="version" value="${escape(version)}"><input type="hidden" name="content_hash" value="${hash(offer)}"><button>${t.sign}</button></form>` : ""}
         ${submitForm}</section>`, "supplier"); return true;
