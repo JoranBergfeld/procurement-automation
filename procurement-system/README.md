@@ -93,6 +93,9 @@ compiles the SDK rules into `.eforms-sdk/` (ignored by Git). The first run
 needs network access and takes about four minutes; later runs reuse the
 result. Run `npm run eforms:prepare` before `npm start` if you have not run
 the tests; without the prepared rules every notice validation is inconclusive.
+Running a test file directly with `node --test` skips that step, so run
+`node scripts/prepare-eforms-sdk.mjs --with-examples` once first; otherwise the
+eForms tests and every campaign journey that validates a notice fail.
 
 Open `http://127.0.0.1:3000`, select the fictional officer, and create a
 synthetic case. A reference must end in `-SYNTHETIC`. Choose an agent mode or
