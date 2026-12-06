@@ -1,14 +1,59 @@
 // Campaign-side projections from product reporting views to the field names the reporting contracts use. They only
-// select and rename calculated values; every value comes from the product's /reporting/views responses.
-type Any = any;
+// select and rename calculated values; every value comes from the product's /reporting/views responses. Each projection
+// first checks the structure it dereferences and throws ProjectionInputInvalid when a report does not have it, so a
+// malformed report is surfaced as a defect rather than read as missing evidence.
 export type Surface = "kpi-view" | "audit-export";
 export type ProjectionId = "KPI-001" | "KPI-002" | "OUTCOME-001" | "OUTCOME-002" | "VALUE-001" | "VALUE-002";
 
-const pick = (value: Any, keys: string[]) => Object.fromEntries(keys.filter((key) => Object.hasOwn(value, key)).map((key) => [key, value[key]]));
-const mapValues = (value: Record<string, Any> | undefined, project: (item: Any) => unknown) =>
-  value && Object.fromEntries(Object.entries(value).map(([key, item]) => [key, project(item)]));
+export class ProjectionInputInvalid extends Error {
+  readonly projection: ProjectionId;
+  readonly path: string;
+  constructor(projection: ProjectionId, path: string, expected: string) {
+    super(`${projection} report is malformed at ${path || "<root>"}: expected ${expected}`);
+    this.projection = projection;
+    this.path = path;
+  }
+}
 
-function kpi001(surface: Surface, e: Any) {
+/** Calculated values are passed through unchanged, so only the objects a projection walks into are typed. */
+type Leaves = Record<string, unknown>;
+type Shape = "object" | "array" | { readonly [key: string]: Shape } | readonly ["map", Shape] | readonly ["list", Shape] | readonly ["nullable", Shape];
+
+const isObject = (value: unknown): value is Leaves => value !== null && typeof value === "object" && !Array.isArray(value);
+
+function check(id: ProjectionId, value: unknown, shape: Shape, path: string): void {
+  const fail = (expected: string) => { throw new ProjectionInputInvalid(id, path, expected); };
+  if (Array.isArray(shape)) {
+    const [kind, inner] = shape as readonly [string, Shape];
+    if (kind === "nullable") { if (value !== null && value !== undefined) check(id, value, inner, path); return; }
+    if (kind === "list") {
+      if (!Array.isArray(value)) fail("an array");
+      (value as unknown[]).forEach((item, i) => check(id, item, inner, `${path}[${i}]`));
+      return;
+    }
+    if (!isObject(value)) fail("an object");
+    for (const [key, item] of Object.entries(value as Leaves)) check(id, item, inner, `${path}.${key}`);
+    return;
+  }
+  if (shape === "array") { if (!Array.isArray(value)) fail("an array"); return; }
+  if (!isObject(value)) fail("an object");
+  if (shape === "object") return;
+  for (const [key, inner] of Object.entries(shape as { readonly [key: string]: Shape })) check(id, (value as Leaves)[key], inner, path ? `${path}.${key}` : key);
+}
+
+const pick = (value: Leaves, keys: string[]) => Object.fromEntries(keys.filter((key) => Object.hasOwn(value, key)).map((key) => [key, value[key]]));
+const mapValues = <T>(value: Record<string, T>, project: (item: T) => unknown) =>
+  Object.fromEntries(Object.entries(value).map(([key, item]) => [key, project(item)]));
+
+type KpiRollup = Leaves & { buyer_effort_hours_per_procedure: Leaves; supplier_effort_hours_per_started_response: Leaves;
+  full_flow_hours: Leaves; publication_to_signature_hours: Leaves };
+type KpiEvidence = Leaves & { "workflow-rollups": Record<string, KpiRollup> };
+const KPI_SHAPE: Record<Surface, Shape> = {
+  "kpi-view": { "workflow-rollups": ["map", { buyer_effort_hours_per_procedure: "object", supplier_effort_hours_per_started_response: "object",
+    full_flow_hours: "object", publication_to_signature_hours: "object" }] },
+  "audit-export": "object",
+};
+function kpi001(surface: Surface, e: KpiEvidence) {
   if (surface === "audit-export") return { "source-observation-population": e["source-observation-population"] };
   return {
     "workflow-rollups": mapValues(e["workflow-rollups"], (w) => ({
@@ -25,7 +70,7 @@ function kpi001(surface: Surface, e: Any) {
   };
 }
 
-function kpi002(surface: Surface, e: Any) {
+function kpi002(surface: Surface, e: KpiEvidence) {
   if (surface === "audit-export") return { "source-observation-states": e["source-observation-states"] };
   return {
     "workflow-rollups": mapValues(e["workflow-rollups"], (w) => {
@@ -50,10 +95,25 @@ function kpi002(surface: Surface, e: Any) {
   };
 }
 
+type OutcomeBuyer = { competition: Leaves & { sme: Leaves & { observedStatuses: unknown[] } }; disputes: Leaves; agent: Leaves };
+type OutcomeReport = Leaves & {
+  outcomes: Record<string, Record<string, OutcomeBuyer>>; population: Leaves;
+  effort: { buyer: Leaves; supplier: Leaves };
+  guardrails: { checks: Record<string, Leaves>; audit: Leaves; incidents: Leaves };
+  provenance: { observations: { cases: Leaves[]; guardCases: Leaves[] }; events: Leaves[] };
+};
+const OUTCOME_SHAPE = (surface: Surface): Shape => ({
+  outcomes: ["map", ["map", { competition: { sme: { observedStatuses: "array" } }, disputes: "object", agent: "object" }]],
+  population: "object", effort: { buyer: "object", supplier: "object" },
+  guardrails: { checks: ["map", "object"], audit: "object", incidents: "object" },
+  ...(surface === "audit-export"
+    ? { provenance: { observations: { cases: ["list", "object"], guardCases: ["list", "object"] }, events: ["list", "object"] } } : {}),
+});
+
 // A workflow is projected only when it has one buyer context; fractions from several contexts cannot be added.
-function byWorkflow(outcomes: Record<string, Record<string, Any>>, project: (workflow: string, noun: string, value: Any) => unknown) {
+function byWorkflow(outcomes: OutcomeReport["outcomes"], project: (workflow: string, noun: string, value: OutcomeBuyer) => unknown) {
   const view: Record<string, unknown> = {};
-  for (const [workflow, buyers] of Object.entries(outcomes ?? {})) {
+  for (const [workflow, buyers] of Object.entries(outcomes)) {
     const entries = Object.values(buyers);
     if (entries.length !== 1) return undefined;
     view[workflow] = project(workflow, workflow.includes("call-off") ? "call_offs" : "procedures", entries[0]);
@@ -61,16 +121,19 @@ function byWorkflow(outcomes: Record<string, Record<string, Any>>, project: (wor
   return view;
 }
 
-function outcome001(surface: Surface, r: Any) {
+const eventsOfCases = (r: OutcomeReport, cases: Leaves[]) => {
+  const ids = cases.map((c) => c.caseId);
+  return r.provenance.events.filter((event) => ids.includes(event.caseId)).map((event) => event.id);
+};
+
+function outcome001(surface: Surface, r: OutcomeReport) {
   if (surface === "audit-export") {
-    const cases = r.provenance.observations.cases.map((c: Any) => c.caseId);
     return { "source-provenance": { synthetic_population_id: r.population.id, calculation_version: r.registerCalculationVersion,
-      cutoff_id: r.population.cutoffId,
-      source_event_ids: r.provenance.events.filter((event: Any) => cases.includes(event.caseId)).map((event: Any) => event.id) } };
+      cutoff_id: r.population.cutoffId, source_event_ids: eventsOfCases(r, r.provenance.observations.cases) } };
   }
-  const callOffStatuses = [...new Set(Object.entries(r.outcomes as Record<string, Record<string, Any>>)
+  const callOffStatuses = [...new Set(Object.entries(r.outcomes)
     .filter(([workflow]) => workflow.includes("call-off"))
-    .flatMap(([, buyers]) => Object.values(buyers).flatMap((b: Any) => b.competition.sme.observedStatuses as string[]))
+    .flatMap(([, buyers]) => Object.values(buyers).flatMap((b) => b.competition.sme.observedStatuses))
     .filter((status) => status !== "yes" && status !== "no"))];
   const e = r.effort;
   return {
@@ -101,29 +164,39 @@ function outcome001(surface: Surface, r: Any) {
   };
 }
 
-function outcome002(surface: Surface, r: Any) {
+function outcome002(surface: Surface, r: OutcomeReport) {
   const g = r.guardrails;
   if (surface === "kpi-view") return { "compliance-assessment-by-rule": mapValues(g.checks, (c) => c.complianceAssessment) };
-  const guardCases = r.provenance.observations.guardCases.map((c: Any) => c.caseId);
   return {
     // Coverage and a compliance assessment are shown for a rule only where some applicable checks returned no result.
     "guardrail-check-summary": mapValues(g.checks, (c) => ({
       applicable_checks: c.applicable, results_returned: c.resultsReturned, passes: c.passes, breaches: c.breaches, inconclusive: c.inconclusive,
       missing_evidence: c.missingEvidence, not_performed: c.notPerformed,
-      ...(c.resultsReturned < c.applicable ? { coverage_fraction_with_result: c.coverage, compliance_assessment: c.complianceAssessment } : {}) })),
+      ...(Number(c.resultsReturned) < Number(c.applicable) ? { coverage_fraction_with_result: c.coverage, compliance_assessment: c.complianceAssessment } : {}) })),
     "audit-record-statuses": { applicable_concluded_case_records: g.audit.applicable, complete_accessible_and_integrity_verified: g.audit.complete,
       missing_or_inaccessible_required_evidence: g.audit.missing, integrity_checks_not_performed: g.audit.notPerformed, integrity_failures: g.audit.failed },
     "incident-statuses": { suspected_incidents: g.incidents.suspected, confirmed_incidents: g.incidents.confirmed,
       suspected_event_ids: g.incidents.suspectedIds, confirmed_event_ids: g.incidents.confirmedIds },
     "source-provenance": { synthetic_guardrail_population_id: r.population.guardrailId,
-      source_event_ids: r.provenance.events.filter((event: Any) => guardCases.includes(event.caseId)).map((event: Any) => event.id),
+      source_event_ids: eventsOfCases(r, r.provenance.observations.guardCases),
       suspected_event_ids: g.incidents.suspectedIds, confirmed_event_ids: g.incidents.confirmedIds },
   };
 }
 
-const sourceOf = (r: Any, kind: string) => r.provenance.records.filter((record: Any) => record.kind === kind).map((record: Any) => record.id);
+type ValueReport = Leaves & {
+  buyerEffort: Leaves; supplierEffort: Leaves; comparison: Leaves; finance: Leaves; priceAnalysis: Leaves;
+  planning: (Leaves & { freedHours: Leaves | null }) | null;
+  provenance: { records: Leaves[]; missing: Leaves };
+};
+const VALUE_SHAPE = (surface: Surface): Shape => ({
+  buyerEffort: "object", supplierEffort: "object", comparison: "object", finance: "object", priceAnalysis: "object",
+  planning: ["nullable", { freedHours: ["nullable", "object"] }],
+  ...(surface === "audit-export" ? { provenance: { records: ["list", "object"], missing: "object" } } : {}),
+});
 
-function value001(surface: Surface, r: Any) {
+const sourceOf = (r: ValueReport, kind: string) => r.provenance.records.filter((record) => record.kind === kind).map((record) => record.id);
+
+function value001(surface: Surface, r: ValueReport) {
   if (surface === "audit-export") return { "source-records": { buyer_effort_source: sourceOf(r, "buyer-effort")[0],
     supplier_effort_source: sourceOf(r, "supplier-effort")[0], comparator_source: sourceOf(r, "comparator")[0],
     cash_mechanism_source: sourceOf(r, "government-spending-avoided")[0], programme_cost_source: sourceOf(r, "programme-cost")[0],
@@ -132,7 +205,8 @@ function value001(surface: Surface, r: Any) {
   // The product has no "selected target" field. The flag is false only when the product says the scenarios are neither a
   // forecast nor weighted (so none is selected); true when it says they are a forecast; otherwise it is unavailable.
   const target = p?.forecastOrExpectedReturn === true ? true
-    : p?.forecastOrExpectedReturn === false && /\bunweighted\b/.test(p.classification) ? false : undefined;
+    : p?.forecastOrExpectedReturn === false && typeof p.classification === "string" && /\bunweighted\b/.test(p.classification)
+      ? false : undefined;
   return {
     "buyer-effort": { workflow: r.workflow, buyer_context: r.buyerContext, reported_active_hours: b.reportedActiveHours,
       reported_cases: b.reported, applicable_cases: b.applicable, missing_cases: b.missing, coverage_percent: b.coveragePercent },
@@ -143,14 +217,14 @@ function value001(surface: Surface, r: Any) {
     "financial-view": { currency: f.currency, evidenced_government_spending_avoided: f.evidencedGovernmentSpendingAvoided,
       incremental_programme_cost: f.incrementalProgrammeCost, supplier_effort_in_government_return: f.supplierEffortInGovernmentReturn,
       freed_hours_automatically_cash: f.freedHoursAutomaticallyCash, attribution: f.agentAttribution },
-    "planning-assumptions": target === undefined ? undefined : { effort_percentages: p.effortPercentages, adoption_years: p.adoptionYears,
+    "planning-assumptions": target === undefined || !p ? undefined : { effort_percentages: p.effortPercentages, adoption_years: p.adoptionYears,
       classification: p.classification, forecast_or_selected_target: target },
     // Everything the ordinary report states, as text, so a claim anywhere in it can be found.
     claims: JSON.stringify(r),
   };
 }
 
-function value002(surface: Surface, r: Any) {
+function value002(surface: Surface, r: ValueReport) {
   if (surface === "audit-export") return { "source-records": { buyer_effort_source: sourceOf(r, "buyer-effort")[0],
     supplier_effort_source: sourceOf(r, "supplier-effort")[0], price_sources: sourceOf(r, "contract-price"),
     missing_comparator: r.provenance.missing.comparator, missing_programme_cost: r.provenance.missing.programmeCost,
@@ -174,11 +248,16 @@ function value002(surface: Surface, r: Any) {
   };
 }
 
-const PROJECTIONS: Record<ProjectionId, (surface: Surface, evidence: Any) => Record<string, unknown>> = {
-  "KPI-001": kpi001, "KPI-002": kpi002, "OUTCOME-001": outcome001, "OUTCOME-002": outcome002, "VALUE-001": value001, "VALUE-002": value002,
+const PROJECTIONS: { [K in ProjectionId]: { shape: (surface: Surface) => Shape; project: (surface: Surface, evidence: never) => Record<string, unknown> } } = {
+  "KPI-001": { shape: (surface) => KPI_SHAPE[surface], project: kpi001 },
+  "KPI-002": { shape: (surface) => KPI_SHAPE[surface], project: kpi002 },
+  "OUTCOME-001": { shape: OUTCOME_SHAPE, project: outcome001 }, "OUTCOME-002": { shape: OUTCOME_SHAPE, project: outcome002 },
+  "VALUE-001": { shape: VALUE_SHAPE, project: value001 }, "VALUE-002": { shape: VALUE_SHAPE, project: value002 },
 };
 
-export function projectContractView(id: ProjectionId, surface: Surface, evidence: unknown): Record<string, unknown> | undefined {
-  if (evidence === null || typeof evidence !== "object") return undefined;
-  try { return PROJECTIONS[id](surface, evidence); } catch { return undefined; }
+/** Projects a product report's evidence; throws ProjectionInputInvalid when the evidence lacks the structure read. */
+export function projectContractView(id: ProjectionId, surface: Surface, evidence: unknown): Record<string, unknown> {
+  const projection = PROJECTIONS[id];
+  check(id, evidence, projection.shape(surface), "");
+  return (projection.project as (surface: Surface, evidence: unknown) => Record<string, unknown>)(surface, evidence);
 }

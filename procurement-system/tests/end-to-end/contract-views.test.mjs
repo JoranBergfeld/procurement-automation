@@ -114,7 +114,8 @@ test("register reports and their contract projections change when the recorded s
       assert.equal(recordSourceRegister(db, { datasetId, kind, scope: "test", description: "test", settings, records }, at), true);
     };
     const callOff = (sme) => [rec("case", "C1", "CALL-1", { population: "outcome", workflow: "competitive-call-off", buyer: "b",
-      competitive: true, challengeable: true }), rec("bid", "B1", "CALL-1", { bidder: "x", sme })];
+      competitive: true, challengeable: true }), rec("bid", "B1", "CALL-1", { bidder: "x" }),
+      ...(sme === "unknown" ? [] : [rec("sme-observation", "S1", "CALL-1", { bid: "B1", sme })])];
     register("calls-unknown", "outcomes", callOff("unknown"));
     register("calls-known", "outcomes", callOff("no"));
     const status = (id) => projectContractView("OUTCOME-001", "kpi-view", sourceRegisterReport(db, id, at, false))["call-off-unknown-sme-status"];
@@ -131,4 +132,15 @@ test("register reports and their contract projections change when the recorded s
     assert.equal(comparison(at).attribution, "unknown", "a comparator recorded after as_of is not used");
     assert.equal(sourceRegisterReport(db, "value", at, false).provenance, undefined, "the ordinary report omits provenance");
   } finally { db.close(); }
+});
+test("contract-view projections surface a malformed report instead of treating it as missing evidence", async () => {
+  const { ProjectionInputInvalid } = await import("../../src/campaign/reporting-projections.ts");
+  const invalid = (fn, path) => assert.throws(fn, (error) => error instanceof ProjectionInputInvalid && error.path === path);
+  invalid(() => projectContractView("OUTCOME-002", "kpi-view", null), "");
+  invalid(() => projectContractView("OUTCOME-002", "kpi-view", { outcomes: {}, population: {}, effort: { buyer: {}, supplier: {} },
+    guardrails: { checks: { R1: "pass" }, audit: {}, incidents: {} } }), "guardrails.checks.R1");
+  invalid(() => projectContractView("VALUE-001", "audit-export", { buyerEffort: {}, supplierEffort: {}, comparison: {}, finance: {},
+    priceAnalysis: {}, planning: null, provenance: { records: "none", missing: {} } }), "provenance.records");
+  invalid(() => projectContractView("KPI-001", "kpi-view", { "workflow-rollups": { open: { full_flow_hours: {} } } }),
+    "workflow-rollups.open.buyer_effort_hours_per_procedure");
 });

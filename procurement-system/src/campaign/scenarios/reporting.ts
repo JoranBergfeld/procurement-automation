@@ -49,10 +49,10 @@ export const OPERATIONS: Operation[] = [
 function reader(id: ProjectionId, surface: Surface, paths: Record<string, string[]>) {
   return (evidence: string, response: PortalObservation): unknown => {
     if (response.status !== 200) return undefined;
-    let value: any = projectContractView(id, surface, response.json?.evidence);
+    let value: unknown = projectContractView(id, surface, response.json?.evidence);
     for (const key of paths[evidence] ?? []) {
       if (value === null || typeof value !== "object" || !Object.hasOwn(value, key)) return undefined;
-      value = value[key];
+      value = (value as Record<string, unknown>)[key];
     }
     return paths[evidence] ? value : undefined;
   };
