@@ -1,8 +1,8 @@
 [
   {
     "path": "procurement-system/infrastructure/sre-agent/guard-tool-use.py",
-    "count": 8,
-    "reason": "Security allowlist of the SRE Agent PreToolUse hook (issue #133). The hook runs inside the agent without the repository, so it carries the monitored resource groups itself; test_guard_tool_use.py keeps it equal to sre-agent.parameters.json."
+    "count": 9,
+    "reason": "Security allowlist of the SRE Agent PreToolUse hook (issue #133). The hook runs inside the agent without the repository, so it carries its subscription and the monitored resource groups itself; test_guard_tool_use.py keeps the groups equal to sre-agent.parameters.json."
   },
   {
     "path": "procurement-system/infrastructure/sre-agent/issue-drill.ps1",
