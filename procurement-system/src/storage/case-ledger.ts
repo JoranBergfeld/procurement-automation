@@ -12,8 +12,12 @@ export interface CaseLedgerBackend {
   read(caseId: string): Promise<{ read: LedgerRead; keys: CaseDataKey[] }>;
   append(caseId: string, change: LedgerChange, keys: CaseDataKey[], expectedKeys?: string[]): Promise<{ committedAt: string }>;
   retain(now: string): Promise<number>;
+  /** Keys due at `now` that this copy still holds; zero once retention has reached it. */
+  expiredKeys?(now: string): Promise<number>;
   close(): Promise<void>;
 }
+
+const due = (expiresAt: string | null, now: string) => expiresAt !== null && Date.parse(expiresAt) <= Date.parse(now);
 export type CaseRetention = (row: LedgerRow) => string | null;
 
 export function validateCaseId(caseId: string): string {
@@ -152,7 +156,7 @@ export function createMemoryCaseLedger() {
       if (!Number.isFinite(Date.parse(now))) throw new Error("Invalid retention clock");
       let removed = 0;
       for (const [id, key] of keys) {
-        if (key.expiresAt !== null && Date.parse(key.expiresAt) <= Date.parse(now)) {
+        if (due(key.expiresAt, now)) {
           key.secret.fill(0);
           keys.delete(id);
           removed++;
@@ -160,11 +164,21 @@ export function createMemoryCaseLedger() {
       }
       return removed;
     }),
+    expiredKeys: (now) => atomic(() => [...keys.values()].filter((key) => due(key.expiresAt, now)).length),
     async close() {},
   };
   return {
     forCase: (caseId: string, retention?: CaseRetention) => caseLedgerRepository(backend, caseId, retention),
     retain: backend.retain,
+    expiredKeys: backend.expiredKeys!,
+    /** A geo-secondary stand-in that only sees key deletions once it catches up. */
+    replica() {
+      let copy = [...keys.values()].map((key) => key.expiresAt);
+      return {
+        catchUp() { copy = [...keys.values()].map((key) => key.expiresAt); },
+        async expiredKeys(now: string) { return copy.filter((expiresAt) => due(expiresAt, now)).length; },
+      };
+    },
     async evidence(caseId: string) {
       const repository = get(caseId);
       return { rows: (await repository.read(0)).rows, chain: verifyChain(repository.changes) };

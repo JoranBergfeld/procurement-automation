@@ -2,7 +2,7 @@
 
 **Status:** Delegated implementation decision for [#202](https://github.com/JoranBergfeld/procurement-automation/issues/202), pending owner ratification. Not legal approval or permission to process real data.
 
-The case-scoped synthetic API and additive migration v3 are implemented. The existing global checkpoint and v2 workspace ledger remain unchanged; their rows cannot safely be assigned cases by guessing from table names or fixture references. This is a partial implementation, not a production cutover.
+The case-scoped synthetic store, additive migration v3 and an opt-in `azure-sql-case-ledger` server storage mode are implemented. In that mode each registered tender workspace is its own encrypted case partition, and the remaining officer workspace is the `shared-synthetic` partition. The `migrate-to-case-ledger` command copies a synthetic legacy image into partitions using the existing tender registry as the ownership map; it does not guess cases from table names or fixture references. This is a synthetic-only cutover path, not a production cutover.
 
 ## Context and decision
 
@@ -24,9 +24,28 @@ Keep real-data mode refused. Neither this decision nor synthetic tests satisfy c
 
 ## Observed evidence and remaining work
 
-TDD store/domain tests cover ciphertext recovery, expiry, independent same-type generations, stale resurrection denial and revocation of an in-flight read. A disposable SQL Server 2022 database exercised actual RLS filters/block predicates, ciphertext in current/history rows, a restricted retention login, key deletion and native Ledger verification after shredding. The generated digest is **not independent**; no live Azure SQL deployment, managed-identity grant probe, qualified external digest or deletion of backup/geo-secondary keys was observed.
+`case-workspaces.test.mjs` covers the server routing, cross-tender denial, idempotent legacy migration, image-mode refusal of migrated markers and opt-in synthetic expiry. `case-ledger.test.mjs` covers the secondary/backup erasure report. TDD store/domain tests also cover ciphertext recovery, expiry, independent same-type generations, stale resurrection denial and revocation of an in-flight read. A disposable SQL Server 2022 database exercised actual RLS filters/block predicates, ciphertext in current/history rows, a restricted retention login, key deletion and native Ledger verification after shredding. The generated digest is **not independent**; no live Azure SQL deployment, managed-identity grant probe, qualified external digest or deletion of backup/geo-secondary keys was observed.
 
-Native Ledger verification still passes after deleting non-ledger keys. This is internal integrity evidence, not certification or legal acceptance. Trusted Entra case routing, a validated ownership map and migration for existing global rows, case-scoped offer geo-confirmation, scheduled deployment of the job, authority retention/hold administration, backup/key custody and owner ratification remain open. The new API is opt-in and does not route production HTTP requests.
+Native Ledger verification still passes after deleting non-ledger keys. This is internal integrity evidence, not certification or legal acceptance.
+
+### Routing, migration and erasure reporting
+
+- **Trusted routing.** In `azure-sql-case-ledger` mode the server routes `/campaign/tenders/{id}/…` only to tenders registered by the campaign operator; the partition is chosen from that registry, not from a request field. Unregistered or cross-tender ids are refused. Image-mode servers refuse a migrated registry marker instead of reading it as an empty image.
+- **Migration.** Migration requires `ALLOW_CASE_LEDGER_MIGRATION=true` and the synthetic-only guard. It verifies each legacy tender image digest, seeds one partition per tender, then seeds the shared partition with tender rows replaced by markers. It is idempotent: a seeded partition is reported as existing. Released tender ids are not reused because their partitions keep a head.
+- **Erasure report.** The retention job reports expired keys remaining on the primary. It polls a configured geo-secondary (`AZURE_SQL_SECONDARY_SERVER`) until the expired keys are gone; with no secondary it reports `no-geo-secondary-configured` rather than a confirmation. It reports the declared point-in-time backup window (`SQL_BACKUP_RETENTION_DAYS`, 1–35, otherwise `unknown`). Long-term retention is reported as `must-be-disabled-unverified`. The job exits non-zero when erasure is unconfirmed or keys remain.
+- **Synthetic expiry.** `CASE_LEDGER_SYNTHETIC_RETENTION_DAYS` is an explicit opt-in for tender partitions. It never applies to the shared partition.
+
+### Known gaps
+
+- The legacy checkpoint, the v2 workspace ledger and the migration source image remain append-only plaintext and cannot be shredded. This is tolerable only because the data is synthetic.
+- After migration the legacy store is not fenced against writes; operators must stop image-mode servers or switch their mode.
+- Releasing a tender deletes its registry marker, but a write that passed the marker check can still commit to the partition (a check-then-act race).
+- If the shared commit fails after a partition is seeded, the partition is orphaned and its id cannot be reused.
+- Superseded row versions keep live keys until their own expiry.
+- Case-ledger mode has no geo-secondary write fence, so offer submission fails closed rather than claiming geo-confirmation.
+- The Entra-authenticated server still uses only the shared partition; case-scoped Entra roles (#146) are not implemented.
+- Backup erasure is bounded by a declared window, not observed. Long-term retention being disabled is not verified.
+- Scheduled deployment of the job, authority retention/hold administration, backup/key custody, live Azure qualification and owner ratification remain open.
 
 ## Sources
 

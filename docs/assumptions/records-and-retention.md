@@ -16,6 +16,8 @@ For synthetic crypto-shredding exercises only, a covered AI-log fixture may expi
 
 Independently expiring keys are scoped to one case, record type and record generation. No decrypted payload or key is assumed safe to retain in a replica cache after expiry. SQL backups and geo-secondary lag can preserve historical keys; live deletion cannot establish backup erasure. Any eventual real-use key custody and recovery procedure must separately address that risk.
 
+The retention report assumes the declared point-in-time restore window (`SQL_BACKUP_RETENTION_DAYS`) matches the deployed database. The infrastructure does not declare it, so an undeclared window is reported as `unknown`. It also assumes long-term backup retention is disabled; this is unverified. A deleted key may remain restorable from backups until that window passes. Synthetic tender-partition expiry (`CASE_LEDGER_SYNTHETIC_RETENTION_DAYS`) is an exercise setting only, not a records period.
+
 ## Impact and validation
 
 Retention settings and access policy remain unapproved. Before production, the authority's legal/records owner must identify the applicable schedule, record classes, periods, and access rules. The owner and schedule are unknown.

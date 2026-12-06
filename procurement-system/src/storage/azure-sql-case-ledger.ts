@@ -1,5 +1,12 @@
 import sql from "mssql";
-import { caseLedgerRepository, type CaseLedgerBackend, type CaseRetention, validateCaseId } from "./case-ledger.ts";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  caseLedgerRepository, openCaseLedgerWorkspace, type CaseLedgerBackend, type CaseRetention, validateCaseId,
+} from "./case-ledger.ts";
+import {
+  SHARED_CASE_PARTITION, casePartitionedTenders, syntheticPartitionRetention, type CasePartitions,
+} from "./case-workspaces.ts";
+import type { WorkspaceStore } from "./workspace.ts";
 import { connectSql } from "./azure-sql.ts";
 import { assertCaseLedgerSyntheticOnly } from "./case-retention-job.ts";
 import { changeDigest, ledgerConflict, rowsDigest, type LedgerRead } from "./ledger-store.ts";
@@ -38,6 +45,36 @@ export async function connectCaseLedgerRepository(
   validateCaseId(caseId);
   const pool = await connectSql(env);
   return caseLedgerRepository({ ...sqlCaseLedgerBackend(pool), close: () => pool.close() }, caseId, retention);
+}
+
+/**
+ * The `azure-sql-case-ledger` storage mode: the shared workspace and every registered tender are separate encrypted
+ * partitions on one pool. Tender partitions only get a retention schedule from the explicit synthetic setting.
+ */
+export async function connectCaseLedgerWorkspaces(env: NodeJS.ProcessEnv, initialize: (db: DatabaseSync) => void) {
+  assertCaseLedgerSyntheticOnly(env);
+  syntheticPartitionRetention(env, "TENDER-CHECK-SYNTHETIC");
+  const pool = await connectSql(env);
+  const backend = sqlCaseLedgerBackend(pool);
+  const partitions: CasePartitions = {
+    repository: (id) => caseLedgerRepository(backend, id, syntheticPartitionRetention(env, id)),
+  };
+  try {
+    const shared = partitions.repository(SHARED_CASE_PARTITION);
+    if (!(await shared.read(0)).head) {
+      throw new Error("The shared case-ledger partition is empty; run the storage command in migrate-to-case-ledger mode first");
+    }
+    const store = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initialize);
+    return {
+      store: { ...store, async close() { try { await store.close(); } finally { await pool.close(); } } } satisfies WorkspaceStore,
+      tenderWorkspaces: casePartitionedTenders(partitions, initialize),
+      partitions,
+      pool,
+    };
+  } catch (error) {
+    await pool.close();
+    throw error;
+  }
 }
 
 export function sqlCaseLedgerBackend(pool: sql.ConnectionPool): CaseLedgerBackend {
@@ -149,6 +186,22 @@ export function sqlCaseLedgerBackend(pool: sql.ConnectionPool): CaseLedgerBacken
         return Number(result.recordset[0].removed);
       });
     },
+    expiredKeys(now) {
+      return execute(() => sqlExpiredKeyCount(pool, now));
+    },
     async close() {}, // The caller owns the pool; several independently scoped repositories may share it.
   };
+}
+
+/**
+ * Due keys still visible to the retention identity. It reads only `expires_at` and needs no case context, so it also
+ * runs on a read-only geo-secondary to confirm that the deletion has replicated there.
+ */
+export async function sqlExpiredKeyCount(pool: sql.ConnectionPool, now: string): Promise<number> {
+  if (!Number.isFinite(Date.parse(now))) throw new Error("Invalid retention clock");
+  const result = await pool.request().input("now", sql.DateTime2, new Date(now)).query<{ n: number }>(`
+    IF COALESCE(IS_MEMBER(N'procurement_retention'),0) <> 1
+      THROW 51023, 'Retention requires the dedicated retention role', 1;
+    SELECT COUNT(expires_at) AS n FROM procurement.case_data_key WHERE expires_at<=@now;`);
+  return Number(result.recordset[0].n);
 }

@@ -1,0 +1,158 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { gunzipSync } from "node:zlib";
+import { openCaseLedgerWorkspace, type CaseRetention } from "./case-ledger.ts";
+import { restoreDatabase, snapshotChange, type LedgerRepository } from "./ledger-store.ts";
+import {
+  CASE_PARTITION_MARKER, UnknownTenderWorkspace, isTenderPartition, listTenderWorkspaces, registerTenderPartition,
+  reserveTenderWorkspace,
+  type TenderWorkspaceProvider,
+} from "./tender-workspaces.ts";
+import type { WorkspaceStore } from "./workspace.ts";
+
+// The partition holding everything that is not a registered tender: officer cases outside campaign runs and the
+// tender registry itself. It never carries a synthetic retention schedule.
+export const SHARED_CASE_PARTITION = "shared-synthetic";
+
+/** Case-scoped ledger repositories by partition id; each call must return a fresh repository. */
+export interface CasePartitions {
+  repository(partitionId: string): LedgerRepository;
+}
+
+async function withTempDatabase<T>(image: Buffer | undefined, work: (db: DatabaseSync, path: string) => T | Promise<T>) {
+  const directory = await mkdtemp(join(tmpdir(), "procurement-case-partition-"));
+  try {
+    const path = join(directory, "workspace.sqlite");
+    if (image) await writeFile(path, image);
+    const db = new DatabaseSync(path);
+    try { return await work(db, path); } finally { db.close(); }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+/**
+ * Writes the genesis change of an empty partition. A partition that already has a head is never overwritten, so a
+ * released tender id cannot be reused until retention has shredded it and an operator has retired the partition.
+ */
+export async function seedCasePartition(
+  repository: LedgerRepository, populate: (db: DatabaseSync) => void, source: string, image?: Buffer,
+): Promise<"seeded" | "exists"> {
+  try {
+    if ((await repository.read(0)).head) return "exists";
+    await withTempDatabase(image, (db) => {
+      db.exec("PRAGMA foreign_keys = ON");
+      populate(db);
+      return repository.append(snapshotChange(db, source));
+    });
+    return "seeded";
+  } finally { await repository.close(); }
+}
+
+async function withPartition<T>(
+  partitions: CasePartitions, id: string, initialize: (db: DatabaseSync) => void, work: (store: WorkspaceStore) => Promise<T>,
+) {
+  const store = await openCaseLedgerWorkspace(partitions.repository(id), initialize);
+  try { return await work(store); } finally { await store.close(); }
+}
+
+/**
+ * Tender workspaces held in their own encrypted case-ledger partitions. The shared workspace keeps only a registry
+ * marker, and a request reaches a partition only while its marker exists, so the routing key is a registered id and
+ * never a client-chosen partition. Release removes the marker; the partition's keys remain until retention deletes
+ * them. A request that passed the marker check just before a concurrent release can still finish against the
+ * partition (the check and the partition commit are not one transaction).
+ */
+export function casePartitionedTenders(
+  partitions: CasePartitions, initialize: (db: DatabaseSync) => void,
+): TenderWorkspaceProvider {
+  return {
+    async create(root, id, actor) {
+      const status = reserveTenderWorkspace(root, id);
+      if (status !== "created") return status;
+      if (await seedCasePartition(partitions.repository(id), initialize, `tender-workspace:${id}`) === "exists") return "exists";
+      registerTenderPartition(root, id, actor);
+      return "created";
+    },
+    list: listTenderWorkspaces,
+    async export(root, id) {
+      if (!isTenderPartition(root, id)) return undefined;
+      const repository = partitions.repository(id);
+      const directory = await mkdtemp(join(tmpdir(), "procurement-case-export-"));
+      try {
+        const path = join(directory, "tender.sqlite");
+        restoreDatabase(path, await repository.read(0)).close();
+        return await readFile(path);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+        await repository.close();
+      }
+    },
+    release(root, id) {
+      return isTenderPartition(root, id)
+        && Number(root.prepare("DELETE FROM tender_workspaces WHERE workspace_id = ?").run(id).changes) === 1;
+    },
+    store(shared, id) {
+      const routed = async <T>(work: (store: WorkspaceStore) => Promise<T>) => {
+        if (!await shared.run((root) => isTenderPartition(root, id))) throw new UnknownTenderWorkspace();
+        return withPartition(partitions, id, initialize, work);
+      };
+      return {
+        run: (operation) => routed((store) => store.run(operation)),
+        commit: (operation) => routed((store) => store.commit!(operation)),
+        async close() {},
+      } satisfies WorkspaceStore;
+    },
+  };
+}
+
+export const LEGACY_PLAINTEXT = "retained-in-append-only-legacy-tables-synthetic-only";
+
+/**
+ * Moves a whole-workspace image (checkpoint or legacy ledger) into case partitions: each image tender is seeded into
+ * its own partition, then the shared partition is seeded with those tenders replaced by registry markers. Re-running
+ * it changes nothing. The source image and the legacy ledger tables it came from are append-only and still hold the
+ * plaintext, which cannot be shredded; this is acceptable only because every workspace is synthetic.
+ */
+export async function migrateWorkspaceToCaseLedger(image: Buffer, partitions: CasePartitions, source: string) {
+  const hasRegistry = (db: DatabaseSync) =>
+    Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tender_workspaces'").get());
+  const legacy = await withTempDatabase(image, (db) => hasRegistry(db)
+    ? db.prepare(`SELECT workspace_id, image, image_sha256 FROM tender_workspaces WHERE image_sha256 <> ?
+        ORDER BY workspace_id`).all(CASE_PARTITION_MARKER) as { workspace_id: string; image: Uint8Array; image_sha256: string }[]
+    : []);
+  const tenders: { workspace_id: string; status: "seeded" | "exists" }[] = [];
+  for (const tender of legacy) {
+    const tenderImage = gunzipSync(tender.image);
+    if (createHash("sha256").update(tenderImage).digest("hex") !== tender.image_sha256) {
+      throw new Error(`Tender workspace ${tender.workspace_id} image digest mismatch; migration stopped`);
+    }
+    const status = await seedCasePartition(
+      partitions.repository(tender.workspace_id), () => {}, `${source}:${tender.workspace_id}`, tenderImage,
+    );
+    tenders.push({ workspace_id: tender.workspace_id, status });
+  }
+  // Tender partitions are seeded first, so a run that stops part-way never leaves a marker without its partition.
+  const shared = await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), (db) => {
+    if (hasRegistry(db)) {
+      db.prepare("UPDATE tender_workspaces SET image = ?, image_sha256 = ?, image_bytes = 0 WHERE image_sha256 <> ?")
+        .run(new Uint8Array(0), CASE_PARTITION_MARKER, CASE_PARTITION_MARKER);
+    }
+  }, source, image);
+  return { shared, tenders, legacy_plaintext: LEGACY_PLAINTEXT };
+}
+
+/**
+ * Synthetic retention for tender partitions: every row written to a tender partition expires the configured number
+ * of whole days after it was written. It is not an authority retention schedule and never applies to the shared
+ * partition; unset means no expiry.
+ */
+export function syntheticPartitionRetention(env: NodeJS.ProcessEnv, partitionId: string, now = new Date()): CaseRetention {
+  const value = env.CASE_LEDGER_SYNTHETIC_RETENTION_DAYS;
+  if (value === undefined || value === "" || partitionId === SHARED_CASE_PARTITION) return () => null;
+  const days = Number(value);
+  if (!Number.isInteger(days) || days < 1) throw new Error("CASE_LEDGER_SYNTHETIC_RETENTION_DAYS must be a positive whole number");
+  const expiresAt = new Date(now.getTime() + days * 86_400_000).toISOString();
+  return () => expiresAt;
+}
