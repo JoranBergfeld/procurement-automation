@@ -13,6 +13,11 @@ param capacityName string = 'procurementkpisynthetic'
 ])
 param location string = 'swedencentral'
 
+@minLength(1)
+param costCenter string
+@minLength(1)
+param owner string
+
 @description('The smallest Fabric SKU; larger SKUs need a new cost approval.')
 @allowed([
   'F2'
@@ -36,6 +41,8 @@ resource capacity 'Microsoft.Fabric/capacities@2023-11-01' = {
     }
   }
   tags: {
+    'cost-center': costCenter
+    owner: owner
     data: 'synthetic-only'
     purpose: 'procurement-kpi-reporting'
     authoritative: 'false'

@@ -3,9 +3,13 @@ targetScope = 'resourceGroup'
 param location string = 'swedencentral'
 param secondaryLocation string = 'westeurope'
 param deploySecondary bool = true
+@minLength(1)
+param costCenter string
+@minLength(1)
+param owner string
 
 var locations = deploySecondary ? [location, secondaryLocation] : [location]
-var tags = { 'data-classification': 'synthetic-only', 'not-production': 'true', purpose: 'datastore-validation' }
+var tags = { 'cost-center': costCenter, owner: owner, 'data-classification': 'synthetic-only', 'not-production': 'true', purpose: 'datastore-validation' }
 
 resource identities 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = [for role in ['runtime', 'migration', 'deployment']: {
   name: 'id-procurement-datastore-${role}'

@@ -160,7 +160,7 @@ expected
 resource alerts 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = [for rule in catalogue: {
   name: 'alert-${namePrefix}-${rule.id}'
   location: location
-  tags: union(tags, { owner: 'procurement-automation', signal: rule.id, thresholds: 'provisional' })
+  tags: union(tags, { signal: rule.id, thresholds: 'provisional' })
   properties: {
     displayName: '${environmentName}: ${rule.id}'
     description: 'Owner: procurement owner. Runbook: https://github.com/JoranBergfeld/procurement-automation/blob/main/docs/operations/application-insights.md#${rule.id}. Provisional thresholds; auto-resolves when the query returns no violating rows.'

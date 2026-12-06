@@ -75,11 +75,19 @@ test("monitoring routing reaches the protected step and fails before provisionin
   ]) {
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", guard[1]], {
       encoding: "utf8",
-      env: { ...process.env, MONITORING_OWNER_EMAIL: email, MONITORING_ACTION_GROUP_ID: group },
+      env: { ...process.env, MONITORING_OWNER_EMAIL: email, MONITORING_ACTION_GROUP_ID: group, PROCUREMENT_COST_CENTER: "synthetic", PROCUREMENT_RESOURCE_OWNER: "procurement" },
     });
     assert.equal(result.status, expected, result.stderr);
     if (expected === 1) assert.match(result.stderr, /::error::Configure MONITORING_OWNER_EMAIL or MONITORING_ACTION_GROUP_ID/);
     else assert.equal(result.stdout + result.stderr, "", "never print the notification destination");
+  }
+  for (const [costCenter, owner] of [["", "procurement"], ["synthetic", "  "]]) {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", guard[1]], {
+      encoding: "utf8",
+      env: { ...process.env, MONITORING_OWNER_EMAIL: "owner@example.invalid", PROCUREMENT_COST_CENTER: costCenter, PROCUREMENT_RESOURCE_OWNER: owner },
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Configure PROCUREMENT_COST_CENTER and PROCUREMENT_RESOURCE_OWNER/);
   }
 });
 

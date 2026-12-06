@@ -21,10 +21,11 @@ The agent is `sre-procurement-syn` in `rg-procurement-sre-synthetic` (Sandbox su
      --name sre-agent --location swedencentral `
      --template-file procurement-system/infrastructure/sre-agent.bicep `
      --parameters procurement-system/infrastructure/sre-agent.parameters.json `
-     --parameters @admins.local.json
+     --parameters @admins.local.json costCenter=<approved-cost-center> owner=<accountable-team>
    ```
 
    This creates the resource group, the user-assigned identity, the read-only role assignments on each monitored group and the agent (Review mode, Low access, Azure OpenAI in the EU Data Boundary, Limited egress).
+   The command above documents the template interface; environment changes require the approved gated deployment path. See the [cost decision](decisions/cost-tags-and-alerts.md).
 
 3. Apply the data-plane configuration (PowerShell 7):
 

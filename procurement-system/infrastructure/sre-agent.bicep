@@ -10,6 +10,11 @@ param location string = 'swedencentral'
 param resourceGroupName string = 'rg-procurement-sre-synthetic'
 param agentName string = 'sre-procurement-syn'
 
+@minLength(1)
+param costCenter string
+@minLength(1)
+param owner string
+
 @description('Resource groups the agent may read. It gets Reader, Monitoring Reader and Log Analytics Reader on each, nothing else.')
 param monitoredResourceGroups string[]
 
@@ -17,6 +22,8 @@ param monitoredResourceGroups string[]
 param administratorObjectIds string[] = []
 
 var tags = {
+  'cost-center': costCenter
+  owner: owner
   'data-classification': 'synthetic-only'
   'not-production': 'true'
   workload: 'procurement-sre-agent'

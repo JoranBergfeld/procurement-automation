@@ -8,6 +8,11 @@ targetScope = 'resourceGroup'
 @allowed(['swedencentral'])
 param location string = 'swedencentral'
 
+@minLength(1)
+param costCenter string
+@minLength(1)
+param owner string
+
 @description('Model chosen centrally through the SDLC. A change is a new qualified release (#92), never an auto-upgrade.')
 param modelName string
 
@@ -34,6 +39,8 @@ param inferencePrincipals { principalId: string, principalType: ('ServicePrincip
 var cognitiveServicesOpenAiUser = '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd'
 var accountName = 'aif-procurement-syn-${take(uniqueString(resourceGroup().id), 6)}'
 var tags = {
+  'cost-center': costCenter
+  owner: owner
   'data-classification': 'synthetic-only'
   'not-production': 'true'
 }
@@ -71,6 +78,7 @@ resource deployment 'Microsoft.CognitiveServices/accounts/deployments@2025-06-01
   // The account accepts one child operation at a time.
   dependsOn: [project]
   name: deploymentName
+  tags: tags
   sku: { name: deploymentSku, capacity: capacity }
   properties: {
     model: { format: 'OpenAI', name: modelName, version: modelVersion }

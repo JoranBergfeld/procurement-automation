@@ -36,6 +36,8 @@ jobs:
       IMAGE_REFERENCE: ${{ inputs.image }}
       AGENT_VERSION: ${{ inputs.agent-version }}
       MONITORING_ACTION_GROUP_ID: ${{ vars.MONITORING_ACTION_GROUP_ID }}
+      PROCUREMENT_COST_CENTER: ${{ vars.PROCUREMENT_COST_CENTER }}
+      PROCUREMENT_RESOURCE_OWNER: ${{ vars.PROCUREMENT_RESOURCE_OWNER }}
       GH_TOKEN: ${{ github.token }}
       AZURE_CORE_COLLECT_TELEMETRY: "false"
       AZD_COLLECT_TELEMETRY: "no"
@@ -71,12 +73,18 @@ jobs:
               console.error("::error::Configure MONITORING_OWNER_EMAIL or MONITORING_ACTION_GROUP_ID in the protected environment");
               process.exit(1);
             }
+            if (!process.env.PROCUREMENT_COST_CENTER?.trim() || !process.env.PROCUREMENT_RESOURCE_OWNER?.trim()) {
+              console.error("::error::Configure PROCUREMENT_COST_CENTER and PROCUREMENT_RESOURCE_OWNER in the protected environment");
+              process.exit(1);
+            }
           '
           azd env new "$TARGET_ENVIRONMENT" --subscription "$AZURE_SUBSCRIPTION_ID" --location "$AZURE_LOCATION" --no-prompt
           azd env set AZURE_RESOURCE_GROUP "rg-procurement-${TARGET_ENVIRONMENT}-synthetic" -e "$TARGET_ENVIRONMENT"
           azd env set PROCUREMENT_REGISTRY_RESOURCE_ID "/subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/rg-procurement-shared-synthetic/providers/Microsoft.ContainerRegistry/registries/crprocurementsyndc66ej" -e "$TARGET_ENVIRONMENT"
           azd env set MONITORING_OWNER_EMAIL "$MONITORING_OWNER_EMAIL" -e "$TARGET_ENVIRONMENT"
           azd env set MONITORING_ACTION_GROUP_ID "$MONITORING_ACTION_GROUP_ID" -e "$TARGET_ENVIRONMENT"
+          azd env set PROCUREMENT_COST_CENTER "$PROCUREMENT_COST_CENTER" -e "$TARGET_ENVIRONMENT"
+          azd env set PROCUREMENT_RESOURCE_OWNER "$PROCUREMENT_RESOURCE_OWNER" -e "$TARGET_ENVIRONMENT"
       - name: Verify and promote the attested digest
         run: |
           npm run deploy:promote -- \

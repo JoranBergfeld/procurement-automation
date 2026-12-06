@@ -11,6 +11,8 @@ try {
   problems.push(error.message);
 }
 if (!env.PROCUREMENT_AGENT_VERSION) problems.push("PROCUREMENT_AGENT_VERSION is required");
+if (!env.PROCUREMENT_COST_CENTER?.trim()) problems.push("PROCUREMENT_COST_CENTER is required");
+if (!env.PROCUREMENT_RESOURCE_OWNER?.trim()) problems.push("PROCUREMENT_RESOURCE_OWNER is required");
 
 if (problems.length) {
   process.stderr.write(`Refusing to provision:\n- ${problems.join("\n- ")}\n`);

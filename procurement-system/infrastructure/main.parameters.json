@@ -3,6 +3,8 @@
   "contentVersion": "1.0.0.0",
   "parameters": {
     "environmentName": { "value": "${AZURE_ENV_NAME}" },
+    "costCenter": { "value": "${PROCUREMENT_COST_CENTER}" },
+    "owner": { "value": "${PROCUREMENT_RESOURCE_OWNER}" },
     "primaryLocation": { "value": "${AZURE_LOCATION=swedencentral}" },
     "imageReference": { "value": "${PROCUREMENT_IMAGE_REFERENCE}" },
     "agentVersion": { "value": "${PROCUREMENT_AGENT_VERSION}" },
