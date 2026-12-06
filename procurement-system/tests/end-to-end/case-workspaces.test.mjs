@@ -568,3 +568,59 @@ test("synthetic partition retention is an explicit opt-in and never applies to t
     "2026-03-02T12:00:00.000Z");
   assert.throws(() => syntheticPartitionRetention({ CASE_LEDGER_SYNTHETIC_RETENTION_DAYS: "0" }, A, now), /positive whole number/);
 });
+
+test("a mixed-case reporting register splits case records into their partition and keeps case-free parents in shared", async () => {
+  const at = "2026-03-01T00:00:00Z";
+  const image = await legacyImageWithCases((db) => {
+    db.prepare("INSERT INTO reporting_datasets VALUES ('MIXED-REG', 'synthetic', 'mixed register', ?)").run(at);
+    db.prepare("INSERT INTO reporting_source_registers VALUES ('MIXED-REG', 'outcomes', 'test', 'mixed', '{}', ?)").run(at);
+    const record = db.prepare(`INSERT INTO reporting_source_records VALUES ('MIXED-REG', ?, ?, 'case', ?, 'test', '1', ?, ?,
+      'observer', NULL, ?)`);
+    record.run(0, "REC-SPLIT", SPLIT, at, at, JSON.stringify({ workflow: "SPLIT-ONLY-WORKFLOW", buyer: "b" }));
+    record.run(1, "REC-KEPT", KEPT, at, at, JSON.stringify({ workflow: "KEPT-WORKFLOW", buyer: "b" }));
+    record.run(2, "REC-PROGRAMME", null, at, at, "{}");
+    for (const reference of [SPLIT, KEPT]) db.prepare("INSERT INTO reporting_dataset_cases VALUES ('MIXED-REG', ?)").run(reference);
+  });
+  const ledger = createMemoryCaseLedger();
+  const split = await migrateWorkspaceToCaseLedger(image, partitionsOf(ledger), "synthetic-mixed", { cases: [SPLIT] });
+  const migrated = split.cases[0];
+  assert.equal(migrated.moved.reporting_source_records, 1);
+  assert.equal(migrated.moved.reporting_source_registers, undefined);
+  assert.deepEqual(migrated.unassigned_tables, []);
+  assert.ok(migrated.authorization_tables.includes("reporting_dataset_cases"));
+  await restored(ledger, casePartitionId(SPLIT), (db) => {
+    assert.deepEqual(db.prepare("SELECT record_id, case_id FROM reporting_source_records WHERE dataset_id = 'MIXED-REG'").all()
+      .map((row) => ({ ...row })), [{ record_id: "REC-SPLIT", case_id: SPLIT }]);
+    assert.equal(db.prepare("SELECT scope FROM reporting_source_registers WHERE dataset_id = 'MIXED-REG'").get().scope, "test");
+    assert.ok(db.prepare("SELECT 1 FROM reporting_datasets WHERE id = 'MIXED-REG'").get());
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+  });
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+    assert.deepEqual(db.prepare("SELECT record_id FROM reporting_source_records WHERE dataset_id = 'MIXED-REG' ORDER BY ordinal").all()
+      .map((row) => row.record_id), ["REC-KEPT", "REC-PROGRAMME"]);
+    assert.ok(db.prepare("SELECT 1 FROM reporting_source_registers WHERE dataset_id = 'MIXED-REG'").get());
+    assert.deepEqual(db.prepare("SELECT case_reference FROM reporting_dataset_cases WHERE dataset_id = 'MIXED-REG' ORDER BY 1").all()
+      .map((row) => row.case_reference), [SPLIT, KEPT].sort());
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+  });
+  assert.equal((await ledger.forCase(SHARED_CASE_PARTITION).read(0)).rows.some((row) => row.data.includes("SPLIT-ONLY-WORKFLOW")), false);
+  // Shared refuses new reporting records for the moved case.
+  const shared = await openCaseLedgerWorkspace(partitionsOf(ledger).repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  try {
+    await assert.rejects(shared.commit((db) => db.prepare(`INSERT INTO reporting_source_records VALUES ('MIXED-REG', 9, 'LEAK', 'case',
+      ?, 't', '1', ?, ?, 'o', NULL, '{}')`).run(SPLIT, at, at)), /case-partition-not-routed/);
+  } finally { await shared.close(); }
+});
+
+test("a case split refuses to copy a parent row that belongs to another case", async () => {
+  const at = "2026-03-01T00:00:00Z";
+  const image = await legacyImageWithCases((db) => {
+    db.exec("CREATE TABLE IF NOT EXISTS split_probe_parent (id TEXT PRIMARY KEY, case_reference TEXT)");
+    db.exec("CREATE TABLE IF NOT EXISTS split_probe_child (case_reference TEXT, parent_id TEXT REFERENCES split_probe_parent(id))");
+    db.prepare("INSERT INTO split_probe_parent VALUES ('P1', ?)").run(KEPT);
+    db.prepare("INSERT INTO split_probe_child VALUES (?, 'P1')").run(SPLIT);
+    void at;
+  });
+  await assert.rejects(migrateWorkspaceToCaseLedger(image, partitionsOf(createMemoryCaseLedger()), "s", { cases: [SPLIT] }),
+    /case-keyed split_probe_parent rows of another case/);
+});
