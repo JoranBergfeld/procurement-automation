@@ -1,6 +1,6 @@
 {
   "source": "Azure Cost Management query API (ActualCost)",
-  "retrievedAt": "2026-12-06T01:14:23.445Z",
+  "retrievedAt": "2026-12-06T04:36:40.075Z",
   "subscription": "fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77",
   "currency": "USD",
   "period": {
@@ -10,69 +10,69 @@
   "resourceGroups": [
     {
       "name": "me_cae-procurement-psim-pri",
-      "cost": 0.16,
+      "cost": 0.26,
       "services": [
         {
           "service": "Load Balancer",
-          "cost": 0.16
+          "cost": 0.26
         }
       ]
     },
     {
       "name": "me_cae-procurement-psim-sby",
-      "cost": 0.16,
+      "cost": 0.26,
       "services": [
         {
           "service": "Load Balancer",
-          "cost": 0.16
+          "cost": 0.26
         }
       ]
     },
     {
       "name": "me_cae-procurement-qual-pri",
-      "cost": 0.17,
+      "cost": 0.27,
       "services": [
         {
           "service": "Load Balancer",
-          "cost": 0.17
+          "cost": 0.27
         }
       ]
     },
     {
       "name": "me_cae-procurement-qual-sby",
-      "cost": 0.17,
+      "cost": 0.27,
       "services": [
         {
           "service": "Load Balancer",
-          "cost": 0.17
+          "cost": 0.27
         }
       ]
     },
     {
       "name": "me_cae-procurement-tst-pri",
-      "cost": 0.7,
+      "cost": 0.8,
       "services": [
         {
           "service": "Load Balancer",
-          "cost": 0.7
+          "cost": 0.8
         }
       ]
     },
     {
       "name": "rg-procurement-datastore-synthetic",
-      "cost": 0.99,
+      "cost": 1.19,
       "services": [
         {
           "service": "Virtual Network",
-          "cost": 0.39
+          "cost": 0.47
         },
         {
           "service": "Microsoft Defender for Cloud",
-          "cost": 0.29
+          "cost": 0.35
         },
         {
           "service": "SQL Database",
-          "cost": 0.29
+          "cost": 0.35
         },
         {
           "service": "Container Instances",
@@ -81,9 +81,19 @@
       ]
     },
     {
-      "name": "rg-procurement-foundry-synthetic",
+      "name": "rg-procurement-evidence-synthetic",
       "cost": 0,
       "services": []
+    },
+    {
+      "name": "rg-procurement-foundry-synthetic",
+      "cost": 0.14,
+      "services": [
+        {
+          "service": "Foundry Models",
+          "cost": 0.14
+        }
+      ]
     },
     {
       "name": "rg-procurement-model-synthetic",
@@ -97,70 +107,74 @@
     },
     {
       "name": "rg-procurement-prod-sim-synthetic",
-      "cost": 0.5,
+      "cost": 0.81,
       "services": [
         {
           "service": "Virtual Network",
-          "cost": 0.26
+          "cost": 0.42
         },
         {
           "service": "Microsoft Defender for Cloud",
-          "cost": 0.15
+          "cost": 0.24
         },
         {
           "service": "SQL Database",
-          "cost": 0.09
+          "cost": 0.15
         }
       ]
     },
     {
       "name": "rg-procurement-qualification-synthetic",
-      "cost": 0.52,
+      "cost": 0.83,
       "services": [
         {
           "service": "Virtual Network",
-          "cost": 0.27
+          "cost": 0.43
         },
         {
           "service": "Microsoft Defender for Cloud",
-          "cost": 0.15
+          "cost": 0.24
         },
         {
           "service": "SQL Database",
-          "cost": 0.09
+          "cost": 0.15
         }
       ]
     },
     {
       "name": "rg-procurement-shared-synthetic",
-      "cost": 2.03,
+      "cost": 2.4,
       "services": [
         {
           "service": "Container Registry",
-          "cost": 2.03
+          "cost": 2.4
         }
       ]
     },
     {
       "name": "rg-procurement-test-synthetic",
-      "cost": 0.47,
+      "cost": 0.6,
       "services": [
         {
           "service": "Virtual Network",
-          "cost": 0.35
+          "cost": 0.43
         },
         {
           "service": "Microsoft Defender for Cloud",
-          "cost": 0.06
+          "cost": 0.09
         },
         {
           "service": "SQL Database",
-          "cost": 0.05
+          "cost": 0.07
+        },
+        {
+          "service": "Azure DNS",
+          "cost": 0.01
         }
       ]
     }
   ],
-  "total": 5.89,
+  "total": 7.85,
   "notes": [
     "Resource groups whose name matches /procurement/i, including Container Apps managed groups.",
     "Cost Management data lags usage by up to about a day, so the most recent usage may be missing.",

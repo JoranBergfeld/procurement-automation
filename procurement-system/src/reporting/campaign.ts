@@ -12,6 +12,8 @@ export type CampaignUnit = {
   workflow?: string; unit?: "procedure" | "call-off"; buyerContext?: string;
   publicationApplicable?: boolean | null; competitive?: boolean | null; agentAssisted?: boolean | null;
   fixtures?: { needCase?: string; limitsTender?: string | null; reviewTender?: string | null }; tenderId?: string | null;
+  /** Campaign-declared run facts: the scenario, whether the journey completed, and the planned and observed ending. Not product state. */
+  scenario?: string; journeyStatus?: string; plannedEnding?: string; observedEnding?: string;
 };
 export type CampaignManifest = { campaign: string; profile?: string; synthetic: boolean; exportedAt: string; units: CampaignUnit[];
   suppliers?: Record<string, { sme?: "yes" | "no" | "unknown" }> };
@@ -23,6 +25,7 @@ export type AgentRun = { runId: string; agent: string; status: string; decision:
 export type UnitEvidence = {
   id: string; case: string; mode: string; workflow: string; unitType: "procedure" | "call-off"; buyerContext: string;
   competitive: boolean | null; agentAssisted: boolean | null;
+  declared: { scenario: string | null; journeyStatus: string | null; plannedEnding: string | null; observedEnding: string | null };
   /** False when the run had no offer stage, so its bids were not part of the run and are unknown, not zero. */
   bidsObserved: boolean;
   image: { file: string; sha256: string; declaredSha256: string | null };
@@ -170,9 +173,15 @@ export function loadCampaign(manifestPath: string): Campaign {
     const base = { id, case: declared.case, mode: declared.mode ?? "unspecified-mode", workflow: declared.workflow ?? "unknown-workflow",
       unitType: declared.unit ?? "procedure" as const, buyerContext: declared.buyerContext ?? "unknown-buyer-context",
       competitive: declared.competitive ?? null, agentAssisted: declared.agentAssisted ?? null, bidsObserved: true,
+      declared: { scenario: declared.scenario ?? null, journeyStatus: declared.journeyStatus ?? null,
+        plannedEnding: declared.plannedEnding ?? null, observedEnding: declared.observedEnding ?? null },
       image: { file: declared.image, sha256: digest, declaredSha256: declared.imageSha256 ?? null },
       bidders: [], startedResponses: [], signed: false, agentRuns: [], checks: [], audit: null, escalations: [], incidents: [],
-      limitations: declared.imageSha256 ? [] : ["The manifest declares no image digest; the image was not verified against one."] };
+      limitations: [
+        ...(declared.imageSha256 ? [] : ["The manifest declares no image digest; the image was not verified against one."]),
+        ...(declared.journeyStatus && declared.journeyStatus !== "completed" ? [`Run ${id} is declared ${declared.journeyStatus} by the campaign: ` +
+          "its figures describe a partial run, and effort declared for it does not show that the work was done."] : []),
+      ] };
     if (declared.imageSha256 && declared.imageSha256 !== digest) return { ...base, kpi: null, excluded: "image digest does not match the manifest" };
     const db = new DatabaseSync(path, { readOnly: true });
     try { return readUnit(db, declared, id, base); } finally { db.close(); }
@@ -201,6 +210,7 @@ export function campaignKpis(campaign: Campaign, asOf = campaign.manifest.export
   const datasets = Object.fromEntries(Object.entries(byMode(campaign)).map(([mode, units]) => [mode, calculateKpis(units.map((u) => u.kpi!), asOf)]));
   return { campaign: campaign.manifest.campaign, synthetic: true, scope: "synthetic-controlled-implementation", asOf,
     source: "campaign workspace images; workflow and buyer context are campaign-declared labels", datasets,
+    runs: campaign.units.map((u) => ({ id: u.id, mode: u.mode, workflow: u.workflow, ...u.declared, signedAwardInImage: u.excluded ? null : u.signed })),
     excludedUnits: excluded(campaign), limitations: [...kpiLimitations, ...new Set(campaign.units.flatMap((u) => u.limitations))] };
 }
 export type CampaignKpiReport = ReturnType<typeof campaignKpis>;
@@ -247,8 +257,10 @@ export function campaignOutcomes(campaign: Campaign, asOf = campaign.manifest.ex
     const contexts: Record<string, Record<string, unknown>> = {};
     for (const [key, group] of groups) {
       const [workflow, buyer] = JSON.parse(key) as [string, string];
-      const competitive = group.filter((u) => u.competitive === true && u.bidsObserved);
-      const unknownCompetition = group.filter((u) => u.competitive === null || (u.competitive === true && !u.bidsObserved)).length;
+      // A run the campaign declares not completed may have stopped before its offer stage: its bids are unknown, not zero.
+      const partial = (u: UnitEvidence) => u.declared.journeyStatus !== null && u.declared.journeyStatus !== "completed";
+      const competitive = group.filter((u) => u.competitive === true && u.bidsObserved && !partial(u));
+      const unknownCompetition = group.filter((u) => u.competitive === null || (u.competitive === true && (!u.bidsObserved || partial(u)))).length;
       const bidders = competitive.flatMap((u) => u.bidders.map((b) => sme(b)));
       const yes = bidders.filter((s) => s === "yes").length, no = bidders.filter((s) => s === "no").length;
       const knownBidUnits = competitive.filter((u) => u.bidders.some((b) => sme(b) === "yes")).length;

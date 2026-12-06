@@ -40,3 +40,4 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Bilingual workspace accessibility checks](bilingual-workspace-accessibility.md)
 - [Transparency campaign evidence](transparency-campaign-evidence.md)
 - [Review and award contract tenders](review-award-contract-tenders.md)
+- [First-iteration delegation](first-iteration-delegation.md)
