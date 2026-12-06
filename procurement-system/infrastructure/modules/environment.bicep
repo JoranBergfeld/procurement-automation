@@ -27,6 +27,7 @@ param monitoringOwnerEmail string
 param monitoringActionGroupId string
 @secure()
 param syntheticAccessKey string
+param auth { mode: string, clientId: string, publicBaseUrl: string, bootstrapPlatformAdminOid: string, privilegedMfa: string }
 param tags object
 
 var abbreviation = { test: 'tst', qualification: 'qual', 'prod-sim': 'psim' }[environmentName]
@@ -146,6 +147,7 @@ module regions 'region.bicep' = [
       frontDoorId: frontDoorId
       deployApplication: deployApplication
       syntheticAccessKey: syntheticAccessKey
+      auth: auth
       tags: tags
     }
   }

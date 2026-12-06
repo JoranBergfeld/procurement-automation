@@ -47,10 +47,17 @@ import {
 } from "../storage/tender-workspaces.ts";
 import { createHash } from "node:crypto";
 import { handleGatewayClients, recordGatewayCall } from "./gateway-clients.ts";
+import { supplierIdentity } from "./access.ts";
+import { resolveAuthConfig, type AuthConfig, type EntraRole } from "../identity/config.ts";
+import { EntraOidc, safeReturnTo } from "../identity/oidc.ts";
+import {
+  completeSignIn, handleAccountAdministration, PLATFORM_ADMINS, resolveSession, sameOriginWrite, signInPage, signOut,
+  SignInThrottle, type PrincipalDirectory,
+} from "../identity/accounts.ts";
 import { initializeTelemetry, observeRequest, startHeartbeat, shutdownTelemetry } from "../monitoring/telemetry.ts";
 
-if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const runtimeMode = resolveRuntimeMode(process.env);
+const authConfig = resolveAuthConfig(process.env, runtimeMode.kind === "private-deployment");
 const frontDoorOrigin = resolveFrontDoorOrigin(process.env);
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
@@ -110,8 +117,40 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "campaign-evidence-collector": { create: false, edit: false, approve: false, view: false, audit: null },
   // Reads which client library and interface version each supplier-agent gateway request declared.
   "gateway-route-auditor": { create: false, edit: false, approve: false, view: false, audit: null },
+  // Platform administrators bind Entra accounts to principals; they hold no case, bid or approval permission.
+  ...Object.fromEntries(PLATFORM_ADMINS.map((identity) =>
+    [identity, { create: false, edit: false, approve: false, view: false, audit: null }])),
 };
 const mockTokens = new Map<string, string>();
+
+// Which Entra app role a person must hold to act as a workspace principal. Agents, controllers and
+// campaign identities have no entry: they act only through the access-key-guarded harness listener.
+function requiredRole(principal: string, accessKind: string | undefined): EntraRole | undefined {
+  if ((PLATFORM_ADMINS as readonly string[]).includes(principal)) return "Platform.Administrator";
+  if (accessKind === "administrator") return "Institution.Administrator";
+  if (accessKind === "representative") return "Supplier.Representative";
+  if (accessKind === "officer") return principal.startsWith("reviewer-") ? "Procurement.Reviewer" : "Procurement.Officer";
+  if (accessKind !== undefined || !Object.hasOwn(identities, principal)) return undefined;
+  if (/^supplier-case-\d+$/.test(principal)) return "Supplier.Representative";
+  if (principal === "officer-case-001") return "Procurement.Officer";
+  if (principal === "staff-case-002") return "Procurement.Staff";
+  if (/^(senior-)?reviewer-|^ops-reviewer-\d+$/.test(principal)) return "Procurement.Reviewer";
+  if (/auditor|^(programme|assurance)-owner$|^ops-(kpi|trace)-reader-\d+$/.test(principal)) return "Procurement.Auditor";
+  return undefined;
+}
+
+const principalDirectory: PrincipalDirectory = (db, principal) => {
+  const person = supplierIdentity(db, principal);
+  const role = requiredRole(principal, person?.kind);
+  if (!role) return undefined;
+  const landing = role === "Platform.Administrator" ? "/admin/accounts"
+    : principal === "officer-case-001" ? "/workspace/officer"
+    : principal === "supplier-amber-pine" ? "/workspace/supplier"
+    : person ? "/access"
+    : principal.startsWith("supplier-") ? "/supplier/notices"
+    : role === "Procurement.Officer" || role === "Procurement.Staff" ? "/cases" : "/workspace";
+  return { role, landing };
+};
 
 function actor(req: IncomingMessage): string | undefined {
   const token = req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7) : req.headers.cookie?.split(";").map((part) => part.trim())
@@ -253,10 +292,9 @@ async function handleTenderWorkspaces(
 }
 
 async function handle(
-  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient, inTender = false,
+  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient, inTender: boolean, user: string | undefined,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
-  const user = actor(req);
   if (await handleTenderWorkspaces(db, req, res, url, user, inTender)) return;
   if (handleGatewayClients(db, req, res, url, user)) return;
   if (user) recordGatewayCall(db, req, url, user);
@@ -642,34 +680,127 @@ async function handle(
   send(res, 404, page("Not found", "Page not found."));
 }
 
-export function createOfficerServer(store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv()) {
+export type OfficerServerOptions = { auth?: AuthConfig; keyRequired?: boolean };
+
+// Headers that select synthetic fixtures, mock gateway members or tender workspaces belong to the harness only.
+function stripHarnessHeaders(req: IncomingMessage): void {
+  for (const name of Object.keys(req.headers)) {
+    if (name.startsWith("x-synthetic-") || name.startsWith("x-mock-") || name === "authorization") delete req.headers[name];
+  }
+}
+
+// Errors are not logged verbatim: they can carry tender content or token details into monitoring.
+function failed(res: ServerResponse, _error: unknown): void {
+  console.error(JSON.stringify({ event: "application.request.failed" }));
+  if (!res.headersSent) send(res, 500, page("Error", "The operation failed."));
+  else res.destroy();
+}
+
+export function createOfficerServer(
+  store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv(), options: OfficerServerOptions = {},
+) {
+  const auth = options.auth ?? authConfig;
+  if (auth.kind === "entra") return createEntraServer(store, inference, auth, options.keyRequired ?? false);
   return createServer((req, res) => observeRequest(req, res, () => {
-    if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res)) return;
+    if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res, options.keyRequired ?? true)) return;
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
     const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
-    serveStoredRequest(target, req, res, (database, response) => handle(database, req, response, inference, tender !== undefined),
+    serveStoredRequest(target, req, res, (database, response) => handle(database, req, response, inference, tender !== undefined, actor(req)),
       gatewayExchangeRecorder(req, () => actor(req))).catch((error: unknown) => {
       if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
-      console.error(JSON.stringify({ event: "application.request.failed" }));
-      if (!res.headersSent) send(res, 500, page("Error", "The operation failed."));
-      else res.destroy();
+      failed(res, error);
     });
   }));
+}
+
+// People sign in with Entra here; fixture logins, bearer identity names and synthetic headers are not honoured.
+function createEntraServer(store: WorkspaceStore, inference: InferenceClient, config: Extract<AuthConfig, { kind: "entra" }>, keyRequired: boolean) {
+  const oidc = new EntraOidc(config);
+  const throttle = new SignInThrottle();
+  return createServer((req, res) => observeRequest(req, res, () => {
+    if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res, keyRequired)) return;
+    stripHarnessHeaders(req);
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === "/login" || url.pathname.startsWith("/campaign/") || url.pathname.startsWith("/gateway/")) {
+      return send(res, 404, page("Not found", "Page not found."));
+    }
+    if (!sameOriginWrite(req, config)) return send(res, 403, page("Denied", "Cross-site requests are refused."));
+    const signingIn = url.pathname === "/auth/login" || url.pathname === "/auth/callback";
+    if (signingIn && !throttle.allow(req)) {
+      res.writeHead(429, { "content-type": "text/plain", "retry-after": "60", "cache-control": "no-store" });
+      return res.end("Too many sign-in attempts. Try again in a minute.");
+    }
+    if (url.pathname === "/auth/login") {
+      if (req.method !== "GET") return send(res, 405, page("Method not allowed", "Use the sign-in link."));
+      oidc.startSignIn(res, safeReturnTo(url.searchParams.get("returnTo"))).catch((error: unknown) => failed(res, error));
+      return;
+    }
+    let user: string | undefined;
+    (async () => {
+      // The code exchange and token checks run before the store is entered, so no request waits on Entra.
+      const outcome = url.pathname === "/auth/callback" && req.method === "GET" ? await oidc.completeSignIn(req, url) : undefined;
+      await serveStoredRequest(store, req, res, async (database, response) => {
+        if (outcome) return completeSignIn(database, response, config, principalDirectory, outcome);
+        const session = resolveSession(database, req, config, principalDirectory);
+        user = session?.principal;
+        if (url.pathname === "/auth/logout") {
+          if (req.method !== "POST") return send(response, 405, page("Method not allowed", "Use the sign-out button."));
+          return signOut(database, response, session);
+        }
+        if (url.pathname === "/auth/callback") return send(response, 405, page("Method not allowed", "Sign in again."));
+        if (req.method === "GET" && url.pathname === "/") return signInPage(response, session, session && principalDirectory(database, session.principal)?.landing);
+        if (await handleAccountAdministration(database, req, response, url, session, principalDirectory)) return;
+        if (!session && req.method === "GET" && !url.pathname.startsWith("/reporting/")) {
+          response.writeHead(303, { location: `/auth/login?returnTo=${encodeURIComponent(safeReturnTo(url.pathname + url.search))}`, "cache-control": "no-store" });
+          response.end();
+          return;
+        }
+        return handle(database, req, response, inference, false, user);
+      }, gatewayExchangeRecorder(req, () => user));
+    })().catch((error: unknown) => failed(res, error));
+  }));
+}
+
+function harnessPort(): number | undefined {
+  const value = process.env.HARNESS_PORT;
+  if (!value) return undefined;
+  if (authConfig.kind !== "entra") throw new Error("HARNESS_PORT is only used with AUTH_MODE=entra");
+  if (process.env.NODE_ENV === "production") throw new Error("Refusing the mock-identity harness listener in production");
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 0 || port > 65535 || (port !== 0 && port === Number(process.env.PORT ?? 3000))) {
+    throw new Error("HARNESS_PORT must be a free TCP port distinct from PORT");
+  }
+  return port;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await initializeTelemetry();
   const storageMode = process.env.WORKSPACE_STORAGE ?? "sqlite";
   if (!["sqlite", "azure-sql-checkpoint"].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
+  const harness = harnessPort();
   const store = storageMode === "azure-sql-checkpoint"
     ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env), initializeWorkspace)
     : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
-  const server = createOfficerServer(store);
+  const inference = createInferenceClientFromEnv();
+  const server = createOfficerServer(store, inference);
+  // The synthetic journeys and campaign keep their mock and agent identities on a second, internal-only listener.
+  const harnessServer = harness === undefined ? undefined
+    : createOfficerServer(store, inference, { auth: { kind: "mock" }, keyRequired: true });
+  const listening = (target: ReturnType<typeof createServer>) => {
+    const address = target.address();
+    if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");
+    return address.port;
+  };
   server.listen(Number(process.env.PORT ?? 3000), runtimeMode.host, () => {
     startHeartbeat();
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");
-    console.log(JSON.stringify({ port: address.port, host: runtimeMode.host }));
+    const port = listening(server);
+    if (!harnessServer) return console.log(JSON.stringify({ port, host: runtimeMode.host, auth: authConfig.kind }));
+    harnessServer.listen(harness, runtimeMode.host, () => {
+      console.log(JSON.stringify({ port, host: runtimeMode.host, auth: authConfig.kind, harness_port: listening(harnessServer) }));
+    });
   });
-  process.once("SIGTERM", () => { server.close(() => { void store.close().then(shutdownTelemetry); }); });
+  process.once("SIGTERM", () => {
+    harnessServer?.close();
+    server.close(() => { void store.close().then(shutdownTelemetry); });
+  });
 }

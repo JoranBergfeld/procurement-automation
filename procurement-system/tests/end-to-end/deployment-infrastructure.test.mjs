@@ -92,10 +92,25 @@ test("Front Door origin ingress is opt-in and environments and vaults stay priva
   assert.match(compiled, /"frontDoorId":"\[if\(and\(equals\(parameters\('frontDoorOriginMode'\), 'enabled'\), empty\(parameters\('frontDoorId'\)\)\), createObject\('value', fail\(/);
   // The origin restriction reaches the app only with the opt-in, so a disabled deployment keeps the revision unchanged.
   assert.match(compiled, /"frontDoorOriginEnv":"\[if\(equals\(parameters\('frontDoorOriginMode'\), 'enabled'\), createArray\(createObject\('name', 'FRONT_DOOR_ORIGIN_MODE', 'value', 'enabled'\), createObject\('name', 'FRONT_DOOR_ID', 'value', parameters\('frontDoorId'\)\)\), createArray\(\)\)\]"/);
-  assert.match(compiled, /concat\(variables\('runtimeEnv'\), variables\('frontDoorOriginEnv'\)\)/);
+  assert.match(compiled, /concat\(variables\('runtimeEnv'\), variables\('authEnv'\), variables\('frontDoorOriginEnv'\)\)/);
   assert.deepEqual(moduleParameterValues(template, "internal"), [true]);
   assert.deepEqual(moduleParameterValues(template, "publicNetworkAccess"), ["Disabled", "Disabled"]);
   assert.deepEqual(moduleParameterValues(template, "enableRbacAuthorization"), [true]);
+});
+
+test("Entra sign-in is opt-in, secretless, and keeps the fixture-identity harness port inside the environment", async () => {
+  assert.deepEqual(template.parameters.authMode.allowedValues, ["mock", "entra"]);
+  assert.equal(template.parameters.authMode.defaultValue, "mock");
+  assert.deepEqual(template.parameters.entraPrivilegedMfa.allowedValues, ["require-amr", "tenant-policy"]);
+  const parameters = JSON.parse(await readFile(resolve(root, "infrastructure", "main.parameters.json"), "utf8")).parameters;
+  assert.equal(parameters.authMode.value, "${PROCUREMENT_AUTH_MODE=mock}");
+  const compiled = JSON.stringify(template);
+  const mappings = compiled.match(/"additionalPortMappings":"(\[if\(variables\('entraSignIn'\)[^"]*)"/)?.[1] ?? "";
+  assert.match(mappings, /createObject\('external', false\(\), 'targetPort', variables\('harnessPort'\)/, "the harness port is never external");
+  assert.doesNotMatch(mappings, /'external', true\(\)/);
+  assert.match(compiled, /ENTRA_CLIENT_ASSERTION_MI_CLIENT_ID/, "the runtime identity signs the client assertion");
+  assert.doesNotMatch(compiled, /ENTRA_CLIENT_SECRET/, "no client secret is ever deployed");
+  assert.match(compiled, /'http:\/\/ca-\{0\}:\{1\}'/, "jobs reach the fixture identities through the harness port in entra mode");
 });
 
 test("registry pull grants exist before any app or job pulls the image, without a dependency cycle", () => {
