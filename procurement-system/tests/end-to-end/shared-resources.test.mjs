@@ -18,19 +18,174 @@ function id(target, item) {
     types.flatMap((type, index) => [type, names[index]]).join("/");
 }
 
-function fixture(t, input = manifest) {
+function fixture(t, input = manifest, manifestName = "shared-resources.json") {
   const directory = mkdtempSync(join(tmpdir(), "shared-resource-test-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const source = join(directory, "source");
   const bundle = join(directory, "bundle");
   mkdirSync(join(source, "infrastructure"), { recursive: true });
-  writeFileSync(join(source, "infrastructure", "shared-resources.json"), JSON.stringify(input));
+  writeFileSync(join(source, "infrastructure", manifestName), JSON.stringify(input));
   buildBundle(source, bundle, (args) => {
     assert.deepEqual(args.slice(0, 3), ["bicep", "build", "--file"]);
     return JSON.stringify({ resources: {} });
-  });
+  }, manifestName);
   return { directory, bundle };
 }
+
+function bootstrapManifest() {
+  const fresh = clone(manifest);
+  fresh.bootstrap = { subscription };
+  fresh.retirements = [];
+  fresh.foundry = { resourceGroup: "rg-procurement-foundry-ab12", accountName: "aif-procurement-syn-ab12" };
+  for (const target of fresh.targets) {
+    if (target.template === "foundry") {
+      target.resourceGroup = fresh.foundry.resourceGroup;
+      target.parameters.accountName = fresh.foundry.accountName;
+      target.parameters.projectName = "proj-procurement-syn-ab12";
+      target.parameters.deploymentName += "-ab12";
+      target.expected = [
+        { type: "Microsoft.CognitiveServices/accounts", name: fresh.foundry.accountName, mustExist: false },
+        { type: "Microsoft.CognitiveServices/accounts/projects",
+          name: `${fresh.foundry.accountName}/${target.parameters.projectName}`, mustExist: false },
+        { type: "Microsoft.CognitiveServices/accounts/deployments",
+          name: `${fresh.foundry.accountName}/${target.parameters.deploymentName}`, mustExist: false },
+      ];
+    } else {
+      target.resourceGroup = `rg-procurement-${target.template === "shared-registry" ? "shared" : "evidence"}-ab12`;
+      target.parameters.registryName = `${target.template === "shared-registry" ? "crprocurementsyn" : "crprocevid"}ab12`;
+      target.expected[0] = {
+        type: "Microsoft.ContainerRegistry/registries", name: target.parameters.registryName, mustExist: false,
+      };
+    }
+  }
+  return fresh;
+}
+
+function bootstrapAzure(input, { inventory = [], mutate = () => {} } = {}) {
+  const calls = [];
+  return {
+    calls,
+    runner(args) {
+      calls.push([...args]);
+      if (args[0] === "resource") return JSON.stringify(inventory);
+      assert.equal(args[0], "deployment", "an absent account must not be queried for deployments");
+      const target = input.targets.find((item) => `shared-${item.name}` === args[args.indexOf("--name") + 1]);
+      assert.ok(target);
+      if (args[2] === "create") return "Succeeded";
+      assert.equal(args[2], "what-if");
+      const response = { status: "Succeeded", changes: target.expected.map((item) => ({
+        resourceId: id(target, item), changeType: "Create",
+        after: { name: item.name, properties: { configuration: "reviewed" } },
+      })) };
+      mutate(response, target);
+      return JSON.stringify(response);
+    },
+  };
+}
+
+test("an explicit bootstrap manifest creates only absent reviewed resources through the same bundle path", (t) => {
+  const input = bootstrapManifest();
+  const { bundle } = fixture(t, input, "shared-bootstrap.json");
+  const { calls, runner } = bootstrapAzure(input);
+  const plan = planBundle(bundle, subscription, runner);
+  assert.equal(calls.filter((args) => args[0] === "resource").length, 3);
+  assert.equal(plan.retirements.length, 0);
+  assert.equal(plan.foundryInventory.missing.length, input.targets.length - 2);
+  assert.ok(plan.targets.every((target) => target.changes.every((change) =>
+    change.changeType === "Create" && /^[0-9a-f]{64}$/.test(change.afterSha256))));
+  assert.doesNotMatch(JSON.stringify(plan), /configuration|reviewed/);
+  calls.length = 0;
+  applyBundle(bundle, subscription, plan, runner);
+  assert.deepEqual(calls.map((args) => args[0] === "resource" ? "inventory" : args[2]),
+    [...Array(3).fill("inventory"), ...input.targets.map(() => "what-if"), ...input.targets.map(() => "create")]);
+  assert.ok(calls.every((args) => !args.includes("role") && !args.includes("delete")));
+});
+
+test("bootstrap rejects another subscription, present resources and incomplete inventories before what-if", (t) => {
+  const input = bootstrapManifest();
+  const { bundle } = fixture(t, input);
+  const wrongSubscription = bootstrapAzure(input);
+  assert.throws(() => planBundle(bundle, "11111111-1111-1111-1111-111111111111", wrongSubscription.runner),
+    /Bootstrap subscription differs/);
+  assert.equal(wrongSubscription.calls.length, 0);
+  for (const inventory of [
+    [{ id: id(input.targets[0], input.targets[0].expected[0]).toUpperCase() }],
+    [{ name: "missing-id" }], null,
+  ]) {
+    const live = bootstrapAzure(input, { inventory });
+    assert.throws(() => planBundle(bundle, subscription, live.runner), /already exists|incomplete/);
+    assert.ok(live.calls.every((args) => args[0] === "resource"));
+  }
+  assert.throws(() => planBundle(bundle, subscription, () => { throw new Error("Reader denied"); }), /Reader denied/);
+});
+
+test("bootstrap fails closed on adopted names, existence policies, retirements and grants", () => {
+  const mutations = [
+    (input) => { delete input.bootstrap; },
+    (input) => { input.targets[0].expected[0].mustExist = true; },
+    (input) => { input.targets[0].resourceGroup = manifest.targets[0].resourceGroup; },
+    (input) => { input.targets[0].parameters.registryName = input.targets[0].expected[0].name = manifest.targets[0].parameters.registryName; },
+    (input) => { input.retirements = clone(manifest.retirements); },
+    (input) => { input.targets[0].parameters.pullDelegatePrincipalIds = ["unapproved"]; },
+    (input) => { input.targets[1].parameters.environments = ["test"]; },
+    (input) => { input.targets[2].parameters.inferencePrincipals = [{ principalId: "unapproved" }]; },
+    (input) => { input.bootstrap.subscription = "invalid"; },
+  ];
+  for (const mutate of mutations) {
+    const input = bootstrapManifest();
+    mutate(input);
+    assert.throws(() => validateManifest(input));
+  }
+  const mismatch = clone(manifest);
+  mismatch.targets[0].parameters.registryName = "different";
+  assert.throws(() => validateManifest(mismatch), /pinned in parameters/);
+  const inconsistent = clone(manifest);
+  inconsistent.targets[3].expected[0].mustExist = false;
+  assert.throws(() => validateManifest(inconsistent), /inconsistent/);
+});
+
+test("bootstrap requires complete Create predictions and binds their full configuration to approval", (t) => {
+  const input = bootstrapManifest();
+  const { bundle } = fixture(t, input);
+  for (const mutation of [
+    (change) => { change.changeType = "NoChange"; },
+    (change) => { change.changeType = "Modify"; change.delta = [{ path: "sku.name", propertyChangeType: "Modify" }]; },
+    (change) => { delete change.after; },
+    (change) => { change.resourceId += "-unexpected"; },
+  ]) {
+    const live = bootstrapAzure(input, { mutate: (response) => mutation(response.changes[0]) });
+    assert.throws(() => planBundle(bundle, subscription, live.runner));
+    assert.ok(!live.calls.some((args) => args[2] === "create"));
+  }
+  const initial = bootstrapAzure(input);
+  const approved = planBundle(bundle, subscription, initial.runner);
+  const changed = bootstrapAzure(input, { mutate: (response) => {
+    response.changes[0].after.properties.configuration = "changed";
+  } });
+  assert.throws(() => applyBundle(bundle, subscription, approved, changed.runner), /differs from the approved plan/);
+  assert.ok(!changed.calls.some((args) => args[2] === "create"));
+  const raced = bootstrapAzure(input, { inventory: [{ id: id(input.targets[0], input.targets[0].expected[0]) }] });
+  assert.throws(() => applyBundle(bundle, subscription, approved, raced.runner), /already exists/);
+  assert.ok(!raced.calls.some((args) => args[2] === "create"));
+});
+
+test("bundle manifest selection cannot traverse outside infrastructure", (t) => {
+  const { directory } = fixture(t);
+  for (const name of ["../other.json", "..\\other.json", "/other.json", "C:\\other.json", "file.yml"]) {
+    assert.throws(() => buildBundle(join(directory, "source"), join(directory, "other"), () => "", name),
+      /JSON filename in infrastructure/);
+  }
+});
+
+test("bootstrap refuses unresolved ARM expressions inside Create configuration", (t) => {
+  const input = bootstrapManifest();
+  const { bundle } = fixture(t, input);
+  const live = bootstrapAzure(input, { mutate: (response) => {
+    response.changes[0].after.properties.configuration = { nested: ["[reference('unresolved').id]"] };
+  } });
+  assert.throws(() => planBundle(bundle, subscription, live.runner), /unresolved ARM expression/);
+  assert.ok(!live.calls.some((args) => args[2] === "create"));
+});
 
 const legacyDeployment = {
   name: "gpt-41-mini",

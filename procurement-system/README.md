@@ -2423,6 +2423,18 @@ deployment if the plan changed, an existing target would be recreated, an
 unexpected resource would be affected, or a Foundry deployment is unmanaged.
 Deployments are incremental and do not write role assignments.
 
+For a separate fresh subscription, the owner can select a reviewed JSON
+basename with the `shared-manifest` dispatch input. That manifest must explicitly
+declare `bootstrap.subscription`, fresh four-character names and absent expected
+resources, with no grants or retirements. The default adoption manifest and
+application promotion remain unchanged. Bootstrap inventories each pre-existing
+group, refuses present targets or incomplete/unresolved Create predictions, and
+binds the full Create configuration to the repeated approved plan. It is not a
+retry path for partially created resources. See the
+[bootstrap contract and owner prerequisites](../docs/decisions/shared-resource-deployment.md#explicit-fresh-resource-bootstrap-157).
+Second-subscription access, available names/quota, scoped grants and all live
+execution remain owner-gated under #192; no Azure bootstrap has been verified.
+
 The owner must first set up `shared-preview` and `shared`, their separate OIDC
 identities and the exact scoped grants in the
 [shared-resource decision](../docs/decisions/shared-resource-deployment.md).
