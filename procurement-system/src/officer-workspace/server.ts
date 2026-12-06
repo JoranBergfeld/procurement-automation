@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
-import { openLocalWorkspace, type WorkspaceStore } from "../storage/workspace.ts";
+import { DURABLE_SQL_STORAGE, openLocalWorkspace, type WorkspaceStore } from "../storage/workspace.ts";
 import { openCheckpointWorkspace } from "../storage/checkpoint.ts";
 import { initializeWorkspace } from "../storage/initialize.ts";
 import { serveStoredRequest } from "../storage/http.ts";
@@ -739,7 +739,40 @@ async function handle(
   send(res, 404, page("Not found", "Page not found."));
 }
 
-export type OfficerServerOptions = { auth?: AuthConfig; keyRequired?: boolean; businessRegister?: BusinessRegisterAdapter };
+export type OfficerServerOptions = {
+  auth?: AuthConfig; keyRequired?: boolean; businessRegister?: BusinessRegisterAdapter; syntheticHarness?: boolean;
+};
+
+function refuseProductGateway(req: IncomingMessage, res: ServerResponse, syntheticHarness = false): boolean {
+  const path = new URL(req.url ?? "/", "http://localhost").pathname;
+  const signedRequest = req.headers["a2a-version"] !== undefined || req.headers["x-road-client"] !== undefined ||
+    req.headers["x-road-service"] !== undefined || req.headers["content-type"] === "application/jose";
+  const signedPath = /^\/(?:rpc|r1)(?:\/|$)/.test(path);
+  const supplierPath = /^\/(?:gateway|rpc|r1)(?:\/|$)/.test(path) &&
+    !/^\/gateway\/(?:client-routes\/[a-z0-9-]{1,80}|message-log\/[a-z0-9-]+|audit\/cases\/[A-Za-z0-9-]+)$/.test(path);
+  if (!signedRequest && !signedPath && (syntheticHarness || !supplierPath)) return false;
+  console.error(JSON.stringify({ event: "gateway.transport.refused", reason: "signed-transport-required" }));
+  res.destroy();
+  return true;
+}
+
+function gatewayBoundary(server: Server, syntheticHarness = false): Server {
+  server.on("checkContinue", (req, res) => {
+    if (refuseProductGateway(req, res, syntheticHarness)) return;
+    res.writeContinue();
+    server.emit("request", req, res);
+  });
+  server.on("checkExpectation", (req, res) => {
+    if (refuseProductGateway(req, res, syntheticHarness)) return;
+    res.writeHead(417);
+    res.end();
+  });
+  server.on("clientError", (_error, socket) => {
+    console.error(JSON.stringify({ event: "application.transport.refused", reason: "http-parser-failed" }));
+    socket.destroy();
+  });
+  return server;
+}
 
 // Headers that select synthetic fixtures, mock gateway members or tender workspaces belong to the harness only.
 function stripHarnessHeaders(req: IncomingMessage): void {
@@ -759,8 +792,16 @@ export function createOfficerServer(
   store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv(), options: OfficerServerOptions = {},
 ) {
   const auth = options.auth ?? authConfig;
+  if (options.syntheticHarness) {
+    resolveRuntimeMode(process.env);
+    if (auth.kind !== "mock" || process.env.NODE_ENV === "production" ||
+        (runtimeMode.kind === "private-deployment" && options.keyRequired === false)) {
+      throw new Error("The fixture gateway requires a synthetic-only mock harness with the deployment access key");
+    }
+  }
   if (auth.kind === "entra") return createEntraServer(store, inference, auth, options.keyRequired ?? false, options.businessRegister);
-  return createServer((req, res) => observeRequest(req, res, () => {
+  return gatewayBoundary(createServer((req, res) => observeRequest(req, res, () => {
+    if (refuseProductGateway(req, res, options.syntheticHarness)) return;
     if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res, options.keyRequired ?? true)) return;
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
     const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
@@ -769,7 +810,7 @@ export function createOfficerServer(
       if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
       failed(res, error);
     });
-  }));
+  })), options.syntheticHarness);
 }
 
 export async function closeWorkspaceServers(store: WorkspaceStore, servers: Server[]): Promise<void> {
@@ -783,11 +824,12 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
   businessRegister?: BusinessRegisterAdapter) {
   const oidc = new EntraOidc(config);
   const throttle = new SignInThrottle();
-  return createServer((req, res) => observeRequest(req, res, () => {
+  return gatewayBoundary(createServer((req, res) => observeRequest(req, res, () => {
+    if (refuseProductGateway(req, res)) return;
     if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res, keyRequired)) return;
     stripHarnessHeaders(req);
     const url = new URL(req.url ?? "/", "http://localhost");
-    if (url.pathname === "/login" || url.pathname.startsWith("/campaign/") || url.pathname.startsWith("/gateway/")) {
+    if (url.pathname === "/login" || url.pathname.startsWith("/campaign/")) {
       return send(res, 404, page("Not found", "Page not found."));
     }
     if (!sameOriginWrite(req, config)) return send(res, 403, page("Denied", "Cross-site requests are refused."));
@@ -834,13 +876,12 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
         return handle(database, req, response, inference, false, user, businessRegister);
       }, recordAnswer);
     })().catch((error: unknown) => failed(res, error));
-  }));
+  })));
 }
 
 function harnessPort(): number | undefined {
   const value = process.env.HARNESS_PORT;
   if (!value) return undefined;
-  if (authConfig.kind !== "entra") throw new Error("HARNESS_PORT is only used with AUTH_MODE=entra");
   if (process.env.NODE_ENV === "production") throw new Error("Refusing the mock-identity harness listener in production");
   const port = Number(value);
   if (!Number.isInteger(port) || port < 0 || port > 65535 || (port !== 0 && port === Number(process.env.PORT ?? 3000))) {
@@ -852,11 +893,14 @@ function harnessPort(): number | undefined {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await initializeTelemetry();
   const storageMode = process.env.WORKSPACE_STORAGE ?? "sqlite";
-  if (!["sqlite", "azure-sql-checkpoint"].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
+  if (!["sqlite", ...DURABLE_SQL_STORAGE].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
   const harness = harnessPort();
   const store = storageMode === "azure-sql-checkpoint"
     ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env), initializeWorkspace)
-    : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
+    : storageMode === "azure-sql-ledger"
+      ? await (await import("../storage/ledger-store.ts")).openLedgerWorkspace(
+        await (await import("../storage/azure-sql-ledger.ts")).connectLedgerRepository(process.env), initializeWorkspace)
+      : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
   if (privacyAudit) await store.run((database) => applyPrivacyRetention(database, privacyAudit));
   const privacyRetention = privacyAudit ? setInterval(() => {
     void store.run((database) => applyPrivacyRetention(database, privacyAudit))
@@ -876,7 +920,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   // The synthetic journeys and campaign keep their mock and agent identities on a second, internal-only listener.
   const harnessServer = harness === undefined ? undefined
-    : createOfficerServer(store, inference, { auth: { kind: "mock" }, keyRequired: true });
+    : createOfficerServer(store, inference, { auth: { kind: "mock" }, keyRequired: true, syntheticHarness: true });
   const listening = (target: ReturnType<typeof createServer>) => {
     const address = target.address();
     if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");

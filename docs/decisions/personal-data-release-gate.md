@@ -39,15 +39,18 @@ services or all possible ingress paths.
 The audit does not cover early request guards, the harness or direct database
 access. It shares the synthetic checkpoint store and has no independent reader
 restriction or tamper protection. Cleanup does not cover procurement records,
-backups, replicas, telemetry or provider copies. Existing controls do not
-establish real-data readiness, a lawful basis, an approved retention schedule,
-rights handling, legal classification or permission to onboard users.
+ledger history, backups, replicas, telemetry or provider copies. Existing
+controls do not establish real-data readiness, a lawful basis, an approved
+retention schedule, rights handling, legal classification or permission to
+onboard users.
 
 Case-scoped Entra roles and fixture decoupling are assigned to
 [#146](https://github.com/JoranBergfeld/procurement-automation/issues/146),
-the production records store and per-record retention to
+the optional ledger store to
 [#153](https://github.com/JoranBergfeld/procurement-automation/issues/153),
-and model deployment/residency to
+per-record retention and isolation to
+[#202](https://github.com/JoranBergfeld/procurement-automation/issues/202), and
+model deployment/residency to
 [#160](https://github.com/JoranBergfeld/procurement-automation/issues/160).
 These issues remain separate and may add requirements.
 
