@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runProbes, checkProbeOptions, FLOWS, COMPONENTS } from "../../src/monitoring/probe.ts";
+import { runProbes, checkProbeOptions, startSelfFlowProbes, probeSignal, FLOWS, COMPONENTS } from "../../src/monitoring/probe.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -16,7 +16,7 @@ async function listen(handler) {
 }
 async function workspace(run) {
   const app = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
-    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:" }, stdio: ["ignore", "pipe", "inherit"],
+    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:", WORKSPACE_PROFILE: "synthetic" }, stdio: ["ignore", "pipe", "inherit"],
   });
   try {
     const [chunk] = await once(app.stdout, "data");
@@ -102,5 +102,110 @@ test("flow probes read every core flow on the real workspace, and a drilled enti
   for (const component of COMPONENTS) {
     const results = byName(await runProbes({ environment: "test", flows: false, fault: component }));
     assert.deepEqual([component, results[component].outcome, results[component].fault], [component, "failed", true]);
+  }
+});
+
+test("an awake scale-to-zero replica reads only its own flows over loopback", async () => {
+  assert.throws(() => startSelfFlowProbes({ environment: "test", target: "https://app.example.invalid", accessKey: "k", emit() {} }), /loopback/);
+  await workspace(async (target) => {
+    const emitted = [];
+    const round = new Promise((done) => {
+      const stop = startSelfFlowProbes({ environment: "test", target, accessKey: "synthetic", firstDelayMs: 0, intervalMs: 60_000,
+        emit: (result) => { emitted.push(result); if (emitted.length === Object.keys(FLOWS).length) { stop(); done(); } } });
+    });
+    await round;
+    assert.deepEqual(emitted.map((r) => [r.kind, r.name, r.outcome, r.fault]), Object.keys(FLOWS).map((f) => ["flow", f, "completed", false]),
+      "no component, liveness or model check runs in-process");
+    assert.deepEqual(probeSignal(emitted[0])[0], "flow.probe");
+    assert.equal(probeSignal(emitted[0])[1]["flow.name"], "create-approve");
+  });
+});
+test("self flow probes target a bound mock listener or are skipped and reported", async () => {
+  const { selfProbeTarget } = await import("../../src/officer-workspace/server.ts");
+  const base = { enabled: true, accessKey: "k", mainPort: 4000 };
+  assert.equal(selfProbeTarget({ ...base, enabled: false, auth: "entra" }), undefined);
+  assert.deepEqual(selfProbeTarget({ ...base, auth: "entra" }), { skipped: "no-mock-listener" });
+  assert.deepEqual(selfProbeTarget({ ...base, accessKey: undefined, auth: "mock" }), { skipped: "no-access-key" });
+  assert.deepEqual(selfProbeTarget({ ...base, auth: "entra", harnessPort: 41234 }), { target: "http://127.0.0.1:41234" });
+  assert.deepEqual(selfProbeTarget({ ...base, auth: "mock" }), { target: "http://127.0.0.1:4000" });
+});
+test("flow probes commit no checkpoint, and a read-only probe that would write fails instead of dropping the write", async () => {
+  const profile = process.env.WORKSPACE_PROFILE;
+  process.env.WORKSPACE_PROFILE = "synthetic";
+  const { openCheckpointWorkspace } = await import("../../src/storage/checkpoint.ts");
+  const { initializeWorkspace } = await import("../../src/storage/initialize.ts");
+  const { serveReadOnlyRequest } = await import("../../src/storage/http.ts");
+  const { createOfficerServer, healthProbeRead } = await import("../../src/officer-workspace/server.ts");
+  let image = { version: 0, bytes: Buffer.alloc(0) };
+  let commits = 0;
+  let version;
+  const store = await openCheckpointWorkspace({
+    async load() { return image; },
+    async version() { return version ? version() : image.version; },
+    async compareExchange(version, bytes) {
+      if (version !== image.version) throw new Error("Checkpoint conflict");
+      commits++;
+      image = { version: version + 1, bytes };
+    },
+    async close() {},
+  }, initializeWorkspace);
+  const officer = createOfficerServer(store);
+  const writer = createServer((req, res) => serveReadOnlyRequest(store, req, res, async (db, response) => {
+    db.exec("CREATE TABLE IF NOT EXISTS probe_audit (at TEXT); INSERT INTO probe_audit VALUES ('now')");
+    response.writeHead(200).end("written");
+  }).catch(() => { res.writeHead(500).end(); }));
+  try {
+    await store.run(() => {});
+    const seeded = commits;
+    await new Promise((r) => officer.listen(0, "127.0.0.1", r));
+    const target = `http://127.0.0.1:${officer.address().port}`;
+    const results = await runProbes({ environment: "test", flows: true, components: false, target, accessKey: "synthetic" });
+    assert.deepEqual(results.map(({ name, outcome }) => [name, outcome]), Object.keys(FLOWS).map((name) => [name, "completed"]));
+    assert.equal(commits, seeded, "a probe round commits no checkpoint");
+    const ordinary = await fetch(`${target}/cases`, { headers: { "x-synthetic-access-key": "synthetic", authorization: "Bearer officer-case-001" } });
+    assert.equal(ordinary.status, 200);
+    assert.equal(commits, seeded + 1, "ordinary reads still commit");
+
+    // The header alone selects nothing: off the exact health-flow read it is served, and committed, as usual.
+    const key = { "x-synthetic-access-key": "synthetic", "x-health-probe": "read-only" };
+    for (const [path, headers] of [
+      ["/cases?probe=1", { authorization: "Bearer officer-case-001" }],
+      ["/cases/SYN-LIMIT-001", { authorization: "Bearer officer-case-001" }],
+      ["/cases", { authorization: "Bearer supplier-case-001" }],
+      ["/not-a-health-flow", {}],
+      ["/not-a-health-flow", { cookie: "mock_session=officer-case-001" }],
+      ["/cases", { cookie: "mock_session=officer-case-001" }],
+    ]) {
+      const before = commits;
+      await (await fetch(`${target}${path}`, { headers: { ...key, ...headers } })).arrayBuffer();
+      assert.equal(commits, before + 1, `${path} ${JSON.stringify(headers)} is not a probe read`);
+      assert.equal(healthProbeRead({ method: "GET", url: path, headers: { ...key, ...headers } }), false, `${path} ${JSON.stringify(headers)}`);
+    }
+    const probeRequest = (headers, method = "GET") => ({ method, url: "/cases", headers: { ...key, authorization: "Bearer officer-case-001", ...headers } });
+    assert.equal(healthProbeRead(probeRequest({})), true);
+    assert.equal(healthProbeRead(probeRequest({ "x-synthetic-tender-workspace": "SYN-LIMIT-001" })), false, "tender workspaces are never probe reads");
+    assert.equal(healthProbeRead(probeRequest({}, "POST")), false);
+    assert.equal(healthProbeRead(probeRequest({ "x-health-probe": "yes" })), false);
+
+    // A commit by another replica while the probe reads (a revocation, say) refuses the answer, as the CAS would.
+    const fenced = commits;
+    let racing = Infinity;
+    version = async () => { if (racing-- > 0) image = { version: image.version + 1, bytes: image.bytes }; return image.version; };
+    const raced = await runProbes({ environment: "test", flows: true, components: false, target, accessKey: "synthetic" });
+    assert.ok(raced.every(({ outcome, reason }) => outcome === "failed" && reason === "http-500"), "no answer is released past a newer checkpoint");
+    racing = 1;
+    const retried = await fetch(`${target}/cases`, { headers: { ...key, authorization: "Bearer officer-case-001" } });
+    assert.equal(retried.status, 200, "one interleaved commit is retried on the newer checkpoint");
+    assert.equal(commits, fenced, "the fence itself writes nothing");
+    version = undefined;
+    await new Promise((r) => writer.listen(0, "127.0.0.1", r));
+    const write = await fetch(`http://127.0.0.1:${writer.address().port}/`, { headers: { "x-health-probe": "read-only" } });
+    assert.equal(write.status, 500, "a write on the probe path fails the probe");
+    assert.equal(commits, fenced);
+    assert.equal(await store.run((db) => db.prepare("SELECT name FROM sqlite_master WHERE name = 'probe_audit'").get()), undefined);
+  } finally {
+    officer.close(); writer.close();
+    await store.close();
+    if (profile === undefined) delete process.env.WORKSPACE_PROFILE; else process.env.WORKSPACE_PROFILE = profile;
   }
 });

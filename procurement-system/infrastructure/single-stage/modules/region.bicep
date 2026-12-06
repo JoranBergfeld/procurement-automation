@@ -125,6 +125,8 @@ var runtimeEnv = [
   { name: 'FOUNDRY_MODEL_NAME', value: foundry.modelName }
   { name: 'FOUNDRY_MODEL_VERSION', value: foundry.modelVersion }
   { name: 'SYNTHETIC_ACCESS_KEY', secretRef: accessKeySecret }
+  // A scale-to-zero app reads its own flows over loopback while awake; the scheduled job reads them elsewhere.
+  { name: 'HEALTH_PROBE_SELF_FLOWS', value: minReplicas > 0 ? 'false' : 'true' }
 ]
 
 // The runtime identity signs the app registration's client assertion (federated credential), so no client secret exists.

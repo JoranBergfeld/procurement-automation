@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compareExternalBaseline, periodForDate, valueBand } from "../../src/reporting/external-baseline.ts";
+import { compareExternalBaseline, isVerifiedComparator, periodForDate, valueBand } from "../../src/reporting/external-baseline.ts";
 
 const dimensions = {
   procedureType: "open", valueBand: valueBand(80000), contractNature: "services",
@@ -33,13 +33,12 @@ test("matching requires every dimension, the post-reform period, and a distinct 
   const rows = compareExternalBaseline(snapshot(records), [system]);
   const bids = rows.find((row) => row.metric === "bids");
   assert.equal(bids.matched_records, 1);
-  assert.equal(bids.baseline_observed, 1);
-  assert.equal(bids.baseline_value, 2);
+  assert.equal(bids.candidate_observed, 1);
+  assert.equal(bids.candidate_value, 2);
   assert.equal(bids.system_value, 3);
   assert.equal(bids.no_agent_sourced, 0);
   assert.equal(bids.no_agent_unknown, 1);
-  assert.match(bids.match_status, /unverified/);
-  assert.match(bids.definition_status, /different/);
+  assert.match(bids.candidate_definition_status, /different/);
   const startedBeforeReform = { ...system, initiationDate: "2026-10-30" };
   assert.equal(compareExternalBaseline(snapshot(records), [startedBeforeReform]).find((row) => row.metric === "bids").matched_records, null);
 });
@@ -51,22 +50,23 @@ test("unknown dimensions and unobservable data never become matching values or z
   } })];
   const rows = compareExternalBaseline(snapshot(records), [system]);
   const sme = rows.find((row) => row.metric === "sme-bids");
-  assert.equal(sme.baseline_value, 0);
-  assert.equal(sme.baseline_eligible, 2);
-  assert.equal(sme.baseline_observed, 1);
-  assert.equal(sme.baseline_coverage, 0.5);
+  assert.equal(sme.candidate_value, 0);
+  assert.equal(sme.candidate_eligible, 2);
+  assert.equal(sme.candidate_observed, 1);
+  assert.equal(sme.candidate_coverage, 0.5);
   assert.equal(sme.system_value, null);
   const effort = rows.find((row) => row.metric === "buyer-effort-hours");
   assert.equal(effort.system_value, 4);
-  assert.equal(effort.baseline_value, null);
-  assert.equal(effort.baseline_observed, 0);
-  assert.equal(effort.baseline_coverage, 0);
+  assert.equal(effort.candidate_value, null);
+  assert.equal(effort.candidate_observed, 0);
+  assert.equal(effort.candidate_coverage, 0);
 
   const missingDimension = { ...system, dimensions: { ...dimensions, buyerType: null } };
   const noMatch = compareExternalBaseline(snapshot(records), [missingDimension])[0];
   assert.equal(noMatch.matched_records, null);
   assert.equal(noMatch.baseline_value, null);
   assert.equal(noMatch.baseline_coverage, null);
+  assert.equal(noMatch.candidate_value, null);
   assert.match(noMatch.match_status, /missing.*buyerType/i);
 });
 
@@ -97,9 +97,59 @@ test("mixed source definitions and unknown applicability do not manufacture a KP
   } })];
   const rows = compareExternalBaseline(snapshot(records), [system]);
   const bids = rows.find((row) => row.metric === "bids");
-  assert.equal(bids.baseline_value, null);
-  assert.match(bids.definition_status, /mixed/);
+  assert.equal(bids.candidate_value, null);
+  assert.match(bids.candidate_definition_status, /mixed/);
   const sme = rows.find((row) => row.metric === "sme-bids");
-  assert.equal(sme.baseline_unknown_applicability, 1);
-  assert.equal(sme.baseline_observed, 1);
+  assert.equal(sme.candidate_unknown_applicability, 1);
+  assert.equal(sme.candidate_observed, 1);
+});
+
+const review = { reviewedAt: "2026-11-30T09:00:00+01:00", methodId: "cohort-review", methodVersion: "1",
+  reference: "review-001", confirmed: ["no-agent-status", "original-start", "comparable-measures"], comparableMetrics: ["bids"] };
+const method = { id: "cohort-review", version: "1", agreedAt: "2026-11-15T00:00:00Z",
+  decisionRecord: "docs/decisions/public-data-no-agent-baseline.md", criteria: ["no-agent-status", "original-start", "comparable-measures"] };
+const reviewed = record("reviewed", { agentUse: "none", agentUseEvidence: "buyer statement", initiationDate: "2026-11-02",
+  cohortReview: review, metrics: {
+    bids: { value: 4, eligibility: "eligible", definition: "published-tenders-received" },
+    "sme-bids": { value: 3, eligibility: "eligible", definition: "published-sme-tenders" },
+  } });
+const bidsRow = (rows) => rows.find((row) => row.metric === "bids");
+
+test("without an agreed review method, even fully reviewed records stay candidates", () => {
+  const rows = compareExternalBaseline(snapshot([record("candidate"), reviewed]), [system]);
+  const bids = bidsRow(rows);
+  assert.deepEqual([bids.verified_comparators, bids.baseline_value, bids.baseline_eligible, bids.candidate_value, bids.matched_records],
+    [0, null, 0, 3, 2]);
+  assert.match(bids.match_status, /no cohort review method agreed/);
+  assert.equal(isVerifiedComparator(reviewed, "bids"), false);
+});
+
+test("an agreed method admits only fully confirmed reviews, and only for KPIs reviewed as comparable", () => {
+  const sourcedOnly = record("sourced-only", { agentUse: "none", agentUseEvidence: "buyer statement", initiationDate: "2026-11-02" });
+  const otherMethod = { ...reviewed, id: "other-method", cohortReview: { ...review, methodVersion: "draft" } };
+  const partial = { ...reviewed, id: "partial", cohortReview: { ...review, confirmed: ["no-agent-status", "original-start"] } };
+  const early = { ...reviewed, id: "early", cohortReview: { ...review, reviewedAt: "2026-11-10T00:00:00Z" } };
+  const rows = compareExternalBaseline(snapshot([record("candidate"), sourcedOnly, otherMethod, partial, early, reviewed]), [system], [method]);
+  const bids = bidsRow(rows);
+  assert.deepEqual([bids.verified_comparators, bids.baseline_value, bids.baseline_observed, bids.matched_records], [1, 4, 1, 6]);
+  assert.equal(bids.candidate_value, (2 + 2 + 4 + 4 + 4 + 4) / 6);
+  assert.equal(bids.calculation_version, "external-baseline-v2");
+  assert.match(bids.match_status, /other candidates excluded/);
+  const sme = rows.find((row) => row.metric === "sme-bids");
+  assert.deepEqual([sme.baseline_value, sme.baseline_eligible], [null, 0]);
+  assert.equal(compareExternalBaseline(snapshot([record("candidate"), otherMethod]), [system], [method])
+    .find((row) => row.metric === "bids").match_status, "external candidates only; no comparator reviewed under an agreed method, so no baseline value");
+});
+
+test("review methods without a decision record or every criterion, and malformed reviews, fail explicitly", () => {
+  const compare = (records, methods = [method]) => compareExternalBaseline(snapshot(records), [system], methods);
+  assert.throws(() => compare([reviewed], [{ ...method, decisionRecord: "agreed in a meeting" }]), /must cite a decision record/);
+  assert.throws(() => compare([reviewed], [{ ...method, criteria: ["no-agent-status", "original-start"] }]), /every cohort criterion/);
+  assert.throws(() => compare([reviewed], [method, method]), /Duplicate cohort review method/);
+  assert.throws(() => compare([record("unsourced-review", { cohortReview: review, initiationDate: "2026-11-02" })]),
+    /needs sourced no-agent status/);
+  assert.throws(() => compare([{ ...reviewed, initiationDate: undefined }]), /needs sourced no-agent status and a known initiation date/);
+  for (const change of [{ reviewedAt: "2026-12-02T00:00:00Z" }, { reference: " " }, { methodVersion: "" },
+    { confirmed: ["approved"] }, { comparableMetrics: ["bids", "bids"] }, { comparableMetrics: undefined }])
+    assert.throws(() => compare([{ ...reviewed, cohortReview: { ...review, ...change } }]), /Invalid cohort review/);
 });

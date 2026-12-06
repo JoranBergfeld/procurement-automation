@@ -88,8 +88,74 @@ degraded at one, unknown without a sample, and otherwise healthy.
 The job reuses the runtime and journey identities and the existing secret
 reference, so it adds no role assignment and no promotion input. A
 scale-to-zero environment (test) probes components only on its schedule, so the
-probe never keeps the app warm; its flows stay unknown except during a manual
-start. Always-on environments probe flows every five minutes.
+probe never keeps the app warm. Always-on environments probe flows every five
+minutes.
+
+### Self flow probes on scale-to-zero (follow-up, pending owner ratification)
+
+While a test replica is already awake, the app reads each core flow itself
+every five minutes over loopback (`HEALTH_PROBE_SELF_FLOWS`, set from
+`minReplicas`, so exactly one source reads flows per environment). The read is
+the same fixture read the job makes and is reported as the same `flow.probe`
+signal. Loopback requests don't pass the ingress whose traffic the scaler
+counts, so they are expected not to wake or hold the replica. This is
+unverified until observed after promotion (assumption 8). While it is asleep there is no
+sample and flows stay unknown, which doesn't alert. A drill still raises the
+alert: two failures in the window decide unhealthy regardless of self-probe
+successes.
+
+The probes use mock fixture identities, so they need a mock listener. They
+start only once every listener is bound and target the harness listener's
+resolved port, including an ephemeral `HARNESS_PORT=0`. Without a harness they
+use the main listener only when it runs mock sign-in. With Entra sign-in and no
+harness they are skipped and the skip is reported (`health.self_probe.skipped`,
+and `self_flow_probes` in the startup line). They never run against the Entra
+listener, where they would fail sign-in and report false unhealthy flows
+(`selfProbeTarget` in
+[`server.ts`](../../procurement-system/src/officer-workspace/server.ts)). Deployed apps run either Entra with the harness (port 3100) or mock sign-in, so
+both reach a mock listener.
+
+Flow probes must not write. In checkpoint storage (`WORKSPACE_STORAGE=azure-sql-checkpoint`)
+every officer request, including a GET, commits a full checkpoint image with a
+compare-and-swap. Without a guard, one probe round would add seven checkpoint
+writes that contend with real work. This applies to self probes and to the
+scheduled job in always-on environments (qualification and prod-sim). Probe
+flow reads therefore send `x-health-probe: read-only`. The header alone selects
+nothing. The officer harness honours it only for a GET of an exact health-flow
+route, or its drill route, with no query string, made as that flow's own
+fixture identity and outside any tender workspace (`healthProbeRead` in
+[`server.ts`](../../procurement-system/src/officer-workspace/server.ts)). Any
+other request with the header is served and committed as usual, so ordinary
+callers can't select a commit-free read of business routes.
+
+A selected read is served from a read-only copy of the latest checkpoint and
+commits nothing (`serveReadOnlyRequest` in
+[`http.ts`](../../procurement-system/src/storage/http.ts)). Two properties of
+the normal path are kept:
+
+- **The authorization fence.** After the read, the checkpoint version is read
+  again. If another replica committed meanwhile (for example a revocation), the
+  answer is refused, as a failed compare-and-swap would refuse it. The read is
+  retried up to three times and then returns 500.
+- **Fail closed.** Any write, including an authorization or audit write, throws
+  on the read-only database. A deferred or gated handler is also refused. Either
+  case returns 500, which the probe reports as a failed flow. A required write
+  is never silently dropped; a route that needs one can't be probed this way.
+
+Stores without a read-only path, such as local SQLite and the ledger modes,
+fall back to the normal commit.
+
+Two further steps were considered and left for the owner:
+
+- **Scheduled flow probes on test.** Any external read wakes the app and resets
+  its idle timer, which ends scale-to-zero: a cost decision. Probing less often
+  doesn't help, because the alert queries can only see their ten-minute window,
+  so hourly samples would leave flows unknown most of the time or flap.
+- **Write-path probes.** Case events are append-only
+  ([`escalation.ts`](../../procurement-system/src/officer-workspace/escalation.ts)),
+  so any synthetic write leaves a permanent record in the shared synthetic store
+  and would enter campaign and KPI measurement. A write probe needs an approved
+  probe-only case design, a retention rule and exclusion from measurement.
 
 ## Fault drills (follow-up, pending owner ratification)
 

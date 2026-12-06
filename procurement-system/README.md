@@ -3077,7 +3077,22 @@ These are supplemental synthetic declarations, not product fields. Missing or
 conflicting dimensions do not match. The report shows the external candidate
 mean beside each system KPI, both definitions, observed/eligible counts,
 unknown applicability, source terms, as-of and match limitations. Empty cells
-are not zero. Publication needs both an approved data-handling decision and an
+are not zero. `candidate_*` columns cover every matched public record, whether
+reviewed or not, and are not a no-agent baseline. `baseline_*` for a KPI is
+filled only from records with sourced no-agent status, a known post-reform
+initiation date and a `cohortReview` under an agreed method that confirms every
+criterion and lists that KPI. No method is agreed (`agreedCohortReviewMethods`
+is empty) and TED ingestion never sets a review, so the baseline stays empty.
+Check an exporter evidence file against the report criterion without
+contacting Fabric. The check derives matched-comparison and per-KPI coverage
+evidence from the reconciled comparison rows:
+
+```powershell
+node scripts\check-external-baseline-evidence.mjs C:\evidence\fabric-kpi-evidence.json
+```
+
+It exits non-zero until every check passes and always lists the owner gates
+that it cannot settle. Publication needs both an approved data-handling decision and an
 authorised gated promotion path; the current application-promotion workflow
 does not run this exporter. Local fake-port and Parquet checks are not a live
 Fabric deployment. See the

@@ -5,7 +5,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { DURABLE_SQL_STORAGE, openLocalWorkspace, type WorkspaceStore } from "../storage/workspace.ts";
 import { openCheckpointWorkspace } from "../storage/checkpoint.ts";
 import { initializeWorkspace } from "../storage/initialize.ts";
-import { serveStoredRequest } from "../storage/http.ts";
+import { READ_ONLY_PROBE_HEADER, serveReadOnlyRequest, serveStoredRequest } from "../storage/http.ts";
+import { SYNTHETIC_HEALTH_FLOWS } from "../campaign/fixtures/health-probes.ts";
 import crypto, { randomBytes } from "node:crypto";
 import { activeAssignment, handleAccess, knownAccessIdentity } from "./access.ts";
 import { handleAccessAudit } from "./access-audit.ts";
@@ -851,6 +852,33 @@ function failed(res: ServerResponse, _error: unknown): void {
   else res.destroy();
 }
 
+// Only the exact synthetic health-flow reads (and their drill routes), made as the flow's own fixture identity, may be
+// served from a read-only snapshot. Any other request carrying the probe header is served and committed as usual.
+const HEALTH_PROBE_READS = new Map(Object.entries(SYNTHETIC_HEALTH_FLOWS).flatMap(([name, flow]) => [
+  [flow.path, `Bearer ${flow.identity}`], [`/health-probe-fault/${name}`, `Bearer ${flow.identity}`],
+]));
+
+export function healthProbeRead(req: IncomingMessage): boolean {
+  if (req.method !== "GET" || req.headers[READ_ONLY_PROBE_HEADER] !== "read-only" ||
+    req.headers[TENDER_WORKSPACE_HEADER] !== undefined || req.url === undefined) return false;
+  const identity = HEALTH_PROBE_READS.get(req.url);
+  return identity !== undefined && req.headers.authorization === identity;
+}
+
+/**
+ * Where an awake scale-to-zero replica reads its own flows (set only there; elsewhere the scheduled job reads them).
+ * The probes use mock fixture identities, so they need a mock listener: the harness when one is bound, else the main
+ * listener in mock mode. Without one they are skipped and reported, never run against Entra sign-in as false failures.
+ */
+export function selfProbeTarget(input: { enabled: boolean; accessKey?: string; auth: string; mainPort: number; harnessPort?: number }):
+  { target: string } | { skipped: "no-access-key" | "no-mock-listener" } | undefined {
+  if (!input.enabled) return undefined;
+  if (!input.accessKey) return { skipped: "no-access-key" };
+  if (input.harnessPort !== undefined) return { target: `http://127.0.0.1:${input.harnessPort}` };
+  if (input.auth === "mock") return { target: `http://127.0.0.1:${input.mainPort}` };
+  return { skipped: "no-mock-listener" };
+}
+
 export function createOfficerServer(
   store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv(), options: OfficerServerOptions = {},
 ) {
@@ -870,7 +898,8 @@ export function createOfficerServer(
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
     const target = tender === undefined ? store : tenders.store(store, String(tender));
     let user: string | undefined;
-    serveStoredRequest(target, req, res, (database, response) => {
+    const serve = healthProbeRead(req) ? serveReadOnlyRequest : serveStoredRequest;
+    serve(target, req, res, (database, response) => {
       user = actor(database, req);
       return handle(database, req, response, inference, tender !== undefined, user, options.businessRegister, undefined, tenders);
     }, gatewayExchangeRecorder(req, () => user)).catch((error: unknown) => {
@@ -1020,13 +1049,34 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");
     return address.port;
   };
+  let stopSelfProbes: (() => void) | undefined;
+  // Started only once every listener is bound, so the harness's resolved port (even an ephemeral one) is known.
+  const startSelfProbes = (port: number, harnessPortValue?: number) => {
+    const plan = selfProbeTarget({ enabled: process.env.HEALTH_PROBE_SELF_FLOWS === "true", accessKey: process.env.SYNTHETIC_ACCESS_KEY,
+      auth: authConfig.kind, mainPort: port, harnessPort: harnessPortValue });
+    if (!plan) return undefined;
+    if ("skipped" in plan) {
+      console.error(JSON.stringify({ event: "health.self_probe.skipped", reason: plan.skipped }));
+      return `skipped:${plan.skipped}`;
+    }
+    const accessKey = process.env.SYNTHETIC_ACCESS_KEY!;
+    void Promise.all([import("../monitoring/probe.ts"), import("../monitoring/telemetry.ts")]).then(([probe, telemetry]) => {
+      stopSelfProbes = probe.startSelfFlowProbes({ environment: process.env.DEPLOYMENT_ENVIRONMENT ?? "", accessKey,
+        target: plan.target, emit: (result) => telemetry.signal(...probe.probeSignal(result)) });
+    });
+    return plan.target;
+  };
   server.listen(Number(process.env.PORT ?? 3000), runtimeMode.host, () => {
     startHeartbeat();
     const port = listening(server);
     const startXRoad = (harnessPortValue?: number) => {
-      const report = () => console.log(JSON.stringify({ port, host: runtimeMode.host, auth: authConfig.kind,
-        ...(harnessPortValue !== undefined ? { harness_port: harnessPortValue } : {}),
-        ...(xroadServer ? { xroad_port: listening(xroadServer) } : {}) }));
+      const report = () => {
+        const selfProbes = startSelfProbes(port, harnessPortValue);
+        console.log(JSON.stringify({ port, host: runtimeMode.host, auth: authConfig.kind,
+          ...(harnessPortValue !== undefined ? { harness_port: harnessPortValue } : {}),
+          ...(xroadServer ? { xroad_port: listening(xroadServer) } : {}),
+          ...(selfProbes !== undefined ? { self_flow_probes: selfProbes } : {}) }));
+      };
       if (xroadServer) xroadServer.listen(xroadPort!, runtimeMode.host, report);
       else report();
     };
@@ -1036,6 +1086,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   process.once("SIGTERM", () => {
     if (privacyRetention) clearInterval(privacyRetention);
     clearInterval(callReconciliation);
+    stopSelfProbes?.();
     const listeners = [server, ...(harnessServer ? [harnessServer] : []), ...(xroadServer ? [xroadServer] : [])];
     void closeWorkspaceServers(store, listeners).then(() => inferenceCallJournal.close()).then(shutdownTelemetry).catch(() => {
       console.error(JSON.stringify({ event: "application.shutdown.failed" }));

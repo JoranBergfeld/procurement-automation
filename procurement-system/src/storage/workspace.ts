@@ -49,6 +49,8 @@ export interface WorkspaceStore {
   run<T>(operation: (db: DatabaseSync) => T | Promise<T>): Promise<T>;
   // Only stores with a separately committed checkpoint report what they committed.
   commit?<T>(operation: (db: DatabaseSync) => T | Promise<T>): Promise<{ output: T; commit: CheckpointCommit }>;
+  // Runs against a read-only copy of the latest checkpoint and commits nothing; any write the operation attempts throws.
+  read?<T>(operation: (db: DatabaseSync) => T | Promise<T>): Promise<T>;
   // Only stores with a geo-secondary can confirm a commit on it.
   confirmOnSecondary?(commit: CheckpointCommit, timeoutMs: number): Promise<SecondaryConfirmation>;
   close(): Promise<void>;
