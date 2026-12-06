@@ -20,6 +20,18 @@ The directory must be empty and directly under `procurement-system`. `report.jso
 
 On Windows and macOS there is no bubblewrap, so the lane reports `inconclusive` and counts nothing. `npm test` then skips the detection test rather than passing it.
 
+### The check that runs everywhere
+
+```sh
+LANE_SRC=src LANE_DIR=<an empty directory> node tests/seeded-defects/lane.mjs check
+```
+
+`check` runs the healthy build only, without isolation, and prints the same observations as the lane's baseline. It fails, naming the seeding point (`patch anchor <file> for <mutation>`), if one of the lines the lane instruments or seeds no longer occurs exactly once in the product source. `npm test` runs it on every operating system and judges its output against MUT-001 and MUT-002, so a product change that would leave the lane inconclusive is seen before it is merged. It never seeds a defect: the worker refuses a mutation unless the launcher started it with `--isolated` inside the tmpfs lane.
+
+The lane creates its database with the product's `initializeWorkspace` and sets up access and the limit through the product's routes. It has no copy of the schema to fall out of date.
+
+When the check fails after a product change: read the seeded fault in `MUTATIONS` (`tests/seeded-defects/lane.mjs`) against the new code, confirm it is still the single fault the contract describes, and move the anchor. A lane report of "0/4" with baseline `inconclusive` means the lane could not run, not that four defects were missed.
+
 ## In the pipeline
 
 `.github/workflows/seeded-defect-lane.yml` runs the lane on every push that touches product source, the lane or the MUT contracts, and on request. It installs bubblewrap on the GitHub-hosted runner, lifts Ubuntu's AppArmor restriction on unprivileged user namespaces for that job, runs the lane, has the oracle re-judge the evidence, writes a summary and uploads both JSON files as the artifact `seeded-defect-lane-<commit>-<attempt>` (kept 30 days).

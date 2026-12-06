@@ -124,6 +124,15 @@ and entered the supplier role by address rather than by keyboard.
     (`auto`, `only`, `never`) controls when it runs. The runner therefore exits 0 once it has kept its
     evidence, leaves waiting out rate limits to the campaign's model client and records the waits, and
     keeps everything under `campaigns/UIJOURNEYS/`. The step had not been run when this was written.
+20. **A browser that does not come up is started once more, and its last words are kept (2026-12-06).**
+    Journey run 47590904233 at `c4f94e0` failed with "The browser must start": Chrome never wrote its
+    debugging port within 15 seconds on the hosted runner. The cause was not found; the same commit's
+    tests passed on the next run and three times in a row in a Linux container at the runner's path
+    depth. The harness now waits up to 30 seconds, stops waiting as soon as the browser exits, starts it
+    once more with a new profile, and puts the browser's exit code and the end of its error output in the
+    failure message. One more start was chosen over several: a browser that fails twice is a finding about
+    the environment and must be read, not retried away. A browser that cannot be started still fails the
+    run; it is never reported as a finding about the portal.
 
 ## Consequences
 
@@ -136,6 +145,8 @@ and entered the supplier role by address rather than by keyboard.
 - On a refusal page nothing moves keyboard focus to the reason; only successful outcomes receive focus.
 - The legacy `/`, `/cases`, `/access` and escalation pages remain English-only and outside these journeys.
 - Evidence is a 30-day workflow artifact from the same application, not independently protected.
+- Why Chrome did not start in journey run 47590904233 is unknown. The next failure will carry the
+  browser's own error output.
 
 ## Sources
 

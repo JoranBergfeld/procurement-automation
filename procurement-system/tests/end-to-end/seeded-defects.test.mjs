@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, mkdirSync, rmSync } from "node:fs";
-import { resolve } from "node:path";
+import { cpSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
+import { judge, observations } from "../seeded-defects/verify.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const mutations = ["tenant", "review", "kpi", "ack"];
@@ -173,4 +175,59 @@ test("isolated baseline and four independently specified seeded failures", (t) =
     assert.deepEqual([seeded.format, seeded.contract_id, seeded.seeded_mutation], ["campaign-oracle-observations/v1", "MUT-001", "tenant"]);
     assert.equal(value(seeded, "supplier-b-offer-view-and-download").value.includes("MUT001-SUPPLIER-A-PRIVATE-7F3C"), true);
   });
+});
+
+// The isolated lane needs Linux. These checks run on any machine, so a change to the product that breaks the lane
+// is seen in the ordinary test run before it is merged. They run the healthy build only; nothing is seeded.
+function laneCheck(source) {
+  const dir = mkdtempSync(join(tmpdir(), "lane-check-"));
+  try {
+    return spawnSync(process.execPath, ["tests/seeded-defects/lane.mjs", "check"], {
+      cwd: root, encoding: "utf8", timeout: 120000, env: { ...process.env, LANE_SRC: source, LANE_DIR: dir },
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("on any machine: the healthy build satisfies both contracts and every seeding point still matches the source", () => {
+  const result = laneCheck(resolve(root, "src"));
+  assert.equal(result.status, 0, result.stderr.slice(-3000));
+  const { build, ...evidence } = JSON.parse(result.stdout);
+  assert.deepEqual(build.seeding_points_found, ["tenant", "review", "kpi", "ack"]);
+  assert.deepEqual(build.seeded_sha256, build.instrumented_sha256, "the check seeds nothing");
+  for (const id of ["MUT-001", "MUT-002"]) {
+    const contract = JSON.parse(readFileSync(resolve(root, `../oracle/contracts/${id}.json`), "utf8"));
+    const judged = judge(contract, observations(evidence));
+    assert.deepEqual(Object.fromEntries(Object.entries(judged.checks).map(([check, value]) => [check, value.status])),
+      Object.fromEntries(contract.checks.map((check) => [check.id, "pass"])));
+  }
+});
+
+test("on any machine: a seeding point that no longer matches the product source fails the check and names itself", () => {
+  const copy = mkdtempSync(join(tmpdir(), "lane-src-"));
+  try {
+    cpSync(resolve(root, "src"), copy, { recursive: true });
+    const file = join(copy, "officer-workspace", "kpis.ts");
+    const text = readFileSync(file, "utf8");
+    // The same statement written a little differently, as an unrelated edit might leave it.
+    const edited = text.replace('if (!start) return { status: "missing-start", hours: null };', 'if (!start) { return { status: "missing-start", hours: null }; }');
+    assert.notEqual(edited, text);
+    writeFileSync(file, edited);
+    const result = laneCheck(copy);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /patch anchor kpis for kpi/);
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+  }
+});
+
+test("on any machine: a seeded build is refused outside the isolated lane", () => {
+  for (const mutation of mutations) {
+    const result = spawnSync(process.execPath, ["tests/seeded-defects/lane.mjs", mutation], {
+      cwd: root, encoding: "utf8", timeout: 60000, env: { ...process.env, LANE_SRC: resolve(root, "src"), LANE_DIR: tmpdir() },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Seeded builds run only inside the isolated lane/);
+  }
 });

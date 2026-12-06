@@ -42,7 +42,7 @@ function run(mutation, expected) {
     "--ro-bind", resolve(root, "tests/seeded-defects/lane.mjs"), "/input/lane.mjs",
     "--ro-bind", realpathSync(process.execPath), "/input/node",
     "--chdir", "/lane", "--setenv", "HOME", "/lane", "--setenv", "NODE_DISABLE_COLORS", "1",
-    "/input/node", "/input/lane.mjs", mutation,
+    "/input/node", "/input/lane.mjs", mutation, "--isolated",
   ], { encoding: "utf8", timeout: 20000, maxBuffer: 1024 * 1024 });
   if (command.status !== 0 || command.error) return {
     mutation, disposition: "inconclusive", error: String(command.error ?? command.stderr).slice(0, 4000),

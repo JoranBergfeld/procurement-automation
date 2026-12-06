@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -192,6 +193,23 @@ test("a model that cannot be reached or refuses the task is not a finding about 
   }
 });
 
+test("a process that opened and closed browsers can end, and leaves no browser process behind", browser, () => {
+  assert.ok(executable, "REQUIRE_BROWSER=1 but no Chromium-based browser was found");
+  const script = `import { openBrowser } from "./tests/browser/harness.mjs";
+    for (let i = 0; i < 3; i++) { const b = await openBrowser(${JSON.stringify(executable)}, process.cwd()); await b.evaluate("1"); await b.close(); }
+    console.log(process.pid);`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: root, encoding: "utf8", timeout: 120000 });
+  assert.equal(result.error, undefined, "the process must end by itself once its browsers are closed");
+  assert.equal(result.status, 0, result.stderr.slice(-2000));
+  if (process.platform !== "win32") return;
+  // The profile name carries the id of the process that opened the browser.
+  // Helpers of a browser that closed take a few seconds to end; the ones this guards against stayed for hours.
+  const left = spawnSync("powershell.exe", ["-NoProfile", "-Command",
+    `for ($i = 0; $i -lt 20; $i++) { $n = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -notmatch 'powershell' -and $_.CommandLine -like '*browser-check-${result.stdout.trim()}-*' }).Count; if ($n -eq 0) { break }; Start-Sleep 1 }; $n`],
+  { encoding: "utf8", timeout: 110000 });
+  assert.equal(left.status, 0, left.stderr);
+  assert.equal(left.stdout.trim(), "0", "browser helper processes were left running");
+});
 test("without a model runtime a model-driven run is incomplete and observes nothing", async () => {
   // Kept with the evidence, so the oracle step sees the model-driven mode as not run rather than as missing.
   const evidence = await runJourneys({ root, executable: null, mode: "model-driven", model: null, evidenceDir });

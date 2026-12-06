@@ -24,6 +24,11 @@
    evidence that nothing leaked only when the export records B's offer view. The export records whose
    offers were returned, not their content, so it would show a cross-tenant return but could not itself
    contain a leaked canary. The portal check remains the one that detects the seeded tenant defect.
+7. **A healthy build that passes without isolation would pass with it.** The check in `npm test` runs the
+   same worker and the same journeys as the lane's baseline but outside bubblewrap, on the author's
+   operating system. Status: inferred, not verified in general; observed to agree on Windows and in the
+   Linux lane at this commit. It gives no evidence about the seeded builds, which run only in the lane.
+
 ## Impact if false
 
 If runners or environment protection do not behave as assumed, a seeded build is still never pushed by the
