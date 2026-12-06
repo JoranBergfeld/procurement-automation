@@ -119,6 +119,24 @@ preview has the same two alert creates and eight unevaluated role assignments.
 Existing actor-model settings were carried forward for the read-only nested
 preview. The model/SKU changes belong to #160, not this naming change.
 
+Equivalent read-only previews for the other promoted environments, after
+merging main through #188, ran at 12:14 UTC (qualification) and 12:18 UTC
+(prod-sim) from their latest successful deployments:
+
+| Environment | Preview | Create | Modify | Ignore | NoChange | Unsupported | Delete |
+|---|---|---|---|---|---|---|---|
+| qualification | main | 4 | 67 | 13 | 12 | 12 | 0 |
+| qualification | nested | 4 | 57 | 17 | 23 | 0 | 0 |
+| prod-sim | main | 4 | 71 | 12 | 8 | 12 | 0 |
+| prod-sim | nested | 4 | 61 | 16 | 19 | 0 | 0 |
+
+In each, the only creates are main's primary and standby `health-degraded`
+and `health-unhealthy` alerts under the existing `qual-pcx3je` or
+`psim-iy5p6g` prefixes. None exists live yet, and main names them identically,
+so they are not renames. No modified resource changes its `name`. The
+unsupported entries are principal-reference role assignments that what-if
+cannot evaluate, as in test; this is not complete RBAC assurance.
+
 ## Sources
 
 - [#155](https://github.com/JoranBergfeld/procurement-automation/issues/155),
