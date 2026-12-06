@@ -19,9 +19,17 @@ The campaign runs each approved oracle contract as a scripted and a model-driven
    - `ops001-pause-administrator`, `ops001-procurement-reviewer` and `ops002-unauthorised-resolver` exist as identities. The earlier `ops-admin-001` and `ops-reviewer-001` keep their rights and serve as the second holder of each role, who can look on without acting.
 5. **Two incident audit values now follow the contracts.** A refused resolution attempt is recorded as `resume` or `cancel`, by what it tried to do, instead of `resolve`. A reviewer's proceed decision is recorded with outcome `authorised-proceed` instead of `proceed`. The existing incident tests were changed accordingly. Nothing else reads these values.
 6. **Every escalation decision attempt is recorded.** An attempt by someone who may not see the procedure used to be refused without an audit event. It is now recorded as a rejected decision ("Reviewer lacks current authority") and still refused.
-7. **History views are rebuilt from recorded events.** `/escalations/<id>/history` (reviewer roles) and `/operations/incidents/<incident>/escalation` (incident operators) show the queue entry or escalation record as it stood after each recorded change. No new state is stored for them.
+7. **Intermediate states are observed at stage checkpoints, not rebuilt.** The first version of this work added history views that rebuilt a queue entry and an incident escalation record from recorded events. Once the campaign could read an observation right after a named stage, those views were removed and the journeys were split at the point where the state holds (ESC-001: take under review, then decide; LIMIT-002: publish and attempt the widening, then the requests and the narrowing amendment). `/operations/incidents/<incident>/escalation` remains as the incident operators' read of the current escalation record, because the incident page does not show the blocking scope.
 8. **The ESC private markers are seeded in the procedures' need text.** The contracts give no input through which an actor could enter them. This follows the existing seeded tender markers of the access fixtures.
 9. **An actor's operations are those of the portal it uses, not of its authority.** Staff and unauthorised operators get the same operations as the role whose route they attempt; the product refuses them. A scenario never withholds an operation to produce a denial.
+
+10. **Reads follow the oracle's evidence conventions.** After the custody ruling on state projections, every read was checked against it.
+    - Values that are classifications: the five "present" flags of an escalation decision record; whether the queue shows an entry and whether the page states that no individual owns it; what the queue answers staff outside the role (`access-denied`, or `true` when the entry is shown); whether blocked work resumed; whether a refused limit change or a blocked action was applied all the same; whether a revocation carries a time (`present` or `absent`); and, for access, whether an assignment changed, whether a self-granted authority was in effect and whether a conflicting assignment is active. Each has a test that gives it a response in another state.
+    - Everything else is a recorded field, a lossless reshaping of one, or page text.
+    - To make this possible the reviewer's limits view now carries the governing policy's own lists of prohibited and indeterminate actions, and the independent access audit carries the organisation each event was recorded for. Reads no longer select a record by an action name, actor or role that the check also expects.
+    - A queue page that does not list an entry no longer counts as "not visible" for staff outside the role, because that page does not show that the entry exists. Only a refusal or a shown entry is reported.
+    - The campaign cannot yet declare per observation whether it is a projection or a field, so the oracle report lists these checks as undeclared.
+11. **Reads follow the record the journey acted on.** The escalation reads looked up the fixed identifier of a procedure's first escalation, and the access reads took the first queued edit and the first completed edit. A situation moved to another record could then not be observed. They now take the procedure's latest escalation and every queued or completed action on the record.
 
 ## Consequences
 
@@ -29,6 +37,7 @@ The campaign runs each approved oracle contract as a scripted and a model-driven
 - All mock identities remain impersonable and the new views share the application and its storage. They separate who reads from who acts; they are not independently protected evidence.
 - Seeding two more cases changes the case list of a fresh workspace.
 - `server.ts` gained identities and four handler lines; `initialize.ts` creates the gateway log table.
+- CASE-002 has its own operation that sends an approval request without the case-page form, because the shared approve operation submits the form and the page offers none to staff.
 
 ## Open questions
 

@@ -3,7 +3,7 @@ import { connectSql, connectCheckpointRepository, geoPartners } from "./azure-sq
 import type { CheckpointRepository } from "./checkpoint.ts";
 import { createHash } from "node:crypto";
 import { bootstrapDatabase } from "./bootstrap.ts";
-import { migrateDatabase } from "./migrations.ts";
+import { migrateDatabase, migrationStatement, type MigrationReplication } from "./migrations.ts";
 import { openCheckpointWorkspace } from "./checkpoint.ts";
 import { rollbackSqlTransaction } from "./transaction.ts";
 
@@ -41,8 +41,9 @@ try {
     if (process.env.ALLOW_SQL_BOOTSTRAP !== "true") throw new Error("Explicit ALLOW_SQL_BOOTSTRAP is required");
     console.log(JSON.stringify(await bootstrapDatabase(pool, process.env.RUNTIME_CLIENT_ID ?? "", process.env.MIGRATION_CLIENT_ID ?? "", process.env.RELEASE_IMAGE ?? "")));
   } else if (mode === "migrate") {
-    const result = await migrateDatabase(pool, process.env.RELEASE_IMAGE ?? "");
-    let replicated = false;
+    const image = process.env.RELEASE_IMAGE ?? "";
+    const result = await migrateDatabase(pool, image);
+    let replication: MigrationReplication = { mode: "single-region" };
     if (process.env.AZURE_SQL_SECONDARY_SERVER) {
       const request = pool.request()
         .input("server", sql.NVarChar(128), process.env.AZURE_SQL_SECONDARY_SERVER)
@@ -50,10 +51,13 @@ try {
       await request.query(`DECLARE @result int;
         EXEC @result = sys.sp_wait_for_database_copy_sync @target_server = @server, @target_database = @database;
         IF @result <> 0 THROW 51004, 'Schema replication fence failed', 1;`);
-      await pool.request().query("UPDATE procurement.schema_migrations SET replication_confirmed_at = SYSUTCDATETIME() WHERE replication_confirmed_at IS NULL");
-      replicated = true;
+      const confirmed = await pool.request().query<{ confirmed_at: Date }>(`DECLARE @at datetime2 = SYSUTCDATETIME();
+        UPDATE procurement.schema_migrations SET replication_confirmed_at = @at WHERE replication_confirmed_at IS NULL;
+        SELECT @at AS confirmed_at;`);
+      replication = { mode: "geo-secondary", secondary_server: process.env.AZURE_SQL_SECONDARY_SERVER,
+        confirmed_at: new Date(confirmed.recordset[0].confirmed_at).toISOString() };
     }
-    console.log(JSON.stringify({ ...result, replication_wait_completed: replicated }));
+    console.log(JSON.stringify(migrationStatement({ image, applied: result.applied, replication, completedAt: new Date().toISOString() })));
   } else if (mode === "probe") {
     const permissions = await pool.request().query(`SELECT
       CONVERT(varchar(36), CONVERT(uniqueidentifier, sid)) AS client_id,

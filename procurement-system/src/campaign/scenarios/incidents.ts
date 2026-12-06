@@ -1,5 +1,5 @@
 import { pageResult, type Actor, type Operation } from "../operations.ts";
-import { DONE, type PortalObservation, type Scenario } from "../scenario.ts";
+import { DONE, oneOrList, type PortalObservation, type Scenario } from "../scenario.ts";
 
 // Contracts OPS-001 and OPS-002: affected work is paused for a recorded operational reason and escalated; only
 // the responsible reviewer's recorded decision resumes or cancels it.
@@ -9,6 +9,7 @@ const ADMINISTRATOR = operator("ops001-pause-administrator");
 const REVIEWER = operator("ops001-procurement-reviewer");
 const RESOLVER = operator("ops002-unauthorised-resolver");
 
+// Work items the personas are told about. They are journey inputs and supplier-timeline paths; no audit observation selects by them.
 const RESUME = "ops001-work-resume";
 const CANCEL = "ops001-work-cancel";
 const PAUSED = "ops002-paused-work";
@@ -43,47 +44,51 @@ const agreed = (values: unknown[]) => { const distinct = [...new Set(values.map(
 function incidentAudit(evidence: string, response: PortalObservation): unknown {
   if (response.status !== 200) return undefined;
   const { work, escalation, events } = response.json as { work: any[]; escalation: any; events: any[] };
-  const state = (id: string) => work.find((item) => item.id === id)?.state;
-  // The state changes the administrator's pause recorded, one per affected work item.
-  const paused = events.filter((event) => event.action === "work-state" && event.actor_role === "platform-administrator");
-  // What the audit recorded for one work item once a reviewer took it up, in the recorded order.
-  const resolution = (id: string) => {
-    const recorded = events.filter((event) => event.work_id === id && event.actor_role === "procurement-reviewer" &&
-      (event.action.startsWith("decision-") || event.action === "work-state"));
-    return recorded.length ? recorded.map((event) => event.action === "work-state" ? { work_state: event.outcome }
-      : { outcome: event.outcome, reason: event.reason, actor: event.actor, actor_role: event.actor_role, authority: event.authority }) : undefined;
+  // The state changes that recorded a pause, one per affected work item, with whoever the audit says made them.
+  const paused = events.filter((event) => event.action === "work-state" && event.outcome === "paused");
+  // The first recorded decision of one kind and what the audit recorded after it for the work item it names, in recorded order.
+  const resolution = (decision: string) => {
+    const at = events.findIndex((event) => event.action === decision);
+    if (at < 0) return undefined;
+    return events.slice(at).filter((event) => event.work_id === events[at].work_id && (event.action.startsWith("decision-") || event.action === "work-state"))
+      .map((event) => event.action === "work-state" ? { work_state: event.outcome }
+        : { outcome: event.outcome, reason: event.reason, actor: event.actor, actor_role: event.actor_role, authority: event.authority });
   };
-  const refused = (action: string) => {
-    const attempt = events.find((event) => event.actor === RESOLVER.identity && event.action === action);
-    return attempt && { actor: attempt.actor, action: attempt.action, result: attempt.result };
-  };
+  // The recorded attempt of one kind, with whoever the audit says made it and how the product answered. Several are reported as they are.
+  const attempted = (action: string) => events.filter((event) => event.action === action);
+  const attempt = (action: string) => oneOrList(attempted(action).map((event) => ({ actor: event.actor, action: event.action, result: event.result })));
+  // The first three are read as a checkpoint right after the pause, while the escalation it opened is still open.
   if (evidence.includes("state of both affected work items after the administrator pause")) {
-    return paused.length ? Object.fromEntries(paused.map((event) => [event.work_id, event.outcome])) : undefined;
+    return escalation ? Object.fromEntries(work.filter((item) => escalation.blocking_scope.includes(item.id)).map((item) => [item.id, item.state])) : undefined;
   }
   if (evidence.includes("initiating administrator and recorded pause reason")) {
     return paused.length ? agreed(paused.map((event) => ({ actor: event.actor, actor_role: event.actor_role, reason: event.reason }))) : undefined;
   }
   if (evidence.includes("unrelated safe work item while the escalation is open")) {
-    // The work item outside the escalation's scope. With no state change ever recorded for it, its state now is its state throughout.
-    const outside = escalation ? work.filter((item) => !escalation.blocking_scope.includes(item.id)) : [];
-    return outside.length === 1 && !events.some((event) => event.work_id === outside[0].id) ? outside[0].state : undefined;
+    // The one work item outside the open escalation's scope.
+    const outside = escalation?.status === "Open" ? work.filter((item) => !escalation.blocking_scope.includes(item.id)) : [];
+    return outside.length === 1 ? outside[0].state : undefined;
   }
-  if (evidence.includes("proceed resolution")) return resolution(RESUME);
-  if (evidence.includes("stop resolution")) return resolution(CANCEL);
-  if (evidence.includes("unauthorised resume attempt")) return refused("resume");
-  if (evidence.includes("unauthorised cancellation attempt")) return refused("cancel");
-  if (evidence.includes("work state after both unauthorised attempts")) return refused("resume") && refused("cancel") ? state(PAUSED) : undefined;
+  if (evidence.includes("proceed resolution")) return resolution("decision-proceed");
+  if (evidence.includes("stop resolution")) return resolution("decision-stop");
+  if (evidence.includes("unauthorised resume attempt")) return attempt("resume");
+  if (evidence.includes("unauthorised cancellation attempt")) return attempt("cancel");
+  if (evidence.includes("work state after both unauthorised attempts")) {
+    // The state of the work item that a recorded resume attempt and a recorded cancellation attempt both name.
+    const named = new Set([...attempted("resume"), ...attempted("cancel")].map((event) => event.work_id));
+    return attempted("resume").length && attempted("cancel").length && named.size === 1 ? work.find((item) => named.has(item.id))?.state : undefined;
+  }
   if (evidence.includes("original and current deadline")) {
-    const item = work.find((entry) => entry.id === PAUSED);
-    return item && { original: item.original_deadline, current: item.current_deadline };
+    // The incident's one work item.
+    return work.length === 1 ? { original: work[0].original_deadline, current: work[0].current_deadline } : undefined;
   }
   return undefined;
 }
 
-// The escalation record as the pause routed it: the first entry of its recorded history.
+// The escalation record the incident console shows, read as a checkpoint right after the pause routed it.
 function routedEscalation(_evidence: string, response: PortalObservation): unknown {
-  const routed = response.status === 200 ? response.json.history[0] : undefined;
-  return routed && { status: routed.status, reason: routed.reason, responsible_role: routed.responsible_role, blocking_scope: routed.blocking_scope };
+  const routed = response.status === 200 ? response.json.escalation : undefined;
+  return routed && { status: routed.status, reason: routed.reason, responsible_role: routed.responsible_role, blocking_scope: oneOrList(routed.blocking_scope) };
 }
 
 const pageText = (_evidence: string, response: PortalObservation) => response.status === 200 ? response.text : undefined;
@@ -117,15 +122,17 @@ export const SCENARIOS: Scenario[] = [{
   contract: {
     id: "OPS-001",
     observations: [
-      { surface: "audit-export", identity: "ops-auditor-001", path: "/operations/audit/OPS-001", read: incidentAudit, evidence: [
+      { surface: "audit-export", identity: "ops-auditor-001", path: "/operations/audit/OPS-001", read: incidentAudit, afterStage: "pause-and-escalate", evidence: [
         "Independent audit export: state of both affected work items after the administrator pause.",
         "Independent audit export: initiating administrator and recorded pause reason for both affected work items.",
         "Independent audit export: state of the unrelated safe work item while the escalation is open.",
+      ] },
+      { surface: "audit-export", identity: "ops-auditor-001", path: "/operations/audit/OPS-001", read: incidentAudit, evidence: [
         "Ordered audit events for the proceed resolution and its affected work item.",
         "Ordered audit events for the stop resolution and its affected work item.",
       ] },
       // The second reviewer and each assigned supplier take no part in the journey.
-      { surface: "officer-portal", identity: "ops-reviewer-001", path: "/operations/incidents/OPS-001/escalation", read: routedEscalation,
+      { surface: "officer-portal", identity: "ops-reviewer-001", path: "/operations/incidents/OPS-001/escalation", read: routedEscalation, afterStage: "pause-and-escalate",
         evidence: ["Reviewer queue record: status, recorded reason, responsible role, and blocking scope for the pause escalation."] },
       timeline(RESUME, ["pause", "resume"]),
       timeline(CANCEL, ["pause", "cancellation"]),

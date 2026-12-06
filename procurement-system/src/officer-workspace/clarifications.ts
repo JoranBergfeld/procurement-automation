@@ -68,7 +68,7 @@ export function publishCommonClarification(db: DatabaseSync, request: {
     try {
       const escalationId = raisePolicyEscalation(db, caseId, actor, reason, version?.policy_version ?? "unavailable",
         "distribute-clarification", { attempt_id: attemptId, question_id: questionId, applied: false },
-        ["proposed-disclosure", "dependent-work"]);
+        ["proposed disclosure and dependent work"]);
       db.prepare("INSERT INTO clarification_attempts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .run(attemptId, caseId, questionId, request.text, actor, reason,
           version?.version ?? null, version?.policy_version ?? null, version?.policy_source ?? null,

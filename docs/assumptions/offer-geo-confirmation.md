@@ -1,8 +1,8 @@
 # Offer geo-confirmation
 
 **Status:** Conditional assumptions for the synthetic sandbox, 2026-12-05.
-Assumptions 1 and 5 were observed once in the isolated sandbox datastore; none
-is validated for real use.
+Assumptions 1, 5 and 7 were observed in the isolated sandbox datastore and in
+the qualification and prod-sim runtime probes; none is validated for real use.
 
 ## Assumptions
 
@@ -30,8 +30,14 @@ is validated for real use.
    are labelled as not geo-confirmed.
 7. **Both regions keep a private route to both SQL servers.** The fence reads
    the secondary directly. Observed for the sandbox runners; the shared
-   environments use the same peering and private DNS design but were not
-   exercised by this work.
+   environments use the same peering and private DNS design; their runtime
+   probes confirmed the fence after the first promotion of this change.
+
+8. **The simulation's two instants are an honest order.** The labelled local
+   simulation is synchronous, so "confirmation applied" and "outcome recorded"
+   are two readings of the same clock within one request and can be equal to
+   the millisecond. They show the order the code applies them in, not a
+   confirmation by any second system.
 
 ## Impact if false
 
@@ -42,6 +48,7 @@ is validated for real use.
 - 5, 7: every offer action in a two-region environment fails closed as
   `retryable-failure`.
 - 6: `test` evidence would be mistaken for regional durability.
+- 8: an ordering check judged on the simulation would be read as more than the simulation's own bookkeeping.
 
 ## Validation
 

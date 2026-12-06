@@ -30,7 +30,8 @@ export function fakeProductInference(overrides = {}) {
           score: offer.score, rationale: "Follows the officer's recorded score.", evidenceRefs: offer.evidenceRefs })) };
       return { offerVersion: value.offerVersion, criteriaVersion: value.criteriaVersion, assessment: "completed",
         findings: [{ criterion: "specification-and-price", rationale: "The submitted evidence supports the published specification.",
-          evidenceRefs: value.evidence.map((item) => item.evidenceId) }], uncertainties: [] };
+          evidenceRefs: value.evidence.map((item) => item.evidenceId) }], uncertainties: [],
+        advisoryEligibility: "eligible", advisoryScores: [{ criterion: "C2", score: 4 }] };
     },
     "audit-transparency": (request) => {
       const value = input(request);

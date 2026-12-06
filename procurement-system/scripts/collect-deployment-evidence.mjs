@@ -23,6 +23,7 @@ try {
     }));
   for (const [environment, observed] of Object.entries(environments)) {
     if (observed.datastore?.error) gaps.push({ environment, error: observed.datastore.error });
+    if (observed.datastore?.migration_runs_error) gaps.push({ environment, error: observed.datastore.migration_runs_error });
   }
   process.stdout.write(`${JSON.stringify({ contract: "DEPLOY-001", evidence, observation_gaps: gaps, synthetic_only: true, contract_approved: false }, null, 2)}\n`);
 } catch (error) {

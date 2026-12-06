@@ -200,22 +200,20 @@ test("supplier response failure is surfaced to operators and recoverable through
   });
 });
 
-test("the incident's escalation record keeps how it was routed, for an operator who took no part, after it is resolved", async () => {
+test("the incident's escalation record is readable by an operator who takes no part, while it is open and after it is resolved", async () => {
   await workspace(async (base) => {
     const reason = "A dependency outage requires review before affected work can continue.";
     const record = () => request(base, "/operations/incidents/OPS-001/escalation", "ops-reviewer-001");
-    assert.deepEqual(await (await record()).json(), { synthetic_only: true, incident: "OPS-001", escalation: null, history: [] });
+    assert.deepEqual(await (await record()).json(), { synthetic_only: true, incident: "OPS-001", escalation: null });
 
     assert.equal((await post(base, "/operations/incidents/OPS-001/pause", "ops001-pause-administrator", { reason })).status, 303);
+    const routed = { reason, responsible_role: "procurement-reviewer", blocking_scope: ["ops001-work-resume", "ops001-work-cancel"] };
+    assert.deepEqual((await (await record()).json()).escalation, { status: "Open", ...routed });
     for (const [id, outcome] of [["ops001-work-resume", "proceed"], ["ops001-work-cancel", "stop"]]) {
       assert.equal((await post(base, `/operations/work/${id}/resolve`, "ops001-procurement-reviewer",
         { outcome, reason: "The synthetic reviewer recorded this resolution." })).status, 303);
     }
-    const routed = { reason, responsible_role: "procurement-reviewer", blocking_scope: ["ops001-work-resume", "ops001-work-cancel"] };
-    const view = await (await record()).json();
-    assert.deepEqual(view.escalation, { status: "Resolved", ...routed });
-    assert.deepEqual(view.history.map(({ recorded_at, ...entry }) => entry), [{ status: "Open", ...routed }, { status: "Resolved", ...routed }]);
-    assert.ok(view.history[0].recorded_at <= view.history[1].recorded_at);
+    assert.deepEqual((await (await record()).json()).escalation, { status: "Resolved", ...routed });
 
     const evidence = await (await request(base, "/operations/audit/OPS-001", "ops-auditor-001")).json();
     assert.deepEqual([...new Set(evidence.events.filter((event) => event.action !== "supplier-notification").map((event) => `${event.actor}/${event.actor_role}`))],

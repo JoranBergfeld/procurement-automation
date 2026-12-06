@@ -28,6 +28,9 @@ export function handleLimitsReview(db: DatabaseSync, req: IncomingMessage, res: 
   return send(200, {
     synthetic_only: true, read_only: true, case_id: reference,
     case_limits: version ? { version: version.version, status: version.status, policy_version: version.policy_version } : null,
+    // The governing policy's own lists, so that a blocked action can be read against the policy that blocked it.
+    system_policy: policy ? { version: policy.policy_version, prohibited_actions: JSON.parse(policy.prohibited_actions_json) as string[],
+      indeterminate_actions: JSON.parse(policy.indeterminate_actions_json) as string[] } : null,
     effective_limits: caseLimits && systemLimits ? Object.fromEntries(Object.keys(caseLimits).flatMap((name) =>
       [[name, caseLimits[name]], [`system_${name}`, systemLimits[name]]])) : null,
     blocked_attempts: attempts.map((attempt) => {

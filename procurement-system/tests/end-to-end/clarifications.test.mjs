@@ -95,8 +95,9 @@ test("unreviewed disclosure is blocked and escalated while separate safe work co
     assert.equal((await denied.json()).reason, "unauthorised disclosure");
     const other = await request(base, `/supplier/cases/${id}/clarifications`, "supplier-silver-birch");
     assert.doesNotMatch(await other.text(), /PRIVATE-DETAIL-91ad/);
-    const queue = await request(base, "/escalations", "reviewer-esc-001");
-    assert.match(await queue.text(), /unauthorised disclosure/);
+    const queue = await (await request(base, "/escalations", "reviewer-esc-001")).text();
+    assert.match(queue, /unauthorised disclosure/);
+    assert.match(queue, /<p>Blocking scope: proposed disclosure and dependent work<\/p>/);
     const audit = await request(base, `/audit/clarifications/${id}`, "auditor-limit-001");
     assert.equal(audit.status, 200);
     const evidence = await audit.json();

@@ -16,9 +16,10 @@ import { handleLimits } from "./limits.ts";
 import { handleLimitsReview } from "./limits-review.ts";
 import { handleGatewayLog, recordGatewayExchange } from "./gateway-log.ts";
 import { handleOperations } from "./operations.ts";
-import { handleOffers } from "./offers.ts";
+import { EXERCISE_CONTROLLER, GEO_AUDITOR, handleOffers } from "./offers.ts";
 import { handleSupplierObservations } from "./supplier-observations.ts";
 import { handleRecoveryProbe, RECOVERY_OBSERVER, RECOVERY_OPERATOR } from "./recovery-probe.ts";
+import { handleRecoverySimulation, RECOVERY_EXERCISE_CONTROLLER } from "./recovery-simulation.ts";
 import { handleClarifications } from "./clarifications.ts";
 import { handleBuyerClarification } from "./buyer-clarification.ts";
 import { handleNegotiation, negotiationCaseReferences } from "./negotiation.ts";
@@ -92,9 +93,14 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "ops-supplier-ops001-work-resume": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops001-work-cancel": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops002-paused-work": { create: false, edit: false, approve: false, view: false, audit: null },
+  [EXERCISE_CONTROLLER]: { create: false, edit: false, approve: false, view: false, audit: null },
+  [GEO_AUDITOR]: { create: false, edit: false, approve: false, view: false, audit: null },
   ...Object.fromEntries(evidenceDeliveryIdentities.map((identity) =>
     [identity, { create: false, edit: false, approve: false, view: false, audit: null }])),
   [RECOVERY_OPERATOR]: { create: false, edit: false, approve: false, view: false, audit: null },
+  [RECOVERY_EXERCISE_CONTROLLER]: { create: false, edit: false, approve: false, view: false, audit: null },
+  // The fictional business owner whose approval a recovery exercise needs before any failover.
+  "business-owner-002": { create: false, edit: false, approve: false, view: false, audit: null },
   [RECOVERY_OBSERVER]: { create: false, edit: false, approve: false, view: false, audit: null },
   // Synthetic campaign identities: the operator provisions isolated tender workspaces; the collector exports them.
   "campaign-operator": { create: false, edit: false, approve: false, view: false, audit: null },
@@ -358,6 +364,7 @@ async function handle(
   if (await handleAccess(db, req, res, url, user)) return;
   if (await handleSupplierObservations(db, req, res, url, user)) return;
   if (await handleRecoveryProbe(db, req, res, url, user)) return;
+  if (await handleRecoverySimulation(db, req, res, url, user)) return;
   if (await handleOffers(db, req, res, url, user)) return;
   if (await handleReviews(db, req, res, url, user, inference)) return;
   if (await handleAward(db, req, res, url, user, inference)) return;

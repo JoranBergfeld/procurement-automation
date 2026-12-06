@@ -43,32 +43,6 @@ test("a seeded procedure's escalation carries the procedure's escalation identif
   });
 });
 
-test("the queue history shows a reviewer of the responsible role what the queue held at each state, also after the escalation left it", async () => {
-  await product(async ({ get, post }) => {
-    await raise(post, "SYN-ESC-001");
-    await post("reviewer-esc-001", "/escalations/SYN-ESC-001-ESCALATION/review");
-    await post("reviewer-esc-001", "/escalations/SYN-ESC-001-ESCALATION/decision", { outcome: "stop", rationale: "The synthetic procedure cannot continue" });
-
-    const history = await get("reviewer-esc-002", "/escalations/SYN-ESC-001-ESCALATION/history");
-    assert.equal(history.status, 200);
-    assert.equal(history.json.escalation_id, "SYN-ESC-001-ESCALATION");
-    assert.equal(history.json.procedure_id, "SYN-ESC-001");
-    assert.deepEqual(history.json.queue_entries.map(({ recorded_at, ...entry }) => entry), [
-      { visible: true, status: "Open", reason: "Synthetic eligibility evidence requires human review", responsible_role: "procurement-reviewer",
-        blocking_scope: ["eligibility-review", "dependent-evaluation"], required_action: "review-escalation", individual_owner: null },
-      { visible: true, status: "Under review", reason: "Synthetic eligibility evidence requires human review", responsible_role: "procurement-reviewer",
-        blocking_scope: ["eligibility-review", "dependent-evaluation"], required_action: "record-authorised-decision", individual_owner: null },
-      { visible: false, status: "Resolved", reason: "Synthetic eligibility evidence requires human review", responsible_role: "procurement-reviewer",
-        blocking_scope: ["eligibility-review", "dependent-evaluation"], required_action: null, individual_owner: null },
-    ]);
-    assert.ok(history.json.queue_entries.every((entry) => !Number.isNaN(Date.parse(entry.recorded_at))));
-    for (const identity of ["staff-case-002", "supplier-case-002", "officer-case-001", "auditor-esc-001"]) {
-      assert.equal((await get(identity, "/escalations/SYN-ESC-001-ESCALATION/history")).status, 403, `${identity} has no queue history`);
-    }
-    assert.equal((await get("reviewer-esc-002", "/escalations/SYN-ESC-001-ESC-9/history")).status, 404);
-  });
-});
-
 test("a decision attempt by someone with no access to the procedure is refused and still recorded", async () => {
   await product(async ({ get, post }) => {
     await raise(post, "SYN-ESC-002", "mandatory-eligibility");

@@ -48,6 +48,33 @@ external publication, independent TRANS contract acceptance and production
 qualification remain gaps. #92 consumes shared runtime run records via
 `qualificationAttemptFromRun`, with correctness left inconclusive.
 
+## Evaluation agent: advisory scores and eligibility flag (#96, #99)
+
+**Status:** Decided 2026-12-06 by the coordinating session under the owner's delegation; awaiting the owner's
+ratification. Implemented for synthetic data as `evaluation@1.1.0`.
+
+**Decision.** In addition to its findings, the Evaluation agent proposes an advisory eligibility flag for rubric
+criterion C1 (`eligible`, `ineligible` or `unresolved`) and an advisory integer score from 0 to 5 for each scored
+criterion (C2 in the synthetic rubric). It is given the published rubric to do so.
+
+**Rationale.** The owner-approved AWARD-001 and AWARD-002 contracts and the specification assume it: "preserve AI
+output, material human corrections and rationale" and "AI flags alone never exclude".
+
+**Boundaries, each covered by a test.**
+
+- The flag and scores are retained verbatim as the agent's original output and shown on the review record
+  (`ai_advice` in the review history), separately from the officer's assessment.
+- They are never applied automatically. Approving and applying an assessment records a review, not an eligibility
+  decision or a score. Only the officer's own assessment sets either, and a differing human assessment leaves the
+  agent's original advice unchanged.
+- A flag of `ineligible` excludes nobody: the offer stays in the eligible set until the officer determines otherwise.
+- An output without the flag, without a score for the scored criterion, or with a score outside the rubric fails
+  closed, with the same exact-hash human approval and manual fallback as before.
+
+**Consequences and limits.** With a real model the advisory score and flag are whatever the model proposes, so
+AWARD-001's original score and AWARD-002's original flag match the contracts only when the model proposes those
+values; the test fakes are written to propose them. Simulated and manual reviews carry no AI advice.
+
 ## Open questions and gaps
 
 - The Foundry resource is deployed with a public, Entra-only endpoint for the synthetic sandbox. Private endpoint, DNS and per-environment wiring into `main.bicep` are not done.

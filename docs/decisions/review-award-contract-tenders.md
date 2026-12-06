@@ -35,9 +35,10 @@ describes three separate cases that one journey must cover.
   per-offer review and eligibility state, a recommendation state with its blocking reason, rubric results per
   comparison, the deciding officer's role, one export for the AWARD-002 cases, and a supplier's own offers across
   tenders. The blocking reasons use the contracts' wording.
-- **No scripted clock, no AI score or flag, no simulated gateway submission.** The product keeps recording real time,
-  the Evaluation agent keeps proposing findings only, and fixture offers are not presented as gateway submissions.
-  Checks that need those are reported as failing or unavailable (see below).
+- **No scripted clock.** The product keeps recording real time.
+- **Advisory AI score and flag (decided 2026-12-06 by the coordinating session under delegation).** The Evaluation
+  agent now proposes an advisory eligibility flag and an advisory C2 score; see
+  [Foundry agent runtime](foundry-agent-runtime.md). The AWARD observations read them from the review record.
 - **Order, not instants, for REVIEW-001.** The observation for `opening-precedes-review` states whether the opening
   was authorised and whether supplier A's review started at or after the recorded opening, both read from the
   product's records. It is unavailable when either instant is missing.
@@ -49,6 +50,28 @@ describes three separate cases that one journey must cover.
 - **A separate operation role.** Journeys on the fixture tenders use the campaign role `tender-officer`, whose
   operations name the tender, so a model-driven officer is not offered the demonstration tender's operations.
 
+## Later decisions and rulings (2026-12-06)
+
+Made by the coordinating session or relayed from the custody session, under the owner's delegation; all await the
+owner's ratification.
+
+- **Offers arrive through the gateway in AWARD-001.** The AWARD-001 fixture tender no longer seeds accepted offers.
+  Its offer versions are drafts, its case limits are published as part of the fixture, and its submission window
+  stays open for a set time after the workspace is seeded (600 seconds, or `SYNTHETIC_SUBMISSION_WINDOW_SECONDS` in
+  the product's environment). Supplier agents propose, supplier representatives approve, and the approved submission
+  goes through the supplier-agent gateway as the supplier's own X-Road stub member. The officer waits for the
+  deadline on the product's clock and only then can open. The award audit export shows, for each accepted current
+  submission, the exchange the X-Road stub's message log holds for it.
+- **Officer-assigned record references are fair (custody ruling)**, on conditions that the product and tests meet:
+  assigned at creation by the human who creates the record, used as the record's own identifier, refused when
+  malformed or taken, unchangeable, and reported exactly as the read-only record shows them. A test runs the journey
+  with other references and finds those in the evidence.
+- **Escalations (custody ruling).** AWARD-002's expected role was amended to `procurement-reviewer`. The product now
+  reports an open escalation's required action as `human review`, and the store enforces the append-only escalation
+  record with triggers: history is never changed or deleted, the raising record is fixed, an escalation is never
+  deleted, and nothing changes once a decision is recorded. The audit export states `append_only` only from that
+  enforcement, and the scenario reports the escalation only when the export states it.
+
 ## Consequences
 
 Local oracle result on recorded observations (fake Foundry, fake person model, both modes alike):
@@ -57,31 +80,26 @@ Local oracle result on recorded observations (fake Foundry, fake person model, b
 |---|---|---|
 | REVIEW-001 | pass (against the contract as amended on 2026-12-05) | none |
 | REVIEW-002 | pass | none |
-| AWARD-001 | fail | `material-correction-is-attributable-and-preserved` (fail), `accepted-supplier-submissions-use-project-xroad-boundary` (inconclusive) |
-| AWARD-002 | fail | `human-correction-retains-flag-and-reason-without-resolving-uncertainty`, `empty-eligible-set-raises-attributable-human-escalation` |
+| AWARD-001 | pass | none |
+| AWARD-002 | pass with a fake Evaluation agent that flags the conflicting offer ineligible | with the shared fake Foundry, `human-correction-retains-flag-and-reason-without-resolving-uncertainty` fails because that fake always flags "eligible" |
 
 - The officer's own award view is unchanged; the derived state is in the audit exports only.
 - A second representative of a supplier and a read-only officer-side viewer exist per fixture tender so that the
   supplier-portal and officer-portal checks are observed by someone who did not act.
+- A scripted AWARD-001 run waits out the submission window, so it takes at least that long per mode.
+- The append-only triggers also stop tests and tools from editing escalation history directly; two audit-agent tests
+  that simulate tampering now remove the enforcement first.
 - The seeded-defect lane's stand-in `award_assessments` table gained `tender_id`.
 
 ## Open questions
 
-- **REVIEW-001 timing (contract dispute, resolved by amendment).** The contract expected the opening at
-  2032-05-01T10:00:00Z and the review one minute later, which a product that records real time cannot equal. It was
-  amended on another branch under the owner's delegation (custody rule) to expect `opening_authorized` and
-  `review_started_at_or_after_opening`; see `docs/decisions/oracle-dispute-review-and-ai-judge.md`. The owner has
-  not yet ratified that amendment.
-- **AWARD-001 original AI score and AWARD-002 AI eligibility flag (product gap or contract dispute).** The contracts
-  assume the Evaluation agent emits a C2 score and an "ineligible" flag. The agent is instructed not to decide
-  eligibility and proposes no score. The owner decides whether the agent should propose advisory scores and flags.
-- **AWARD-002 escalation wording (contract dispute).** AWARD-002 expects the role `authorised-procurement-reviewer`,
-  the action `human review` and `append_only: true`. ESC-001, LIMIT-002 and OPS-001 expect `procurement-reviewer` from
-  the same shared queue, whose export states `review-escalation` and makes no append-only statement.
-- **AWARD-001 gateway submissions (product cannot show it yet).** It needs a fixture tender whose submission window
-  is open during the journey and closed before opening, X-Road stub members for the fixture organisations, and a
-  recorded exchange channel per submission.
-- The scenarios have not been run with a real model or in a deployed environment by this change.
+- **Real models.** None of the scenarios has been run with a real model or in a deployed environment by this change.
+  With a real Evaluation agent, AWARD-001's original C2 score for supplier B and AWARD-002's eligibility flag are
+  the model's own; those two checks pass only when it proposes 4 and "ineligible".
+- **Submission window length.** 600 seconds is a guess at how long model-driven supplier stages need. If they overrun,
+  later submissions are refused as late and the journey ends incomplete, which is the honest result.
+- **REVIEW-002** still seeds supplier A's two offer versions and reads them through the gateway instead of submitting
+  them in the journey.
 
 ## Sources
 

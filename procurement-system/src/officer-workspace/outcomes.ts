@@ -64,12 +64,12 @@ export function syntheticOutcomes(): Evidence {
   const checks: Check[] = [];
   const equal: Check["result"][] = ["pass", "pass", "pass", "pass", "breach"];
   const access: Check["result"][] = ["pass", "pass", "inconclusive", "missing-evidence", "not-performed"];
-  guardCases.forEach((c, i) => {
-    checks.push({ ...event(`GUARD-EQ-00${i + 1}`, c.caseId, "equal treatment check"), rule: "equal-treatment", applicable: true, result: equal[i] });
-    checks.push({ ...event(`GUARD-ACCESS-00${i + 1}`, c.caseId, "access check"),
-      evidenceRef: i >= 3 ? null : `synthetic-evidence:GUARD-ACCESS-00${i + 1}`,
-      rule: "restricted-access-disclosure", applicable: true, result: access[i] });
-  });
+  // The register lists the equal-treatment checks first, then the access checks, each in case order.
+  guardCases.forEach((c, i) => checks.push({ ...event(`GUARD-EQ-00${i + 1}`, c.caseId, "equal treatment check"),
+    rule: "equal-treatment", applicable: true, result: equal[i] }));
+  guardCases.forEach((c, i) => checks.push({ ...event(`GUARD-ACCESS-00${i + 1}`, c.caseId, "access check"),
+    evidenceRef: i >= 3 ? null : `synthetic-evidence:GUARD-ACCESS-00${i + 1}`,
+    rule: "restricted-access-disclosure", applicable: true, result: access[i] }));
   const auditStatuses: Audit["status"][] = ["complete", "complete", "missing", "not-performed", "failed"];
   const audits = guardCases.map((c, i) => ({ ...event(`AUDIT-REC-00${i + 1}`, c.caseId, "audit record"), status: auditStatuses[i] }));
   const incidents: Incident[] = [

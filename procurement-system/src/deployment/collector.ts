@@ -2,7 +2,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandRunner, PromotionRecord } from "./promotion.ts";
-import type { ObservedDatastore, ObservedEnvironment, ObservedRegion, SqlProbe } from "./observer.ts";
+import type { MigrationRun, ObservedDatastore, ObservedEnvironment, ObservedRegion, SqlProbe } from "./observer.ts";
+import type { MigrationStatement } from "../storage/migrations.ts";
 
 type ArmApp = {
   name: string;
@@ -11,6 +12,15 @@ type ArmApp = {
   properties?: { template?: { containers?: { env?: { name: string; value?: string }[] }[] } };
 };
 type ArmRevision = { name: string; properties?: { template?: { containers?: { image?: string }[] }; createdTime?: string; active?: boolean } };
+type StoreJob = {
+  name: string; tags?: Record<string, string>;
+  identity?: { userAssignedIdentities?: Record<string, { principalId?: string }> };
+  properties?: { template?: { containers?: { name: string; image: string }[] } };
+};
+type StoreJobExecution = {
+  name: string;
+  properties?: { status?: string; startTime?: string; endTime?: string; template?: { containers?: { image?: string }[] } };
+};
 
 // Concatenates promotion ledgers in the given order, e.g. earlier runs' ledgers before the current one.
 export function readLedgers(paths: string[]): PromotionRecord[] {
@@ -67,71 +77,103 @@ export async function collectEnvironment(input: { runner: CommandRunner; subscri
     let datastore: ObservedDatastore | undefined;
     if (regions.some((region) => region.runtime_env.WORKSPACE_STORAGE === "azure-sql-checkpoint")) {
       datastore = {};
+      let jobList: Promise<StoreJob[]> | undefined;
+      const jobs = () => (jobList ??= read<StoreJob[]>(["containerapp", "job", "list"]));
+      // Completed executions have no live replica, so their console output is read from the environment's workspace.
+      const consoleLogs = async (what: string, names: string[], query: string, timespan: string) => {
+        const workspaces = await read<{ customerId: string }[]>(["monitor", "log-analytics", "workspace", "list"]);
+        if (workspaces.length !== 1) throw new Error(`Expected one Log Analytics workspace for ${what} logs`);
+        for (const value of names) {
+          if (!/^[a-z0-9-]+$/.test(value)) throw new Error(`Unexpected ${what} resource name: ${value}`);
+        }
+        // A body file keeps KQL pipes away from cmd.exe, which runs az on Windows.
+        const bodyDirectory = mkdtempSync(join(tmpdir(), "procurement-probe-"));
+        const bodyFile = join(bodyDirectory, "query.json");
+        writeFileSync(bodyFile, JSON.stringify({ query, timespan }));
+        let logs;
+        try {
+          logs = await input.runner("az", ["rest", "--method", "post",
+            "--url", `https://api.loganalytics.io/v1/workspaces/${workspaces[0].customerId}/query`,
+            "--resource", "https://api.loganalytics.io", "--body", `@${bodyFile}`,
+            "--subscription", input.subscriptionId, "--output", "json"]);
+        } finally {
+          rmSync(bodyDirectory, { recursive: true, force: true });
+        }
+        if (logs.exitCode !== 0) throw new Error(`${what} log read failed: ${logs.stderr.trim()}`);
+        return (JSON.parse(logs.stdout || "{}") as { tables?: { rows?: unknown[][] }[] }).tables?.[0]?.rows ?? [];
+      };
+      const assignedTo = (job: StoreJob, role: string) => {
+        const principalIds = byRole(role).map((identity) => identity.principalId);
+        const assigned = Object.values(job.identity?.userAssignedIdentities ?? {}).map((identity) => identity.principalId);
+        return principalIds.length === 1 && assigned.length === 1 && assigned[0] === principalIds[0];
+      };
       try {
-        const jobs = await read<{
-          name: string; tags?: Record<string, string>;
-          identity?: { userAssignedIdentities?: Record<string, { principalId?: string }> };
-          properties?: { template?: { containers?: { name: string; image: string }[] } };
-        }[]>(["containerapp", "job", "list"]);
         for (const role of ["runtime", "migration"] as const) {
-          const candidates = jobs.filter((job) => job.tags?.["procurement-store-job"] === `probe-${role}`);
+          const candidates = (await jobs()).filter((job) => job.tags?.["procurement-store-job"] === `probe-${role}`);
           if (candidates.length !== 1) throw new Error(`Expected one SQL ${role} probe job`);
           const job = candidates[0], container = job.properties?.template?.containers?.[0];
-          const principalIds = byRole(role).map((identity) => identity.principalId);
-          const assigned = Object.values(job.identity?.userAssignedIdentities ?? {}).map((identity) => identity.principalId);
-          if (principalIds.length !== 1 || assigned.length !== 1 || assigned[0] !== principalIds[0] ||
+          if (!assignedTo(job, role) ||
               !container || !regions.every((region) => region.revisions.some((revision) => revision.active) &&
                 region.revisions.filter((revision) => revision.active).every((revision) => revision.image === container.image))) {
             throw new Error(`SQL ${role} probe identity or release does not match the deployed environment`);
           }
-          const executions = await read<{ name: string; properties?: { status?: string; startTime?: string } }[]>(
-            ["containerapp", "job", "execution", "list", "--name", job.name],
-          );
+          const executions = await read<StoreJobExecution[]>(["containerapp", "job", "execution", "list", "--name", job.name]);
           const execution = executions.filter((e) => e.properties?.status === "Succeeded")
             .sort((a, b) => (b.properties?.startTime ?? "").localeCompare(a.properties?.startTime ?? ""))[0];
           if (!execution) throw new Error(`No successful SQL ${role} probe execution`);
           if (!Number.isFinite(Date.parse(execution.properties?.startTime ?? ""))) throw new Error(`Missing SQL ${role} probe execution time`);
-          // Completed executions have no live replica, so their console output is read from the environment's workspace.
-          const workspaces = await read<{ customerId: string }[]>(["monitor", "log-analytics", "workspace", "list"]);
-          if (workspaces.length !== 1) throw new Error(`Expected one Log Analytics workspace for SQL ${role} probe logs`);
-          for (const value of [job.name, execution.name, container.name]) {
-            if (!/^[a-z0-9-]+$/.test(value)) throw new Error(`Unexpected SQL ${role} probe resource name: ${value}`);
-          }
-          const query = `ContainerAppConsoleLogs | where JobName == '${job.name}' and ContainerGroupName startswith '${execution.name}-' ` +
-            `and ContainerName == '${container.name}' | order by TimeGenerated asc | project Log`;
-          // A body file keeps KQL pipes away from cmd.exe, which runs az on Windows.
-          const bodyDirectory = mkdtempSync(join(tmpdir(), "procurement-probe-"));
-          const bodyFile = join(bodyDirectory, "query.json");
-          writeFileSync(bodyFile, JSON.stringify({ query, timespan: "P7D" }));
-          let logs;
-          try {
-            logs = await input.runner("az", ["rest", "--method", "post",
-              "--url", `https://api.loganalytics.io/v1/workspaces/${workspaces[0].customerId}/query`,
-              "--resource", "https://api.loganalytics.io", "--body", `@${bodyFile}`,
-              "--subscription", input.subscriptionId, "--output", "json"]);
-          } finally {
-            rmSync(bodyDirectory, { recursive: true, force: true });
-          }
-          if (logs.exitCode !== 0) throw new Error(`SQL ${role} probe log read failed: ${logs.stderr.trim()}`);
-          const rows: unknown[][] = (JSON.parse(logs.stdout || "{}") as { tables?: { rows?: unknown[][] }[] }).tables?.[0]?.rows ?? [];
+          const rows = await consoleLogs(`SQL ${role} probe`, [job.name, execution.name, container.name],
+            `ContainerAppConsoleLogs | where JobName == '${job.name}' and ContainerGroupName startswith '${execution.name}-' ` +
+            `and ContainerName == '${container.name}' | order by TimeGenerated asc | project Log`, "P7D");
           const probes = rows.flatMap(([text]) => {
             if (typeof text !== "string" || !text.startsWith('{"source":"azure-sql"')) return [];
             return [JSON.parse(text) as SqlProbe];
           });
           const probe = probes.at(-1);
-          if (!probe || typeof probe.permissions?.client_id !== "string" ||
-              probe.permissions.client_id.toLowerCase() !== byRole(role)[0].clientId?.toLowerCase() ||
-              !Number.isFinite(Date.parse(probe.observed_at)) ||
-              Date.parse(probe.observed_at) < Date.parse(execution.properties?.startTime ?? "") ||
-              regions.some((region) => region.revisions.some((revision) => revision.active &&
-                (!Number.isFinite(Date.parse(revision.created)) || Date.parse(probe.observed_at) < Date.parse(revision.created))))) {
-            throw new Error(`Missing or stale SQL ${role} probe result`);
-          }
+          const newest = regions.flatMap((region) => region.revisions.filter((revision) => revision.active).map((revision) => revision.created)).sort().at(-1);
+          // Each cause is named: log ingestion lag is resolved by waiting, a probe older than the release by re-running it.
+          const stale = !probe ? `execution ${execution.name} has no probe output in the workspace yet (ingestion can lag by minutes)`
+            : typeof probe.permissions?.client_id !== "string" ||
+              probe.permissions.client_id.toLowerCase() !== byRole(role)[0].clientId?.toLowerCase() ? "the probe ran as a different identity"
+            : !Number.isFinite(Date.parse(probe.observed_at)) ||
+              Date.parse(probe.observed_at) < Date.parse(execution.properties?.startTime ?? "") ? "the probe output predates its execution"
+            : regions.some((region) => region.revisions.some((revision) => revision.active && !Number.isFinite(Date.parse(revision.created))))
+              ? "an active revision has no creation time"
+            : newest !== undefined && Date.parse(probe.observed_at) < Date.parse(newest)
+              ? `observed ${probe.observed_at}, before the active revision created ${newest}; run the probe job again` : null;
+          if (stale) throw new Error(`Missing or stale SQL ${role} probe result: ${stale}`);
           datastore[role] = probe;
         }
       } catch (error) {
         // ARM completeness and SQL data-plane observation gaps are distinct.
         datastore.error = (error as Error).message;
+      }
+      try {
+        const candidates = (await jobs()).filter((job) => job.tags?.["procurement-store-job"] === "migrate");
+        if (candidates.length !== 1) throw new Error("Expected one SQL migrate job");
+        const job = candidates[0], container = job.properties?.template?.containers?.[0];
+        if (!assignedTo(job, "migration") || !container) throw new Error("SQL migrate job identity does not match the migration identity");
+        const executions = (await read<StoreJobExecution[]>(["containerapp", "job", "execution", "list", "--name", job.name]))
+          .filter((e) => e.properties?.status === "Succeeded")
+          .sort((a, b) => (b.properties?.startTime ?? "").localeCompare(a.properties?.startTime ?? ""));
+        const rows = await consoleLogs("SQL migrate", [job.name, container.name, ...executions.map((e) => e.name)],
+          `ContainerAppConsoleLogs | where JobName == '${job.name}' and ContainerName == '${container.name}' ` +
+          "| order by TimeGenerated asc | project ContainerGroupName, Log", "P30D");
+        datastore.migration_runs = executions.map((execution): MigrationRun => {
+          // An execution's replica is named after it, so a statement is never borrowed from another execution.
+          const statements = rows.flatMap(([group, text]) =>
+            typeof group === "string" && group.startsWith(`${execution.name}-`) &&
+            typeof text === "string" && text.startsWith('{"source":"schema-migration"') ? [JSON.parse(text) as MigrationStatement] : []);
+          return {
+            execution: execution.name,
+            image: execution.properties?.template?.containers?.[0]?.image ?? "",
+            started_at: execution.properties?.startTime ?? "",
+            ended_at: execution.properties?.endTime ?? "",
+            statement: statements.at(-1) ?? null,
+          };
+        });
+      } catch (error) {
+        datastore.migration_runs_error = (error as Error).message;
       }
     }
     return {

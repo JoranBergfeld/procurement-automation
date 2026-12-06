@@ -181,6 +181,8 @@ test("the campaign workflow is manual, OIDC-only, pinned, and publishes an attes
   const local = workflow.jobs["ci-local"].steps.find((step) => step.run?.includes("campaign-ci-local.mjs"));
   assert.equal(local.env.AZURE_CLIENT_ID, undefined, "the runner processes must not select a managed identity");
   assert.equal(local.env.CAMPAIGN_PYTHON, "python", "supplier-agent stages can run through the Python supplier SDK on the runner");
+  assert.equal(workflow.jobs["ci-local"].env.SYNTHETIC_SUBMISSION_WINDOW_SECONDS, "240", "the ephemeral product closes AWARD-001's submission window within the run");
+  assert.equal(workflow.jobs.deployed.env?.SYNTHETIC_SUBMISSION_WINDOW_SECONDS ?? workflow.env.SYNTHETIC_SUBMISSION_WINDOW_SECONDS, undefined, "the deployed profile keeps the product default");
   assert.ok(workflow.jobs["ci-local"].steps.some((step) => step.run?.includes("./supplier-sdk[agent-framework-live]")));
   assert.equal(workflow.jobs.deployed.steps.some((step) => step.run?.includes("supplier-sdk")), false, "the deployed job has no Python supplier agent");
   const remote = workflow.jobs.deployed.steps.find((step) => step.run?.includes("campaign-deployed.mjs"));

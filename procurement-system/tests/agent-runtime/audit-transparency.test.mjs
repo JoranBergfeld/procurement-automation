@@ -187,6 +187,8 @@ test("an approved publication fails closed when its cited evidence no longer mat
     const db = setup();
     const run = await runAuditTransparency(context(db, inference()));
     decideProposal(db, { runId: run.runId, decidedBy: "officer-case-001", authorised: true, decision: "approved", outputHash: run.record.outputHash });
+    // The store refuses these changes; evidence altered behind its back (here: with the enforcement removed) is still caught.
+    db.exec("DROP TRIGGER case_events_append_only_update; DROP TRIGGER case_events_append_only_delete");
     db.exec(mutation);
     const outcome = await publishAuditTransparency(db, {
       runId: run.runId, caseReference: reference, publishedBy: "officer-case-001", authorised: true,
@@ -247,6 +249,8 @@ test("policy denial at proposal or publication time blocks disclosure with an es
   for (const denyBeforeRun of [true, false]) {
     const db = setup();
     const policyCase = "SYN-LIMIT-002";
+    // Test setup only: place the observed entry in the policy case, which the append-only store itself would refuse.
+    db.exec("DROP TRIGGER case_events_append_only_update");
     db.prepare("UPDATE case_events SET case_reference = ? WHERE event_id = ?").run(policyCase, "observed-block");
     const deny = () => db.prepare(`UPDATE system_limit_policies SET prohibited_actions_json = ?
       WHERE policy_version = 'policy-limits-v7'`).run('["publish-audit-transparency"]');
