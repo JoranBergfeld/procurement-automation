@@ -13,8 +13,8 @@ import {
 } from "./tender-workspaces.ts";
 import type { WorkspaceStore } from "./workspace.ts";
 import { initializeWorkspace } from "./initialize.ts";
-import { casePartitionId, casePartitionOf, requireCasePartitions } from "./case-partition-map.ts";
-import { copyCaseSplit, planCaseSplit, removeCaseSplit } from "./case-split.ts";
+import { casePartitionId, casePartitionOf, casePartitionsRequired, requireCasePartitions } from "./case-partition-map.ts";
+import { copyCaseSplit, markCasePartition, planCaseSplit, removeCaseSplit } from "./case-split.ts";
 
 // The partition holding everything that is not a registered tender: officer cases outside campaign runs and the
 // tender registry itself. It never carries a synthetic retention schedule.
@@ -145,6 +145,18 @@ export async function inspectPartition<T>(partitions: CasePartitions, id: string
   }
 }
 
+/** A digest of every table's rows, independent of row order, used to recognise an exact split already written. */
+function contentDigest(db: DatabaseSync): string {
+  const hash = createHash("sha256");
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[];
+  for (const { name } of tables) {
+    const rows = db.prepare(`SELECT * FROM "${name.replaceAll('"', '""')}"`).all().map((row) => JSON.stringify(Object.entries(row),
+      (_key, value) => value instanceof Uint8Array ? `x'${Buffer.from(value).toString("hex")}'` : value)).sort();
+    hash.update(JSON.stringify([name, rows]));
+  }
+  return hash.digest("hex");
+}
+
 export type MigratedCase = {
   case_reference: string; partition_id: string; status: "seeded" | "exists";
   moved: Record<string, number>; authorization_tables: string[]; unassigned_tables: string[];
@@ -171,6 +183,10 @@ export async function migrateWorkspaceToCaseLedger(
         ORDER BY workspace_id`).all(CASE_PARTITION_MARKER) as { workspace_id: string; image: Uint8Array; image_sha256: string }[]
     : []);
   const tenders: { workspace_id: string; status: "seeded" | "exists" }[] = [];
+  // While shared has no head this run publishes the routing, so every partition it routes to must hold exactly what
+  // this image would write (an interrupted or concurrent identical run). Once shared exists its routing is
+  // authoritative and partitions may have moved on, so nothing is re-verified or changed.
+  const sharedSeeded = await partitionHasHead(partitions, SHARED_CASE_PARTITION);
   for (const tender of legacy) {
     const tenderImage = gunzipSync(tender.image);
     if (createHash("sha256").update(tenderImage).digest("hex") !== tender.image_sha256) {
@@ -179,10 +195,14 @@ export async function migrateWorkspaceToCaseLedger(
     const status = await seedCasePartition(
       partitions.repository(tender.workspace_id), () => {}, `${source}:${tender.workspace_id}`, tenderImage,
     );
+    if (status === "exists" && !sharedSeeded && await inspectPartition(partitions, tender.workspace_id, contentDigest)
+      !== await withTempDatabase(tenderImage, contentDigest)) {
+      throw new Error(`tender-partition-content-mismatch: ${tender.workspace_id} already holds content other than this image; migration stopped`);
+    }
     tenders.push({ workspace_id: tender.workspace_id, status });
   }
 
-  if (requested.length && await partitionHasHead(partitions, SHARED_CASE_PARTITION)) {
+  if (requested.length && sharedSeeded) {
     const mapped = await inspectPartition(partitions, SHARED_CASE_PARTITION,
       (db) => requested.map((reference) => casePartitionOf(db, reference)));
     if (mapped.some((entry) => !entry)) {
@@ -205,6 +225,7 @@ export async function migrateWorkspaceToCaseLedger(
     for (const split of planned) {
       images.push(await buildImage((partition) => {
         initializeWorkspace(partition, { fixtures: false });
+        markCasePartition(partition);
         partition.prepare("ATTACH DATABASE ? AS source").run(path);
         copyCaseSplit(partition, split);
         partition.exec("DETACH DATABASE source");
@@ -215,6 +236,12 @@ export async function migrateWorkspaceToCaseLedger(
   for (const { split, image: caseImage } of splits) {
     const partition_id = casePartitionId(split.case_reference);
     const status = await seedCasePartition(partitions.repository(partition_id), () => {}, `${source}:${partition_id}`, caseImage);
+    // Only the exact intended split may already exist (an interrupted or concurrent identical run); anything else
+    // would leave the shared map routing to content this migration did not write.
+    if (status === "exists" && await inspectPartition(partitions, partition_id, contentDigest)
+      !== await withTempDatabase(caseImage, contentDigest)) {
+      throw new Error(`case-partition-content-mismatch: ${partition_id} already holds content other than this split; migration stopped`);
+    }
     cases.push({ case_reference: split.case_reference, partition_id, status, moved: split.moved,
       authorization_tables: [], unassigned_tables: [] });
   }
@@ -232,6 +259,29 @@ export async function migrateWorkspaceToCaseLedger(
     // Applies only when shared is first seeded; an existing shared partition is left unchanged.
     if (options.requirePartitions) requireCasePartitions(db, source);
   }, source, image);
+  // Shared gained a head after the check above (a concurrent seed): succeed only if it already holds everything this
+  // run would have written.
+  if (shared === "exists") {
+    const unmet = await inspectPartition(partitions, SHARED_CASE_PARTITION, (db) => {
+      const problems: string[] = [];
+      for (const migrated of cases) {
+        const entry = casePartitionOf(db, migrated.case_reference);
+        if (!entry || entry.status !== "active" || entry.partition_id !== migrated.partition_id) {
+          problems.push(`case ${migrated.case_reference} is not mapped to ${migrated.partition_id}`);
+          continue;
+        }
+        migrated.authorization_tables = entry.authorization_tables;
+        migrated.unassigned_tables = entry.unassigned_tables;
+      }
+      if (options.requirePartitions && !casePartitionsRequired(db)) problems.push("case partitions are not required");
+      const plaintext = hasRegistry(db) ? db.prepare(`SELECT workspace_id FROM tender_workspaces WHERE image_sha256 <> ?
+        AND workspace_id IN (SELECT value FROM json_each(?))`).all(CASE_PARTITION_MARKER,
+        JSON.stringify(legacy.map((tender) => tender.workspace_id))) as { workspace_id: string }[] : [];
+      for (const { workspace_id } of plaintext) problems.push(`tender ${workspace_id} is not a partition marker`);
+      return problems;
+    });
+    if (unmet.length) throw new Error(`shared-postcondition-unmet: ${unmet.join("; ")}`);
+  }
   return { shared, tenders, cases, legacy_plaintext: LEGACY_PLAINTEXT };
 }
 

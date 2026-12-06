@@ -14,8 +14,10 @@ import {
 } from "../../src/storage/case-workspaces.ts";
 import {
   CASE_PARTITION_STUB, IncompleteCasePartition, UnknownCasePartition, casePartitionId, casePartitionOf, casePartitionedCases,
-  casePartitionsRequired, listCasePartitions, requireCasePartitions, shredCaseAuthorization,
+  adoptCaseAuthorization, casePartitionsRequired, listCasePartitions, requireCasePartitions, shredCaseAuthorization,
 } from "../../src/storage/case-partitions.ts";
+import { agentRestriction, linkWorkflow } from "../../src/officer-workspace/agent-assignment.ts";
+import { copyCaseSplit, insertNoticeContexts, noticeContextRows, planCaseSplit } from "../../src/storage/case-split.ts";
 
 import { OUTCOME_REGISTER_DATASET, seedReportingSourceRegisters } from "../../src/campaign/fixtures/reporting-registers.ts";
 import { sourceRegisterReport } from "../../src/reporting/source-registers.ts";
@@ -139,11 +141,24 @@ test("a legacy image workspace with tenders migrates into case partitions idempo
     } finally { await legacy.close(); }
     const image = await readFile(path);
 
+    // An existing tender partition holding other content is never routed in place of the image's tender.
+    const stale = createMemoryCaseLedger();
+    await seedCasePartition(partitionsOf(stale).repository(A), (db) => {
+      initializeWorkspace(db, { fixtures: false });
+      db.prepare("INSERT INTO cases (reference, need, creator, authorized_at_action, created_at) VALUES ('NEED-LEGACY-A-SYNTHETIC', 'STALE-TENDER', 'officer-case-001', 0, '2026-01-01T00:00:00Z')").run();
+    }, "synthetic-stale");
+    await assert.rejects(migrateWorkspaceToCaseLedger(image, partitionsOf(stale), "synthetic-legacy"), /tender-partition-content-mismatch/);
+    assert.equal((await stale.forCase(SHARED_CASE_PARTITION).read(0)).head, null, "shared is not seeded after the refusal");
+
     const ledger = createMemoryCaseLedger();
     const partitions = partitionsOf(ledger);
+    // A run interrupted after the tender partitions were seeded and before shared was seeded completes on retry.
+    const crashing = { ...partitions, repository: (id) => id !== SHARED_CASE_PARTITION ? partitions.repository(id)
+      : { ...partitions.repository(id), append: async () => { throw new Error("synthetic-interrupted"); } } };
+    await assert.rejects(migrateWorkspaceToCaseLedger(image, crashing, "synthetic-legacy"), /synthetic-interrupted/);
     const first = await migrateWorkspaceToCaseLedger(image, partitions, "synthetic-legacy");
     assert.equal(first.shared, "seeded");
-    assert.deepEqual(first.tenders.map((tender) => [tender.workspace_id, tender.status]), [[B, "seeded"], [A, "seeded"]]);
+    assert.deepEqual(first.tenders.map((tender) => [tender.workspace_id, tender.status]), [[B, "exists"], [A, "exists"]]);
     assert.equal(first.legacy_plaintext, "retained-in-append-only-legacy-tables-synthetic-only");
     const again = await migrateWorkspaceToCaseLedger(image, partitions, "synthetic-legacy");
     assert.equal(again.shared, "exists");
@@ -467,6 +482,10 @@ test("a released case's shared authorization rows are deleted and every key that
     await shared.run((root) => {
       root.prepare("INSERT INTO access_assignments VALUES ('officer-shred', 'org-shred', ?, 'read', 'active', 'synthetic')").run(SHREDDED);
       root.prepare("INSERT INTO negotiation_case_access VALUES (?, 'officer-shred', 'buyer')").run(SHREDDED);
+      // Per-case reporting grants are shared authorisation rows; wildcard grants name no case and stay.
+      root.prepare("INSERT INTO workspace_case_permissions VALUES ('reporter-shred', ?, 'report', 'active')").run(SHREDDED);
+      root.prepare("UPDATE workspace_case_permissions SET status = 'revoked' WHERE case_reference = ?").run(SHREDDED);
+      root.prepare("INSERT OR IGNORE INTO workspace_case_permissions VALUES ('reporter-all', '*', 'report', 'active')").run();
     });
     // Rewriting a row adds another key for the same row; every version's key must go.
     await shared.run((root) => root.prepare("UPDATE access_assignments SET status = 'revoked' WHERE case_id = ?").run(SHREDDED));
@@ -477,18 +496,21 @@ test("a released case's shared authorization rows are deleted and every key that
     await assert.rejects(shredCaseAuthorization(shared, partitions, SHREDDED), /released/);
     assert.equal(await shared.run((root) => cases.release(root, SHREDDED)), true);
     const shredded = await shredCaseAuthorization(shared, partitions, SHREDDED);
-    assert.deepEqual(shredded.tables.sort(), ["access_assignments", "negotiation_case_access"]);
-    assert.equal(shredded.rows_deleted, 2);
-    // Two live rows, each with its insert, update (one) and deletion keys.
-    assert.equal(shredded.keys_requested, 5);
+    assert.deepEqual(shredded.tables.sort(), ["access_assignments", "negotiation_case_access", "workspace_case_permissions"]);
+    assert.equal(shredded.rows_deleted, 3);
+    // Three live rows, each with its committed versions' keys (the grant's insert and revocation share one commit)
+    // and its deletion key.
+    assert.equal(shredded.keys_requested, 7);
     await shared.run((root) => {
       assert.equal(root.prepare("SELECT count(*) AS n FROM access_assignments WHERE case_id = ?").get(SHREDDED).n, 0);
       assert.equal(root.prepare("SELECT count(*) AS n FROM negotiation_case_access WHERE case_reference = ?").get(SHREDDED).n, 0);
       assert.equal(root.prepare("SELECT count(*) AS n FROM access_assignments WHERE case_id = 'KEPT-CASE'").get().n, 1);
+      assert.equal(root.prepare("SELECT count(*) AS n FROM workspace_case_permissions WHERE case_reference = ?").get(SHREDDED).n, 0);
+      assert.equal(root.prepare("SELECT count(*) AS n FROM workspace_case_permissions WHERE identity = 'reporter-all' AND case_reference = '*'").get().n, 1);
     });
     // Requested shreds are due for the retention job, which alone may delete keys.
-    assert.equal(await ledger.expiredKeys(now), dueBefore + 5);
-    assert.equal(await ledger.retain(now), dueBefore + 5);
+    assert.equal(await ledger.expiredKeys(now), dueBefore + 7);
+    assert.equal(await ledger.retain(now), dueBefore + 7);
     assert.equal(await ledger.expiredKeys(now), 0);
 
     // Re-running is idempotent and finds no keys left; the kept case's rows still read.
@@ -564,6 +586,320 @@ test("a legacy split moves clarification recipients with their clarification and
   await restored(strict, SHARED_CASE_PARTITION, (db) => assert.equal(casePartitionOf(db, SPLIT).routable, false));
 });
 
+test("a legacy split copies offer history exactly, without the history triggers recording the copy again", async () => {
+  const offers = (db, reference) => {
+    db.prepare(`INSERT INTO offer_versions (tender_id, supplier_org, offer_version, content, amount_eur, status, current)
+      VALUES (?, 'supplier-org-a', 'v1', 'Synthetic offer', 1000, 'submitted', 1)`).run(reference);
+    db.prepare(`INSERT INTO offer_submissions (action_id, tender_id, supplier_org, actor_id, offer_version, signed_version, amount_eur,
+      payload, evidence_ids_json, request_hash, status, accepted, signature_mode, secondary_confirmation, confirmation_within_timeout,
+      acknowledged, reason, created_at) VALUES (?, ?, 'supplier-org-a', 'supplier-user-a', 'v1', 'v1', 1000, '{}', '[]', 'hash',
+      'pending', 1, 'synthetic', 'none', 1, 1, '', '2025-06-01T00:00:00Z')`).run(`action-${reference}`, reference);
+    db.prepare("UPDATE offer_submissions SET status = 'accepted' WHERE action_id = ?").run(`action-${reference}`);
+    db.prepare(`INSERT INTO offer_action_conflicts (action_id, tender_id, supplier_org, actor_id, reason, created_at)
+      VALUES (?, ?, 'supplier-org-a', 'supplier-user-a', 'action-id-reused', '2025-06-02T00:00:00Z')`).run(`action-${reference}`, reference);
+  };
+  const history = (db, reference) => db.prepare("SELECT * FROM offer_events WHERE tender_id = ? ORDER BY id").all(reference)
+    .map((row) => ({ ...row }));
+  let before;
+  const ledger = createMemoryCaseLedger();
+  const [moved] = (await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => {
+    offers(db, SPLIT); offers(db, KEPT);
+    db.prepare("UPDATE offer_events SET created_at = '2025-06-03T00:00:00Z' WHERE tender_id IN (?, ?)").run(SPLIT, KEPT);
+    before = { [SPLIT]: history(db, SPLIT), [KEPT]: history(db, KEPT) };
+  }), partitionsOf(ledger), "synthetic-legacy", { cases: [SPLIT] })).cases;
+  assert.deepEqual(before[SPLIT].map((row) => row.kind), ["current-set", "action", "action-outcome", "action-id-conflict"]);
+  assert.equal(moved.moved.offer_events, 4);
+  assert.deepEqual(moved.unassigned_tables, []);
+  await restored(ledger, casePartitionId(SPLIT), (db) => {
+    assert.deepEqual(history(db, SPLIT), before[SPLIT]);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM offer_action_conflicts").get().n, 1);
+    // The history triggers are back in force for new writes in the partition.
+    db.prepare("UPDATE offer_submissions SET status = 'withdrawn' WHERE action_id = ?").run(`action-${SPLIT}`);
+    assert.equal(history(db, SPLIT).at(-1).kind, "action-outcome");
+  });
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+    assert.deepEqual(history(db, KEPT), before[KEPT]);
+    assert.deepEqual(history(db, SPLIT), []);
+  });
+});
+
+test("a legacy split fails closed on an existing case partition that is not the exact intended split, and retries safely", async () => {
+  const image = await legacyImageWithCases();
+  // A partition already holding other content for the same reference is never silently kept.
+  const stale = createMemoryCaseLedger();
+  assert.equal(await seedCasePartition(partitionsOf(stale).repository(casePartitionId(SPLIT)), (db) => {
+    initializeWorkspace(db, { fixtures: false });
+    db.prepare("INSERT INTO cases (reference, need, creator, authorized_at_action, created_at) VALUES (?, 'STALE-CONTENT', 'officer-case-001', 0, '2026-01-01T00:00:00Z')").run(SPLIT);
+  }, "synthetic-stale"), "seeded");
+  await assert.rejects(migrateWorkspaceToCaseLedger(image, partitionsOf(stale), "synthetic-legacy", { cases: [SPLIT] }),
+    /case-partition-content-mismatch/);
+  assert.equal((await stale.forCase(SHARED_CASE_PARTITION).read(0)).head, null, "shared is not seeded after the refusal");
+  // A run interrupted after the case partition was built and before shared was seeded completes on retry.
+  const ledger = createMemoryCaseLedger();
+  const partitions = partitionsOf(ledger);
+  const crashing = { ...partitions, repository: (id) => id !== SHARED_CASE_PARTITION ? partitions.repository(id)
+    : { ...partitions.repository(id), append: async () => { throw new Error("synthetic-interrupted"); } } };
+  await assert.rejects(migrateWorkspaceToCaseLedger(image, crashing, "synthetic-legacy", { cases: [SPLIT] }), /synthetic-interrupted/);
+  const retried = await migrateWorkspaceToCaseLedger(image, partitions, "synthetic-legacy", { cases: [SPLIT] });
+  assert.equal(retried.shared, "seeded");
+  assert.equal(retried.cases[0].status, "exists");
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => assert.equal(casePartitionOf(db, SPLIT).routable, true));
+});
+
+test("a legacy split verifies shared postconditions when shared is seeded concurrently", async () => {
+  const image = await legacyImageWithCases();
+  // Interleaves `seed` with the migration's own shared seed: it runs just before the migration's `at`-th shared read.
+  const interleaved = (ledger, seed, at = 2) => {
+    const partitions = partitionsOf(ledger);
+    let reads = 0;
+    return { ...partitions, repository: (id) => {
+      const repository = partitions.repository(id);
+      if (id !== SHARED_CASE_PARTITION) return repository;
+      return { ...repository, read: async (...args) => {
+        if (++reads === at) await seed();
+        return repository.read(...args);
+      } };
+    } };
+  };
+  // A foreign shared seed without the map entries or the required policy fails closed.
+  const foreign = createMemoryCaseLedger();
+  await assert.rejects(migrateWorkspaceToCaseLedger(image, interleaved(foreign, () =>
+    seedCasePartition(foreign.forCase(SHARED_CASE_PARTITION), (db) => initializeWorkspace(db), "synthetic-concurrent")),
+  "synthetic-legacy", { cases: [SPLIT], requirePartitions: true }), /shared-postcondition-unmet/);
+  // A concurrent identical migration satisfies every postcondition, so the interleaved run reports success.
+  const twin = createMemoryCaseLedger();
+  const result = await migrateWorkspaceToCaseLedger(image, interleaved(twin, () =>
+    migrateWorkspaceToCaseLedger(image, partitionsOf(twin), "synthetic-legacy", { cases: [SPLIT], requirePartitions: true })),
+  "synthetic-legacy", { cases: [SPLIT], requirePartitions: true });
+  assert.equal(result.shared, "exists");
+  assert.deepEqual(result.cases.map((migrated) => migrated.case_reference), [SPLIT]);
+  await restored(twin, SHARED_CASE_PARTITION, (db) => {
+    assert.equal(casePartitionOf(db, SPLIT).routable, true);
+    assert.equal(casePartitionsRequired(db), true);
+  });
+  // Without cases, the requested policy is still verified.
+  const unrequired = createMemoryCaseLedger();
+  await assert.rejects(migrateWorkspaceToCaseLedger(image, interleaved(unrequired, () =>
+    seedCasePartition(unrequired.forCase(SHARED_CASE_PARTITION), (db) => initializeWorkspace(db), "synthetic-concurrent")),
+  "synthetic-legacy", { requirePartitions: true }), /shared-postcondition-unmet/);
+});
+test("a legacy split keeps unrelated insert and delete triggers active, and fails closed when one refuses the move", async () => {
+  const audit = (db, event, table, key = "id") => db.exec(`CREATE TABLE IF NOT EXISTS split_trigger_audit (id INTEGER PRIMARY KEY, event TEXT NOT NULL, row_id TEXT NOT NULL);
+    CREATE TRIGGER split_audit_${table}_${event.toLowerCase()} AFTER ${event} ON ${table}
+    BEGIN INSERT INTO split_trigger_audit (event, row_id) VALUES ('${event}', ${event === "DELETE" ? "OLD" : "NEW"}.${key}); END`);
+  const audited = (db) => db.prepare("SELECT event, row_id FROM split_trigger_audit ORDER BY row_id").all().map((row) => ({ ...row }));
+  // Shared: an independent AFTER DELETE audit trigger on a moved table fires for every moved row and survives.
+  const ledger = createMemoryCaseLedger();
+  let versions;
+  const [moved] = (await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => {
+    audit(db, "DELETE", "versions");
+    versions = db.prepare("SELECT id FROM versions WHERE case_reference = ? ORDER BY id").all(SPLIT).map((row) => row.id);
+  }), partitionsOf(ledger), "synthetic-legacy", { cases: [SPLIT] })).cases;
+  assert.ok(versions.length > 0);
+  assert.equal(moved.moved.versions, versions.length);
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+    assert.deepEqual(audited(db), versions.map((row_id) => ({ event: "DELETE", row_id })));
+    db.prepare(`INSERT INTO versions (id, case_reference, number, quantity, author, created_at)
+      VALUES ('synthetic-unreferenced-version', ?, 99, 1, 'officer-case-001', '2026-01-01T00:00:00Z')`).run(KEPT);
+    db.prepare("DELETE FROM versions WHERE id = 'synthetic-unreferenced-version'").run();
+    assert.ok(audited(db).some((row) => row.row_id === "synthetic-unreferenced-version"), "the audit trigger stays active after the split");
+  });
+  // An independent delete guard that refuses the move stops the migration instead of being bypassed.
+  const refused = createMemoryCaseLedger();
+  await assert.rejects(migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => db.exec(`CREATE TRIGGER
+    split_refuses_version_delete BEFORE DELETE ON versions BEGIN SELECT RAISE(ABORT, 'synthetic-unrelated-delete-guard'); END`)),
+  partitionsOf(refused), "synthetic-legacy", { cases: [SPLIT] }), /synthetic-unrelated-delete-guard/);
+  // Partition copy: an independent AFTER INSERT audit trigger on a copied history-bearing table fires for each copied row.
+  const directory = await mkdtemp(join(tmpdir(), "case-split-copy-"));
+  try {
+    const path = join(directory, "source.sqlite");
+    await writeFile(path, await legacyImageWithCases((db) => db.prepare(`INSERT INTO offer_versions (tender_id, supplier_org,
+      offer_version, content, amount_eur, status, current) VALUES (?, 'supplier-org-a', 'v1', 'Synthetic offer', 1000, 'submitted', 1)`).run(SPLIT)));
+    const source = new DatabaseSync(path);
+    const partition = new DatabaseSync(":memory:");
+    try {
+      const split = planCaseSplit(source, SPLIT);
+      initializeWorkspace(partition, { fixtures: false });
+      audit(partition, "INSERT", "offer_versions", "offer_version");
+      partition.prepare("ATTACH DATABASE ? AS source").run(path);
+      copyCaseSplit(partition, split);
+      partition.exec("DETACH DATABASE source");
+      const copied = partition.prepare("SELECT offer_version FROM offer_versions").all().map((row) => row.offer_version);
+      assert.equal(copied.length, 1);
+      assert.deepEqual(audited(partition), copied.map((row_id) => ({ event: "INSERT", row_id })));
+      assert.equal(partition.prepare("SELECT count(*) AS n FROM offer_events").get().n,
+        source.prepare("SELECT count(*) AS n FROM offer_events WHERE tender_id = ?").get(SPLIT).n);
+    } finally { partition.close(); source.close(); }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("a legacy split moves award signatures with their decision and shared refuses signatures for moved awards", async () => {
+  const AWARD = { [SPLIT]: ["6f1c2b0e-0000-4000-8000-00000000a1a1", "AWARD-SPLIT-CUSTOM"], [KEPT]: ["6f1c2b0e-0000-4000-8000-00000000a1a2"] };
+  const decide = (db, reference, award) => db.prepare(`INSERT INTO award_decisions (tender_id, award_id, comparison_id, supplier_org,
+    reason, officer, created_at) VALUES (?, ?, 'comparison-1', 'supplier-org-a', 'Synthetic award', 'officer-case-001',
+    '2026-01-01T00:00:00Z')`).run(reference, award);
+  const sign = (db, award) => db.prepare("INSERT INTO award_signatures VALUES (?, 'officer-case-001', '2026-01-02T00:00:00Z')").run(award);
+  const ledger = createMemoryCaseLedger();
+  const [moved] = (await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => {
+    for (const reference of [SPLIT, KEPT]) for (const award of AWARD[reference]) { decide(db, reference, award); sign(db, award); }
+  }), partitionsOf(ledger), "synthetic-legacy", { cases: [SPLIT] })).cases;
+  assert.equal(moved.moved.award_signatures, 2);
+  assert.deepEqual(moved.unassigned_tables, []);
+  await restored(ledger, casePartitionId(SPLIT), (db) => assert.deepEqual(
+    db.prepare("SELECT award_id FROM award_signatures ORDER BY award_id").all().map((row) => row.award_id), [...AWARD[SPLIT]].sort()));
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+    assert.deepEqual(db.prepare("SELECT award_id FROM award_signatures WHERE award_id IN (SELECT value FROM json_each(?)) ORDER BY award_id")
+      .all(JSON.stringify([...AWARD[SPLIT], ...AWARD[KEPT]])).map((row) => row.award_id), AWARD[KEPT]);
+    assert.equal(casePartitionOf(db, SPLIT).routable, true);
+    db.prepare("DELETE FROM award_signatures WHERE award_id = ?").run(AWARD[KEPT][0]);
+    for (const award of AWARD[SPLIT]) assert.throws(() => sign(db, award), /undeclared-parent-missing/);
+    sign(db, AWARD[KEPT][0]);
+    assert.throws(() => db.prepare("UPDATE award_signatures SET award_id = ? WHERE award_id = ?").run(AWARD[SPLIT][1], AWARD[KEPT][0]),
+      /undeclared-parent-missing/);
+  });
+});
+
+test("a legacy split moves case-scoped agent pauses with the case and keeps global and agent pauses shared", async () => {
+  const pause = (db, scope, target) => db.prepare(`INSERT INTO agent_pauses (scope, target, paused_by, reason, paused_at)
+    VALUES (?, ?, 'officer-case-001', 'Synthetic pause reason', '2026-01-01T00:00:00Z')`).run(scope, target);
+  const pauses = (db) => db.prepare("SELECT scope, target FROM agent_pauses ORDER BY scope, target").all().map((row) => ({ ...row }));
+  const ledger = createMemoryCaseLedger();
+  const [moved] = (await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => {
+    pause(db, "global", "*"); pause(db, "agent", "synthetic-agent"); pause(db, "case", SPLIT); pause(db, "case", KEPT);
+  }), partitionsOf(ledger), "synthetic-legacy", { cases: [SPLIT] })).cases;
+  assert.equal(moved.moved.agent_pauses, 1);
+  assert.deepEqual(moved.unassigned_tables, []);
+  await restored(ledger, casePartitionId(SPLIT), (db) => assert.deepEqual(pauses(db), [{ scope: "case", target: SPLIT }]));
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+    assert.deepEqual(pauses(db), [{ scope: "agent", target: "synthetic-agent" }, { scope: "case", target: KEPT }, { scope: "global", target: "*" }]);
+    assert.equal(casePartitionOf(db, SPLIT).routable, true);
+    assert.throws(() => pause(db, "case", SPLIT), /case-partition-not-routed/);
+    assert.throws(() => db.prepare("UPDATE agent_pauses SET target = ? WHERE scope = 'case'").run(SPLIT), /case-partition-not-routed/);
+    pause(db, "case", KEPT); pause(db, "agent", "another-agent"); pause(db, "global", "*");
+  });
+});
+
+test("a legacy split keeps agent assignments and workflow links shared so linked workflows stay governed", async () => {
+  const WORKFLOW = "TENDER-LINKED-SYNTHETIC";
+  const ledger = createMemoryCaseLedger();
+  const [moved] = (await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => {
+    db.prepare("DELETE FROM case_agent_assignments WHERE case_reference IN (?, ?)").run(SPLIT, KEPT);
+    db.prepare(`INSERT INTO case_agent_assignments VALUES (?, 'off', 'synthetic', 'Synthetic reason', 'officer-case-001',
+      '2026-01-01T00:00:00Z'), (?, 'assisted', 'synthetic', 'Synthetic reason', 'officer-case-001', '2026-01-01T00:00:00Z')`).run(SPLIT, KEPT);
+    assert.equal(linkWorkflow(db, SPLIT, WORKFLOW, "Synthetic link", "officer-case-001"), "linked");
+  }), partitionsOf(ledger), "synthetic-legacy", { cases: [SPLIT] })).cases;
+  assert.equal(moved.moved.case_agent_assignments, undefined);
+  assert.equal(moved.moved.case_workflow_links, undefined);
+  assert.deepEqual(moved.unassigned_tables, []);
+  assert.ok(moved.authorization_tables.includes("case_agent_assignments") && moved.authorization_tables.includes("case_workflow_links"));
+  await restored(ledger, casePartitionId(SPLIT), (db) => {
+    assert.equal(db.prepare("SELECT count(*) AS n FROM case_agent_assignments").get().n, 0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM case_workflow_links").get().n, 0);
+  });
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+    assert.equal(casePartitionOf(db, SPLIT).routable, true);
+    assert.equal(agentRestriction(db, WORKFLOW), "agents-off");
+    assert.equal(agentRestriction(db, SPLIT), "agents-off");
+    assert.equal(linkWorkflow(db, KEPT, WORKFLOW, "Synthetic link", "officer-case-001"), "linked-elsewhere");
+    assert.equal(linkWorkflow(db, KEPT, SPLIT, "Synthetic link", "officer-case-001"), "own-assignment");
+  });
+  // Case partitions, split or newly created, refuse writes to the shared-only governance tables; shared accepts them.
+  const partitions = partitionsOf(ledger);
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  try {
+    const cases = casePartitionedCases(partitions);
+    assert.equal(await shared.run((root) => cases.create(root, "NEED-GOVERNED-SYNTHETIC", "officer-case-001")), "created");
+    for (const reference of [SPLIT, "NEED-GOVERNED-SYNTHETIC"]) {
+      const routed = cases.store(shared, reference);
+      await assert.rejects(routed.commit((db) => db.prepare(`INSERT INTO case_agent_assignments VALUES (?, 'assisted',
+        'synthetic', 'Synthetic reason', 'officer-case-001', '2026-01-01T00:00:00Z')`).run(reference)), /case-authorization-shared-only/);
+      await assert.rejects(routed.commit((db) => db.prepare(`INSERT INTO case_workflow_links VALUES (?, ?, 'Synthetic link',
+        'officer-case-001', '2026-01-01T00:00:00Z')`).run(`${WORKFLOW}-${reference}`, reference)), /case-authorization-shared-only/);
+    }
+    await shared.commit((db) => {
+      db.prepare(`INSERT INTO case_agent_assignments VALUES (?, 'assisted', 'synthetic', 'Synthetic reason',
+        'officer-case-001', '2026-01-01T00:00:00Z')`).run("NEED-GOVERNED-SYNTHETIC");
+      assert.equal(linkWorkflow(db, "NEED-GOVERNED-SYNTHETIC", `${WORKFLOW}-NEW`, "Synthetic link", "officer-case-001"), "linked");
+    });
+  } finally { await shared.close(); }
+});
+
+test("a case split while governance rows moved with it adopts them back into shared, verified and repeatable", async () => {
+  const WORKFLOW = "TENDER-ADOPTED-SYNTHETIC";
+  const ledger = createMemoryCaseLedger();
+  const partitions = partitionsOf(ledger);
+  await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => {
+    db.prepare("DELETE FROM case_agent_assignments WHERE case_reference = ?").run(SPLIT);
+    db.prepare(`INSERT INTO case_agent_assignments VALUES (?, 'off', 'synthetic', 'Synthetic reason', 'officer-case-001',
+      '2026-01-01T00:00:00Z')`).run(SPLIT);
+    assert.equal(linkWorkflow(db, SPLIT, WORKFLOW, "Synthetic link", "officer-case-001"), "linked");
+  }), partitions, "synthetic-legacy", { cases: [SPLIT] });
+  // Recreates the state an earlier split left: the governance rows only in the (then unmarked) partition.
+  const write = async (id, work) => {
+    const store = await openCaseLedgerWorkspace(ledger.forCase(id), () => {});
+    try { await store.commit(work); } finally { await store.close(); }
+  };
+  let rows;
+  await write(SHARED_CASE_PARTITION, (db) => {
+    rows = [db.prepare("SELECT * FROM case_agent_assignments WHERE case_reference = ?").get(SPLIT),
+      db.prepare("SELECT * FROM case_workflow_links WHERE case_reference = ?").get(SPLIT)].map((row) => ({ ...row }));
+    db.prepare("DELETE FROM case_workflow_links WHERE case_reference = ?").run(SPLIT);
+    db.prepare("DELETE FROM case_agent_assignments WHERE case_reference = ?").run(SPLIT);
+  });
+  await write(casePartitionId(SPLIT), (db) => {
+    db.exec("DELETE FROM case_partition_role");
+    db.prepare("INSERT INTO case_agent_assignments VALUES (?, ?, ?, ?, ?, ?)").run(...Object.values(rows[0]));
+    db.prepare("INSERT INTO case_workflow_links VALUES (?, ?, ?, ?, ?)").run(...Object.values(rows[1]));
+    db.prepare("INSERT INTO workspace_case_permissions VALUES ('reporter-adopted', ?, 'report', 'active')").run(SPLIT);
+  });
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  try {
+    assert.equal(await shared.run((db) => db.prepare("SELECT count(*) AS n FROM case_agent_assignments WHERE case_reference = ?").get(SPLIT).n), 0);
+    assert.deepEqual(await adoptCaseAuthorization(shared, partitions, SPLIT),
+      { case_reference: SPLIT, adopted: { case_agent_assignments: 1, case_workflow_links: 1, workspace_case_permissions: 1 } });
+    await shared.run((db) => {
+      assert.deepEqual({ ...db.prepare("SELECT * FROM case_agent_assignments WHERE case_reference = ?").get(SPLIT) }, rows[0]);
+      assert.equal(agentRestriction(db, WORKFLOW), "agents-off");
+      assert.equal(db.prepare("SELECT status FROM workspace_case_permissions WHERE identity = 'reporter-adopted' AND case_reference = ?").get(SPLIT).status, "active");
+    });
+    assert.deepEqual(await adoptCaseAuthorization(shared, partitions, SPLIT),
+      { case_reference: SPLIT, adopted: { case_agent_assignments: 0, case_workflow_links: 0, workspace_case_permissions: 0 } });
+    // A shared row that disagrees with the partition is never overwritten.
+    await shared.commit((db) => db.prepare("UPDATE case_agent_assignments SET mode = 'assisted' WHERE case_reference = ?").run(SPLIT));
+    await assert.rejects(adoptCaseAuthorization(shared, partitions, SPLIT), /case-authorization-conflict/);
+    await assert.rejects(adoptCaseAuthorization(shared, partitions, "NEED-UNMAPPED-SYNTHETIC"), UnknownCasePartition);
+  } finally { await shared.close(); }
+});
+test("a legacy split copies only the notice validation contexts its moved rows reference, and new partitions adopt selected ones", async () => {
+  const ledger = createMemoryCaseLedger();
+  const partitions = partitionsOf(ledger);
+  let contexts;
+  await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => {
+    contexts = db.prepare("SELECT * FROM notice_validation_contexts ORDER BY id").all().map((row) => ({ ...row }));
+    db.prepare(`INSERT OR REPLACE INTO notices (case_reference, version, title, context, requirements_version)
+      VALUES (?, 1, 'Synthetic notice', ?, 'v1')`).run(SPLIT, contexts[0].id);
+  }), partitions, "synthetic-legacy", { cases: [SPLIT] });
+  assert.ok(contexts.length > 1, "the fixture holds more than one context");
+  await restored(ledger, casePartitionId(SPLIT), (db) => assert.deepEqual(
+    db.prepare("SELECT * FROM notice_validation_contexts").all().map((row) => ({ ...row })), [contexts[0]]));
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => assert.deepEqual(
+    db.prepare("SELECT * FROM notice_validation_contexts ORDER BY id").all().map((row) => ({ ...row })), contexts));
+  // A new partition receives a context only when one is selected for it, copied from shared and verified.
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  try {
+    const cases = casePartitionedCases(partitions);
+    const selected = await shared.run((root) => noticeContextRows(root, [contexts[1].id]));
+    assert.deepEqual(selected, [contexts[1]]);
+    assert.equal(await shared.run((root) => cases.create(root, "NEED-CONTEXT-SYNTHETIC", "officer-case-001", {
+      content: (db) => insertNoticeContexts(db, selected),
+      verify: (db) => Boolean(db.prepare("SELECT 1 FROM notice_validation_contexts WHERE id = ?").get(contexts[1].id)),
+    })), "created");
+    await cases.store(shared, "NEED-CONTEXT-SYNTHETIC").run((db) => assert.deepEqual(
+      db.prepare("SELECT * FROM notice_validation_contexts").all().map((row) => ({ ...row })), [contexts[1]]));
+    await assert.rejects(cases.store(shared, "NEED-CONTEXT-SYNTHETIC").commit((db) =>
+      insertNoticeContexts(db, [{ ...contexts[1], context_json: "{}" }])), /notice-context-conflict/);
+  } finally { await shared.close(); }
+});
 test("synthetic partition retention is an explicit opt-in and never applies to the shared partition", () => {
   const now = new Date("2026-01-31T12:00:00.000Z");
   assert.equal(syntheticPartitionRetention({}, A, now)({ table: "cases" }), null);
@@ -695,10 +1031,12 @@ test("a register report fails closed when a member case is unsplit, and the shar
       for (const identity of ["reporting-stranger", "reporting-kept-only", "reporting-split-reader"]) principal.run(identity);
       const grant = db.prepare("INSERT INTO workspace_case_permissions VALUES (?, ?, ?, 'active')");
       for (const permission of ["reporting-outcomes", "reporting-audit"]) grant.run("reporting-kept-only", KEPT, permission);
-      // A per-case grant for a moved case cannot stay in shared (workspace_case_permissions is not a shared
-      // authorization table), so the entitled caller here is a programme-wide reporter.
-      grant.run("reporting-split-reader", "*", "reporting-outcomes");
+      // workspace_case_permissions is shared-authoritative, so a per-case reporting grant for a moved case is kept in shared.
+      grant.run("reporting-split-reader", SPLIT, "reporting-outcomes");
     });
+    await shared.run((db) => assert.ok(db.prepare(
+      "SELECT 1 FROM workspace_case_permissions WHERE identity = ? AND case_reference = ? AND permission = 'reporting-outcomes'")
+      .get("reporting-split-reader", SPLIT)));
     await serve(shared, {}, async (call) => {
       const view = `/reporting/views/outcomes/${OUTCOME_REGISTER_DATASET}/kpi-view`;
       // Neither a caller without any grant nor one entitled only to the stray, unmoved case learns the moved reference.

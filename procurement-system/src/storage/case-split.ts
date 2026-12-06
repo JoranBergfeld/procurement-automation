@@ -1,12 +1,22 @@
 import type { DatabaseSync } from "node:sqlite";
 import { CASE_PARTITION_STUB, casePartitionId, registerCasePartition } from "./case-partition-map.ts";
 
-// Authorisation and membership tables stay in the shared workspace by design: sign-in, assignment and grant
-// eligibility read them across cases. Their rows for a split case are reported, not moved.
+// Authorisation, membership and agent-governance tables stay in the shared workspace by design: sign-in, assignment,
+// grant and agent eligibility read them across cases (a workflow linked to a case follows that case's agent
+// assignment). Their rows for a split case are reported, not moved, and case authorisation shredding erases them.
 export const SHARED_AUTHORIZATION_TABLES = new Set([
   "auth_case_owners", "auth_case_assignments", "access_assignments", "access_case_resources", "access_events",
-  "negotiation_case_access", "offer_supplier_memberships", "reporting_dataset_cases",
+  "negotiation_case_access", "offer_supplier_memberships", "case_agent_assignments", "case_workflow_links", "workspace_case_permissions",
+  "reporting_dataset_cases",
 ]);
+
+/** Shared-authoritative tables that case partitions refuse to write (`case-authorization-shared-only`). */
+export const SHARED_ONLY_IN_PARTITIONS = ["case_agent_assignments", "case_workflow_links", "workspace_case_permissions"];
+
+/** Marks a workspace as a case partition (idempotent), arming the shared-only write guards. */
+export function markCasePartition(db: DatabaseSync): void {
+  db.prepare("INSERT OR IGNORE INTO case_partition_role VALUES (1, 'case')").run();
+}
 const NEVER_MOVED = new Set(["case_partition_map", "case_authorization_shred", "synthetic_seed_migrations", "tender_workspaces"]);
 /**
  * Case-independent reference data that case rows name by text rather than foreign key. It holds no case content, so
@@ -14,6 +24,13 @@ const NEVER_MOVED = new Set(["case_partition_map", "case_authorization_shred", "
  */
 export const CASE_REFERENCE_DATA_TABLES = ["system_limit_policies"];
 const KEY_COLUMNS = ["case_reference", "case_id", "tender_id"];
+/**
+ * Tables whose rows belong to a case only under a condition, naming the case in a column that is not a case key.
+ * Matching rows move with the case and shared refuses them for a mapped case; other rows stay shared.
+ */
+export const CASE_SCOPED_ROWS: Record<string, { column: string; when: (row: string) => string }> = {
+  agent_pauses: { column: "target", when: (row) => `${row}.scope = 'case'` },
+};
 
 export type CaseSplit = {
   case_reference: string;
@@ -63,6 +80,7 @@ function foreignKeys(db: DatabaseSync, table: string): ForeignKey[] {
 export const UNDECLARED_FOREIGN_KEYS: Record<string, ForeignKey[]> = {
   clarification_recipients: [{ parent: "common_clarifications", from: ["clarification_id"], to: ["id"] }],
   evidence_delivery_events: [{ parent: "evidence_delivery_requests", from: ["request_id"], to: ["request_id"] }],
+  award_signatures: [{ parent: "award_decisions", from: ["award_id"], to: ["award_id"] }],
 };
 
 function relationships(db: DatabaseSync, table: string, present: Set<string>): ForeignKey[] {
@@ -89,6 +107,12 @@ export function planCaseSplit(db: DatabaseSync, reference: string): CaseSplit {
     const found = ids(db.prepare(`SELECT rowid AS id FROM ${quote(table)} WHERE ${keys.map((key) => `${quote(key)} = ?`).join(" OR ")}`)
       .all(...keys.map(() => reference)));
     if (found.length) selected.set(table, new Set(found));
+  }
+  for (const [table, scoped] of Object.entries(CASE_SCOPED_ROWS)) {
+    if (!movable.includes(table)) continue;
+    const found = ids(db.prepare(`SELECT rowid AS id FROM ${quote(table)} WHERE ${scoped.when(quote(table))}
+      AND ${quote(scoped.column)} = ?`).all(reference));
+    if (found.length) selected.set(table, new Set([...(selected.get(table) ?? []), ...found]));
   }
   const present = new Set(tableNames(db));
   for (let changed = true; changed;) {
@@ -154,6 +178,38 @@ function assertForeignKeys(db: DatabaseSync, where: string): void {
   }
 }
 
+/**
+ * The history triggers a split must bypass: they derive `offer_events` rows from an insert or update, and the split
+ * copies that history verbatim, so they must not record the copy again. Every other trigger stays active.
+ */
+const COPY_HISTORY_TRIGGERS: Record<string, string[]> = {
+  offer_action_conflicts: ["offer_events_conflict"],
+  offer_submissions: ["offer_events_action_outcome", "offer_events_action_recorded"],
+  offer_versions: ["offer_events_current_changed", "offer_events_current_inserted"],
+};
+
+/**
+ * The append-only delete guards a split must bypass in shared: the split moves these rows rather than erasing them.
+ * Every other delete trigger stays active, and one that aborts stops the migration.
+ */
+const MOVE_DELETE_GUARDS: Record<string, string[]> = {
+  case_events: ["case_events_append_only_delete"],
+  escalations: ["escalations_never_deleted"],
+  evidence_delivery_events: ["evidence_delivery_events_no_delete"],
+  review_application_coverage_events: ["review_application_coverage_no_delete"],
+  review_application_events: ["review_application_events_no_delete"],
+};
+
+function knownTriggers(db: DatabaseSync, table: string, known: Record<string, string[]>): { name: string; sql: string }[] {
+  const names = known[table] ?? [];
+  return (db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? ORDER BY name")
+    .all(table) as { name: string; sql: string }[]).filter((trigger) => names.includes(trigger.name));
+}
+
+function historyTriggers(db: DatabaseSync, tables: string[]): { name: string; sql: string }[] {
+  return tables.flatMap((table) => knownTriggers(db, table, COPY_HISTORY_TRIGGERS));
+}
+
 /** Copies a planned case into `partition` (already minimally initialised) from the attached schema `source`. */
 export function copyCaseSplit(partition: DatabaseSync, split: CaseSplit, source = "source"): void {
   partition.exec("PRAGMA foreign_keys = OFF");
@@ -168,16 +224,64 @@ export function copyCaseSplit(partition: DatabaseSync, split: CaseSplit, source 
   // Undeclared parents go first: their guard triggers stay active while foreign keys are off.
   const parents = new Set(Object.values(UNDECLARED_FOREIGN_KEYS).flat().map((fk) => fk.parent));
   const ordered = Object.entries(split.rows).sort(([a], [b]) => Number(parents.has(b)) - Number(parents.has(a)));
-  for (const [table, rows] of ordered) {
-    const target = new Set(columns(partition, table).map((column) => column.name));
-    if (!target.size) throw new Error(`Case partition schema lacks table ${table}; migration stopped`);
-    const shared = columns(partition, table, source).map((column) => column.name).filter((name) => target.has(name)).map(quote).join(", ");
-    partition.prepare(`INSERT INTO main.${quote(table)} (${shared}) SELECT ${shared} FROM ${source}.${quote(table)}
-      WHERE rowid IN (SELECT value FROM json_each(?))`).run(JSON.stringify(rows));
+  const lifted = historyTriggers(partition, ordered.map(([table]) => table));
+  for (const trigger of lifted) partition.exec(`DROP TRIGGER ${quote(trigger.name)}`);
+  try {
+    for (const [table, rows] of ordered) {
+      const target = new Set(columns(partition, table).map((column) => column.name));
+      if (!target.size) throw new Error(`Case partition schema lacks table ${table}; migration stopped`);
+      const shared = columns(partition, table, source).map((column) => column.name).filter((name) => target.has(name)).map(quote).join(", ");
+      partition.prepare(`INSERT INTO main.${quote(table)} (${shared}) SELECT ${shared} FROM ${source}.${quote(table)}
+        WHERE rowid IN (SELECT value FROM json_each(?))`).run(JSON.stringify(rows));
+    }
+  } finally {
+    for (const trigger of lifted) partition.exec(trigger.sql);
   }
   copyCaseReferenceData(partition, source);
+  copyReferencedNoticeContexts(partition, source);
   assertForeignKeys(partition, "case partition");
   partition.exec("PRAGMA foreign_keys = ON");
+}
+
+/**
+ * Case rows that name a notice validation context by id. Contexts are shared reference records that may hold buyer
+ * contact data, so a partition holds only the contexts its own rows reference, never the whole table.
+ */
+const NOTICE_CONTEXT_REFERENCES = [
+  { table: "notices", column: "context" },
+  { table: "requirement_proposal_inputs", column: "validation_context" },
+];
+
+function copyReferencedNoticeContexts(partition: DatabaseSync, source: string): void {
+  if (!tableNames(partition, source).includes("notice_validation_contexts")) return;
+  const present = new Set(tableNames(partition));
+  const referenced = NOTICE_CONTEXT_REFERENCES.filter(({ table }) => present.has(table))
+    .flatMap(({ table, column }) => (partition.prepare(`SELECT DISTINCT ${quote(column)} AS id FROM main.${quote(table)}`).all() as
+      { id: string }[]).map((row) => String(row.id)));
+  if (!referenced.length) return;
+  insertNoticeContexts(partition, (partition.prepare(`SELECT * FROM ${source}.notice_validation_contexts
+    WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`).all(JSON.stringify([...new Set(referenced)])) as
+    Record<string, unknown>[]).map((row) => ({ ...row })));
+}
+
+/** The named notice validation contexts, read from shared for copying into a case partition that selects them. */
+export function noticeContextRows(db: DatabaseSync, ids: string[]): Record<string, unknown>[] {
+  return (db.prepare("SELECT * FROM notice_validation_contexts WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id")
+    .all(JSON.stringify(ids)) as Record<string, unknown>[]).map((row) => ({ ...row }));
+}
+
+/** Copies context rows into a partition; an existing row with the same id must match (`notice-context-conflict`). */
+export function insertNoticeContexts(db: DatabaseSync, rows: Record<string, unknown>[]): void {
+  for (const row of rows) {
+    const names = Object.keys(row);
+    const existing = db.prepare("SELECT * FROM notice_validation_contexts WHERE id = ?").get(row.id as string) as Record<string, unknown> | undefined;
+    if (existing) {
+      if (names.some((name) => existing[name] !== row[name])) throw new Error(`notice-context-conflict: ${String(row.id)}`);
+      continue;
+    }
+    db.prepare(`INSERT INTO notice_validation_contexts (${names.map(quote).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`)
+      .run(...names.map((name) => row[name] as string | number | null));
+  }
 }
 
 /** The case-independent reference rows a new partition starts with, read from shared. */
@@ -224,6 +328,19 @@ export function authorizationCaseColumns(db: DatabaseSync, table: string): strin
 export function installCasePartitionGuards(db: DatabaseSync): void {
   const mapped = (column: string) => `${column} IN (SELECT case_reference FROM case_partition_map)`;
   const stub = `'${CASE_PARTITION_STUB}'`;
+  // A case partition never holds agent-governance rows: they are authoritative in shared only (see
+  // SHARED_AUTHORIZATION_TABLES), so a partition write would be silently ignored by eligibility checks.
+  db.exec(`CREATE TABLE IF NOT EXISTS case_partition_role (
+    id INTEGER PRIMARY KEY CHECK (id = 1), role TEXT NOT NULL CHECK (role = 'case')
+  )`);
+  for (const table of SHARED_ONLY_IN_PARTITIONS) {
+    if (!tableNames(db).includes(table)) continue;
+    for (const event of ["INSERT", "UPDATE"]) {
+      db.exec(`CREATE TRIGGER IF NOT EXISTS ${quote(`case_partition_shared_only_${table}_${event.toLowerCase()}`)}
+        BEFORE ${event} ON ${quote(table)} WHEN EXISTS (SELECT 1 FROM case_partition_role)
+        BEGIN SELECT RAISE(ABORT, 'case-authorization-shared-only'); END`);
+    }
+  }
   db.exec(`CREATE TRIGGER IF NOT EXISTS case_partition_guard_cases_insert BEFORE INSERT ON cases
     WHEN NEW.need IS NOT ${stub} AND ${mapped("NEW.reference")}
     BEGIN SELECT RAISE(ABORT, 'case-partition-not-routed'); END;
@@ -246,6 +363,15 @@ export function installCasePartitionGuards(db: DatabaseSync): void {
     }
     if (table === "cases" || SHARED_AUTHORIZATION_TABLES.has(table) || NEVER_MOVED.has(table) ||
       CASE_REFERENCE_DATA_TABLES.includes(table) || table === "case_partition_policy") continue;
+    const scoped = CASE_SCOPED_ROWS[table];
+    if (scoped) {
+      const owned = (row: string) => `(${scoped.when(row)} AND ${mapped(`${row}.${quote(scoped.column)}`)})`;
+      for (const event of ["INSERT", "UPDATE"]) {
+        db.exec(`CREATE TRIGGER IF NOT EXISTS ${quote(`case_partition_guard_${table}_${scoped.column}_${event.toLowerCase()}`)}
+          BEFORE ${event} ON ${quote(table)} WHEN ${owned("NEW")}${event === "UPDATE" ? ` OR ${owned("OLD")}` : ""}
+          BEGIN SELECT RAISE(ABORT, 'case-partition-not-routed'); END`);
+      }
+    }
     for (const column of columns(db, table).map((item) => item.name).filter((name) => KEY_COLUMNS.includes(name))) {
       for (const event of ["INSERT", "UPDATE"]) {
         const name = quote(`case_partition_guard_${table}_${column}_${event.toLowerCase()}`);
@@ -280,12 +406,11 @@ function tablesReferencing(db: DatabaseSync, keys: Set<string>, tables: string[]
 }
 
 /**
- * Deletes rows already copied to the partition. Append-only tables refuse deletes by trigger; a split moves those rows
- * rather than erasing them, so their delete triggers are lifted for this statement only and recreated unchanged.
+ * Deletes rows already copied to the partition. Only the known append-only delete guards are lifted, for this
+ * statement only, and recreated unchanged; any other delete trigger fires (and fails the migration if it aborts).
  */
 function deleteMovedRows(shared: DatabaseSync, table: string, rows: number[]): void {
-  const triggers = (shared.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?").all(table) as
-    { name: string; sql: string }[]).filter((trigger) => /\bDELETE\s+ON\b/i.test(trigger.sql));
+  const triggers = knownTriggers(shared, table, MOVE_DELETE_GUARDS);
   for (const trigger of triggers) shared.exec(`DROP TRIGGER ${quote(trigger.name)}`);
   try {
     shared.prepare(`DELETE FROM ${quote(table)} WHERE rowid IN (SELECT value FROM json_each(?))`).run(JSON.stringify(rows));
