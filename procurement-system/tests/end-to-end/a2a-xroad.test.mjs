@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import { createXRoadAdapterServer, loadXRoadAdapterConfig } from "../../src/officer-workspace/a2a-xroad.ts";
 import { checkFreshness, sha256, signEnvelope, verifyEnvelope } from "../../src/officer-workspace/xroad-signatures.ts";
-import { createOfficerServer } from "../../src/officer-workspace/server.ts";
+import { closeWorkspaceServers, createOfficerServer } from "../../src/officer-workspace/server.ts";
 import { openCheckpointWorkspace } from "../../src/storage/checkpoint.ts";
 import { initializeWorkspace } from "../../src/storage/initialize.ts";
 import { openLocalWorkspace } from "../../src/storage/workspace.ts";
@@ -125,13 +125,18 @@ async function fixture({ geo = false } = {}) {
     const adapterCertBytes = await readFile(adapterCert.cert);
     servers.push(standin);
     const standinPort = await listen(standin);
+    let storeClosed = false;
     const info = {
       directory, configFile, store, datastore, signers, buyer, buyerPublic, supplierCert, serverCert, adapterCert,
-      officerPort, adapterPort, standinPort,
+      officerPort, adapterPort, standinPort, adapter,
+      async shutdown() {
+        await closeWorkspaceServers(store, servers);
+        storeClosed = true;
+      },
       async cleanup() {
         datastore?.resumeReplication();
-        for (const server of servers.reverse()) await close(server);
-        await store.close();
+        for (const server of servers.reverse()) if (server.listening) await close(server);
+        if (!storeClosed) await store.close();
         await rm(directory, { recursive: true, force: true });
       },
     };
@@ -361,6 +366,45 @@ test("signed A2A over an mTLS Security Server stand-in", async (t) => {
       const removedMember = await exchange(f, rpc("GetTask", { id: f.offerTask }));
       assert.equal(removedMember.status, 404);
     });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("shutdown waits for in-flight adapter requests before closing their store", async () => {
+  const f = await fixture();
+  try {
+    const requestBody = signedRequest(f.signers[0], rpc("GetExtendedAgentCard", {}));
+    const arrived = once(f.adapter, "request");
+    const key = await readFile(f.serverCert.key);
+    const cert = await readFile(f.serverCert.cert);
+    const ca = await readFile(f.adapterCert.cert);
+    let request;
+    const response = new Promise((resolveResponse, reject) => {
+      request = https.request({
+        host: "127.0.0.1", port: f.adapterPort, path: "/rpc", method: "POST", key, cert, ca,
+        headers: { "content-type": "application/jose", "a2a-version": "1.0",
+          "x-road-client": clients[0].clientId, "x-road-service": serviceId },
+      }, (answer) => {
+        const chunks = [];
+        answer.on("data", (chunk) => chunks.push(chunk));
+        answer.on("end", () => resolveResponse({ status: answer.statusCode, body: Buffer.concat(chunks).toString() }));
+        answer.on("error", reject);
+      });
+      request.on("error", reject);
+      request.write(requestBody.slice(0, 20));
+    });
+    await arrived;
+    let stopped = false;
+    const stopping = f.shutdown().then(() => { stopped = true; });
+    await new Promise((done) => setTimeout(done, 50));
+    assert.equal(stopped, false);
+    request.end(requestBody.slice(20));
+    const answer = await response;
+    assert.equal(answer.status, 200);
+    assert.equal(verifyEnvelope(answer.body, f.buyer.publicKey).requestSha256, sha256(requestBody));
+    await stopping;
+    assert.equal(stopped, true);
   } finally {
     await f.cleanup();
   }

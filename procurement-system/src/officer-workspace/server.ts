@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
@@ -716,6 +716,12 @@ export function createOfficerServer(
   }));
 }
 
+export async function closeWorkspaceServers(store: WorkspaceStore, servers: Server[]): Promise<void> {
+  await Promise.all(servers.filter((server) => server.listening).map((server) =>
+    new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))));
+  await store.close();
+}
+
 // People sign in with Entra here; fixture logins, bearer identity names and synthetic headers are not honoured.
 function createEntraServer(store: WorkspaceStore, inference: InferenceClient, config: Extract<AuthConfig, { kind: "entra" }>, keyRequired: boolean) {
   const oidc = new EntraOidc(config);
@@ -817,8 +823,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     harnessServer.listen(harness, runtimeMode.host, () => startXRoad(listening(harnessServer)));
   });
   process.once("SIGTERM", () => {
-    harnessServer?.close();
-    xroadServer?.close();
-    server.close(() => { void store.close().then(shutdownTelemetry); });
+    const listeners = [server, ...(harnessServer ? [harnessServer] : []), ...(xroadServer ? [xroadServer] : [])];
+    void closeWorkspaceServers(store, listeners).then(shutdownTelemetry).catch(() => {
+      console.error(JSON.stringify({ event: "application.shutdown.failed" }));
+      process.exitCode = 1;
+    });
   });
 }
