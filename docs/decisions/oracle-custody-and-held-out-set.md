@@ -55,6 +55,9 @@ The author of the cases (this session) does not approve them. The coordinating a
 `held-out-v2` carries the seven v1 cases unchanged and adds thirteen: six for system and case limits, four for human escalation and three for organisation access. Set hash `4713744e0640b9de630d33790f64b9dd4563832825039644049ea70c5a2e7f23`, approved by the coordinating agent on a content-free summary, as v1 was. The new cases are variants of public campaign scenarios: other step arguments, run by a product-side bridge under the local simulation and observed through the public scenario's own read-only observers. They add private checks that values and texts existing only in the private journey do not reach suppliers.
 
 In the authoring check twelve of the thirteen passed and one was inconclusive for an unavailable observation; it was not changed. The first protected run of v1 on `main` (run 47576728358) reported six of seven correct and one inconclusive, as predicted.
+
+The registry tag `current`, which the workflow reads, was moved from v1 to v2 on 2026-12-06, after the variant bridge and the approval record were on `main` (eb519b5). The tag was checked against the approved set hash before and after the move. The two temporary role assignments the authoring session held on the registry were then deleted; the registry answers that session with HTTP 401, and the assurance identity is again the only principal with data access. No protected run of v2 had happened when this was written.
+
 ## Consequences
 
 - A change to a contract without a new approval record now fails the required check.
