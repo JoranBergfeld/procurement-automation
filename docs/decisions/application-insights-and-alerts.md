@@ -31,6 +31,12 @@ exception, database, header or generative-AI capture. Node 24 is the deployed
 runtime. The pinned exporter is a beta; upgrades require these privacy tests and
 a deployed ingestion test.
 
+Load SDK packages only during explicit telemetry initialization. Unconfigured
+local execution remains dependency-free, so the seeded-defect lane retains its
+source-only tmpfs and network isolation. The initial eager imports caused its
+baseline to fail with a missing OpenTelemetry package; the dependency-free
+import regression test locks down this seam without weakening the lane.
+
 The connection string identifies the destination, not an ingestion credential:
 local auth is disabled and the exporter uses the selected managed identity.
 Only sanitized operational telemetry uses public HTTPS ingestion/query.

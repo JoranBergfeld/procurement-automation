@@ -1,18 +1,22 @@
-import { context, trace, diag, ROOT_CONTEXT, SpanKind, SpanStatusCode, type Span, type Attributes } from "@opentelemetry/api";
-import { NodeTracerProvider, BatchSpanProcessor, type SpanExporter } from "@opentelemetry/sdk-trace-node";
-import { resourceFromAttributes } from "@opentelemetry/resources";
+import type { Span, Attributes, Tracer } from "@opentelemetry/api";
+import type { NodeTracerProvider, SpanExporter } from "@opentelemetry/sdk-trace-node";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-const tracer = trace.getTracer("procurement-operational", "1");
+let otel: typeof import("@opentelemetry/api") | undefined;
+let tracer: Tracer | undefined;
 let provider: NodeTracerProvider | undefined;
 let heartbeat: NodeJS.Timeout | undefined;
 
 // No automatic HTTP, console, exception, database or generative-AI instrumentation:
 // telemetry is constructed here from a closed operational vocabulary, never business payloads.
-export function configureTelemetry(exporter: SpanExporter, env: NodeJS.ProcessEnv = process.env): void {
+export async function configureTelemetry(exporter: SpanExporter, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   if (provider) throw new Error("Operational telemetry is already configured");
   if (env.MONITORING_DRILL === "true" && env.DEPLOYMENT_ENVIRONMENT !== "test") throw new Error("Monitoring drills are test-only");
-  diag.setLogger({
+  // The isolated seeded lane has only source and Node built-ins. Unconfigured execution must not load an SDK.
+  otel = await import("@opentelemetry/api");
+  const { NodeTracerProvider, BatchSpanProcessor } = await import("@opentelemetry/sdk-trace-node");
+  const { resourceFromAttributes } = await import("@opentelemetry/resources");
+  otel.diag.setLogger({
     error: () => console.error(JSON.stringify({ event: "monitoring.sdk.failed" })),
     warn: () => console.error(JSON.stringify({ event: "monitoring.sdk.warning" })),
     info: () => {}, debug: () => {}, verbose: () => {},
@@ -31,6 +35,7 @@ export function configureTelemetry(exporter: SpanExporter, env: NodeJS.ProcessEn
     spanProcessors: [new BatchSpanProcessor(observed, { maxQueueSize: 2048, scheduledDelayMillis: 5000 })],
   });
   provider.register();
+  tracer = otel.trace.getTracer("procurement-operational", "1");
   drill = env.MONITORING_DRILL === "true";
   deployment = {
     environment: ["test", "qualification", "prod-sim"].includes(env.DEPLOYMENT_ENVIRONMENT ?? "") ? env.DEPLOYMENT_ENVIRONMENT! : "local",
@@ -64,10 +69,11 @@ export async function initializeTelemetry(env: NodeJS.ProcessEnv = process.env):
     // No disk cache containing operational IDs. Export failure is explicit; business operations aren't retried.
     disableOfflineStorage: true,
   });
-  configureTelemetry(exporter, env);
+  await configureTelemetry(exporter, env);
 }
 
 export function signal(name: "workload.heartbeat" | "agent.started" | "agent.timeout" | "monitoring.drill", attributes: Attributes = {}): void {
+  if (!tracer) return;
   const span = tracer.startSpan(name, { attributes: { ...operationalAttributes(), ...attributes } });
   span.end();
 }
@@ -99,8 +105,11 @@ export function requestLabel(req: Pick<IncomingMessage, "url" | "method">): stri
 }
 
 export function observeRequest(req: IncomingMessage, res: ServerResponse, handler: () => void): void {
+  if (!otel || !tracer) return handler();
+  const { context, ROOT_CONTEXT, SpanKind, SpanStatusCode } = otel;
+  const configuredTracer = tracer;
   // A root context prevents arbitrary caller-supplied trace identifiers entering the monitoring store.
-  context.with(ROOT_CONTEXT, () => tracer.startActiveSpan(requestLabel(req), {
+  context.with(ROOT_CONTEXT, () => configuredTracer.startActiveSpan(requestLabel(req), {
     kind: SpanKind.SERVER, attributes: operationalAttributes(),
   }, (span) => {
     let ended = false;
@@ -118,7 +127,13 @@ export function observeRequest(req: IncomingMessage, res: ServerResponse, handle
   }));
 }
 
-export async function observeOperation<T>(name: "agent.run" | "model.dependency", attributes: Attributes, operation: (span: Span) => Promise<T>): Promise<T> {
+export function setOperationStatus(span: Span | undefined, failed: boolean): void {
+  if (otel && span) span.setStatus({ code: failed ? otel.SpanStatusCode.ERROR : otel.SpanStatusCode.OK });
+}
+
+export async function observeOperation<T>(name: "agent.run" | "model.dependency", attributes: Attributes, operation: (span?: Span) => Promise<T>): Promise<T> {
+  if (!otel || !tracer) return operation();
+  const { SpanKind, SpanStatusCode } = otel;
   return tracer.startActiveSpan(name, {
     kind: name === "model.dependency" ? SpanKind.CLIENT : SpanKind.INTERNAL,
     attributes: { ...operationalAttributes(), ...attributes },

@@ -2,6 +2,11 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace-node";
 import { SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import { configureTelemetry, observeRequest, flushTelemetry, shutdownTelemetry, requestLabel, signal } from "../../src/monitoring/telemetry.ts";
@@ -10,7 +15,7 @@ import { runAgent } from "../../src/agent-runtime/runtime.ts";
 import { FoundryInferenceClient, InferenceUnavailable } from "../../src/agent-runtime/inference.ts";
 
 const exporter = new InMemorySpanExporter();
-configureTelemetry(exporter, {
+await configureTelemetry(exporter, {
   DEPLOYMENT_ENVIRONMENT: "test", DEPLOYMENT_REGION: "swedencentral",
   RELEASE_IMAGE: `registry.invalid/app@sha256:${"a".repeat(64)}`, AGENT_VERSION: "b".repeat(40),
 });
@@ -165,4 +170,18 @@ test("export failure is visible without logging the exporter error payload or re
     assert.ok(messages.some((message) => message.includes('"retryBusinessOperation":false')));
     assert.ok(messages.every((message) => !message.includes(secret)));
   } finally { exporter.export = originalExport; console.error = originalError; exporter.reset(); }
+});
+
+test("unconfigured agent modules load without node_modules in the isolated seeded source tree", () => {
+  const isolated = mkdtempSync(join(tmpdir(), "procurement-monitoring-import-"));
+  try {
+    cpSync(new URL("../../src", import.meta.url), join(isolated, "src"), { recursive: true });
+    writeFileSync(join(isolated, "package.json"), '{"type":"module"}');
+    const imports = ["agent-runtime/inference.ts", "agent-runtime/runtime.ts", "monitoring/telemetry.ts"]
+      .map((file) => `await import(${JSON.stringify(pathToFileURL(join(isolated, "src", file)).href)});`).join("\n");
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", imports], {
+      encoding: "utf8", timeout: 20_000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+  } finally { rmSync(isolated, { recursive: true, force: true }); }
 });

@@ -3,8 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ChatMessage, InferenceClient, InferenceResult, ModelBinding } from "./inference.ts";
 import { validateAgainstSchema } from "./schema.ts";
 import { checkAgentAction } from "../officer-workspace/limits.ts";
-import { SpanStatusCode } from "@opentelemetry/api";
-import { agentLabel, observeOperation, signal } from "../monitoring/telemetry.ts";
+import { agentLabel, observeOperation, setOperationStatus, signal } from "../monitoring/telemetry.ts";
 
 export type JsonSchema = Record<string, unknown>;
 
@@ -171,11 +170,11 @@ export async function runAgent<Input, Output>(
       const refused = result.status === "failed" && result.problems.some((problem) =>
         problem.endsWith("Foundry content filter blocked the request"));
       const outcome = refused ? "refused" : result.status;
-      span.setAttributes({
+      span?.setAttributes({
         "agent.outcome": outcome, "agent.duration_ms": result.record.durationMs,
         "action.applied": false, "approval.waiting": result.status === "proposed",
       });
-      span.setStatus({ code: result.status === "failed" && !refused ? SpanStatusCode.ERROR : SpanStatusCode.OK });
+      setOperationStatus(span, result.status === "failed" && !refused);
       return result;
     } finally { clearTimeout(timeout); }
   });
