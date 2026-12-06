@@ -3,8 +3,8 @@
 // leaves the append-only entries unreadable. Retention erases expired keys under the dedicated retention role.
 import sql from "mssql";
 import {
-  journalCallId, journaledCall, journalKeyExpiryOf, newJournalKey, NO_KEY_EXPIRY, PROCESS_INSTANCE, retentionClock,
-  sealJournalEntry, type InferenceCallJournal, type JournalKeyExpiry,
+  CASE_FENCED, caseFenceDigest, journalCallId, journaledCall, journalKeyExpiryOf, newJournalKey, NO_KEY_EXPIRY,
+  PROCESS_INSTANCE, retentionClock, sealJournalEntry, type InferenceCallJournal, type JournalKeyExpiry,
 } from "../agent-runtime/call-journal.ts";
 
 const DUPLICATE_KEY = new Set([2627, 2601]);
@@ -12,6 +12,10 @@ const duplicate = (error: unknown) => DUPLICATE_KEY.has((error as { number?: num
 const ERASE = "secret = NULL, case_reference = NULL, erased_at = SYSUTCDATETIME()";
 const RETENTION_ROLE = `IF COALESCE(IS_MEMBER(N'procurement_retention'),0) <> 1
   THROW 51023, 'Retention requires the dedicated retention role', 1;`;
+const FENCED = 51029;
+// UPDLOCK + HOLDLOCK takes a key-range lock on the case's fence digest whether or not the row exists, so a begin and
+// an eraseCase for the same case serialise on it: whichever locks first commits before the other reads the fence.
+const FENCE_LOCK = "procurement.inference_call_case_fence WITH (UPDLOCK, HOLDLOCK) WHERE case_digest = @case_digest";
 
 export function sqlCallJournal(
   pool: sql.ConnectionPool, instance = PROCESS_INSTANCE, keyExpiry: JournalKeyExpiry = NO_KEY_EXPIRY,
@@ -22,15 +26,22 @@ export function sqlCallJournal(
       const callId = journalCallId(start.callId), key = newJournalKey();
       const expiresAt = journalKeyExpiryOf(keyExpiry, start);
       const sealed = sealJournalEntry(key, callId, "started", { ...start, instance });
-      await pool.request().input("call_id", sql.Char(36), callId).input("secret", sql.VarBinary(32), key)
-        .input("case_reference", sql.NVarChar(256), start.caseReference)
-        .input("expires_at", sql.DateTime2, expiresAt === null ? null : new Date(expiresAt))
-        .input("entry_json", sql.NVarChar(sql.MAX), sealed)
-        .query(`SET XACT_ABORT ON; BEGIN TRANSACTION;
-          INSERT INTO procurement.inference_call_key (call_id, secret, case_reference, expires_at)
-            VALUES (@call_id, @secret, @case_reference, @expires_at);
-          INSERT INTO procurement.inference_call_journal (call_id, event, entry_json) VALUES (@call_id, 'started', @entry_json);
-          COMMIT;`);
+      try {
+        await pool.request().input("call_id", sql.Char(36), callId).input("secret", sql.VarBinary(32), key)
+          .input("case_reference", sql.NVarChar(256), start.caseReference)
+          .input("case_digest", sql.VarBinary(32), caseFenceDigest(start.caseReference))
+          .input("expires_at", sql.DateTime2, expiresAt === null ? null : new Date(expiresAt))
+          .input("entry_json", sql.NVarChar(sql.MAX), sealed)
+          .query(`SET XACT_ABORT ON; BEGIN TRANSACTION;
+            IF EXISTS (SELECT 1 FROM ${FENCE_LOCK}) THROW ${FENCED}, '${CASE_FENCED}', 1;
+            INSERT INTO procurement.inference_call_key (call_id, secret, case_reference, expires_at)
+              VALUES (@call_id, @secret, @case_reference, @expires_at);
+            INSERT INTO procurement.inference_call_journal (call_id, event, entry_json) VALUES (@call_id, 'started', @entry_json);
+            COMMIT;`);
+      } catch (error) {
+        if ((error as { number?: number }).number === FENCED) throw new Error(CASE_FENCED, { cause: error });
+        throw error;
+      }
     },
     async settle(callId, { outcome, ...rest }) {
       const found = await pool.request().input("call_id", sql.Char(36), journalCallId(callId))
@@ -76,8 +87,14 @@ export function sqlCallJournal(
     },
     async eraseCase(caseReference) {
       const result = await pool.request().input("case_reference", sql.NVarChar(256), caseReference)
-        .query(`UPDATE procurement.inference_call_key SET ${ERASE} WHERE case_reference = @case_reference AND erased_at IS NULL;
-          SELECT @@ROWCOUNT AS erased;`);
+        .input("case_digest", sql.VarBinary(32), caseFenceDigest(caseReference))
+        .query(`SET XACT_ABORT ON; BEGIN TRANSACTION;
+          IF NOT EXISTS (SELECT 1 FROM ${FENCE_LOCK})
+            INSERT INTO procurement.inference_call_case_fence (case_digest) VALUES (@case_digest);
+          UPDATE procurement.inference_call_key SET ${ERASE} WHERE case_reference = @case_reference AND erased_at IS NULL;
+          DECLARE @erased int = @@ROWCOUNT;
+          COMMIT;
+          SELECT @erased AS erased;`);
       return Number(result.recordset[0].erased);
     },
     retainKeys: (now) => sqlRetainJournalKeys(pool, now),

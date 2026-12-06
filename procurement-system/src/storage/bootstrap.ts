@@ -132,4 +132,7 @@ export const bootstrapGrants = `
       DENY UPDATE ON OBJECT::procurement.inference_call_key (call_id, created_at, expires_at) TO procurement_runtime;
       GRANT SELECT ON OBJECT::procurement.inference_call_key (call_id, expires_at, erased_at) TO procurement_retention;
       GRANT UPDATE ON OBJECT::procurement.inference_call_key (secret, case_reference, erased_at) TO procurement_retention;
-    END;`;
+    END;
+    -- A case fence is append-only for the runtime, beside its permanence trigger.
+    IF OBJECT_ID('procurement.inference_call_case_fence') IS NOT NULL
+      DENY UPDATE, DELETE ON OBJECT::procurement.inference_call_case_fence TO procurement_runtime;`;

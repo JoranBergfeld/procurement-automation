@@ -7,7 +7,7 @@
 // expiry on the case retention schedule. The key is erased when the call is reconciled into the workspace, when its
 // case is shredded, when its case partition has been released, or by the retention job once it expires, so the
 // journal keeps no readable case data after any of those.
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { InferenceClient, ModelBinding, TokenUsage } from "./inference.ts";
 import type { WorkspaceStore } from "../storage/workspace.ts";
@@ -39,7 +39,11 @@ export interface InferenceCallJournal {
   open(limit: number, after?: string): Promise<OpenJournaledCall[]>;
   /** Erases each call's key, then closes it; a call whose key is erased is never readable again. */
   reconciled(callIds: string[]): Promise<void>;
-  /** Erases the keys of every unreconciled call for this case now; returns how many it erased. */
+  /**
+   * Fences the case permanently, then erases the keys of every unreconciled call for it, in one transaction; returns
+   * how many it erased. A `begin` for the case either commits first, and its key is erased here, or waits and is then
+   * refused, so no key for the case can be written after this resolves.
+   */
   eraseCase(caseReference: string): Promise<number>;
   /** Erases every key whose retention expiry is at or before `now`; returns how many it erased. */
   retainKeys(now: string): Promise<number>;
@@ -175,6 +179,10 @@ export function journaledCall(
 
 export const isErasedCall = (call: OpenJournaledCall): call is ErasedJournaledCall => "erased" in call;
 
+/** A shredded case's fence holds this digest, not its reference, so the fence keeps no case identifier in clear. */
+export const caseFenceDigest = (caseReference: string) => createHash("sha256").update(caseReference, "utf8").digest();
+export const CASE_FENCED = "The case of this call is shredded; its calls cannot be journaled";
+
 /** A local SQLite journal for single-process workspaces, flushed to disk before each call is made. */
 export function sqliteCallJournal(
   path: string, instance = PROCESS_INSTANCE, keyExpiry: JournalKeyExpiry = NO_KEY_EXPIRY,
@@ -191,7 +199,12 @@ export function sqliteCallJournal(
       created_at TEXT NOT NULL, expires_at TEXT NULL
     );
     CREATE INDEX IF NOT EXISTS inference_call_key_case ON inference_call_key (case_reference);
-    CREATE INDEX IF NOT EXISTS inference_call_key_expiry ON inference_call_key (expires_at) WHERE expires_at IS NOT NULL;`);
+    CREATE INDEX IF NOT EXISTS inference_call_key_expiry ON inference_call_key (expires_at) WHERE expires_at IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS inference_call_case_fence (case_digest BLOB PRIMARY KEY CHECK (length(case_digest) = 32), fenced_at TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS inference_call_case_fence_final BEFORE DELETE ON inference_call_case_fence
+      BEGIN SELECT RAISE(ABORT, 'A case fence is permanent'); END;
+    CREATE TRIGGER IF NOT EXISTS inference_call_case_fence_fixed BEFORE UPDATE ON inference_call_case_fence
+      BEGIN SELECT RAISE(ABORT, 'A case fence is permanent'); END;`);
   const insert = db.prepare(
     "INSERT OR IGNORE INTO inference_call_journal (call_id, event, entry_json, recorded_at) VALUES (?, ?, ?, ?)");
   const keyOf = (callId: string) => {
@@ -215,6 +228,9 @@ export function sqliteCallJournal(
       const expiresAt = journalKeyExpiryOf(keyExpiry, start);
       const sealed = sealJournalEntry(key, callId, "started", { ...start, instance });
       transaction(() => {
+        if (db.prepare("SELECT 1 FROM inference_call_case_fence WHERE case_digest = ?").get(caseFenceDigest(start.caseReference))) {
+          throw new Error(CASE_FENCED);
+        }
         db.prepare("INSERT INTO inference_call_key (call_id, secret, case_reference, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
           .run(callId, key, start.caseReference, now, expiresAt);
         db.prepare("INSERT INTO inference_call_journal (call_id, event, entry_json, recorded_at) VALUES (?, 'started', ?, ?)")
@@ -247,7 +263,17 @@ export function sqliteCallJournal(
       }
       erase("call_id IN (SELECT call_id FROM inference_call_journal WHERE event = 'reconciled')");
     },
-    async eraseCase(caseReference) { return erase("case_reference = ?", caseReference); },
+    async eraseCase(caseReference) {
+      // BEGIN IMMEDIATE serialises this with every begin, here and in any other process sharing the file.
+      let erased = 0;
+      transaction(() => {
+        db.prepare("INSERT OR IGNORE INTO inference_call_case_fence (case_digest, fenced_at) VALUES (?, ?)")
+          .run(caseFenceDigest(caseReference), new Date().toISOString());
+        erased = Number(db.prepare("DELETE FROM inference_call_key WHERE case_reference = ?").run(caseReference).changes);
+      });
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      return erased;
+    },
     async retainKeys(now) { return erase("expires_at IS NOT NULL AND expires_at <= ?", retentionClock(now)); },
     async expiredKeys(now) {
       return Number((db.prepare("SELECT count(*) AS n FROM inference_call_key WHERE expires_at IS NOT NULL AND expires_at <= ?")

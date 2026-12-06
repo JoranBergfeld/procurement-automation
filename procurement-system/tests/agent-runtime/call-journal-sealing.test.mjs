@@ -197,8 +197,12 @@ test("retention expiry erases an active mapped case's journal keys without the r
     // The app's reconciler is not running; a lagging secondary still sees the due key until it catches up.
     const ledger = createMemoryCaseLedger();
     let replicated = await journal.expiredKeys(due), polls = 0;
-    const secondary = { async expiredKeys(now) { if (++polls === 2) replicated = await journal.expiredKeys(now); return replicated; } };
-    const report = await runCaseRetention(ledger, {}, due, { journal, secondary, pollMs: 1, timeoutMs: 1000 });
+    const secondary = {
+      async expiredKeys(now) { if (++polls === 2) replicated = await journal.expiredKeys(now); return replicated; },
+      async erasedJournalKeys() { return 1; },
+    };
+    const counted = { retainKeys: journal.retainKeys, expiredKeys: journal.expiredKeys, erasedKeys: async () => 1 };
+    const report = await runCaseRetention(ledger, {}, due, { journal: counted, secondary, pollMs: 1, timeoutMs: 1000 });
     assert.deepEqual(report.journal_keys, { erased: 1, primary_expired_remaining: 0 });
     assert.equal(report.secondary_erasure.confirmed, true);
     assert.equal(report.secondary_erasure.polls, 2);
@@ -271,4 +275,45 @@ test("retention erases journal and case keys independently in one run, and confi
   const stuck = { async expiredKeys() { return 0; }, async erasedJournalKeys() { return 6; } };
   const unconfirmed = await runCaseRetention(ledger(false), {}, due, { journal: journal(false), secondary: stuck, pollMs: 1, timeoutMs: 10 });
   assert.equal(unconfirmed.secondary_erasure.confirmed, false);
+});
+
+test("with journal retention configured, missing erased-key counts report the secondary as unconfirmed, never confirmed", async () => {
+  const due = "2026-03-02T09:00:00.000Z";
+  const ledger = { async retain() { return 0; }, async expiredKeys() { return 0; } };
+  const counted = { async retainKeys() { return 0; }, async expiredKeys() { return 0; }, async erasedKeys() { return 3; } };
+  const { erasedKeys: _, ...uncounted } = counted;
+  // The secondary sees no due keys, which alone would have read as confirmed, but nothing proves shredded keys replicated.
+  const secondaryCounted = { async expiredKeys() { return 0; }, async erasedJournalKeys() { return 3; } };
+  const secondaryUncounted = { async expiredKeys() { return 0; } };
+  for (const [journal, secondary] of [[uncounted, secondaryCounted], [counted, secondaryUncounted], [uncounted, secondaryUncounted]]) {
+    const report = await runCaseRetention(ledger, {}, due, { journal, secondary, pollMs: 1, timeoutMs: 10 });
+    assert.equal(report.secondary_erasure.confirmed, false);
+    assert.equal(report.secondary_erasure.reason, "journal-erased-key-counts-unavailable");
+  }
+  const confirmed = await runCaseRetention(ledger, {}, due, { journal: counted, secondary: secondaryCounted, pollMs: 1, timeoutMs: 10 });
+  assert.equal(confirmed.secondary_erasure.confirmed, true);
+});
+
+test("a case fence serialises begin with eraseCase: an earlier begin is erased, a later one is refused, across processes", async () => {
+  const { directory, journal, files, raw, cleanup } = await setup();
+  const other = sqliteCallJournal(join(directory, "calls.sqlite"), "another-process");
+  try {
+    const before = randomUUID(), after = randomUUID(), unrelated = randomUUID();
+    await other.begin(start(before));
+    await other.begin(start(unrelated, "OTHER-FENCE-CASE"));
+    assert.equal(await journal.eraseCase(CASE), 1, "a begin committed before the erasure is included in it");
+    await assert.rejects(other.begin(start(after)), /shredded/, "a begin after the erasure is refused");
+    await assert.rejects(journal.begin(start(randomUUID())), /shredded/);
+    await other.begin(start(randomUUID(), "OTHER-FENCE-CASE"));
+    assert.equal(await journal.eraseCase(CASE), 0, "erasing a fenced case again is a no-op");
+
+    const check = raw();
+    try {
+      assert.equal(check.prepare("SELECT count(*) AS n FROM inference_call_key WHERE case_reference = ?").get(CASE).n, 0);
+      assert.equal(check.prepare("SELECT count(*) AS n FROM inference_call_journal WHERE call_id = ?").get(after).n, 0);
+      assert.throws(() => check.exec("DELETE FROM inference_call_case_fence"), /permanent/);
+      assert.throws(() => check.exec("UPDATE inference_call_case_fence SET fenced_at = 'x'"), /permanent/);
+    } finally { check.close(); }
+    assert.ok(!(await files()).toString("latin1").includes(CASE), "the fence keeps no case reference in clear");
+  } finally { await other.close(); await cleanup(); }
 });

@@ -7,6 +7,7 @@ import { migrateDatabase, migrations } from "../../src/storage/migrations.ts";
 import {
   sqlCallJournal, sqlErasedJournalKeyCount, sqlExpiredJournalKeyCount, sqlRetainJournalKeys,
 } from "../../src/storage/azure-sql-call-journal.ts";
+import { caseFenceDigest } from "../../src/agent-runtime/call-journal.ts";
 
 // Bootstrap's Entra users (WITH SID, TYPE = E) cannot exist on a local server, so the same grants are applied to a
 // SQL-login migration user and a loginless runtime user; the migration then runs as that login alone.
@@ -121,6 +122,44 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
     assert.equal(left.recordset[0].n, 0, "no secret or case reference survives erasure");
     await assert.rejects(retention.request().query("SELECT case_reference FROM procurement.inference_call_key"), /SELECT permission was denied/);
     await assert.rejects(retention.request().query("SELECT secret FROM procurement.inference_call_key"), /SELECT permission was denied/);
+
+    // The case fence: a begin in flight when a shred erases the case's keys either commits first and is erased, or
+    // waits for the erasure and is refused. A second connection holds each side's transaction open mid-flight.
+    const holder = await new sql.ConnectionPool(config(name)).connect();
+    pools.push(holder);
+    const settled = (promise) => Promise.race([promise.then(() => true, () => true), new Promise((resolve) => setTimeout(() => resolve(false), 750))]);
+    const fenceLock = "SELECT 1 FROM procurement.inference_call_case_fence WITH (UPDLOCK, HOLDLOCK) WHERE case_digest = @d";
+    const inFlightBegin = new sql.Transaction(holder);
+    await inFlightBegin.begin();
+    await new sql.Request(inFlightBegin).input("d", sql.VarBinary(32), caseFenceDigest("SQL-RACE-CASE-A")).query(`${fenceLock};
+      INSERT INTO procurement.inference_call_key (call_id, secret, case_reference)
+      VALUES ('00000000-0000-4000-8000-00000000000a', CRYPT_GEN_RANDOM(32), N'SQL-RACE-CASE-A');`);
+    const eraseA = journal.eraseCase("SQL-RACE-CASE-A");
+    assert.equal(await settled(eraseA), false, "the erasure waits for the in-flight begin");
+    await inFlightBegin.commit();
+    assert.equal(await eraseA, 1, "the begin that committed first is erased with its case");
+
+    const inFlightErase = new sql.Transaction(holder);
+    await inFlightErase.begin();
+    await new sql.Request(inFlightErase).input("d", sql.VarBinary(32), caseFenceDigest("SQL-RACE-CASE-B"))
+      .query(`${fenceLock}; INSERT INTO procurement.inference_call_case_fence (case_digest) VALUES (@d);`);
+    const beginB = sqlCallJournal(admin, "sql-test").begin({ callId: "00000000-0000-4000-8000-00000000000b", runId: "run",
+      caseReference: "SQL-RACE-CASE-B", agentId: "a", agentVersion: "a@1",
+      model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" }, startedAt: past });
+    assert.equal(await settled(beginB), false, "the begin waits for the in-flight erasure");
+    await inFlightErase.commit();
+    await assert.rejects(beginB, /shredded/, "the begin that reads the committed fence is refused");
+    const raced = await admin.request().query(`SELECT
+      (SELECT COUNT(*) FROM procurement.inference_call_key WHERE case_reference IN (N'SQL-RACE-CASE-A', N'SQL-RACE-CASE-B')) AS readable,
+      (SELECT COUNT(*) FROM procurement.inference_call_journal WHERE call_id = '00000000-0000-4000-8000-00000000000b') AS entries`);
+    assert.deepEqual({ ...raced.recordset[0] }, { readable: 0, entries: 0 });
+    // Fences are permanent, the runtime may only add them, and they hold digests rather than case references.
+    await assert.rejects(admin.request().query("DELETE FROM procurement.inference_call_case_fence"), /permanent/);
+    const fenceCan = await admin.request().query(`EXECUTE AS USER = 'procurement_runtime';
+      SELECT HAS_PERMS_BY_NAME('procurement.inference_call_case_fence', 'OBJECT', 'INSERT') AS can_fence,
+        HAS_PERMS_BY_NAME('procurement.inference_call_case_fence', 'OBJECT', 'DELETE') AS can_unfence,
+        HAS_PERMS_BY_NAME('procurement.inference_call_case_fence', 'OBJECT', 'UPDATE') AS can_alter; REVERT;`);
+    assert.deepEqual({ ...fenceCan.recordset[0] }, { can_fence: 1, can_unfence: 0, can_alter: 0 });
   } finally {
     for (const pool of pools) await pool.close();
     await master.request().batch(`IF DB_ID('${name}') IS NOT NULL BEGIN

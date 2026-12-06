@@ -73,6 +73,9 @@ export async function runCaseRetention(
   const failures = [cases, journals].flatMap((result) => result.status === "rejected" ? [result.reason] : []);
   if (failures.length) throw new AggregateError(failures, "Case retention did not complete");
   const deleted = (cases as PromiseFulfilledResult<number>).value;
+  // Shredded and reconciled journal keys carry no expiry, so only the erased counts can confirm them on the secondary;
+  // without both counts that confirmation is impossible and is reported as failed, never inferred from expiry alone.
+  const journalCountsMissing = Boolean(journal && secondary && !(journal.erasedKeys && secondary.erasedJournalKeys));
   const journalErased = journal?.erasedKeys && secondary?.erasedJournalKeys ? await journal.erasedKeys() : null;
   const journalKeys = journal
     ? { erased: (journals as PromiseFulfilledResult<number>).value, primary_expired_remaining: await journal.expiredKeys(now) }
@@ -82,7 +85,9 @@ export async function runCaseRetention(
     cache_policy: "memory-only-discard-after-operation",
     ...(backend.expiredKeys ? { primary_expired_keys_remaining: await backend.expiredKeys(now) } : {}),
     journal_keys: journalKeys,
-    secondary_erasure: secondary
+    secondary_erasure: journalCountsMissing
+      ? { confirmed: false, reason: "journal-erased-key-counts-unavailable", method: "secondary-erased-journal-key-count" }
+      : secondary
       ? await confirmSecondaryErasure(secondary, now, journalErased, options.timeoutMs ?? 60_000, options.pollMs ?? 2_000)
       : { confirmed: null, reason: "no-geo-secondary-configured" },
     backup_erasure: backup,

@@ -40,4 +40,16 @@ BEGIN
     THROW 51027, ''An erased inference call key cannot be restored'', 1;
 END');
 IF (SELECT ledger_type FROM sys.tables WHERE object_id = OBJECT_ID('procurement.inference_call_key')) <> 0
-  THROW 51026, 'Inference call journal keys require a non-ledger table; a Ledger-only database is unsupported', 1;`;
+  THROW 51026, 'Inference call journal keys require a non-ledger table; a Ledger-only database is unsupported', 1;
+-- A case's journal fence: once its keys are erased for a shred no call for it is journaled again. It holds a SHA-256
+-- digest of the case reference, never the reference, and is permanent.
+CREATE TABLE procurement.inference_call_case_fence (
+  case_digest binary(32) NOT NULL CONSTRAINT PK_inference_call_case_fence PRIMARY KEY,
+  fenced_at datetime2 NOT NULL CONSTRAINT DF_inference_call_case_fence_at DEFAULT SYSUTCDATETIME()
+);
+EXEC(N'CREATE TRIGGER procurement.TR_inference_call_case_fence_final ON procurement.inference_call_case_fence
+  AFTER UPDATE, DELETE AS
+BEGIN
+  SET NOCOUNT ON;
+  IF EXISTS (SELECT 1 FROM deleted) THROW 51028, ''A case journal fence is permanent'', 1;
+END');`;
