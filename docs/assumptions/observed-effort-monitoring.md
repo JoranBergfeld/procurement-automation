@@ -65,20 +65,53 @@ identified if one is appointed.
 controller is named, if retention or rights handling is implemented, and after
 any material change to the tracking or data flow.
 
-### Simulated award signature is only a provisional prompt point
+### Administrative workspace closure is the buyer prompt point
 
-**Status:** Conditional product limitation, pending owner ratification.
+**Status:** Assumed in lieu of legal and product-owner review, by user direction
+— not approval.
 
-There is no real case-close transition. The buyer prompt currently appears
-after the latest simulated award signature; that signature is explicitly
-legally invalid and does not prove a case is closed.
+An officer who may manage the award (the tender's assigned officer with an
+active `manage-award` assignment) closes a case with `POST
+/officer/cases/{case}/award/close`. The close names the latest award decision,
+which must still rest on a current comparison not blocked by an award
+escalation, and carries a closure note. It is stored in `case_closures` with
+`outcome: awarded`, `closure_kind: administrative-workspace-closure` and
+`legal_effect: none`. It does not need or replace the simulated award
+signature, which stays legally invalid. After closure the case's award routes
+refuse further changes, because the workspace has no reopening process.
 
-**Impact if false:** A real buyer may be asked too early or too late, and the
-result may not represent effort through the intended case-close point.
+The prompt point depends on who is signed in. A person signed in with Entra is
+shown the buyer effort prompt only on a closed case whose buyer effort is not
+yet declared complete; a simulated signature never prompts them. The synthetic
+persona workflow (mock identities) keeps its stand-in prompt point: it is
+prompted after a simulated signature or after the close. Entra accounts cannot
+yet reach the award routes at all: they fail closed until case-scoped routing
+(#241) admits them, and that routing must also admit `award/close`.
 
-**Validation owner:** Repository owner and product owner, to be identified.
-**Trigger:** Before the prompt is adapted for real users or a real close event
-is introduced.
+**Assumption:** The legally effective award, such as an award notice or contract
+signature, is made outside this workspace. The officer's administrative close
+is a reasonable point to ask for effort through case close. It is not proof
+that the legal close happened.
+
+**Unmet scope:** Issue #147 asks for the prompt at case close in general. Only
+"awarded" closes exist. The workspace has no transition for a case that ends
+without an award: `negotiation/close` only invites final offers, and
+"no eligible offers" raises an award escalation rather than ending the case. So
+discontinued, cancelled or no-award cases have no close and no buyer prompt.
+That part of the requirement remains unmet until a non-award close, without
+legal effect, is designed. The workspace does not model a legally effective
+cancellation.
+
+**Impact if false:** If the legal close happens much later, or a closed case is
+later corrected outside the workspace, the buyer may report effort before the
+case really ended. Officers could also close on an award that was never
+legally concluded, and the workspace would still hold the case as closed.
+
+**Validation owner:** Repository owner and product owner, to be identified;
+legal reviewer if one is appointed.
+**Trigger:** Before the prompt is relied on for real users, when the workspace
+gains a legally effective signature, award notice or reopening process, or when
+non-award outcomes are added.
 
 ## Sources
 

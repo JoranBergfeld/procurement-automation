@@ -8,6 +8,7 @@ import { createInferenceClientFromEnv, type InferenceClient } from "../agent-run
 import { evaluationComparisonAgent, type ComparisonInput, type ComparisonRationale } from "../agent-runtime/evaluation.ts";
 import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun, qualificationScenario } from "../agent-runtime/runtime.ts";
 import { effortPrompt, effortSubmissionScript, observedEffortTracking } from "./effort.ts";
+import { caseClosure, closeCase, initCaseClosure } from "./case-closure.ts";
 
 type Row = Record<string, any>;
 
@@ -49,7 +50,7 @@ function evaluationPanels(db: DatabaseSync, caseId: string, prefix: string): str
   }).join("");
 }
 
-function portal(db: DatabaseSync, tender: ReviewTender, review: Row): string {
+function portal(db: DatabaseSync, tender: ReviewTender, review: Row, realUser: boolean): string {
   const caseId = tender.id;
   const prefix = `/officer/cases/${caseId}/award`;
   const button = (path: string, label: string) => `<form method="post" action="${path}"><button>${label}</button></form>`;
@@ -104,17 +105,27 @@ function portal(db: DatabaseSync, tender: ReviewTender, review: Row): string {
   const awards = (db.prepare("SELECT * FROM award_decisions WHERE tender_id = ? ORDER BY id").all(caseId) as Row[]).map((a) =>
     `<p>Award ${escape(a.award_id)} — ${escape(a.supplier_org)} — ${escape(a.reason)}</p>
     <form method="post" action="${prefix}/sign"><input type="hidden" name="award_id" value="${escape(a.award_id)}"><button>Simulate-sign this exact version</button></form>`).join("");
-  const signed = db.prepare(`SELECT d.award_id FROM award_decisions d JOIN award_signatures s ON s.award_id = d.award_id
-    WHERE d.tender_id = ? ORDER BY d.id DESC LIMIT 1`).get(caseId);
+  const closed = caseClosure(db, caseId);
+  const latestAward = db.prepare("SELECT award_id FROM award_decisions WHERE tender_id = ? ORDER BY id DESC LIMIT 1").get(caseId) as Row | undefined;
+  const closure = closed ? `<h2>Case closed</h2><p>Administratively closed by ${escape(closed.closed_by)} at ${escape(closed.closed_at)}
+    on award ${escape(closed.award_id)}: ${escape(closed.reason)}</p><p>${escape(closed.label)}.</p>`
+    : latestAward ? `<h2>Close case</h2><p>Record that this case is closed on the latest award decision. This is an administrative
+    workspace record only: it does not sign, publish or legally conclude the award, which happens outside this workspace.</p>
+    <form method="post" action="${prefix}/close"><input type="hidden" name="award_id" value="${escape(latestAward.award_id)}">
+    <label>Closure note <textarea name="reason" required></textarea></label><button>Close case on award ${escape(latestAward.award_id)}</button></form>` : "";
   const complete = db.prepare("SELECT 1 FROM effort_completeness WHERE case_reference = ? AND subject = 'buyer'").get(caseId);
-  const effortSurvey = signed && !complete ? effortPrompt(caseId, "buyer", "case-close", {
+  // A signed-in person is asked for effort only at the recorded case close; a simulated signature is never a close for
+  // them. The synthetic persona workflow keeps its stand-in prompt point at the simulated signature.
+  const signed = !realUser && db.prepare(`SELECT 1 FROM award_decisions d JOIN award_signatures s ON s.award_id = d.award_id
+    WHERE d.tender_id = ? LIMIT 1`).get(caseId);
+  const effortSurvey = (closed || signed) && !complete ? effortPrompt(caseId, "buyer", "case-close", {
     title: "Buyer effort self-report", question: "How much time did you spend on this case?",
     hours: "Hours", submit: "Save self-report", saved: "Thank you. The self-report was saved.",
     failed: "The self-report was not saved.",
   }) : "";
   return `${header}<p>Published criteria: ${escape(inputs.published_criteria)}</p><p>Published award rubric: ${escape(inputs.rubric?.rubric_text ?? "unavailable")}</p>${offers}
     ${button(`${prefix}/comparison`, "Generate comparison")}${comparison}${evaluationPanels(db, caseId, prefix)}
-    <h2>Decision history</h2>${awards}${effortSurvey}`;
+    <h2>Decision history</h2>${awards}${closure}${effortSurvey}`;
 }
 
 export function initAward(db: DatabaseSync): void {
@@ -167,6 +178,7 @@ export function initAward(db: DatabaseSync): void {
   if (!(db.prepare("PRAGMA table_info(award_assessments)").all() as Row[]).some((column) => column.name === "correction_reason")) {
     db.exec("ALTER TABLE award_assessments ADD COLUMN correction_reason TEXT");
   }
+  initCaseClosure(db);
 }
 
 function selectedInputs(db: DatabaseSync, caseId: string): Row {
@@ -248,7 +260,7 @@ function unusableComparison(db: DatabaseSync, caseId: string, id: string): Recor
 }
 
 export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
-  inference: InferenceClient = createInferenceClientFromEnv()): Promise<boolean> {
+  inference: InferenceClient = createInferenceClientFromEnv(), realUser = false): Promise<boolean> {
   const group = /^\/audit\/award-cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (group) {
     // One read-only export for the tenders that a scenario contract describes together.
@@ -273,7 +285,7 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
   let review = reviewState(db, caseId);
   if (req.method === "GET" && !audit && url.pathname === `${prefix}/portal`) {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-    const content = portal(db, tender, review);
+    const content = portal(db, tender, review, realUser);
     const surveyScript = content.includes("data-effort-prompt") ? effortSubmissionScript : "";
     res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Synthetic award</title></head><body>
       ${content}${observedEffortTracking(caseId, "award-review")}${surveyScript}</body></html>`); return true;
@@ -301,6 +313,13 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
     }
     json(res, 200, qualificationAttemptFromRun(db, agentRoute[1], scenario)); return true;
   }
+  if (url.pathname === `${prefix}/close`) {
+    const latest = db.prepare("SELECT * FROM award_decisions WHERE tender_id = ? ORDER BY id DESC LIMIT 1").get(caseId) as Row | undefined;
+    const result = closeCase(db, caseId, user, values, latest, !!latest && !!currentComparison(db, caseId, latest.comparison_id), now);
+    json(res, result.status, result.body); return true;
+  }
+  // A closed case's award record is final in this workspace; a later change needs a reopening process it does not have.
+  if (caseClosure(db, caseId)) { json(res, 409, { status: "case-closed" }); return true; }
   if (agentRoute?.[2] === "decision") {
     const decision = values.get("decision");
     if (decision !== "approved" && decision !== "rejected") { json(res, 409, { status: "invalid-decision" }); return true; }
@@ -519,7 +538,8 @@ function awardState(db: DatabaseSync, tender: ReviewTender, audit = true): Row {
     .map((r) => ({ run_id: r.run_id, comparison_id: r.comparison_id, status: r.status, advisory: true,
       current: !!currentComparison(db, caseId, r.comparison_id), approved_by: r.approved_by, approved_at: r.approved_at,
       output: r.output_json ? JSON.parse(r.output_json) : null }));
-  if (!audit) return { case_id: caseId, assessments, comparisons, awards, agent_advice: agentAdvice, inspections };
+  const closure = caseClosure(db, caseId);
+  if (!audit) return { case_id: caseId, assessments, comparisons, awards, agent_advice: agentAdvice, inspections, closure };
   const review = reviewState(db, caseId);
   // The state of every current offer, without offer content: which review and human assessment it has, and whether a
   // human has decided its eligibility. An offer is excluded from the eligible set only by the officer's determination.
@@ -532,7 +552,7 @@ function awardState(db: DatabaseSync, tender: ReviewTender, audit = true): Row {
   })) : [];
   return { case_id: caseId, opening_authorized: review.opening_authorized, criteria_version: review.criteria_version,
     officer: tender.officer, offers, current_submissions: currentSubmissions(db, caseId), assessments, comparisons, awards,
-    agent_advice: agentAdvice, inspections,
+    agent_advice: agentAdvice, inspections, closure,
     recommendation_state: review.opening_authorized ? recommendationState(db, tender) : { status: "sealed", recommendation: null },
     reviews: review.reviews, escalations: (escalationAuditEvidence(db, caseId) as Row).escalations };
 }
