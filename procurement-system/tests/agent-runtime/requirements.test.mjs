@@ -8,13 +8,35 @@ import { buildQualificationReport } from "../../src/officer-workspace/qualificat
 import { readFile } from "node:fs/promises";
 import { requirementStructuringAgent } from "../../src/agents/requirements.ts";
 import { proposeRequirements, applyRequirementProposal } from "../../src/officer-workspace/requirements.ts";
+import { requirementVersionId } from "../../src/officer-workspace/requirement-versioning.ts";
+import { noticeContexts } from "../../src/campaign/fixtures/notice-contexts.ts";
 
 const reply = {
   requirement: { description: "Standard notebooks for the fictional buyer", quantity: 10 },
   notice: { title: "Synthetic standard notebooks" },
   uncertainties: ["Confirm the quantity with the buyer before approval."],
 };
-const input = { need: "12 standard notebooks", validationContext: "fixture" };
+const input = { need: "12 standard notebooks", caseReference: "CASE-001-SYNTHETIC", validationContext: "fixture", validationFacts: noticeContexts.fixture };
+
+test("requirement version identifiers retain case scope and preserve existing identifiers", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeWorkspace(db);
+    assert.equal(requirementVersionId(db, "OPEN-CASE-SYNTHETIC", 1), "OPEN-CASE-SYNTHETIC-REQ-V1");
+    assert.equal(requirementVersionId(db, "OPEN-CASE", 1), "OPEN-CASE-REQ-V1");
+    assert.equal(requirementVersionId(db, "CASE-001-SYNTHETIC", 1), "CASE-001-REQ-V1");
+    assert.equal(requirementVersionId(db, "CASE-001", 1), "case:CASE-001-REQ-V1");
+    db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run("LEGACY-SYNTHETIC", "Existing case", "officer", "2026-01-01");
+    db.prepare("INSERT INTO versions VALUES (?, ?, 1, 1, ?, NULL, ?)").run("LEGACY-REQ-V1", "LEGACY-SYNTHETIC", "officer", "2026-01-01");
+    assert.equal(requirementVersionId(db, "LEGACY-SYNTHETIC", 2), "LEGACY-REQ-V2");
+    db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run("CASE-002-SYNTHETIC", "Existing case", "officer", "2026-01-01");
+    db.prepare("INSERT INTO versions VALUES (?, ?, 1, 1, ?, NULL, ?)").run("OLD-PREFIX-REQ-V1", "CASE-002-SYNTHETIC", "officer", "2026-01-01");
+    assert.equal(requirementVersionId(db, "CASE-002-SYNTHETIC", 2), "OLD-PREFIX-REQ-V2");
+    db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run("EXISTING", "Existing case", "officer", "2026-01-01");
+    db.prepare("INSERT INTO versions VALUES (?, ?, 1, 1, ?, NULL, ?)").run("CASE-001-REQ-V1", "EXISTING", "officer", "2026-01-01");
+    assert.equal(requirementVersionId(db, "CASE-001-SYNTHETIC", 1), "case:CASE-001-SYNTHETIC-REQ-V1");
+  } finally { db.close(); }
+});
 
 function setup(output = reply) {
   const db = new DatabaseSync(":memory:");
@@ -42,6 +64,7 @@ test("L2 structures the buyer need into a requirement and notice proposal, never
     assert.deepEqual(run.output, reply);
     assert.deepEqual(run.proposals.map(({ action }) => action), ["prepare-requirements-draft", "prepare-notice-draft"]);
     assert.match(calls[0].messages[1].content, /<untrusted-input>[\s\S]*12 standard notebooks/);
+    assert.doesNotMatch(calls[0].messages[1].content, /procurement@naidisvald\.example/);
     assert.equal(db.prepare("SELECT count(*) AS n FROM versions WHERE case_reference = 'CASE-001-SYNTHETIC'").get().n, 0);
     assert.equal(db.prepare("SELECT count(*) AS n FROM approvals WHERE version_id LIKE 'CASE-001-%'").get().n, 0);
     assert.equal(db.prepare("SELECT count(*) AS n FROM notices WHERE case_reference = 'CASE-001-SYNTHETIC'").get().n, 0);
@@ -97,6 +120,31 @@ test("only an exact human-approved L2 proposal creates versioned drafts; require
   } finally { db.close(); }
 });
 
+test("changed, revoked or unbound validation context invalidates an approved requirements proposal", async () => {
+  for (const change of ["modify", "revoke", "legacy-unbound"]) {
+    const { db, context } = setup();
+    try {
+      const run = await proposeRequirements(context, "fixture");
+      assert.equal(run.status, "proposed");
+      decideProposal(db, { runId: run.runId, decidedBy: context.requestedBy, authorised: true,
+        decision: "approved", outputHash: run.record.outputHash });
+      if (change === "modify") {
+        db.prepare("UPDATE notice_validation_contexts SET context_json = ? WHERE id = 'fixture'")
+          .run(JSON.stringify({ ...noticeContexts.fixture, cpv: "12345678" }));
+      } else if (change === "revoke") {
+        db.prepare("UPDATE notice_validation_contexts SET status = 'revoked' WHERE id = 'fixture'").run();
+      } else {
+        db.prepare("UPDATE requirement_proposal_inputs SET validation_context_hash = NULL WHERE run_id = ?").run(run.runId);
+        db.prepare("UPDATE notice_validation_contexts SET status = 'revoked' WHERE id = 'fixture'").run();
+      }
+      assert.deepEqual(await applyRequirementProposal(db, {
+        runId: run.runId, caseReference: context.caseReference, appliedBy: context.requestedBy, authorised: true,
+      }), { status: "blocked", reason: "validation-context-changed" });
+      assert.equal(db.prepare("SELECT 1 FROM versions WHERE case_reference = ?").get(context.caseReference), undefined);
+    } finally { db.close(); }
+  }
+});
+
 test("malformed, overreaching, incomplete and unavailable model results fail closed, including missing notice context", async () => {
   for (const [output, contextName, reason] of [
     ["not JSON", "fixture", "invalid-output"],
@@ -119,7 +167,7 @@ test("malformed, overreaching, incomplete and unavailable model results fail clo
       }).reason, "run-not-awaiting-approval");
       assert.equal((await applyRequirementProposal(db, {
         runId: run.runId, caseReference: context.caseReference, appliedBy: context.requestedBy, authorised: true,
-      })).reason, "approval-missing");
+      })).reason, contextName === "missing" ? "validation-context-changed" : "approval-missing");
       assert.equal(db.prepare("SELECT 1 FROM versions WHERE case_reference = ?").get(context.caseReference), undefined);
       assert.equal(db.prepare("SELECT 1 FROM notices WHERE case_reference = ?").get(context.caseReference), undefined);
     } finally { db.close(); }

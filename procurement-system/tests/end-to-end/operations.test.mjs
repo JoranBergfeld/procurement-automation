@@ -5,6 +5,9 @@ import { mkdir, rm } from "node:fs/promises";
 import { join, resolve, dirname } from "node:path";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
+import { initializeWorkspace } from "../../src/storage/initialize.ts";
+import { openLocalWorkspace } from "../../src/storage/workspace.ts";
+import { createOfficerServer } from "../../src/officer-workspace/server.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -43,6 +46,49 @@ function post(base, path, identity, values = {}, headers = {}) {
     body: new URLSearchParams(values),
   });
 }
+
+test("configured incident work and assignments stay scoped without fixture identities", async () => {
+  const store = await openLocalWorkspace(":memory:", (db) => initializeWorkspace(db, "empty"));
+  await store.run((db) => {
+    const principal = db.prepare("INSERT INTO workspace_mock_principals VALUES (?, 0, 0, 0, 0, 0, 1, NULL, NULL, 'active')");
+    for (const identity of ["operator", "reviewer", "supplier", "auditor"]) principal.run(identity);
+    const work = db.prepare("INSERT INTO incident_work VALUES (?, ?, ?, 'in_progress', ?, ?)");
+    for (const [id, incident] of [["work-A", "INC-RED"], ["work-B", "INC-RED"], ["work-C", "INC-BLUE"]]) {
+      work.run(id, incident, "supplier", "2031-04-15T12:00:00Z", "2031-04-15T12:00:00Z");
+    }
+    db.prepare("INSERT INTO incident_pause_targets VALUES (?, ?, 1)").run("INC-RED", "work-A");
+    const role = db.prepare("INSERT INTO incident_role_assignments VALUES (?, ?, ?, 'active')");
+    role.run("INC-RED", "operator", "platform-administrator");
+    role.run("INC-RED", "reviewer", "procurement-reviewer");
+    role.run("INC-RED", "auditor", "audit");
+    db.prepare("INSERT INTO incident_supplier_assignments VALUES (?, ?, 'active')").run("work-A", "supplier");
+  });
+  const server = createOfficerServer(store, undefined, { keyRequired: false, syntheticHarness: true });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    assert.equal((await request(base, "/operations/incidents/INC-RED", "operator")).status, 200);
+    assert.equal((await request(base, "/operations/incidents/INC-BLUE", "operator")).status, 403);
+    assert.equal((await post(base, "/operations/incidents/INC-RED/pause", "operator", {
+      reason: "An affected dependency requires review.",
+    })).status, 303);
+    const audit = await (await request(base, "/operations/audit/INC-RED", "auditor")).json();
+    assert.deepEqual(audit.work.map(({ id, state }) => [id, state]), [["work-A", "paused"], ["work-B", "in_progress"]]);
+    assert.deepEqual(audit.escalation.blocking_scope, ["work-A"]);
+    assert.equal((await request(base, "/operations/audit/INC-BLUE", "auditor")).status, 403);
+    assert.equal((await request(base, "/supplier/operations/work-A", "supplier")).status, 200);
+    assert.equal((await request(base, "/supplier/operations/work-B", "supplier")).status, 403);
+    await store.run((db) => db.prepare("UPDATE incident_role_assignments SET status = 'revoked' WHERE identity = ?").run("reviewer"));
+    assert.equal((await post(base, "/operations/work/work-A/resolve", "reviewer", {
+      outcome: "proceed", reason: "The dependency is available again.",
+    })).status, 403);
+    assert.equal((await (await request(base, "/operations/audit/INC-RED", "auditor")).json()).work[0].state, "paused");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await store.close();
+  }
+});
 
 test("an authorised operator pauses only affected work and escalates the recorded reason", async () => {
   await workspace(async (base) => {

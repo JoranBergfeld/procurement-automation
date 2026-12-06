@@ -4,7 +4,8 @@
 // run are inconclusive, never a pass. A pass is a local prediction only.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { buildContractNotice, isoDate, tenderDeadline, type NoticeContext, type Organisation } from "../eforms/notice-xml.ts";
+import type { DatabaseSync } from "node:sqlite";
+import { buildContractNotice, isoDate, tenderDeadline, type NoticeContext } from "../eforms/notice-xml.ts";
 import { runSdkValidation, type FailedAssert } from "../eforms/sdk.ts";
 import { estonianKnownGaps, estonianRuleset, evaluateEstonianChecks, type EstonianCheck } from "../eforms/estonian-checks.ts";
 
@@ -18,38 +19,27 @@ const engineLimits = [
   "TED's Central Validation Service revalidates every notice with its own toolchain; this engine was compared with the SDK's published example reports only.",
 ];
 
-const buyer: NoticeContext["buyer"] = {
-  name: "Synthetic Municipality of Näidisvald (fictional)", city: "Näidislinn", postalZone: "00000", nuts: "EE001", country: "EST",
-  companyId: "SYNTHETIC-BUYER-0001", phone: "+372 0000000", email: "procurement@naidisvald.example", legalType: "la", activity: "gen-pub",
-};
-const reviewBody: Organisation = {
-  name: "Synthetic Review Body (fictional)", city: "Näidislinn", postalZone: "00000", nuts: "EE001", country: "EST",
-  companyId: "SYNTHETIC-REVIEW-0001", phone: "+372 0000001", email: "review@naidisvald.example",
-};
-const openSupplies: NoticeContext = {
-  version: "synthetic-ee-open-supplies@1",
-  label: "Synthetic Estonian open procedure, supplies (complete fixture)",
-  noticeSubtype: "16", language: "ENG", buyer, reviewBody, procedure: "open", contractNature: "supplies", cpv: "30213100",
-  performanceNuts: "EE001", performanceCountry: "EST",
-  documentsUrl: "https://procurement.example/synthetic/documents", submissionUrl: "https://procurement.example/synthetic/tenders",
-  thresholdOrVoluntaryTedFlag: true, reducedDeadlineBasis: false, tenderPeriodDays: 45, contractMonths: 12,
-};
-
 export const noticeKnownGaps: readonly string[] = [...estonianKnownGaps, ...engineLimits];
 
-// A context absent from this registry (for example "missing") is missing context and validates as inconclusive.
-export const noticeContexts: Record<string, NoticeContext> = {
-  fixture: openSupplies,
-  "simple-unresolved": {
-    ...openSupplies,
-    version: "synthetic-ee-simple-supplies@1",
-    label: "Synthetic Estonian simple procurement (applicable notice subtype unresolved)",
-    noticeSubtype: null,
-    noticeSubtypeGap: "Which eForms notice subtype the register uses for a below-threshold simple procurement is unresolved " +
-      "(docs/research/eforms-publication.md §7.5), so no eForms SDK rules can be selected.",
-    procedure: "simple-procurement", thresholdOrVoluntaryTedFlag: false, tenderPeriodDays: 15,
-  },
-};
+export function initNoticeContexts(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS notice_validation_contexts (
+    id TEXT PRIMARY KEY, context_json TEXT NOT NULL, status TEXT NOT NULL
+  )`);
+}
+
+export function noticeContexts(db: DatabaseSync): Record<string, NoticeContext> {
+  const rows = db.prepare("SELECT id, context_json FROM notice_validation_contexts WHERE status = 'active' ORDER BY id").all();
+  return Object.fromEntries(rows.map((row) => [String(row.id), JSON.parse(String(row.context_json)) as NoticeContext]));
+}
+
+export function noticeContext(db: DatabaseSync, id: string): NoticeContext | undefined {
+  const row = db.prepare("SELECT context_json FROM notice_validation_contexts WHERE id = ? AND status = 'active'").get(id);
+  return row ? JSON.parse(String(row.context_json)) as NoticeContext : undefined;
+}
+
+export function noticeContextHash(context: NoticeContext | undefined): string | null {
+  return context ? createHash("sha256").update(JSON.stringify(context)).digest("hex") : null;
+}
 
 export type NoticeDraft = { caseReference: string; version: number; title: string; description: string };
 
@@ -58,6 +48,7 @@ export type NoticeValidation = {
   message: string;
   context: string;
   context_version: string | null;
+  context_sha256: string | null;
   validator_version: "notice-validator-2";
   sdk_target: string;
   sdk_executed: boolean;
@@ -82,9 +73,9 @@ export function noticeDescription(description: string, quantity: number | null):
 }
 
 export async function validateNotice(
-  draft: NoticeDraft, contextId: string, options: { now?: Date; sdkDir?: string } = {},
+  draft: NoticeDraft, contextId: string, options: { now?: Date; sdkDir?: string; context?: NoticeContext } = {},
 ): Promise<NoticeValidation> {
-  const context = Object.hasOwn(noticeContexts, contextId) ? noticeContexts[contextId] : undefined;
+  const context = options.context;
   const failures: string[] = [];
   const missing: string[] = [];
   let checks: EstonianCheck[] = [];
@@ -138,7 +129,7 @@ export async function validateNotice(
         `and ${checks.filter((check) => check.status === "pass").length} sourced Estonian procedure checks. ` +
         "The Estonian field matrix is unavailable and was not checked.";
   return {
-    result, message, context: contextId, context_version: context?.version ?? null, validator_version: "notice-validator-2",
+    result, message, context: contextId, context_version: context?.version ?? null, context_sha256: noticeContextHash(context), validator_version: "notice-validator-2",
     sdk_target: pin.sdk.version, sdk_executed: sdk !== null, sdk,
     estonian_ruleset: estonianRuleset, estonian_checks: checks, failures: failures.slice(0, 40), missing,
     known_gaps: [...noticeKnownGaps], disclaimer: NOTICE_DISCLAIMER,

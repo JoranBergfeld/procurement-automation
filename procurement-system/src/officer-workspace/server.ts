@@ -7,7 +7,7 @@ import { openCheckpointWorkspace } from "../storage/checkpoint.ts";
 import { initializeWorkspace } from "../storage/initialize.ts";
 import { serveStoredRequest } from "../storage/http.ts";
 import { randomBytes } from "node:crypto";
-import { handleAccess, knownAccessIdentity } from "./access.ts";
+import { activeAssignment, handleAccess, knownAccessIdentity } from "./access.ts";
 import { handleAccessAudit } from "./access-audit.ts";
 import {
   escalationAuditEvidence, handleEscalations, renderEscalationPanel,
@@ -16,10 +16,10 @@ import { handleLimits } from "./limits.ts";
 import { handleLimitsReview } from "./limits-review.ts";
 import { handleGatewayLog, gatewayExchangeRecorder } from "./gateway-log.ts";
 import { handleOperations } from "./operations.ts";
-import { EXERCISE_CONTROLLER, GEO_AUDITOR, handleOffers } from "./offers.ts";
+import { handleOffers } from "./offers.ts";
 import { handleSupplierObservations } from "./supplier-observations.ts";
-import { handleRecoveryProbe, RECOVERY_OBSERVER, RECOVERY_OPERATOR } from "./recovery-probe.ts";
-import { handleRecoverySimulation, RECOVERY_EXERCISE_CONTROLLER } from "./recovery-simulation.ts";
+import { handleRecoveryProbe } from "./recovery-probe.ts";
+import { handleRecoverySimulation } from "./recovery-simulation.ts";
 import { handleClarifications } from "./clarifications.ts";
 import { handleBuyerClarification } from "./buyer-clarification.ts";
 import { handleNegotiation, negotiationCaseReferences } from "./negotiation.ts";
@@ -28,26 +28,29 @@ import { handleReviews } from "./reviews.ts";
 import { handleAward } from "./award.ts";
 import { handleTransparency } from "./transparency.ts";
 import { handleAuditAgent } from "./audit-agent.ts";
-import { evidenceDeliveryIdentities, handleEvidenceDelivery } from "./evidence-delivery.ts";
-import { handleReviewApplications, workspaceDisputes } from "./review-applications.ts";
-import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
-import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
-import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase } from "./business-case.ts";
+import { handleEvidenceDelivery } from "./evidence-delivery.ts";
+import { handleReviewApplications } from "./review-applications.ts";
+import { calculateKpis, isKpiTimestamp } from "./kpis.ts";
+import { calculateOutcomes } from "./outcomes.ts";
+import { calculateBusinessCase } from "./business-case.ts";
 import { handleWorkspace, officerError, outcomeCookie } from "./workspace.ts";
+import { mayViewWorkspaceCase, workspaceCasePermission, workspacePrincipal } from "./principals.ts";
 import { handleQualification } from "./qualification.ts";
 import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
 import { guardFrontDoorOrigin, resolveFrontDoorOrigin } from "./front-door-origin.ts";
-import { NOTICE_DISCLAIMER, noticeContexts, noticeDescription, noticeKnownGaps, validateNotice, type NoticeValidation } from "./notice-validation.ts";
+import { NOTICE_DISCLAIMER, noticeContext, noticeContextHash, noticeContexts, noticeDescription, noticeKnownGaps, validateNotice, type NoticeValidation } from "./notice-validation.ts";
 import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
-import { applyObservedEffortRetention, handleEffort } from "./effort.ts";
+import { requirementDraftAuthor, requirementVersionId } from "./requirement-versioning.ts";
+import { applyObservedEffortRetention, handleEffort, reportingPermission, type ReportingPermission } from "./effort.ts";
 import { caseProcedureTypes, caseProductContext, handleProductData, saveCaseProductContext,
   type BusinessRegisterAdapter } from "./product-data.ts";
 import { agentAssignment, agentsOff } from "./agent-assignment.ts";
-import { contractViewIds, contractViews, type ContractViewId } from "../reporting/contract-views.ts";
+import { reportingViews, type ReportingViewKind } from "../reporting/views.ts";
+import { workspaceReportingEvidence } from "../reporting/campaign.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import {
   TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, createTenderWorkspace, exportTenderWorkspace,
-  listTenderWorkspaces, releaseTenderWorkspace, tenderWorkspaceStore,
+  hasTenderWorkspacePermission, listTenderWorkspaces, releaseTenderWorkspace, tenderWorkspaceStore,
 } from "../storage/tender-workspaces.ts";
 import { createHash } from "node:crypto";
 import { handleGatewayClients, recordGatewayCall } from "./gateway-clients.ts";
@@ -69,103 +72,37 @@ const privacyAudit = resolvePrivacyAuditPolicy(process.env);
 if (privacyAudit && authConfig.kind !== "entra") throw new Error("Privacy access auditing requires AUTH_MODE=entra");
 const frontDoorOrigin = resolveFrontDoorOrigin(process.env);
 
-const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
-  "officer-case-001": { create: true, edit: true, approve: true, view: true, audit: null },
-  "staff-case-002": { create: false, edit: false, approve: false, view: true, audit: null },
-  "auditor-case-001": { create: false, edit: false, approve: false, view: false, audit: "CASE-001-SYNTHETIC" },
-  "auditor-case-002": { create: false, edit: false, approve: false, view: false, audit: "CASE-002-SYNTHETIC" },
-  "supplier-case-001": { create: false, edit: false, approve: false, view: false, audit: null },
-  "supplier-case-002": { create: false, edit: false, approve: false, view: false, audit: null },
-  "auditor-limit-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-001" },
-  "auditor-limit-002": { create: false, edit: false, approve: false, view: false, audit: "SYN-LIMIT-002" },
-  // Reads the X-Road stub's message log and nothing else.
-  "gateway-log-auditor": { create: false, edit: false, approve: false, view: false, audit: null },
-  // Read the independent access audit of the organisations in their scope.
-  "access-auditor-001": { create: false, edit: false, approve: false, view: false, audit: null },
-  "access-auditor-002": { create: false, edit: false, approve: false, view: false, audit: null },
-  "auditor-negotiation": { create: false, edit: false, approve: false, view: false, audit: null },
-  "auditor-award-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-REVIEW-001" },
-  "reviewer-trans-a": { create: false, edit: false, approve: false, view: false, audit: null },
-  "reviewer-trans-t": { create: false, edit: false, approve: false, view: false, audit: null },
-  "disclosure-officer": { create: false, edit: false, approve: false, view: false, audit: null },
-  "reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
-  "reviewer-esc-002": { create: false, edit: false, approve: false, view: true, audit: null },
-  "senior-reviewer-esc-001": { create: false, edit: false, approve: false, view: true, audit: null },
-  "auditor-esc-001": { create: false, edit: false, approve: false, view: false, audit: "SYN-ESC-001" },
-  "auditor-esc-002": { create: false, edit: false, approve: false, view: false, audit: "SYN-ESC-002" },
-  "ops-admin-001": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops-admin-002": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops-reviewer-001": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops-unauthorised-001": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops001-pause-administrator": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops001-procurement-reviewer": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops002-unauthorised-resolver": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops-auditor-001": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops-auditor-002": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops-trace-reader-001": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops-trace-reader-002": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops-kpi-reader-001": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops-kpi-reader-002": { create: false, edit: false, approve: false, view: false, audit: null },
-  "programme-owner": { create: false, edit: false, approve: false, view: false, audit: null },
-  "assurance-owner": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops-gateway-001": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops-supplier-ops001-work-resume": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops-supplier-ops001-work-cancel": { create: false, edit: false, approve: false, view: false, audit: null },
-  "ops-supplier-ops002-paused-work": { create: false, edit: false, approve: false, view: false, audit: null },
-  [EXERCISE_CONTROLLER]: { create: false, edit: false, approve: false, view: false, audit: null },
-  [GEO_AUDITOR]: { create: false, edit: false, approve: false, view: false, audit: null },
-  ...Object.fromEntries(evidenceDeliveryIdentities.map((identity) =>
-    [identity, { create: false, edit: false, approve: false, view: false, audit: null }])),
-  [RECOVERY_OPERATOR]: { create: false, edit: false, approve: false, view: false, audit: null },
-  [RECOVERY_EXERCISE_CONTROLLER]: { create: false, edit: false, approve: false, view: false, audit: null },
-  // The fictional business owner whose approval a recovery exercise needs before any failover.
-  "business-owner-002": { create: false, edit: false, approve: false, view: false, audit: null },
-  [RECOVERY_OBSERVER]: { create: false, edit: false, approve: false, view: false, audit: null },
-  // Synthetic campaign identities: the operator provisions isolated tender workspaces; the collector exports them.
-  "campaign-operator": { create: false, edit: false, approve: false, view: false, audit: null },
-  "campaign-evidence-collector": { create: false, edit: false, approve: false, view: false, audit: null },
-  // Reads which client library and interface version each supplier-agent gateway request declared.
-  "gateway-route-auditor": { create: false, edit: false, approve: false, view: false, audit: null },
-  // Platform administrators bind Entra accounts to principals; they hold no case, bid or approval permission.
-  ...Object.fromEntries(PLATFORM_ADMINS.map((identity) =>
-    [identity, { create: false, edit: false, approve: false, view: false, audit: null }])),
-};
 const mockTokens = new Map<string, string>();
 
-// Which Entra app role a person must hold to act as a workspace principal. Agents, controllers and
-// campaign identities have no entry: they act only through the access-key-guarded harness listener.
-function requiredRole(principal: string, accessKind: string | undefined): EntraRole | undefined {
+function requiredRole(db: DatabaseSync, principal: string, accessKind: string | undefined): EntraRole | undefined {
   if ((PLATFORM_ADMINS as readonly string[]).includes(principal)) return "Platform.Administrator";
+  const configured = workspacePrincipal(db, principal)?.role;
+  if (configured) return configured;
   if (accessKind === "administrator") return "Institution.Administrator";
   if (accessKind === "representative") return "Supplier.Representative";
-  if (accessKind === "officer") return principal.startsWith("reviewer-") ? "Procurement.Reviewer" : "Procurement.Officer";
+  if (accessKind === "officer") return "Procurement.Officer";
   if (accessKind === "auditor") return "Procurement.Auditor";
-  if (accessKind !== undefined || !Object.hasOwn(identities, principal)) return undefined;
-  if (/^supplier-case-\d+$/.test(principal)) return "Supplier.Representative";
-  if (principal === "officer-case-001") return "Procurement.Officer";
-  if (principal === "staff-case-002") return "Procurement.Staff";
-  if (/^(senior-)?reviewer-|^ops-reviewer-\d+$/.test(principal)) return "Procurement.Reviewer";
-  if (/auditor|^(programme|assurance)-owner$|^ops-(kpi|trace)-reader-\d+$/.test(principal)) return "Procurement.Auditor";
   return undefined;
 }
 
 const principalDirectory: PrincipalDirectory = (db, principal) => {
   const person = supplierIdentity(db, principal);
-  const role = requiredRole(principal, person?.kind);
+  const configured = workspacePrincipal(db, principal);
+  const role = requiredRole(db, principal, person?.kind);
   if (!role) return undefined;
   const landing = role === "Platform.Administrator" ? "/admin/accounts"
-    : principal === "officer-case-001" ? "/workspace/officer"
-    : principal === "supplier-amber-pine" ? "/workspace/supplier"
-    : person && !Object.hasOwn(identities, principal) ? "/access"
-    : principal.startsWith("supplier-") ? "/supplier/notices"
-    : role === "Procurement.Officer" || role === "Procurement.Staff" ? "/cases" : "/workspace";
+    : configured?.landing ?? (person ? "/access"
+    : role === "Procurement.Officer" || role === "Procurement.Staff" ? "/cases" : "/workspace");
   return { role, landing };
 };
 
-function actor(req: IncomingMessage): string | undefined {
+function actor(db: DatabaseSync, req: IncomingMessage): string | undefined {
   const token = req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7) : req.headers.cookie?.split(";").map((part) => part.trim())
     .find((part) => part.startsWith("mock_session="))?.slice("mock_session=".length);
-  return token ? mockTokens.get(token) ?? (Object.hasOwn(identities, token) ? token : undefined) : undefined;
+  if (!token) return undefined;
+  const loggedIn = mockTokens.get(token);
+  if (loggedIn && (knownAccessIdentity(db, loggedIn) || workspacePrincipal(db, loggedIn))) return loggedIn;
+  return workspacePrincipal(db, token)?.rawMockToken ? token : undefined;
 }
 
 function escape(value: unknown): string {
@@ -194,20 +131,12 @@ async function form(req: IncomingMessage): Promise<URLSearchParams> {
   return new URLSearchParams(body);
 }
 
-function versionId(reference: string, number: number): string {
-  return `${reference.replace(/-SYNTHETIC$/, "")}-REQ-V${number}`;
-}
-
 function current(db: DatabaseSync, reference: string) {
   return db.prepare("SELECT * FROM versions WHERE case_reference = ? ORDER BY number DESC LIMIT 1").get(reference);
 }
 
 function isApproved(db: DatabaseSync, id: unknown): boolean {
   return !!db.prepare("SELECT 1 FROM approvals WHERE version_id = ?").get(String(id));
-}
-
-function mayView(user: string, reference: string): boolean {
-  return identities[user].view && (user !== "staff-case-002" || reference === "CASE-002-SYNTHETIC");
 }
 
 function noticeEvent(db: DatabaseSync, reference: string, version: number, type: string, user: string, details: object): void {
@@ -219,9 +148,10 @@ function noticeValidation(db: DatabaseSync, reference: string, version: number) 
   return db.prepare("SELECT * FROM notice_events WHERE case_reference = ? AND version = ? AND type LIKE 'local-validation-%' ORDER BY id DESC LIMIT 1").get(reference, version);
 }
 
-function contextOptions(selected: unknown): string {
-  return `<option value="missing"${selected === "missing" || !Object.hasOwn(noticeContexts, String(selected)) ? " selected" : ""}>Missing (inconclusive)</option>
-    ${Object.entries(noticeContexts).map(([id, context]) => `<option value="${escape(id)}"${selected === id ? " selected" : ""}>${escape(context.label)}</option>`).join("")}`;
+function contextOptions(db: DatabaseSync, selected: unknown): string {
+  const contexts = noticeContexts(db);
+  return `<option value="missing"${selected === "missing" || !Object.hasOwn(contexts, String(selected)) ? " selected" : ""}>Missing (inconclusive)</option>
+    ${Object.entries(contexts).map(([id, context]) => `<option value="${escape(id)}"${selected === id ? " selected" : ""}>${escape(context.label)}</option>`).join("")}`;
 }
 
 function renderValidation(details: Partial<NoticeValidation>): string {
@@ -241,7 +171,7 @@ function renderValidation(details: Partial<NoticeValidation>): string {
 function renderNoticeHistory(db: DatabaseSync, reference: string): string {
   const events = db.prepare("SELECT version, type, actor, details FROM notice_events WHERE case_reference = ? ORDER BY id").all(reference);
   let published = false;
-  const context = (id: unknown) => `validation context ${Object.hasOwn(noticeContexts, String(id)) ? String(id) : "not supplied"}`;
+  const context = (id: unknown) => `validation context ${id && id !== "missing" ? String(id) : "not supplied"}`;
   const rows = events.map((event) => {
     const details = JSON.parse(String(event.details)) as Record<string, any>;
     const type = String(event.type);
@@ -269,8 +199,8 @@ async function handleTenderWorkspaces(
   const route = /^\/campaign\/tender-workspaces(?:\/([A-Z0-9-]+)\/(export|release))?$/.exec(url.pathname);
   if (!route) return false;
   if (inTender) { sendJson(res, 400, { status: "manage-tender-workspaces-from-the-shared-workspace" }); return true; }
-  const operator = user === "campaign-operator";
-  const collector = user === "campaign-evidence-collector";
+  const operator = hasTenderWorkspacePermission(db, user, "manage");
+  const collector = hasTenderWorkspacePermission(db, user, "export");
   if (route[2] === "release") {
     // Short-lived scenario workspaces are released after their image is exported, so the shared checkpoint stays small.
     if (req.method !== "POST" || !operator) { sendJson(res, 403, { status: "denied" }); return true; }
@@ -301,6 +231,33 @@ async function handleTenderWorkspaces(
   return true;
 }
 
+function reportingSelection(
+  db: DatabaseSync, user: string, permission: ReportingPermission, datasetId: string | null, reference: string | null, audit: boolean,
+) {
+  if (!reportingPermission(db, user, permission) || (audit && !reportingPermission(db, user, "reporting-audit")))
+    return { status: 403 as const };
+  const dataset = datasetId === null ? null : db.prepare("SELECT id, source_kind, description, recorded_at FROM reporting_datasets WHERE id = ?").get(datasetId);
+  if (datasetId !== null && !dataset) return { status: 404 as const };
+  const rows = dataset
+    ? db.prepare("SELECT case_reference AS reference FROM reporting_dataset_cases WHERE dataset_id = ? ORDER BY case_reference").all(datasetId!)
+    : db.prepare("SELECT reference FROM cases ORDER BY reference").all();
+  const unavailableRows = dataset
+    ? db.prepare(`SELECT item_reference, workflow, unit_type, reason, recorded_at FROM reporting_dataset_unavailable_items
+      WHERE dataset_id = ? ORDER BY item_reference`).all(datasetId!) : [];
+  if (reference !== null && !rows.some((row) => row.reference === reference) &&
+    !unavailableRows.some((row) => row.item_reference === reference)) return { status: 404 as const };
+  const unavailableReferences = new Set(unavailableRows.map((row) => String(row.item_reference)));
+  const permitted = (item: string) => reportingPermission(db, user, permission, item) &&
+    (!audit || reportingPermission(db, user, "reporting-audit", item));
+  const selected = rows.map((row) => String(row.reference)).filter((item) =>
+    (reference === null || item === reference) && !unavailableReferences.has(item) && permitted(item));
+  const unavailable = unavailableRows.filter((row) =>
+    (reference === null || row.item_reference === reference) && permitted(String(row.item_reference)));
+  if ((reference !== null || (dataset && (rows.length > 0 || unavailableRows.length > 0))) &&
+    !selected.length && !unavailable.length) return { status: 403 as const };
+  return { status: 200 as const, references: selected, unavailable, dataset };
+}
+
 async function handle(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient, inTender: boolean, user: string | undefined,
   businessRegister?: BusinessRegisterAdapter,
@@ -310,120 +267,109 @@ async function handle(
   if (handleGatewayClients(db, req, res, url, user)) return;
   if (user) recordGatewayCall(db, req, url, user);
   if (await handleQualification(db, req, res, user, url.pathname)) return;
-  const businessCaseRoute = /^\/reporting\/business-case\/(VALUE-001|VALUE-002)(\/audit)?$/.exec(url.pathname);
-  if (businessCaseRoute) {
+  const businessCaseRoute = /^\/reporting\/business-case(?:\/((?!audit(?:\/|$))[A-Za-z0-9._-]+))?(\/audit)?$/.exec(url.pathname);
+  const outcomeRoute = /^\/reporting\/outcomes(\/audit)?$/.exec(url.pathname);
+  const kpiRoute = /^\/reporting\/kpis(?:\/([A-Za-z0-9._-]+))?$/.exec(url.pathname);
+  const reportView = /^\/reporting\/views\/(kpis|outcomes|business-case)\/([A-Za-z0-9._-]+)\/(kpi-view|audit-export)$/.exec(url.pathname);
+  if (businessCaseRoute || outcomeRoute || kpiRoute || reportView) {
     if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
-    if (!["programme-owner", "assurance-owner"].includes(user) || (businessCaseRoute[2] && user !== "assurance-owner")) {
-      return send(res, 403, page("Denied", "No business-case reporting assignment."));
-    }
-    if (req.method !== "GET") return send(res, 405, page("Method not allowed", "Read only."));
-    const asOf = url.searchParams.get("as_of");
-    if (asOf !== null && (!isKpiTimestamp(asOf) || Date.parse(asOf) !== Date.parse(businessCaseSnapshotAsOf))) {
-      return send(res, 400, page("Invalid request", "as_of must be offset-qualified and match the synthetic snapshot instant."));
-    }
-    const { provenance, ...report } = calculateBusinessCase(syntheticBusinessCase(businessCaseRoute[1] as "VALUE-001" | "VALUE-002"));
-    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify(businessCaseRoute[2] ? { ...report, provenance } : report));
-    return;
-  }
-  if (url.pathname === "/reporting/outcomes" || url.pathname === "/reporting/outcomes/audit") {
-    if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
-    if (!["programme-owner", "assurance-owner"].includes(user) ||
-      (url.pathname.endsWith("/audit") && user !== "assurance-owner")) {
-      return send(res, 403, page("Denied", "No outcome reporting assignment."));
-    }
-    if (req.method !== "GET") return send(res, 405, page("Method not allowed", "Read only."));
-    const asOf = url.searchParams.get("as_of");
-    if (asOf !== null && (!isKpiTimestamp(asOf) || Date.parse(asOf) !== Date.parse(outcomeSnapshotAsOf))) {
-      return send(res, 400, page("Invalid request", "as_of must be offset-qualified and match the synthetic snapshot instant."));
-    }
-    const data = syntheticOutcomes();
-    data.reviews = [];
-    const { provenance, unmatchedApplications: _unmatchedApplications, ...report } = calculateOutcomes(data);
-    for (const buyers of Object.values(report.outcomes)) {
-      for (const group of Object.values(buyers)) {
-        if (group && typeof group === "object") (group as Record<string, unknown>).disputes = {
-          register: "not-associated", note: "The fixture population is not linked to the operational register.",
-        };
-      }
-    }
-    const disputeRegister = workspaceDisputes(db, new Date().toISOString());
-    const outcomeReport = { ...report, unmatchedApplications: "not-associated", disputeRegister };
-    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify(url.pathname.endsWith("/audit") ? { ...outcomeReport, provenance } : outcomeReport));
-    return;
-  }
-  const kpiRoute = /^\/reporting\/kpis\/(KPI-001|KPI-002)$/.exec(url.pathname);
-  if (req.method === "GET" && kpiRoute) {
-    if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
-    if (!["ops-kpi-reader-001", "ops-kpi-reader-002"].includes(user)) return send(res, 403, page("Denied", "No reporting access."));
-    const asOf = url.searchParams.get("as_of") ?? new Date().toISOString();
-    if (!isKpiTimestamp(asOf)) return send(res, 400, page("Invalid request", "An offset-qualified as_of timestamp is required."));
-    const report = calculateKpis(syntheticKpiEvidence(kpiRoute[1] as "KPI-001" | "KPI-002"), asOf);
-    res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify(report));
-    return;
-  }
-  const contractView = /^\/reporting\/contract-views\/([A-Z]+-00[12])\/(kpi-view|audit-export)$/.exec(url.pathname);
-  if (contractView && (contractViewIds as readonly string[]).includes(contractView[1])) {
-    if (!user) return send(res, 401, page("Denied", "A mock identity is required."));
-    const readers = contractView[2] === "audit-export" ? ["assurance-owner"]
-      : ["assurance-owner", "programme-owner", "ops-kpi-reader-001", "ops-kpi-reader-002"];
-    if (!readers.includes(user)) return send(res, 403, page("Denied", "No reporting assignment for this view."));
     if (req.method !== "GET") return send(res, 405, page("Method not allowed", "Read only."));
     const asOf = url.searchParams.get("as_of") ?? new Date().toISOString();
-    if (!isKpiTimestamp(asOf)) return send(res, 400, page("Invalid request", "An offset-qualified as_of timestamp is required."));
-    const views = contractViews(db, contractView[1] as ContractViewId, asOf);
+    if (!isKpiTimestamp(asOf) || Date.parse(asOf) > Date.now()) {
+      return send(res, 400, page("Invalid request", "A non-future offset-qualified as_of timestamp is required."));
+    }
+    if (url.searchParams.getAll("case").length > 1) return send(res, 400, page("Invalid request", "Select at most one case."));
+    const audit = !!businessCaseRoute?.[2] || !!outcomeRoute?.[1] || reportView?.[3] === "audit-export";
+    const permission: ReportingPermission = businessCaseRoute || reportView?.[1] === "business-case" ? "reporting-business-case"
+      : outcomeRoute || reportView?.[1] === "outcomes" ? "reporting-outcomes" : "reporting-kpis";
+    const datasetId = businessCaseRoute?.[1] ?? kpiRoute?.[1] ?? reportView?.[2] ?? null;
+    const selection = reportingSelection(db, user, permission, datasetId, url.searchParams.get("case"), audit);
+    if (selection.status !== 200) return send(res, selection.status, page(selection.status === 403 ? "Denied" : "Not found",
+      selection.status === 403 ? "No reporting assignment for this scope." : "The reporting dataset or case is not configured."));
+    const evidence = workspaceReportingEvidence(db, selection.references, asOf);
+    const selectionBasis = "current-authorized-case-membership";
+    const datasetCoverage = selection.dataset ? {
+      configuredItems: selection.references.length + selection.unavailable.length,
+      includedCases: evidence.units.length,
+      unavailableItems: selection.unavailable,
+      withoutCaseEvidenceAtAsOf: selection.references.length - evidence.units.length,
+      status: selection.unavailable.length || evidence.units.length !== selection.references.length
+        ? "incomplete" : "complete-for-authorized-configured-items",
+      note: "Coverage describes the current authorized dataset selection, not the complete procurement population.",
+    } : undefined;
+    const provenanceNote = (evidence.profile === "synthetic-or-test"
+      ? "Synthetic/test workspace; seeded exercise observations use simulated dates and are not live operational reports. " : "") +
+      "Case selection uses current configuration; as_of applies to recorded evidence, not historical permissions or dataset membership.";
+    let result: unknown;
+    if (reportView) {
+      const views = reportingViews(db, reportView[1] as ReportingViewKind, asOf, selection.references);
+      result = { report: reportView[1], surface: reportView[3], scope: "workspace-product-records", profile: evidence.profile,
+        dataset: selection.dataset, datasetCoverage, selectionBasis, provenanceNote, asOf,
+        evidence: views[reportView[3] as "kpi-view" | "audit-export"] };
+    } else if (businessCaseRoute) {
+      const { provenance, ...report } = calculateBusinessCase(evidence);
+      result = audit ? { ...report, dataset: selection.dataset, datasetCoverage, selectionBasis, provenanceNote, provenance }
+        : { ...report, dataset: selection.dataset, datasetCoverage, selectionBasis, provenanceNote };
+    } else if (outcomeRoute) {
+      const { provenance, ...report } = calculateOutcomes(evidence);
+      result = audit ? { ...report, selectionBasis, provenanceNote, provenance } : { ...report, selectionBasis, provenanceNote };
+    } else {
+      result = { ...calculateKpis(evidence.units.map((unit) => unit.kpi), asOf),
+        scope: "workspace-product-records", profile: evidence.profile, dataset: selection.dataset, datasetCoverage,
+        selectionBasis, provenanceNote,
+        limitations: ["Case creation and simulated award signatures are product observations, not proof of legal contract completion.",
+          "Publication applicability and response-population completeness are unknown unless recorded.",
+          "Case selection uses current permissions and dataset membership, not their historical state."] };
+    }
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify({ contract: contractView[1], surface: contractView[2], synthetic: true, scope: "synthetic-local-only", asOf,
-      evidence: views[contractView[2] as "kpi-view" | "audit-export"] }));
+    res.end(JSON.stringify(result));
     return;
   }
   if (req.method === "GET" && url.pathname === "/") {
+    const entrypoints = db.prepare("SELECT role, identity FROM workspace_entrypoints ORDER BY role").all();
     send(res, 200, page("Synthetic officer workspace", `<p>Select a fictional identity:</p>
       <p><a href="/workspace">Hangete ülevaatekeskus / Procurement review centre</a></p>
-      <a href="/login?identity=officer-case-001">Officer</a> |
-      <a href="/login?identity=staff-case-002">Staff (read only)</a> |
-      <a href="/login?identity=supplier-case-001">Synthetic supplier</a> |
-      <a href="/login?identity=supplier-case-002">Other synthetic supplier</a> |
-      <a href="/login?identity=admin-cedar">Cedar administrator</a> |
-      <a href="/login?identity=admin-amber-pine">Amber Pine administrator</a> |
-      <a href="/login?identity=officer-cedar">Cedar officer</a>
-      <p><a href="/login?identity=supplier-amber-pine">Supplier representative (Amber Pine)</a></p>
-      <p>Incident exercise: <a href="/login?identity=ops-admin-001">incident administrator</a> |
-      <a href="/login?identity=ops-reviewer-001">incident reviewer</a></p>
+      ${entrypoints.map((entry) => `<p><a href="/login?identity=${encodeURIComponent(String(entry.identity))}">${escape(entry.role)}</a></p>`).join("")}
       <p>These identities do not establish real identity or authority.</p>`));
     return;
   }
   if (req.method === "GET" && url.pathname === "/login") {
     const identity = url.searchParams.get("identity") ?? "";
     const accessIdentity = knownAccessIdentity(db, identity);
-    if (!Object.hasOwn(identities, identity) && !accessIdentity) return send(res, 403, page("Denied", "Unknown mock identity"));
+    const configured = workspacePrincipal(db, identity);
+    if ((!configured || !configured.rawMockToken) && !accessIdentity) return send(res, 403, page("Denied", "Unknown mock identity"));
     const token = accessIdentity ? randomBytes(32).toString("base64url") : identity;
     if (accessIdentity) mockTokens.set(token, identity);
     const workspace = url.searchParams.get("workspace") === "1";
-    const location = workspace && identity === "officer-case-001" ? "/workspace/officer"
-      : workspace && identity === "supplier-amber-pine" ? "/workspace/supplier"
-      : accessIdentity && !Object.hasOwn(identities, identity) ? "/access" : identity.startsWith("supplier-") ? "/supplier/notices" : "/cases";
+    const location = workspace && configured?.landing?.startsWith("/workspace/") ? configured.landing
+      : accessIdentity && !configured?.rawMockToken ? "/access"
+        : configured?.landing ?? "/cases";
     res.writeHead(303, { location, "set-cookie": `mock_session=${token}; HttpOnly; SameSite=Strict; Path=/` });
     res.end();
     return;
   }
-  if (await handleWorkspace(db, req, res, url, user ?? "", user ? identities[user] : undefined, mayView)) return;
+  const permissions = user ? workspacePrincipal(db, user) : undefined;
+  const mayView = (identity: string, reference: string) => mayViewWorkspaceCase(db, identity, reference);
+  if (await handleWorkspace(db, req, res, url, user ?? "", permissions, mayView)) return;
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
-  if (await handleReviewApplications(db, req, res, url, user)) return;
-  if (handleA2AXRoadAudit(db, req, res, url, (caseId) => identities[user]?.audit === caseId)) return;
+  if (await handleReviewApplications(db, req, res, url, user,
+    (reference) => (!!permissions?.edit && mayView(user, reference)) ||
+      (req.method === "GET" && reportingPermission(db, user, "reporting-records", reference)))) return;
+  if (handleA2AXRoadAudit(db, req, res, url, (caseId) => workspaceCasePermission(db, user, caseId, "audit"))) return;
   if (await handleEvidenceDelivery(db, req, res, url, user)) return;
   if (await handleAuditAgent(db, req, res, url, user, (identity, reference) => ({
-    read: !!identities[identity] && (identities[identity].audit === reference || mayView(identity, reference)),
-    approve: !!identities[identity]?.approve && mayView(identity, reference),
+    read: workspaceCasePermission(db, identity, reference, "audit") || mayView(identity, reference),
+    approve: !!workspacePrincipal(db, identity)?.approve && mayView(identity, reference),
   }), inference)) return;
   if (handleGatewayLog(db, req, res, url, user)) return;
   if (handleLimitsReview(db, req, res, url, user)) return;
-  if (await handleEffort(db, req, res, url, user, { officer: !!identities[user]?.edit,
-    reader: ["programme-owner", "assurance-owner"].includes(user) })) return;
-  if (await handleProductData(db, req, res, url, user, { buyerOfficer: !!identities[user]?.create,
-    reader: ["programme-owner", "assurance-owner"].includes(user) }, businessRegister)) return;
+  if (await handleEffort(db, req, res, url, user, { officer: !!permissions?.edit,
+    mayViewCase: (reference) => mayView(user, reference),
+    reader: (reference) => reportingPermission(db, user, "reporting-records", reference) })) return;
+  const contextReference = /^\/measurement\/cases\/([A-Z0-9-]+)\/context$/.exec(url.pathname)?.[1];
+  if (await handleProductData(db, req, res, url, user, { buyerOfficer: !!permissions?.create &&
+      (!contextReference || mayView(user, contextReference)),
+    reader: !!contextReference && reportingPermission(db, user, "reporting-records", contextReference) }, businessRegister)) return;
   if (await handleLimits(db, req, res, url, user)) return;
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleTransparency(db, req, res, url, user)) return;
@@ -440,20 +386,22 @@ async function handle(
   if (await handleBuyerNegotiation(db, req, res, url, user, inference)) return;
   if (await handleNegotiation(db, req, res, url, user)) return;
   if (await handleEscalations(db, req, res, url, user)) return;
-  if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
+  if (!permissions) return send(res, 403, page("Denied", "No officer workspace access."));
   if (req.method === "GET" && url.pathname === "/supplier/notices") {
-    const assigned = user === "supplier-case-001" ? "CASE-001-SYNTHETIC" : user === "supplier-case-002" ? "CASE-002-SYNTHETIC" : null;
-    if (!assigned) return send(res, 403, page("Denied", "No supplier assignment."));
-    const notices = db.prepare("SELECT case_reference, title FROM notices WHERE published = 1 AND case_reference = ?").all(assigned);
-    const limitCase = user === "supplier-case-001" ? "SYN-LIMIT-001" : "SYN-LIMIT-002";
+    const grants = db.prepare(`SELECT case_reference, permission FROM workspace_case_permissions
+      WHERE identity = ? AND permission IN ('notice', 'limits') AND status = 'active' ORDER BY case_reference`).all(user);
+    if (!grants.length) return send(res, 403, page("Denied", "No supplier assignment."));
+    const notices = grants.filter((grant) => grant.permission === "notice").flatMap((grant) =>
+      db.prepare("SELECT case_reference, title FROM notices WHERE published = 1 AND case_reference = ?").all(String(grant.case_reference)));
     return send(res, 200, page("Synthetic platform notices", `<p>Not official publication or legal assurance.</p>
-      <p><a href="/supplier/limits/${limitCase}">View published case limits</a></p>
+      ${grants.filter((grant) => grant.permission === "limits").map((grant) =>
+        `<p><a href="/supplier/limits/${encodeURIComponent(String(grant.case_reference))}">View published case limits</a></p>`).join("")}
       <ul>${notices.map((n) => `<li>${escape(n.case_reference)}: ${escape(n.title)} (platform-published)</li>`).join("")}</ul>`));
   }
   const auditMatch = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && auditMatch) {
     const reference = auditMatch[1];
-    if (identities[user].audit !== reference) return send(res, 403, page("Denied", "No audit assignment for this case."));
+    if (!workspaceCasePermission(db, user, reference, "audit")) return send(res, 403, page("Denied", "No audit assignment for this case."));
     const item = db.prepare("SELECT * FROM cases WHERE reference = ?").get(reference);
     const version = current(db, reference);
     if (!item) return send(res, 404, page("Not found", "Case not found."));
@@ -495,32 +443,34 @@ async function handle(
     res.end(JSON.stringify(evidence));
     return;
   }
-  if (!identities[user].view) return send(res, 403, page("Denied", "No officer workspace access."));
+  if (!permissions.view) return send(res, 403, page("Denied", "No officer workspace access."));
   if (req.method === "GET" && url.pathname === "/cases") {
     const cases = db.prepare("SELECT reference FROM cases ORDER BY created_at DESC").all().filter((item) => mayView(user, String(item.reference)));
+    const limitCases = db.prepare("SELECT case_reference FROM case_limit_configuration ORDER BY case_reference").all()
+      .filter((item) => activeAssignment(db, user, String(item.case_reference), "manage-limits"));
     return send(res, 200, page("Cases", `<p>Signed in as ${escape(user)}</p>
       <p><a href="/workspace/officer">Hangete ülevaatekeskus / Procurement review centre</a></p>
       <ul>${cases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.reference))}">${escape(item.reference)}</a></li>`).join("")}</ul>
-      ${user === "officer-case-001" ? `<h2>Case limits</h2><ul><li><a href="/cases/SYN-LIMIT-001/limits">SYN-LIMIT-001</a></li><li><a href="/cases/SYN-LIMIT-002/limits">SYN-LIMIT-002</a></li></ul>
+      ${permissions.edit ? `<h2>Case limits</h2><ul>${limitCases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.case_reference))}/limits">${escape(item.case_reference)}</a></li>`).join("")}</ul>
         <h2>Negotiation</h2><ul>${negotiationCaseReferences(db, user).map((reference) => `<li><a href="/cases/${reference}/negotiation">${reference}</a></li>`).join("")}</ul>` : ""}
-      ${identities[user].create ? `<h2>Create a synthetic case</h2><form method="post" action="/cases">
+      ${permissions.create ? `<h2>Create a synthetic case</h2><form method="post" action="/cases">
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>
       <input type="hidden" name="draft_mode" value="model">
       <label>Agent mode <select name="agent_mode"><option value="assisted">Agent-assisted</option><option value="off">Agents off</option></select></label>
       <label>Assignment reason <input name="assignment_reason" maxlength="500" required></label>
       <label>Quantity for agents-off manual draft <input name="quantity" type="number" min="1"></label>
-      <label>Validation context <select name="context">${contextOptions("missing")}</select></label>
+      <label>Validation context <select name="context">${contextOptions(db, "missing")}</select></label>
       <label>Procedure <select name="procedure_type"><option value="">Derive from validation context, if known</option>
       ${caseProcedureTypes.map((type) => `<option value="${escape(type)}">${escape(type)}</option>`).join("")}</select></label>
       <label>Competition <select name="competition_method"><option value="unknown">Derive if known</option>
       <option value="competitive">Competitive</option><option value="direct">Direct</option></select></label>
       <button>Create case</button></form>` : ""}
-      ${["reviewer-esc-001", "reviewer-esc-002", "senior-reviewer-esc-001"].includes(user)
+      ${permissions.role === "Procurement.Reviewer"
         ? '<p><a href="/escalations">Shared reviewer queue</a></p>' : ""}`));
   }
   if (req.method === "POST" && url.pathname === "/cases") {
-    if (!identities[user].create) return send(res, 403, page("Denied", "No permission to create a case."));
+    if (!permissions.create) return send(res, 403, page("Denied", "No permission to create a case."));
     const values = await form(req);
     const reference = values.get("reference")?.trim() ?? "";
     const need = values.get("need")?.trim() ?? "";
@@ -530,38 +480,38 @@ async function handle(
     const assignmentReason = values.get("assignment_reason")?.trim() ?? "";
     const modelDriven = values.get("draft_mode") === "model" && agentMode !== "off";
     const validationContext = values.get("context") ?? "missing";
-    if (!/^[A-Z0-9-]+-SYNTHETIC$/.test(reference) || !need ||
+    if (!/^[A-Z0-9][A-Z0-9-]{0,79}$/.test(reference) || !need ||
       !["off", "assisted"].includes(agentMode) ||
       (agentMode === "off" && need.length > 4000) ||
       (requestedMode !== null && (!assignmentReason || assignmentReason.length > 500)) ||
       (!modelDriven && (!Number.isSafeInteger(quantity) || quantity < 1)) ||
-      (modelDriven && validationContext !== "missing" && !Object.hasOwn(noticeContexts, validationContext))) {
-      return send(res, 400, page("Invalid input", "Use a synthetic reference, need and positive integer quantity."));
+      (validationContext !== "missing" && !noticeContext(db, validationContext))) {
+      return send(res, 400, page("Invalid input", "Use a valid case reference, need and positive integer quantity."));
     }
     if (db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) return send(res, 409, page("Conflict", "Case already exists."));
     const createdAt = new Date().toISOString();
-    const productContext = caseProductContext(db, reference, user, values,
-      Object.hasOwn(noticeContexts, validationContext) ? noticeContexts[validationContext] : undefined, createdAt);
+    const productContext = caseProductContext(db, reference, user, values, noticeContext(db, validationContext), createdAt);
     if (!productContext) return send(res, 400, page("Invalid input", "Procedure, competition or buyer context conflicts with the selected facts."));
     db.exec("BEGIN IMMEDIATE");
     try {
-      db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(identities[user].create), createdAt);
+      db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(permissions.create), createdAt);
+      db.prepare("INSERT INTO escalation_role_assignments VALUES (?, ?, 'procurement-officer', 'active')").run(user, reference);
       saveCaseProductContext(db, productContext);
       db.prepare("INSERT INTO case_agent_assignments VALUES (?, ?, ?, ?, ?, ?)").run(reference, agentMode,
         requestedMode === null ? "legacy-default" : "manual-non-randomised",
         requestedMode === null ? "Existing case creation interface" : assignmentReason, user, createdAt);
       if (!modelDriven) db.prepare("INSERT INTO versions VALUES (?, ?, 1, ?, ?, NULL, ?)").run(
-        versionId(reference, 1), reference, quantity, agentMode === "off" ? user :
-          `requirements-agent-${reference.replace(/-SYNTHETIC$/, "").toLowerCase()}`, new Date().toISOString());
+        requirementVersionId(db, reference, 1), reference, quantity, agentMode === "off" ? user :
+          requirementDraftAuthor(db, reference), new Date().toISOString());
       if (agentMode === "off") db.prepare("INSERT INTO manual_requirement_descriptions VALUES (?, ?)")
-        .run(versionId(reference, 1), need);
+        .run(requirementVersionId(db, reference, 1), need);
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
     }
     if (modelDriven) await proposeRequirements({
-      db, caseReference: reference, requestedBy: user, requesterAuthorised: identities[user].create, inference,
+      db, caseReference: reference, requestedBy: user, requesterAuthorised: permissions.create, inference,
     }, validationContext);
     res.writeHead(303, { location: `/cases/${encodeURIComponent(reference)}${modelDriven ? "/requirements-agent" : ""}` });
     res.end();
@@ -573,7 +523,7 @@ async function handle(
     if (!mayView(user, reference)) return send(res, 403, page("Denied", "No assignment for this case."));
     if (agentsOff(db, reference)) return send(res, 409, page("Agents off", "Agent actions are unavailable for this case."));
     return handleRequirementAgent(db, req, res, {
-      caseReference: reference, user, canEdit: identities[user].edit, canApprove: identities[user].approve, inference,
+      caseReference: reference, user, canEdit: permissions.edit, canApprove: permissions.approve, inference,
     }, operation);
   }
   const match = /^\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
@@ -591,21 +541,23 @@ async function handle(
     const notice = db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(match[1]);
     const validation = notice && noticeValidation(db, match[1], Number(notice.version));
     const validationDetails = validation ? JSON.parse(String(validation.details)) as Partial<NoticeValidation> : null;
+    const award = db.prepare("SELECT officer FROM review_tender_configuration WHERE tender_id = ?").get(match[1]);
     return send(res, 200, page(String(item.reference), `<p>Need: ${escape(item.need)}</p>
       ${agentsOff(db, match[1]) ? "<p>Agents off; requirements are prepared by the officer.</p>" :
         `<p><a href="/cases/${match[1]}/requirements-agent">Requirement Structuring agent proposals</a></p>`}
-      ${match[1] === "SYN-REVIEW-001" && user === "officer-case-001" ? '<p><a href="/officer/cases/SYN-REVIEW-001/award/portal">Synthetic award workspace</a></p>' : ""}
+      ${award?.officer === user && activeAssignment(db, user, match[1], "manage-award")
+        ? `<p><a href="/officer/cases/${encodeURIComponent(match[1])}/award/portal">Synthetic award workspace</a></p>` : ""}
       <h2>Requirements</h2><p>Version: ${escape(version.id)}</p><p>Quantity: ${escape(version.quantity)}</p>
       ${structured ? `<p>Description: ${escape(structured.description)}</p><p>Uncertainties: ${escape(structured.uncertainties_json)}</p>` : ""}
       ${manual ? `<p>Description: ${escape(manual.description)}</p>` : ""}
       <p>Status: ${approved ? "approved" : "draft"}</p><p>Author: ${escape(version.author)}</p>
-      ${identities[user].edit ? `<form method="post" action="/cases/${match[1]}/edit">
+      ${permissions.edit ? `<form method="post" action="/cases/${match[1]}/edit">
       <input type="hidden" name="version" value="${escape(version.id)}">
       <label>Correct quantity <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label>
       ${structured ? `<label>Correct description <textarea name="description" maxlength="4000" required>${escape(structured.description)}</textarea></label>` : ""}
       ${manual ? `<label>Correct description <textarea name="description" maxlength="4000" required>${escape(manual.description)}</textarea></label>` : ""}
       <button>Save new version</button></form>` : ""}
-      ${identities[user].approve && !approved ? `<form method="post" action="/cases/${match[1]}/approve">
+      ${permissions.approve && !approved ? `<form method="post" action="/cases/${match[1]}/approve">
       <input type="hidden" name="version" value="${escape(version.id)}"><button>Approve this version</button></form>` : ""}
       <h2>Synthetic notice</h2><p>${escape(NOTICE_DISCLAIMER)}</p>
       <p>Local validation generates an eForms notice from this synthetic draft and executes the pinned eForms SDK's own schema and
@@ -615,13 +567,13 @@ async function handle(
       ${validationDetails ? renderValidation(validationDetails) : ""}
       ${renderNoticeHistory(db, match[1])}
       <h3>Not checked</h3><ul>${noticeKnownGaps.map((gap) => `<li>${escape(gap)}</li>`).join("")}</ul>
-      ${identities[user].edit && !notice?.published ? `<form method="post" action="/cases/${match[1]}/notice/edit">
+      ${permissions.edit && !notice?.published ? `<form method="post" action="/cases/${match[1]}/notice/edit">
       <input type="hidden" name="version" value="${escape(notice?.version ?? 0)}">
       <label>Synthetic title <input name="title" value="${escape(notice?.title ?? "")}"></label>
-      <label>Validation context <select name="context">${contextOptions(notice?.context ?? "missing")}</select></label>
+      <label>Validation context <select name="context">${contextOptions(db, notice?.context ?? "missing")}</select></label>
       <button>Save notice draft</button></form>` : ""}
-      ${notice && !notice.published && identities[user].edit ? `<form method="post" action="/cases/${match[1]}/notice/validate"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Run local eForms validation</button></form>` : ""}
-      ${notice && !notice.published && identities[user].approve ? `<form method="post" action="/cases/${match[1]}/notice/publish"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Approve synthetic platform publication</button></form>` : ""}
+      ${notice && !notice.published && permissions.edit ? `<form method="post" action="/cases/${match[1]}/notice/validate"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Run local eForms validation</button></form>` : ""}
+      ${notice && !notice.published && permissions.approve ? `<form method="post" action="/cases/${match[1]}/notice/publish"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Approve synthetic platform publication</button></form>` : ""}
       ${renderEscalationPanel(db, user, match[1])}`));
   }
   const noticeAction = /^\/cases\/([A-Z0-9-]+)\/notice\/(edit|validate|publish)$/.exec(url.pathname);
@@ -633,16 +585,16 @@ async function handle(
     const values = await form(req);
     const notice = db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(reference);
     const submitted = values.get("version") ?? "";
-    if (operation === "publish" && !identities[user].approve) {
+    if (operation === "publish" && !permissions.approve) {
       noticeEvent(db, reference, Number(notice?.version ?? 0), "approval-denied", user, { reason: "No approval authority" });
       return send(res, 403, page("Denied", "No permission to approve publication."));
     }
-    if (operation !== "publish" && !identities[user].edit) return send(res, 403, page("Denied", "No permission to edit or validate."));
+    if (operation !== "publish" && !permissions.edit) return send(res, 403, page("Denied", "No permission to edit or validate."));
     if (notice?.published || submitted !== String(notice?.version ?? 0)) return send(res, 409, page("Conflict", "Review the current unpublished notice."));
     if (operation === "edit") {
       const title = values.get("title")?.trim() ?? "";
       const context = values.get("context") ?? "missing";
-      if (title.length > 200 || (context !== "missing" && !Object.hasOwn(noticeContexts, context))) return send(res, 400, page("Invalid input", "Invalid synthetic notice."));
+      if (title.length > 200 || (context !== "missing" && !noticeContext(db, context))) return send(res, 400, page("Invalid input", "Invalid synthetic notice."));
       const next = Number(notice?.version ?? 0) + 1;
       db.prepare(`INSERT INTO notices (case_reference, version, title, context, requirements_version) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(case_reference) DO UPDATE SET version=excluded.version, title=excluded.title, context=excluded.context, requirements_version=excluded.requirements_version`)
@@ -658,14 +610,16 @@ async function handle(
       const { result, ...details } = await validateNotice({
         caseReference: reference, version: Number(notice.version), title: String(notice.title),
         description: noticeDescription(String(structured?.description ?? item?.need ?? ""), bound ? Number(bound.quantity) : null),
-      }, String(notice.context));
+      }, String(notice.context), { context: noticeContext(db, String(notice.context)) });
       noticeEvent(db, reference, Number(notice.version), `local-validation-${result}`, user, { ...details, requirements_version: notice.requirements_version });
     } else {
       const validation = noticeValidation(db, reference, Number(notice.version));
       const passed = validation?.type === "local-validation-pass" ? JSON.parse(String(validation.details)) as Partial<NoticeValidation> : null;
       // A pass recorded before the SDK was executed (the earlier fixture validator) does not permit publication.
+      const currentContext = noticeContext(db, String(notice.context));
       if (!passed || passed.validator_version !== "notice-validator-2" || passed.sdk_executed !== true ||
-        !Object.hasOwn(noticeContexts, String(notice.context)) || notice.requirements_version !== requirements.id || !isApproved(db, requirements.id)) {
+        !currentContext || passed.context_sha256 !== noticeContextHash(currentContext) ||
+        notice.requirements_version !== requirements.id || !isApproved(db, requirements.id)) {
         const reason = "Current approved requirements and a current complete local validation pass with the pinned eForms SDK executed are required.";
         noticeEvent(db, reference, Number(notice.version), "publication-blocked", user, { reason });
         return send(res, 409, page("Blocked", reason));
@@ -693,7 +647,7 @@ async function handle(
     const submitted = values.get("version") ?? "";
     const workspace = values.get("workspace") === "1";
     if (operation === "edit") {
-      if (!identities[user].edit) return workspace ? officerError(req, res, 403, reference) : send(res, 403, page("Denied", "No permission to edit requirements."));
+      if (!permissions.edit) return workspace ? officerError(req, res, 403, reference) : send(res, 403, page("Denied", "No permission to edit requirements."));
       if (db.prepare("SELECT 1 FROM notices WHERE case_reference = ? AND published = 1").get(reference)) return workspace ? officerError(req, res, 409, reference, "published") : send(res, 409, page("Conflict", "Published requirements are locked; a formal amendment is not supported."));
       if (submitted !== version.id) return workspace ? officerError(req, res, 409, reference) : send(res, 409, page("Conflict", "The requirements have changed. Review the current version."));
       const quantity = Number(values.get("quantity"));
@@ -706,17 +660,17 @@ async function handle(
       db.exec("BEGIN IMMEDIATE");
       try {
         db.prepare("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?, ?)").run(
-          versionId(reference, number), reference, number, quantity, user, String(version.id), new Date().toISOString());
+          requirementVersionId(db, reference, number), reference, number, quantity, user, String(version.id), new Date().toISOString());
         if (structured) db.prepare("INSERT INTO structured_requirements VALUES (?, ?, ?, ?)").run(
-          versionId(reference, number), description, structured.uncertainties_json, structured.run_id);
-        if (manual) db.prepare("INSERT INTO manual_requirement_descriptions VALUES (?, ?)").run(versionId(reference, number), description);
+          requirementVersionId(db, reference, number), description, structured.uncertainties_json, structured.run_id);
+        if (manual) db.prepare("INSERT INTO manual_requirement_descriptions VALUES (?, ?)").run(requirementVersionId(db, reference, number), description);
         db.exec("COMMIT");
       } catch (error) {
         db.exec("ROLLBACK");
         throw error;
       }
     } else {
-      const authorized = identities[user].approve;
+      const authorized = permissions.approve;
       const approved = isApproved(db, version.id);
       const result = !authorized ? "denied" : submitted !== version.id || approved ? "conflict" : "approved";
       db.exec("BEGIN IMMEDIATE");
@@ -806,8 +760,11 @@ export function createOfficerServer(
     if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res, options.keyRequired ?? true)) return;
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
     const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
-    serveStoredRequest(target, req, res, (database, response) => handle(database, req, response, inference, tender !== undefined, actor(req), options.businessRegister),
-      gatewayExchangeRecorder(req, () => actor(req))).catch((error: unknown) => {
+    let user: string | undefined;
+    serveStoredRequest(target, req, res, (database, response) => {
+      user = actor(database, req);
+      return handle(database, req, response, inference, tender !== undefined, user, options.businessRegister);
+    }, gatewayExchangeRecorder(req, () => user)).catch((error: unknown) => {
       if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
       failed(res, error);
     });

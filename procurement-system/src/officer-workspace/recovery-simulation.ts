@@ -7,14 +7,13 @@ import {
 } from "../deployment/regional-recovery.ts";
 import { evidenceConsistency } from "./evidence-consistency.ts";
 import { offerAudit, offerConfirmationPolicy } from "./offers.ts";
-import { RECOVERY_OBSERVER, RECOVERY_TENDER, recordRecoveryMarker } from "./recovery-probe.ts";
+import { hasRecoveryRole, recoveryProbe, recordRecoveryMarker } from "./recovery-probe.ts";
 
 // A controlled-clock recovery exercise. The product's own exercise logic runs on a simulated clock against simulated
 // infrastructure: a failover group whose roles move when asked, and regional journeys that use this workspace's real
 // offer lifecycle under the labelled local simulation. Authorisation, approval order, the event record and every
 // conclusion are the same code as a real exercise. It is a simulation of time and infrastructure, never a drill, and
 // it exists only where the labelled local simulation does.
-export const RECOVERY_EXERCISE_CONTROLLER = "recovery-exercise-controller";
 export const CONTROLLED_EXERCISE_FORMAT = "controlled-recovery-exercise/v1";
 const EVIDENCE_KIND = "controlled-clock-simulation";
 const ID = /^[A-Za-z0-9][A-Za-z0-9-]{2,80}$/;
@@ -92,7 +91,9 @@ function controlledClock(start: string) {
 }
 
 function markers(db: DatabaseSync): MarkerRecord[] {
-  const audit = offerAudit(db, RECOVERY_TENDER) as { submissions: Row[] };
+  const probe = recoveryProbe(db);
+  if (!probe) throw new Error("Recovery probe is not configured");
+  const audit = offerAudit(db, probe.tender_id) as { submissions: Row[] };
   return audit.submissions.map((item) => ({
     action_id: item.action_id, status: item.status, acknowledged: item.acknowledged === true, secondary_confirmation: item.secondary_confirmation,
     evidence_integrity: item.protected_evidence?.integrity ?? null, primary_committed_at: null, secondary_server: null,
@@ -180,7 +181,7 @@ export async function handleRecoverySimulation(
   const [, surface, id, action] = route;
   const exercise = id ? db.prepare("SELECT * FROM recovery_exercises WHERE exercise_id = ?").get(id) as Row | undefined : undefined;
   if (surface) {
-    if (req.method !== "GET" || user !== RECOVERY_OBSERVER) { json(res, 403, { status: "denied" }); return true; }
+    if (req.method !== "GET" || !hasRecoveryRole(db, user, "observer")) { json(res, 403, { status: "denied" }); return true; }
     if (!exercise) { json(res, 404, { status: "unknown-exercise" }); return true; }
     const full = view(db, exercise);
     if (surface === "/audit") json(res, 200, full);
@@ -192,7 +193,7 @@ export async function handleRecoverySimulation(
   // A controlled clock is only meaningful beside the labelled local simulation; a deployed environment runs real drills.
   if (offerConfirmationPolicy().kind !== "simulated") { json(res, 409, { status: "controlled-exercise-needs-the-local-simulation" }); return true; }
   if (!id) {
-    if (user !== RECOVERY_EXERCISE_CONTROLLER) { json(res, 403, { status: "denied" }); return true; }
+    if (!hasRecoveryRole(db, user, "controller")) { json(res, 403, { status: "denied" }); return true; }
     const text = (await form(req)).get("definition") ?? "";
     const definition = parseDefinition(text);
     if (!definition) { json(res, 400, { status: "invalid-exercise-definition" }); return true; }

@@ -385,4 +385,10 @@ test("officer HTTP review requires exact approval and rejects supplier and cross
   assert.equal(attempt.qualitative, "inconclusive");
   assert.equal(attempt.independentCompletion, false);
   assert.equal(attempt.evidenceRef, `agent-run:${run.runId}`);
+  const otherScenario = await post({ operation: "qualification", run_id: run.runId, scenario_id: "RUNTIME-CLARIFICATION",
+    path: "synthetic", contract_hash: "b".repeat(64) });
+  assert.equal(otherScenario.status, 200);
+  assert.equal((await otherScenario.json()).caseId, "RUNTIME-CLARIFICATION");
+  assert.equal((await post({ operation: "qualification", run_id: run.runId,
+    scenario_id: "../invalid", path: "scripted", contract_hash: "b".repeat(64) })).status, 400);
 });

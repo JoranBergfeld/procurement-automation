@@ -243,7 +243,9 @@ test("the private journey waits for a scaled-to-zero app to warm up instead of f
 });
 
 async function journey(env) {
-  const child = spawn(process.execPath, [resolve(root, "src/deployment/journey.ts")], { env: { ...process.env, ...env } });
+  const child = spawn(process.execPath, [resolve(root, "src/deployment/journey.ts")], { env: {
+    ...process.env, JOURNEY_IDENTITY: "officer-case-001", JOURNEY_RECOVERY_OPERATOR: "recovery-operator-002", ...env,
+  } });
   let stdout = "";
   child.stdout.on("data", (chunk) => { stdout += chunk; });
   const exitCode = await new Promise((r) => child.on("exit", r));
@@ -268,6 +270,9 @@ test("the private journey creates and reads back a synthetic case on the expecte
     const wrongKey = await journey({ ...target, SYNTHETIC_ACCESS_KEY: "wrong", EXPECTED_RELEASE_IMAGE: privateMode.RELEASE_IMAGE });
     assert.notEqual(wrongKey.exitCode, 0);
     assert.match(wrongKey.report.reason, /401/);
+    const missingIdentity = await journey({ ...target, JOURNEY_IDENTITY: "", EXPECTED_RELEASE_IMAGE: privateMode.RELEASE_IMAGE });
+    assert.notEqual(missingIdentity.exitCode, 0);
+    assert.match(missingIdentity.report.reason, /JOURNEY_IDENTITY/);
   } finally {
     await server.stop();
   }

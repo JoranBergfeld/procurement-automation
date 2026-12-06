@@ -28,7 +28,16 @@ export function initTenderWorkspaces(db: DatabaseSync): void {
   db.exec(`CREATE TABLE IF NOT EXISTS tender_workspaces (
     workspace_id TEXT PRIMARY KEY, image BLOB NOT NULL, image_sha256 TEXT NOT NULL, image_bytes INTEGER NOT NULL,
     created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS tender_workspace_assignments (
+    identity TEXT NOT NULL, permission TEXT NOT NULL, status TEXT NOT NULL,
+    PRIMARY KEY (identity, permission)
   )`);
+}
+
+export function hasTenderWorkspacePermission(db: DatabaseSync, identity: string | undefined, permission: string): boolean {
+  return !!identity && !!db.prepare(`SELECT 1 FROM tender_workspace_assignments
+    WHERE identity = ? AND permission = ? AND status = 'active'`).get(identity, permission);
 }
 
 async function withImage<T>(

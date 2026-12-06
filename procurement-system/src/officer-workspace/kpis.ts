@@ -1,9 +1,10 @@
-// This module consumes only synthetic, explicitly scoped measurement evidence.
+// Calculations over explicitly scoped, recorded measurement evidence.
 export type Instant = { instant: string; recordedAt: string; source: string };
 export type Effort = { id: string; subject: string; hours: number; kind: "measured" | "stubbed-estimate";
   source: string; recordedAt: string; supersedes?: string };
-export type Response = { id: string; startedAt: string; submittedAt: string | null; effortCompleteAt: string | null };
-export type Unit = { id: string; workflow: string; unit: "procedure" | "call-off"; createdAt: string;
+export type Response = { id: string; startedAt: string; submittedAt: string | null; effortCompleteAt: string | null;
+  startedRecordedAt?: string; startedSource?: string; submittedRecordedAt?: string | null; submittedSource?: string | null };
+export type Unit = { id: string; workflow: string; unit: "procedure" | "call-off" | "unknown"; createdAt: string;
   buyerEffortCompleteAt: string | null; signatureCompleteAt: string | null; publicationApplicable: boolean | null;
   initiation: Instant[]; publications: Instant[]; signatures: Instant[];
   responses: Response[]; effort: Effort[] };
@@ -87,8 +88,10 @@ export function calculateKpis(evidence: Unit[], asOf: string) {
     const publication = observed(u.publications, cutoff);
     const latestObservedSignature = observed(u.signatures, cutoff, true);
     const signature = u.signatureCompleteAt && timestamp(u.signatureCompleteAt) <= cutoff ? latestObservedSignature : null;
-    const responses = u.responses.filter((r) => timestamp(r.startedAt) <= cutoff).map((r) => ({
-      id: r.id, startedAt: r.startedAt, submitted: r.submittedAt !== null && timestamp(r.submittedAt) <= cutoff,
+    const responses = u.responses.filter((r) => timestamp(r.startedAt) <= cutoff &&
+      timestamp(r.startedRecordedAt ?? r.startedAt) <= cutoff).map((r) => ({
+      id: r.id, startedAt: r.startedAt, submitted: r.submittedAt !== null && timestamp(r.submittedAt) <= cutoff &&
+        timestamp(r.submittedRecordedAt ?? r.submittedAt) <= cutoff,
       effort: effortFor(reports, r.id, r.effortCompleteAt !== null && timestamp(r.effortCompleteAt) <= cutoff),
     }));
     return { id: u.id, workflow: u.workflow, unit: u.unit, createdAt: u.createdAt, initiation, publication, signature,
@@ -100,7 +103,7 @@ export function calculateKpis(evidence: Unit[], asOf: string) {
   });
   const groups: Record<string, typeof units> = {};
   for (const u of units) {
-    const key = u.unit === "procedure" ? u.workflow : `${u.workflow} / call-off`;
+    const key = u.unit === "procedure" ? u.workflow : `${u.workflow} / ${u.unit}`;
     (groups[key] ??= []).push(u);
   }
   const workflows = Object.fromEntries(Object.entries(groups).map(([key, group]) => {
@@ -134,66 +137,8 @@ export function calculateKpis(evidence: Unit[], asOf: string) {
         missingSignature: pub.filter((x) => x.status === "missing-signature").length,
         invalidOrder: pub.filter((x) => x.status === "invalid-order").length } }] as const;
   }));
-  return { asOf, calculationVersion: "synthetic-kpi-v1", scope: "synthetic-local-only", workflows, units };
+  return { asOf, calculationVersion: "recorded-kpi-v1", scope: "recorded-evidence", workflows, units };
 }
 
-function event(instant: string, source: string): Instant { return { instant, recordedAt: instant, source }; }
-function fixture(id: string, workflow: string, initiation: string | null, publication: string | null,
-  signature: string, buyer: number[] | null, supplier: number | null | undefined, submitted = true): Unit {
-  const sources = (value: string | null, name: string) => value ? [event(value, `synthetic ${name}`)] : [];
-  const effort: Effort[] = [];
-  for (const [index, hours] of (buyer ?? []).entries()) effort.push({ id: `${id}-buyer-${index}`, subject: "buyer",
-    hours, kind: "measured", source: "synthetic buyer report", recordedAt: signature });
-  if (supplier != null) effort.push({ id: `${id}-supplier`, subject: "response-1", hours: supplier, kind: "measured",
-    source: "synthetic supplier report", recordedAt: signature });
-  return { id, workflow, unit: "procedure", createdAt: initiation ?? publication ?? signature,
-    buyerEffortCompleteAt: buyer !== null ? signature : null, signatureCompleteAt: signature, publicationApplicable: publication !== null,
-    initiation: sources(initiation, "initiation"), publications: sources(publication, "platform-publication"),
-    signatures: sources(signature, "last required signature"),
-    responses: supplier === undefined ? [] : [{ id: "response-1", startedAt: initiation ?? publication ?? signature,
-      submittedAt: submitted ? signature : null, effortCompleteAt: supplier !== null ? signature : null }], effort };
-}
-
-export function syntheticKpiEvidence(scenario: "KPI-001" | "KPI-002"): Unit[] {
-  if (scenario === "KPI-001") return [
-    fixture("KPI001-OPEN-A", "open-procedure", "2026-01-05T09:00:00+02:00", "2026-01-06T09:00:00+02:00", "2026-01-08T09:00:00+02:00", [1.5, 0.5], 2),
-    fixture("KPI001-OPEN-B", "open-procedure", "2026-01-10T09:00:00+02:00", "2026-01-12T09:00:00+02:00", "2026-01-13T21:00:00+02:00", [1, 1.5], 3),
-    fixture("KPI001-RESTRICTED-A", "restricted-procedure", "2026-01-21T09:00:00+02:00", "2026-01-21T15:00:00+02:00", "2026-01-24T15:00:00+02:00", [3, 1], 1.5),
-    fixture("KPI001-RESTRICTED-B", "restricted-procedure", "2026-01-25T00:00:00+02:00", "2026-01-26T00:00:00+02:00", "2026-01-27T12:00:00+02:00", [1.5, 0.5], 2.5),
-  ];
-  return [
-    fixture("KPI002-OPEN-A", "open-procedure", "2026-01-05T09:00:00+02:00", "2026-01-06T09:00:00+02:00", "2026-01-08T09:00:00+02:00", [1.5], 1.5),
-    fixture("KPI002-OPEN-B", "open-procedure", "2026-01-10T09:00:00+02:00", "2026-01-11T09:00:00+02:00", "2026-01-13T21:00:00+02:00", null, null, false),
-    fixture("KPI002-OPEN-D", "open-procedure", null, "2026-01-15T09:00:00+02:00", "2026-01-17T09:00:00+02:00", [2.5], 2.5),
-    fixture("KPI002-BELOW-THRESHOLD", "below-threshold", "2026-01-20T09:00:00+02:00", null, "2026-01-21T09:00:00+02:00", [2.5], undefined),
-  ];
-}
-
-// Contract journeys record part of the effort through the workspace. The planted fixture supplies the timing events
-// and the other side's effort; the journey side's reports come only from what the actor declared.
-export const kpiJourneys = {
-  "KPI-001": { side: "buyer" as const, cases: ["KPI001-OPEN-A", "KPI001-OPEN-B", "KPI001-RESTRICTED-A", "KPI001-RESTRICTED-B"] },
-  "KPI-002": { side: "supplier" as const, cases: ["KPI002-OPEN-A"] },
-};
-export const kpiFixtureCases = new Set((["KPI-001", "KPI-002"] as const).flatMap((s) => syntheticKpiEvidence(s).map((u) => u.id)));
 export type DeclaredEffort = { id: string; caseReference: string; subject: string; hours: number; kind: "measured" | "stubbed-estimate";
   source: string; recordedAt: string; supersedes: string | null };
-
-export function journeyKpiEvidence(scenario: "KPI-001" | "KPI-002", declared: DeclaredEffort[],
-  complete: { caseReference: string; subject: string; declaredAt: string }[]): Unit[] {
-  const journey = kpiJourneys[scenario];
-  return syntheticKpiEvidence(scenario).map((unit) => {
-    if (!journey.cases.includes(unit.id)) return unit;
-    const buyer = journey.side === "buyer";
-    const own = declared.filter((r) => r.caseReference === unit.id && (r.subject === "buyer") === buyer);
-    const done = complete.find((c) => c.caseReference === unit.id && (c.subject === "buyer") === buyer)?.declaredAt ?? null;
-    // The fixture has one started response per case; a supplier's declared effort belongs to it.
-    const subject = buyer ? "buyer" : unit.responses[0]?.id;
-    return { ...unit,
-      buyerEffortCompleteAt: buyer ? done : unit.buyerEffortCompleteAt,
-      responses: buyer ? unit.responses : unit.responses.map((r) => ({ ...r, effortCompleteAt: done })),
-      effort: [...unit.effort.filter((e) => (e.subject === "buyer") !== buyer),
-        ...(subject ? own.map((r) => ({ id: r.id, subject, hours: r.hours, kind: r.kind, source: r.source, recordedAt: r.recordedAt,
-          ...(r.supersedes ? { supersedes: r.supersedes } : {}) })) : [])] };
-  });
-}

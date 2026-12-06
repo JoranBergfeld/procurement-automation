@@ -2,9 +2,24 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { calculateKpis, syntheticKpiEvidence } from "../../src/officer-workspace/kpis.ts";
+import { calculateKpis } from "../../src/officer-workspace/kpis.ts";
+import { syntheticKpiEvidence } from "../../src/campaign/fixtures/reporting.ts";
 
 const asOf = "2026-03-01T00:00:00Z";
+async function serverAddress(server) {
+  const [chunk] = await Promise.race([
+    once(server.stdout, "data"),
+    once(server, "exit").then(([code]) => { throw new Error(`Workspace exited before startup: ${code}`); }),
+  ]);
+  return `http://127.0.0.1:${JSON.parse(chunk.toString()).port}`;
+}
+async function stopServer(server) {
+  if (server.exitCode === null && server.signalCode === null) {
+    const closed = once(server, "close");
+    server.kill();
+    await closed;
+  }
+}
 test("independently worked complete synthetic populations reconcile by workflow", () => {
   const report = calculateKpis(syntheticKpiEvidence("KPI-001"), asOf);
   const open = report.workflows["open-procedure"];
@@ -101,13 +116,12 @@ test("explicit zero and multiple signature and publication events retain their m
 
 test("local reporting surface is restricted and excludes bid content", async () => {
   const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
-    cwd: new URL("../..", import.meta.url), env: { ...process.env, PORT: "0", CASE_DB: ":memory:" },
+    cwd: new URL("../..", import.meta.url), env: { ...process.env, PORT: "0", CASE_DB: ":memory:", WORKSPACE_PROFILE: "test" },
     stdio: ["ignore", "pipe", "inherit"],
   });
 
   try {
-    const [chunk] = await once(server.stdout, "data");
-    const base = `http://127.0.0.1:${JSON.parse(chunk.toString()).port}`;
+    const base = await serverAddress(server);
     assert.equal((await fetch(`${base}/reporting/kpis/KPI-001`)).status, 401);
     assert.equal((await fetch(`${base}/reporting/kpis/KPI-001`, { headers: { cookie: "mock_session=supplier-case-001" } })).status, 403);
     const response = await fetch(`${base}/reporting/kpis/KPI-001?as_of=2026-03-01T00%3A00%3A00Z`,
@@ -115,32 +129,49 @@ test("local reporting surface is restricted and excludes bid content", async () 
     assert.equal(response.status, 200);
     const text = await response.text(), report = JSON.parse(text);
     assert.equal(report.asOf, "2026-03-01T00:00:00Z");
-    assert.equal(report.calculationVersion, "synthetic-kpi-v1");
-    assert.equal(report.workflows["open-procedure"].buyer.totalHours, 4.5);
+    assert.equal(report.calculationVersion, "recorded-kpi-v1");
+    assert.equal(report.dataset.source_kind, "synthetic");
+    assert.equal(report.profile, "synthetic-or-test");
+    assert.equal(report.workflows["open-procedure"].buyer.totalHours, null);
+    assert.match(report.provenanceNote, /simulated dates/);
     assert.doesNotMatch(text, /SYNTH-CONFIDENTIAL|offer_content|amount_eur/);
     const missing = await (await fetch(`${base}/reporting/kpis/KPI-002?as_of=2026-03-01T00%3A00%3A00Z`,
       { headers: { cookie: "mock_session=ops-kpi-reader-001" } })).json();
     assert.equal(missing.workflows["open-procedure"].buyer.missing, 1);
-    assert.equal(missing.workflows["below-threshold"].publicationToSignature.notApplicable, 1);
+    assert.equal(missing.workflows["below-threshold"].publicationToSignature.unknownApplicability, 1);
+    assert.equal(missing.units.some((unit) => unit.id === "KPI002-OPEN-D"), false);
+    assert.deepEqual([missing.datasetCoverage.configuredItems, missing.datasetCoverage.includedCases,
+      missing.datasetCoverage.status], [4, 3, "incomplete"]);
+    assert.deepEqual(missing.datasetCoverage.unavailableItems.map((item) =>
+      [item.item_reference, item.workflow, item.unit_type]), [["KPI002-OPEN-D", "open-procedure", "procedure"]]);
+    assert.match(missing.datasetCoverage.unavailableItems[0].reason, /No case initiation was recorded/);
+    const unavailable = await fetch(`${base}/reporting/kpis/KPI-002?case=KPI002-OPEN-D&as_of=2026-03-01T00%3A00%3A00Z`,
+      { headers: { cookie: "mock_session=ops-kpi-reader-001" } });
+    assert.equal(unavailable.status, 200);
+    const unavailableReport = await unavailable.json();
+    assert.deepEqual(unavailableReport.units, []);
+    assert.equal(unavailableReport.datasetCoverage.status, "incomplete");
+    const past = await (await fetch(`${base}/reporting/kpis/KPI-002?as_of=2025-01-01T00%3A00%3A00Z`,
+      { headers: { cookie: "mock_session=ops-kpi-reader-001" } })).json();
+    assert.deepEqual([past.datasetCoverage.configuredItems, past.datasetCoverage.includedCases,
+      past.datasetCoverage.withoutCaseEvidenceAtAsOf], [4, 0, 3]);
     assert.equal((await fetch(`${base}/reporting/kpis/KPI-001?as_of=bad`,
       { headers: { cookie: "mock_session=ops-kpi-reader-001" } })).status, 400);
   } finally {
-    server.kill();
-    await once(server, "exit");
+    await stopServer(server);
   }
 });
 
 test("malformed as_of is a client error but calculator failures are server errors", async () => {
   const server = spawn(process.execPath, ["--import", "./tests/end-to-end/fixtures/kpi-fault-hook.mjs", "src/officer-workspace/server.ts"], {
-    cwd: new URL("../..", import.meta.url), env: { ...process.env, PORT: "0", CASE_DB: ":memory:" },
+    cwd: new URL("../..", import.meta.url), env: { ...process.env, PORT: "0", CASE_DB: ":memory:", WORKSPACE_PROFILE: "test" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let errors = "";
   server.stderr.setEncoding("utf8");
   server.stderr.on("data", (chunk) => { errors += chunk; });
   try {
-    const [chunk] = await once(server.stdout, "data");
-    const base = `http://127.0.0.1:${JSON.parse(chunk.toString()).port}`;
+    const base = await serverAddress(server);
     const options = { headers: { cookie: "mock_session=ops-kpi-reader-001" } };
     const invalid = await fetch(`${base}/reporting/kpis/KPI-001?as_of=bad`, options);
     assert.equal(invalid.status, 400);
@@ -149,8 +180,8 @@ test("malformed as_of is a client error but calculator failures are server error
     assert.equal(failed.status, 500);
     assert.match(await failed.text(), /The operation failed/);
   } finally {
-    server.kill();
-    await once(server, "close");
+    await stopServer(server);
   }
-  assert.match(errors, /synthetic calculator failure/);
+  assert.match(errors, /application.request.failed/);
+  assert.doesNotMatch(errors, /synthetic calculator failure/);
 });

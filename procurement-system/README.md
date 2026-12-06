@@ -74,8 +74,18 @@ cd procurement-system
 npm ci
 npm run typecheck
 npm test
-npm start
+WORKSPACE_PROFILE=synthetic npm start
 ```
+
+For PowerShell, start the synthetic workspace with
+`$env:WORKSPACE_PROFILE = 'synthetic'; npm start`. The default `empty` profile
+creates schema without fictional cases, identities or grants; it does not
+provide a configured synthetic login. A workspace containing recorded
+synthetic seeds cannot be reopened as `empty`. Use a separate `CASE_DB` for
+an empty workspace, and review the
+[migration assumptions](../docs/assumptions/fixture-seed-boundary.md)
+before upgrading an existing one. The `test` profile also loads synthetic
+seed data and is selected automatically by `npm test`.
 
 The lockfile uses public npm registry URLs. The release Dockerfile pins both
 Node base images by digest; Dependabot proposes Docker digest updates weekly.
@@ -89,7 +99,7 @@ result. Run `npm run eforms:prepare` before `npm start` if you have not run
 the tests; without the prepared rules every notice validation is inconclusive.
 
 Open `http://127.0.0.1:3000`, select the fictional officer, and create a
-synthetic case. A reference must end in `-SYNTHETIC`. Choose an agent mode and
+synthetic case. Choose an agent mode and
 record the reason; this is manual, non-randomised assignment, not matching.
 For agents-off, enter a quantity and prepare and approve the requirements
 yourself. The case-scoped agent runtime and supplier gateway refuse agents for

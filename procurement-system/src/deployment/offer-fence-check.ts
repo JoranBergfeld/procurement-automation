@@ -16,9 +16,13 @@ await once(server, "listening");
 const address = server.address();
 if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");
 try {
+  const identity = process.env.JOURNEY_IDENTITY;
+  const recoveryIdentity = process.env.JOURNEY_RECOVERY_OPERATOR;
+  if (!identity || !recoveryIdentity) throw new Error("JOURNEY_IDENTITY and JOURNEY_RECOVERY_OPERATOR are required");
   const result = await runJourney({
     target: `http://127.0.0.1:${address.port}`, accessKey: process.env.SYNTHETIC_ACCESS_KEY ?? "",
-    expectedImage: process.env.RELEASE_IMAGE ?? "", checkRelease: false, warmupSeconds: 0, attemptTimeoutMs: 60_000, requireOfferConfirmation: true,
+    expectedImage: process.env.RELEASE_IMAGE ?? "", identity, recoveryIdentity,
+    checkRelease: false, warmupSeconds: 0, attemptTimeoutMs: 60_000, requireOfferConfirmation: true,
   });
   console.log(JSON.stringify({ check: "offer-confirmation-boundary", status: result.status, at: new Date().toISOString(),
     confirmation_mode: process.env.OFFER_CONFIRMATION_MODE ?? null, synthetic_only: true, ...result.details }));

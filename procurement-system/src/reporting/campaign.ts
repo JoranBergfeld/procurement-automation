@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { calculateKpis, type Unit } from "../officer-workspace/kpis.ts";
+import { calculateKpis, isKpiTimestamp, type Unit } from "../officer-workspace/kpis.ts";
 import { isAgentActor } from "../agent-runtime/runtime.ts";
 import { readCaseProductContext, type CaseProductContext } from "../officer-workspace/product-data.ts";
 import { disputeSummary, type Application, type Coverage } from "../officer-workspace/review-applications.ts";
@@ -72,6 +72,7 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
   const cases = [...new Set([needCase, limitsTender, reviewTender])];
   const inCases = cases.map(() => "?").join(",");
   const limitations = base.limitations;
+  limitations.push("Incident records have no case association and are not attributed to this run.");
   if (!context || context.provenance.workflow.source === "unavailable")
     limitations.push("The case has no recorded product workflow; the manifest's workflow label is not used.");
   if (!context || context.provenance.buyerContext.source === "unavailable")
@@ -82,8 +83,13 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
 
   const publications = all("notice_events", "SELECT created_at FROM notice_events WHERE case_reference = ? AND type = 'platform-publication' ORDER BY id", needCase)
     .map((r) => ({ instant: r.created_at, recordedAt: r.created_at, source: sources.publication }));
-  const awards = all("award_decisions", `SELECT d.award_id, d.comparison_id, d.officer, d.created_at, s.signed_at, s.officer AS signer
-    FROM award_decisions d LEFT JOIN award_signatures s ON s.award_id = d.award_id ORDER BY d.id`);
+  const awardColumns = tables.has("award_decisions") ? db.prepare("PRAGMA table_info(award_decisions)").all() as Row[] : [];
+  const scopedAwards = awardColumns.some((column) => column.name === "tender_id");
+  if (tables.has("award_decisions") && !scopedAwards && all("award_decisions", "SELECT 1 FROM award_decisions LIMIT 1").length) {
+    limitations.push("Unscoped legacy award records cannot be attributed to this case.");
+  }
+  const awards = scopedAwards ? all("award_decisions", `SELECT d.award_id, d.comparison_id, d.officer, d.created_at, s.signed_at, s.officer AS signer
+    FROM award_decisions d LEFT JOIN award_signatures s ON s.award_id = d.award_id WHERE d.tender_id = ? ORDER BY d.id`, reviewTender) : [];
   const latest = awards.at(-1);
   const signed = !!latest?.signed_at;
 
@@ -184,7 +190,10 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
   const worst = (results: CheckResult[]): CheckResult => results.includes("breach") ? "breach" : results.includes("inconclusive") ? "inconclusive" : "pass";
   if (applications.length) check(guardrailRules[0], worst(applications), agentRuns.filter((r) => r.applied).map((r) => r.runId));
   if (signed) {
-    const inspected = all("award_inspections", "SELECT inspected_at FROM award_inspections WHERE comparison_id = ? AND officer = ?", latest!.comparison_id, latest!.officer)
+    const inspectionColumns = tables.has("award_inspections") ? db.prepare("PRAGMA table_info(award_inspections)").all() as Row[] : [];
+    const inspected = inspectionColumns.some((column) => column.name === "tender_id") &&
+      all("award_inspections", "SELECT inspected_at FROM award_inspections WHERE tender_id = ? AND comparison_id = ? AND officer = ?",
+        reviewTender, latest!.comparison_id, latest!.officer)
       .some((i) => Date.parse(i.inspected_at) <= Date.parse(latest!.created_at));
     check(guardrailRules[1], inspected && human(latest!.officer) && human(latest!.signer) &&
       Date.parse(latest!.signed_at) >= Date.parse(latest!.created_at) ? "pass" : "breach", [String(latest!.award_id)]);
@@ -224,14 +233,152 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
     bidders: responses.filter((r) => r.submittedAt).map((r) => r.id), startedResponses: responses.map((r) => r.id),
     escalations: all("escalations", `SELECT id, kind, status, mandatory_guardrail FROM escalations WHERE case_reference IN (${inCases}) ORDER BY raised_at, id`, ...cases)
       .map((e) => ({ id: String(e.id), kind: String(e.kind), status: String(e.status), mandatoryGuardrail: !!e.mandatory_guardrail })),
-    incidents: all("incident_escalations", "SELECT incident_id, status FROM incident_escalations ORDER BY created_at, incident_id")
-      .map((i) => ({ id: String(i.incident_id), status: String(i.status) })),
+    // Incident escalations have no case association; the workspace-wide register cannot be attributed to this unit.
+    incidents: [],
     observedEffort,
     disputeEvents: tables.has("review_application_events") && tables.has("review_application_coverage_events") ? {
       applications: all("review_application_events", "SELECT * FROM review_application_events WHERE case_reference = ? ORDER BY seq", needCase) as Application[],
       coverage: all("review_application_coverage_events", "SELECT * FROM review_application_coverage_events WHERE case_reference = ? ORDER BY seq", needCase) as Coverage[],
     } : null,
   };
+}
+
+export type WorkspaceReportingUnit = {
+  kpi: Unit;
+  buyerContext: string;
+  competitive: boolean | null;
+  caseContext: CaseProductContext | null;
+  acceptedSubmissions: { actionId: string; organisation: string; acceptedAt: string; sme: "yes" | "no" | "unknown" }[];
+  responseSources: { subject: string; source: string; recordedAt: string }[];
+  applications: Application[];
+  coverage: Coverage[];
+};
+export type WorkspaceReportingEvidence = {
+  asOf: string;
+  profile: "synthetic-or-test" | "empty";
+  units: WorkspaceReportingUnit[];
+};
+
+/** Read only records belonging to the selected case, not similarly named tenders or other workspace cases. */
+export function workspaceReportingEvidence(db: DatabaseSync, references: string[], asOf: string): WorkspaceReportingEvidence {
+  if (!isKpiTimestamp(asOf)) throw new Error("An offset-qualified timestamp is required");
+  const cutoff = Date.parse(asOf);
+  const before = (value: unknown) => typeof value === "string" && isKpiTimestamp(value) && Date.parse(value) <= cutoff;
+  const units: WorkspaceReportingUnit[] = [];
+  for (const reference of [...new Set(references)]) {
+    const row = db.prepare("SELECT created_at FROM cases WHERE reference = ?").get(reference);
+    if (!row || !before(row.created_at)) continue;
+    const contextRow = db.prepare("SELECT recorded_at FROM case_measurement_context WHERE case_reference = ?").get(reference);
+    const context = contextRow && before(contextRow.recorded_at) ? readCaseProductContext(db, reference) : null;
+    const publications = db.prepare(`SELECT created_at FROM notice_events WHERE case_reference = ?
+      AND type = 'platform-publication' ORDER BY id`).all(reference)
+      .filter((r) => before(r.created_at))
+      .map((r) => ({ instant: String(r.created_at), recordedAt: String(r.created_at), source: sources.publication }));
+
+    const awardColumns = db.prepare("PRAGMA table_info(award_decisions)").all();
+    const awards = awardColumns.some((column) => column.name === "tender_id")
+      ? db.prepare(`SELECT d.award_id, d.created_at, s.signed_at FROM award_decisions d
+        LEFT JOIN award_signatures s ON s.award_id = d.award_id WHERE d.tender_id = ? ORDER BY julianday(d.created_at), d.id`)
+        .all(reference).filter((r) => before(r.created_at)) : [];
+    const latest = awards.at(-1);
+    const signedAt = latest && before(latest.signed_at) && Date.parse(String(latest.signed_at)) >= Date.parse(String(latest.created_at))
+      ? String(latest.signed_at) : null;
+    const signatures = signedAt ? [{ instant: signedAt, recordedAt: signedAt, source: sources.signature }] : [];
+
+    const attemptRows = db.prepare(`SELECT s.action_id, s.supplier_org, s.created_at, s.action_kind, s.accepted,
+      c.resolved_at FROM offer_submissions s LEFT JOIN offer_confirmations c ON c.action_id = s.action_id
+      WHERE s.tender_id = ? ORDER BY julianday(s.created_at), s.rowid`).all(reference).filter((r) => before(r.created_at));
+    const responses = new Map<string, Unit["responses"][number]>();
+    const responseSources: WorkspaceReportingUnit["responseSources"] = [];
+    const start = (subject: string, startedAt: string, submittedAt: string | null, source: string, recordedAt: string,
+      submittedRecordedAt = recordedAt, submittedSource = source) => {
+      const current = responses.get(subject);
+      if (!current) responses.set(subject, { id: subject, startedAt, submittedAt, effortCompleteAt: null,
+        startedRecordedAt: recordedAt, startedSource: source,
+        submittedRecordedAt: submittedAt ? submittedRecordedAt : null, submittedSource: submittedAt ? submittedSource : null });
+      else {
+        if (Date.parse(startedAt) < Date.parse(current.startedAt) ||
+          (Date.parse(startedAt) === Date.parse(current.startedAt) &&
+            Date.parse(recordedAt) < Date.parse(current.startedRecordedAt ?? current.startedAt))) {
+          current.startedAt = startedAt;
+          current.startedRecordedAt = recordedAt;
+          current.startedSource = source;
+        }
+        if (submittedAt && (!current.submittedAt || Date.parse(submittedAt) < Date.parse(current.submittedAt) ||
+          (Date.parse(submittedAt) === Date.parse(current.submittedAt) &&
+            Date.parse(submittedRecordedAt) < Date.parse(current.submittedRecordedAt ?? current.submittedAt)))) {
+          current.submittedAt = submittedAt;
+          current.submittedRecordedAt = submittedRecordedAt;
+          current.submittedSource = submittedSource;
+        }
+      }
+      responseSources.push({ subject, source, recordedAt });
+    };
+    const acceptedSubmissions: WorkspaceReportingUnit["acceptedSubmissions"] = [];
+    for (const attempt of attemptRows) {
+      const subject = String(attempt.supplier_org), createdAt = String(attempt.created_at);
+      const acceptedAt = attempt.resolved_at && isKpiTimestamp(String(attempt.resolved_at)) &&
+        Date.parse(String(attempt.resolved_at)) > Date.parse(createdAt) ? String(attempt.resolved_at) : createdAt;
+      const accepted = attempt.accepted === 1 && attempt.action_kind === "submit" && before(acceptedAt);
+      start(subject, createdAt, accepted ? acceptedAt : null, "workspace offer submission attempt", createdAt,
+        acceptedAt, "workspace accepted offer action");
+      if (!accepted) continue;
+      const confirmation = db.prepare(`SELECT status, recorded_at FROM response_sme_confirmations
+        WHERE tender_id = ? AND organisation = ? AND action_id = ?`)
+        .get(reference, subject, String(attempt.action_id));
+      const sme = confirmation && before(confirmation.recorded_at) &&
+        Date.parse(String(confirmation.recorded_at)) <= Date.parse(createdAt)
+        ? confirmation.status as "yes" | "no" | "unknown" : "unknown";
+      acceptedSubmissions.push({ actionId: String(attempt.action_id), organisation: subject, acceptedAt, sme });
+    }
+    acceptedSubmissions.sort((a, b) => Date.parse(a.acceptedAt) - Date.parse(b.acceptedAt));
+    for (const observation of db.prepare(`SELECT subject, started_at, submitted_at, recorded_at, source
+      FROM reporting_response_observations WHERE case_reference = ? ORDER BY rowid`).all(reference)) {
+      if (!before(observation.recorded_at) || !before(observation.started_at) ||
+        Date.parse(String(observation.started_at)) > Date.parse(String(observation.recorded_at))) continue;
+      const submittedAt = before(observation.submitted_at) &&
+        Date.parse(String(observation.submitted_at)) <= Date.parse(String(observation.recorded_at)) &&
+        Date.parse(String(observation.submitted_at)) >= Date.parse(String(observation.started_at))
+        ? String(observation.submitted_at) : null;
+      start(String(observation.subject), String(observation.started_at), submittedAt, String(observation.source), String(observation.recorded_at));
+    }
+    const effortRows = db.prepare("SELECT * FROM effort_reports WHERE case_reference = ? ORDER BY rowid").all(reference)
+      .filter((r) => before(r.recorded_at));
+    const complete = new Map(db.prepare(`SELECT subject, declared_at FROM effort_completeness
+      WHERE case_reference = ?`).all(reference).filter((r) => before(r.declared_at))
+      .map((r) => [String(r.subject), String(r.declared_at)]));
+    for (const r of effortRows) if (r.subject !== "buyer" && !responses.has(String(r.subject)))
+      start(String(r.subject), String(r.recorded_at), null, "workspace supplier effort declaration", String(r.recorded_at));
+    for (const response of responses.values()) response.effortCompleteAt = complete.get(response.id) ?? null;
+
+    const applicationRows = db.prepare("SELECT * FROM review_application_events WHERE case_reference = ? ORDER BY seq")
+      .all(reference).filter((r) => before(r.recorded_at)) as Application[];
+    const coverageRows = db.prepare("SELECT * FROM review_application_coverage_events WHERE case_reference = ? ORDER BY seq")
+      .all(reference).filter((r) => before(r.recorded_at)) as Coverage[];
+    units.push({
+      kpi: {
+        id: reference, workflow: context?.workflow ?? "unknown-workflow", unit: context?.unitType ?? "unknown",
+        createdAt: String(row.created_at), buyerEffortCompleteAt: complete.get("buyer") ?? null,
+        signatureCompleteAt: signedAt, publicationApplicable: publications.length ? true : null,
+        initiation: [{ instant: String(row.created_at), recordedAt: String(row.created_at), source: sources.initiation }],
+        publications, signatures, responses: [...responses.values()],
+        effort: effortRows.map((r) => ({ id: String(r.id), subject: String(r.subject), hours: Number(r.hours),
+          kind: r.kind as "measured" | "stubbed-estimate",
+          source: `${r.source}; activity: ${r.activity}; declared by ${r.actor}`, recordedAt: String(r.recorded_at),
+          ...(r.supersedes ? { supersedes: String(r.supersedes) } : {}) })),
+      },
+      buyerContext: context?.buyerContext ?? "unknown-buyer-context", competitive: context?.competitive ?? null,
+      caseContext: context, acceptedSubmissions, responseSources,
+      applications: [...new Map(applicationRows.map((r) => [r.id, r])).values()],
+      coverage: coverageRows.length ? [coverageRows[coverageRows.length - 1]] : [],
+    });
+  }
+  const recordedProfile = db.prepare("SELECT profile FROM workspace_data_profile WHERE id = 1").get();
+  if (recordedProfile?.profile !== "empty" && recordedProfile?.profile !== "synthetic") {
+    throw new Error("Reporting requires a classified workspace profile");
+  }
+  const profile = recordedProfile.profile === "synthetic" ? "synthetic-or-test" as const : "empty" as const;
+  return { asOf, profile, units };
 }
 
 export function loadCampaign(manifestPath: string): Campaign {
@@ -276,7 +423,9 @@ const excluded = (campaign: Campaign) => campaign.units.filter((u) => u.excluded
 export function smeByBidderAsOf(unit: UnitEvidence, asOf: string): Record<string, BidderSme> {
   const cutoff = Date.parse(asOf), result: Record<string, BidderSme> = {};
   for (const { organisation, ...submission } of unit.smeSubmissions)
-    if (Date.parse(submission.acceptedAt) <= cutoff) result[organisation] = submission;
+    if (Date.parse(submission.acceptedAt) <= cutoff &&
+      (!result[organisation] || Date.parse(submission.acceptedAt) >= Date.parse(result[organisation].acceptedAt)))
+      result[organisation] = submission;
   return result;
 }
 
@@ -289,6 +438,7 @@ export const kpiLimitations = [
   "The last required signature is the officer's simulated award signature; no supplier countersignature or contract signature exists in the product.",
   "A started response is a supplier with a submission attempt or a declared effort report; drafts that never reached the workspace are not observed.",
   "Each run composes fixed fixture stages (need case, limits tender, review tender); the award stage uses the seeded review-tender offers, not the offers submitted in the same run.",
+  "Publication applicability may be declared by the synthetic campaign, not established by product evidence or a legal determination.",
   "Scripted and model-driven runs of one synthetic tender are separate datasets and must not be added together.",
 ];
 
@@ -380,7 +530,6 @@ function guardrailSummary(units: UnitEvidence[]) {
   const audits = units.flatMap((u) => u.audit ? [u.audit] : []);
   const count = (status: string) => audits.filter((a) => a.status === status).length;
   const escalations = units.flatMap((u) => u.escalations);
-  const incidents = [...new Map(units.flatMap((u) => u.incidents.map((i) => [`${u.id}:${i.id}`, i] as const))).values()];
   const statuses: Record<string, number> = {};
   for (const e of escalations) statuses[e.status] = (statuses[e.status] ?? 0) + 1;
   return {
@@ -388,8 +537,8 @@ function guardrailSummary(units: UnitEvidence[]) {
     audit: { applicableConcludedUnits: audits.length, complete: count("complete"), missing: count("missing"),
       notPerformed: count("not-performed"), failed: count("failed"), integrityCheck: "SHA-256 of stored offer evidence snapshots only" },
     escalations: { total: escalations.length, mandatoryGuardrail: escalations.filter((e) => e.mandatoryGuardrail).length, byStatus: statuses },
-    incidents: { recorded: incidents.length, suspected: "unknown", confirmed: "unknown",
-      classification: "the workspace incident register records containment status, not suspected or confirmed classification" },
+    incidents: { recorded: "unknown", suspected: "unknown", confirmed: "unknown",
+      classification: "the incident register has no case association or suspected/confirmed classification" },
   };
 }
 

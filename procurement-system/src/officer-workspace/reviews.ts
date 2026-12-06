@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { evaluationAgent, type EvaluationAssessment } from "../agent-runtime/evaluation.ts";
-import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun } from "../agent-runtime/runtime.ts";
+import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun, qualificationScenario } from "../agent-runtime/runtime.ts";
 import { initReviewTenders, reviewPermission, tenderRoute } from "./review-tenders.ts";
 import { hasPendingOfferActions } from "./offers.ts";
 
@@ -221,14 +221,11 @@ export async function handleReviews(
   const values = await form(req);
   const now = new Date().toISOString();
   if (agentRoute?.[2] === "qualification") {
-    const scenario = values.get("case_id") ?? "";
-    const path = values.get("path");
-    const contractHash = values.get("contract_hash") ?? "";
-    if (!["REVIEW-001", "REVIEW-002"].includes(scenario) || (path !== "scripted" && path !== "synthetic") ||
-      !/^[0-9a-f]{64}$/.test(contractHash)) {
+    const scenario = qualificationScenario(values, "case_id");
+    if (!scenario) {
       json(res, 409, { status: "invalid-scenario-metadata" }); return true;
     }
-    json(res, 200, qualificationAttemptFromRun(db, agentRoute[1], { caseId: scenario, path, contractHash })); return true;
+    json(res, 200, qualificationAttemptFromRun(db, agentRoute[1], scenario)); return true;
   }
   if (agentRoute?.[2] === "decision") {
     const decision = values.get("decision");

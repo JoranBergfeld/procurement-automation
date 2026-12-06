@@ -1,19 +1,26 @@
 # Fixture seed boundary
 
-**Status:** Partial synthetic implementation under delegation for
+**Status:** Synthetic implementation under delegation for
 [#146](https://github.com/JoranBergfeld/procurement-automation/issues/146),
-pending owner ratification. This is not authorization for real data or a
-claim that the issue's acceptance criteria are met.
+pending owner ratification, with acceptance and deployment evidence still
+open. This is not authorization for real data or a claim that the issue's
+acceptance criteria are met.
 
 ## Context and decision
 
-The access, case-limits, offer, supplier-observation, review and award
-initializers now create their tables separately from their synthetic people,
-cases, permissions, policies, offers and evidence. The existing synthetic workspace initializer
-explicitly calls the corresponding seed modules in `src/campaign/fixtures/`;
-the rest of the workspace still contains and seeds fixtures in product
-modules. Consequently this is **not** yet a workspace-wide synthetic/test
-profile. Other product modules still contain fixture-specific branches.
+The workspace initializer creates schema separately from synthetic people,
+cases, permissions, policies, offers, contexts and evidence. The default
+`empty` profile creates schema without synthetic seeds; an explicit
+`WORKSPACE_PROFILE=synthetic` or `test` applies the versioned seed modules in
+`src/campaign/fixtures/`. A workspace with recorded synthetic migrations
+cannot be opened as `empty`. The existing deployment templates explicitly
+select `synthetic`; the independent campaign and deployment of these changes
+have not been run.
+
+The local synthetic recovery probe's case and limits are seeded during
+workspace initialization rather than lazily at the first marker submission.
+This changes when that fictional case is present in the workspace; it is not
+evidence of an actual recovery exercise.
 
 Access case scope and content, mock members, the case's applicable limits
 policy and limit permissions are read from records rather than fixture-name
@@ -33,8 +40,13 @@ configured tender records rather than fixture IDs. Their officer and auditor
 views require active case-scoped assignments. The offer register also requires
 an assignment for the requested case; an older wildcard grant is not sufficient.
 The synthetic confirmation-exercise controller can schedule only tenders
-explicitly listed for that exercise. A missing offer-procedure record is
+explicitly listed for that exercise and assigned to that controller. A missing offer-procedure record is
 reported as unavailable and prevents submission rather than implying readiness.
+
+Gateway message-log and client-route views use recorded reader assignments
+scoped by caller and view instead of fixed reader names. The synthetic seeds
+retain wildcard caller grants for the existing campaign auditors; this is a
+broad synthetic-only grant, not case-level or real-account authorization.
 
 Review and award routes use stored tender configuration and active,
 organisation-matched case assignments. Their fixture tenders are seeded from
@@ -52,33 +64,73 @@ existing workspace, the first initialization adds the new configuration
 records without overwriting existing rows; subsequent initializations do not
 recreate deleted configuration or reverse revoked assignments. Future changes
 that need to seed additional records require a new versioned migration, not
-editing an already-applied seed and expecting it to run again. The
-negotiation-case seed added on main also uses this mechanism so it cannot
-restore removed offer memberships or negotiation grants on reinitialization.
-Other, not-yet extracted initializers can still seed overlapping tables.
+editing an already-applied seed and expecting it to run again. Each migration
+and its marker commit together; a failed migration leaves no partial seed.
+An existing populated workspace without a recorded profile cannot silently
+open as `empty`; it requires explicit classification before initialization.
+The first
+application of a new migration cannot distinguish a never-provisioned grant
+from one intentionally removed before that migration; the
+[assumption record](../assumptions/fixture-seed-boundary.md) requires review
+of an existing workspace before migration.
 
-CI checks known fixture-identifier patterns against an exact, per-file
-baseline and rejects increases relative to the pull request base. Removing a
-reference also requires removing its baseline entry. The separate `--strict`
-mode fails while any recognized product-path references remain. This is a
-temporary ratchet, not the strict zero-fixture guard required by #146; it
-cannot recognize every possible fictional name or fixture value.
+Notice validation contexts, recovery configuration, qualification,
+transparency, incident and workspace access assignments are stored records
+rather than fixture-specific routing. Notice validation events and accepted
+requirement proposals bind to a hash of the active context; changed, revoked
+or unbound contexts require a new validation or proposal. Legacy validation
+passes without a context hash cannot authorize publication. A local pass is
+not TED approval or legal assurance. The requirement version prefix may be
+configured as fixture data, or derived from the case and prior version records;
+the product does not strip a fixture suffix from arbitrary references.
+Supplier transparency records combine stored snapshots with later scoped
+operational events and disclosures. A matching snapshot digest covers its
+case, organisation, scope and stored content; it is stored with that content,
+not independent or immutable assurance. Completeness is an explicit
+snapshot assertion and becomes unknown when later, unhashed evidence is
+included.
+
+Qualification-attempt metadata accepts bounded scenario identifiers rather
+than a fixed list of campaign contracts. The supplied contract hash and
+scenario remain caller-provided metadata; the resulting attempt remains
+inconclusive until an independent evaluator assesses it.
+
+KPI, outcomes and business-case reports read selected workspace records.
+The reporting views select their kind and dataset independently rather than
+branching on a contract identifier; synthetic campaign selectors use the new
+`/reporting/views/<kind>/<dataset>/<surface>` route. This replaces the earlier
+contract-specific route. An item without a recorded case initiation is marked
+unavailable rather than given an invented initiation. The outcome and
+business-case contract datasets are not yet seeded, so their dataset-specific
+views return not found. The legacy missing-data KPI contract also assumes
+response-population completeness that the records do not establish. These
+are campaign compatibility gaps, not evidence that the campaign passes.
+
+CI checks known fixture-identifier patterns in product source and fails on
+every recognized occurrence, without a baseline. Synthetic campaign and
+test-seed directories are excluded. This is a strict check for its defined
+patterns, not proof that every possible fictional value or fixture-dependent
+behavior has been detected. In particular, the existing Entra platform-admin
+bootstrap still binds to synthetic principal names in `identity/accounts.ts`;
+the guard does not detect those names. Removing that binding belongs to #203,
+so #146's no-fixture-identifier acceptance criterion is not yet established.
 
 ## Consequences and remaining work
 
-- At this revision, the ratchet records 87 recognized references in 13
-  product files. Other fixture values and branches may not match the patterns.
-- A test inserts a non-fixture case and its configuration directly into SQLite
-  and exercises access, limits, a manually reviewed clarification, offer
+- A test creates a non-fixture case through the interface, inserts its remaining
+  configuration directly into SQLite, and exercises access, limits, a manually reviewed clarification, offer
   submission, scoped observations, scripted review and a simulated signed
   award on that case. It does not establish that a user can create all
   configuration through the interface, that agent-assisted review works for
   arbitrary criteria, or that all other journeys work on that case.
-- Remaining modules still contain case, policy, identity and text fixtures;
-  extract and profile-gate them, remove their fixture-specific authorization
-  and routing, and compute reporting from product records. Switch CI to the
-  strict check only after eliminating the exceptions and extending detection
-  as needed.
+- The legacy award migration now refuses populated default-scoped tables whose
+  attribution cannot be established and leaves rows from tables without scope
+  unscoped. An authorized resolution is still needed; see the
+  [award amendment](review-award-contract-tenders.md).
+- Synthetic identity fixtures and their configuration are not a substitute for
+  real-account, institution- and case-scoped authorization in #203. Existing
+  clarification agent pins require qualification and an authorised human
+  checkpoint; the [repin route](buyer-clarification-agent.md) is not implemented.
 - The full independent synthetic campaign and the #148 agents-off comparison
   remain unverified. Synthetic assignments and mock-member tokens do not
   establish real identity, authority or legal eligibility.

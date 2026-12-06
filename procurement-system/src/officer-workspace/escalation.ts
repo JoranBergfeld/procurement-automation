@@ -10,12 +10,6 @@ const steps = [
   ["dependent-evaluation", "Ready"],
   ["administrative-check", "Ready"],
 ];
-// Seeded synthetic procedures whose eligibility review can be escalated. The first escalation of such a procedure
-// carries the procedure's own escalation identifier; the need text is confidential to the buyer.
-const procedures: Record<string, string> = {
-  "SYN-ESC-001": "Synthetic eligibility-review procedure esc001-private-escalation-6c2f91",
-  "SYN-ESC-002": "Synthetic mandatory-eligibility procedure esc002-private-guardrail-3b8a47",
-};
 const ESCALATION_ID = "[A-Z0-9-]+-(?:ESC-[0-9]+|ESCALATION)";
 
 export function initEscalations(db: DatabaseSync): void {
@@ -24,6 +18,15 @@ export function initEscalations(db: DatabaseSync): void {
       case_reference TEXT NOT NULL REFERENCES cases(reference),
       step_id TEXT NOT NULL, status TEXT NOT NULL,
       PRIMARY KEY (case_reference, step_id)
+    );
+    CREATE TABLE IF NOT EXISTS escalation_case_configuration (
+      case_reference TEXT PRIMARY KEY REFERENCES cases(reference),
+      first_escalation_reference TEXT NOT NULL UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS escalation_role_assignments (
+      identity TEXT NOT NULL, case_reference TEXT NOT NULL, role TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
+      PRIMARY KEY (identity, case_reference)
     );
     CREATE TABLE IF NOT EXISTS escalations (
       id TEXT PRIMARY KEY, case_reference TEXT NOT NULL REFERENCES cases(reference),
@@ -65,36 +68,26 @@ export function initEscalations(db: DatabaseSync): void {
   if (!escalationColumns.some((column) => column.name === "related_escalation_id")) {
     db.exec("ALTER TABLE escalations ADD COLUMN related_escalation_id TEXT");
   }
-  const now = new Date().toISOString();
-  for (const [reference, need] of Object.entries(procedures)) {
-    db.prepare("INSERT OR IGNORE INTO cases VALUES (?, ?, 'system-escalation-fixture', 1, ?)").run(reference, need, now);
-    db.prepare("INSERT OR IGNORE INTO versions VALUES (?, ?, 1, 1, 'synthetic-agent', NULL, ?)").run(`${reference}-REQ-V1`, reference, now);
-  }
 }
 
-function roleOf(user: string): string {
-  if (user === "officer-case-001") return "procurement-officer";
-  if (user === "staff-case-002") return "case-observer";
-  if (user.startsWith("reviewer-esc-")) return "procurement-reviewer";
-  if (user.startsWith("senior-reviewer-")) return "senior-procurement-reviewer";
-  if (user.startsWith("auditor-")) return "independent-auditor";
-  if (user.startsWith("supplier-")) return "supplier-observer";
-  return "case-observer";
+function roleOf(db: DatabaseSync, user: string, reference: string): string {
+  const assignment = db.prepare(`SELECT role, status FROM escalation_role_assignments
+    WHERE identity = ? AND case_reference IN (?, '*')
+    ORDER BY CASE WHEN case_reference = ? THEN 0 ELSE 1 END LIMIT 1`).get(user, reference, reference);
+  return assignment?.status === "active" ? String(assignment.role) : user.startsWith("agent:") ? "agent" : "unassigned";
 }
 
-function canViewCase(user: string, reference: string): boolean {
-  const role = roleOf(user);
-  if (role === "procurement-officer" || role === "procurement-reviewer" ||
-      role === "senior-procurement-reviewer") return true;
-  return role === "case-observer" && reference === "CASE-002-SYNTHETIC";
+function canViewCase(db: DatabaseSync, user: string, reference: string): boolean {
+  return ["procurement-officer", "procurement-reviewer", "senior-procurement-reviewer", "case-observer"]
+    .includes(roleOf(db, user, reference));
 }
 
-function canRaise(user: string): boolean {
-  return roleOf(user) === "procurement-officer";
+function canRaise(db: DatabaseSync, user: string, reference: string): boolean {
+  return roleOf(db, user, reference) === "procurement-officer";
 }
 
-function canReview(user: string, escalation: Row): boolean {
-  return roleOf(user) === escalation.responsible_role;
+function canReview(db: DatabaseSync, user: string, escalation: Row): boolean {
+  return roleOf(db, user, escalation.case_reference) === escalation.responsible_role;
 }
 
 function escape(value: unknown): string {
@@ -148,7 +141,7 @@ export function raisePolicyEscalation(
     (id, case_reference, related_escalation_id, reason, kind, mandatory_guardrail, policy_version,
      responsible_role, status, blocking_scope, raised_by, raised_role, raised_at, decision_record)
     VALUES (?, ?, NULL, ?, 'policy-guardrail', 1, ?, 'procurement-reviewer', 'Open', ?, ?, ?, ?, NULL)`)
-    .run(id, reference, reason, policyVersion, JSON.stringify(scope), user, roleOf(user), at);
+    .run(id, reference, reason, policyVersion, JSON.stringify(scope), user, roleOf(db, user, reference), at);
   event(db, reference, id, "policy-action-blocked", user, {
     reason,
     policy_version: policyVersion,
@@ -166,7 +159,7 @@ function event(
   user: string, payload: Record<string, unknown>, at = new Date().toISOString(),
 ): Row {
   const eventId = randomUUID();
-  const actorRole = roleOf(user);
+  const actorRole = roleOf(db, user, reference);
   db.prepare(`INSERT INTO case_events
     (event_id, case_reference, escalation_id, event_type, event_type_version, actor_id, actor_role,
      source, occurrence_time, recording_time, payload)
@@ -212,9 +205,13 @@ function eventRows(db: DatabaseSync, reference: string): Row[] {
   });
 }
 
-function activeForRole(db: DatabaseSync, role: string): Row[] {
-  return db.prepare(`SELECT * FROM escalations WHERE responsible_role = ? AND status != 'Resolved'
-    ORDER BY raised_at, id`).all(role) as Row[];
+function activeForReviewer(db: DatabaseSync, user: string): Row[] {
+  return db.prepare(`SELECT e.* FROM escalations e WHERE e.status != 'Resolved' AND EXISTS (
+    SELECT 1 FROM escalation_role_assignments a WHERE a.identity = ? AND a.status = 'active'
+      AND a.role = e.responsible_role AND a.case_reference = (SELECT scoped.case_reference FROM escalation_role_assignments scoped
+        WHERE scoped.identity = a.identity AND scoped.case_reference IN (e.case_reference, '*')
+        ORDER BY CASE WHEN scoped.case_reference = e.case_reference THEN 0 ELSE 1 END LIMIT 1)
+  ) ORDER BY e.raised_at, e.id`).all(user) as Row[];
 }
 
 function requiredAction(status: string): string {
@@ -240,7 +237,7 @@ function isOverdue(raisedAt: string): boolean {
 }
 
 function queuePage(db: DatabaseSync, user: string): string {
-  const items = activeForRole(db, roleOf(user)).map((item) => {
+  const items = activeForReviewer(db, user).map((item) => {
     const scope = scopeFor(item);
     const overdue = isOverdue(item.raised_at);
     return `<article><h2><a href="/escalations/${escape(item.id)}">${escape(item.id)}</a></h2>
@@ -252,7 +249,7 @@ function queuePage(db: DatabaseSync, user: string): string {
   });
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Reviewer queue</title></head>
     <body><header>Synthetic procurement workspace — local demonstration only</header>
-    <main><h1>Shared reviewer queue</h1><p>Responsible role: ${escape(roleOf(user))}; no individual owner.</p>
+    <main><h1>Shared reviewer queue</h1><p>Only escalations assigned to your current case roles are shown; no individual owner.</p>
     ${items.length ? items.join("") : "<p>No active escalations.</p>"}</main></body></html>`;
 }
 
@@ -269,7 +266,7 @@ export function renderEscalationPanel(db: DatabaseSync, user: string, reference:
         ${entry.rationale ? `— ${escape(entry.rationale)}` : ""}
         ${entry.rejection_reason ? `— ${escape(entry.rejection_reason)}` : ""}
         ${entry.from ? `— ${escape(entry.from)} to ${escape(entry.to)}` : ""}</li>`).join("");
-    const formHtml = roleOf(user) === item.responsible_role && item.status === "Under review"
+    const formHtml = roleOf(db, user, reference) === item.responsible_role && item.status === "Under review"
       ? `<form method="post" action="/escalations/${encodeURIComponent(item.id)}/decision">
         <label>Decision <select name="outcome" required>
           <option value="proceed">Proceed</option><option value="return">Return for changes</option>
@@ -285,24 +282,24 @@ export function renderEscalationPanel(db: DatabaseSync, user: string, reference:
       <p>Blocking scope: ${scope}</p><p>Raised: ${escape(item.raised_at)}</p>
       ${item.related_escalation_id ? `<p>Linked escalation: ${escape(item.related_escalation_id)}</p>` : ""}
       <p>Mandatory guardrail: ${item.mandatory_guardrail ? "Yes" : "No"}</p>
-      ${item.status !== "Resolved" && roleOf(user) === item.responsible_role && item.status !== "Under review"
+      ${item.status !== "Resolved" && roleOf(db, user, reference) === item.responsible_role && item.status !== "Under review"
         ? `<form method="post" action="/escalations/${encodeURIComponent(item.id)}/review"><button>Review</button></form>` : ""}
-      ${item.status === "Under review" && roleOf(user) === item.responsible_role
+      ${item.status === "Under review" && roleOf(db, user, reference) === item.responsible_role
         ? `<form method="post" action="/escalations/${encodeURIComponent(item.id)}/awaiting-information"><button>Await information</button></form>` : ""}
       ${formHtml}<h4>History</h4><ol>${history}</ol></article>`;
   }).join("");
-  const raiseForm = canRaise(user) ? `<form method="post" action="/cases/${encodeURIComponent(reference)}/escalations">
+  const raiseForm = canRaise(db, user, reference) ? `<form method="post" action="/cases/${encodeURIComponent(reference)}/escalations">
     <h3>Raise a synthetic escalation</h3>
     <label>Reason <input name="reason" required maxlength="500"></label>
     <label>Trigger <select name="kind"><option value="manual">Manual review</option>
       <option value="mandatory-eligibility">Mandatory eligibility guardrail</option></select></label>
     <button>Raise escalation</button></form>` : "";
-  const safeWork = canRaise(user) && workflow.some((step) => step.step_id === "administrative-check" && step.status === "Ready")
+  const safeWork = canRaise(db, user, reference) && workflow.some((step) => step.step_id === "administrative-check" && step.status === "Ready")
     ? `<form method="post" action="/cases/${encodeURIComponent(reference)}/steps/administrative-check/complete">
       <button>Complete unrelated safe administrative check</button></form>` : "";
   return `<section aria-label="Workflow and escalations"><h2>Workflow</h2><ul>${statusList}</ul>
     <h2>Escalations</h2>${entries || "<p>No escalations.</p>"}${raiseForm}${safeWork}
-    ${roleOf(user).includes("reviewer") ? '<p><a href="/escalations">Open shared reviewer queue</a></p>' : ""}</section>`;
+    ${roleOf(db, user, reference).includes("reviewer") ? '<p><a href="/escalations">Open shared reviewer queue</a></p>' : ""}</section>`;
 }
 
 function escalationAudit(db: DatabaseSync, reference: string): Record<string, unknown> {
@@ -348,7 +345,8 @@ export async function handleEscalations(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
 ): Promise<boolean> {
   if (req.method === "GET" && url.pathname === "/escalations") {
-    if (!roleOf(user).includes("reviewer")) {
+    if (!db.prepare(`SELECT 1 FROM escalation_role_assignments
+      WHERE identity = ? AND status = 'active' AND role IN ('procurement-reviewer', 'senior-procurement-reviewer')`).get(user)) {
       page(res, 403, "Denied", "No access to the reviewer queue.");
     } else {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
@@ -361,7 +359,7 @@ export async function handleEscalations(
   const raise = /^\/cases\/([A-Z0-9-]+)\/escalations$/.exec(url.pathname);
   if (req.method === "POST" && raise) {
     const reference = raise[1];
-    if (!canRaise(user) || !canViewCase(user, reference)) {
+    if (!canRaise(db, user, reference) || !canViewCase(db, user, reference)) {
       page(res, 403, "Denied", "No permission to raise an escalation for this case.");
       return true;
     }
@@ -386,7 +384,10 @@ export async function handleEscalations(
       "SELECT id FROM escalations WHERE case_reference = ? AND status = 'Resolved' ORDER BY raised_at DESC, id DESC LIMIT 1",
       reference)?.id as string | undefined;
     const count = Number(row(db, "SELECT COUNT(*) AS count FROM escalations WHERE case_reference = ?", reference)?.count ?? 0);
-    const id = procedures[reference] && count === 0 ? `${reference}-ESCALATION` : `${reference}-ESC-${count + 1}`;
+    const configured = count === 0
+      ? row(db, "SELECT first_escalation_reference FROM escalation_case_configuration WHERE case_reference = ?", reference)
+      : undefined;
+    const id = configured ? String(configured.first_escalation_reference) : `${reference}-ESC-${count + 1}`;
     const at = new Date().toISOString();
     const mandatory = kind === "mandatory-eligibility";
     db.exec("BEGIN IMMEDIATE");
@@ -396,7 +397,7 @@ export async function handleEscalations(
          blocking_scope, raised_by, raised_role, raised_at, decision_record)
         VALUES (?, ?, ?, ?, ?, ?, ?, 'procurement-reviewer', 'Open', ?, ?, ?, ?, NULL)`)
         .run(id, reference, previous ?? null, reason, kind, Number(mandatory), "synthetic-eligibility-policy-v1",
-          JSON.stringify(blockingScope), user, roleOf(user), at);
+          JSON.stringify(blockingScope), user, roleOf(db, user, reference), at);
       event(db, reference, id, "escalation-raised", user, {
         reason, kind, mandatory_guardrail: mandatory, policy_version: "synthetic-eligibility-policy-v1",
         blocking_scope: blockingScope, responsible_role: "procurement-reviewer",
@@ -417,7 +418,7 @@ export async function handleEscalations(
   const step = /^\/cases\/([A-Z0-9-]+)\/steps\/([a-z-]+)\/complete$/.exec(url.pathname);
   if (req.method === "POST" && step) {
     const [, reference, stepId] = step;
-    if (!canRaise(user) || !canViewCase(user, reference)) {
+    if (!canRaise(db, user, reference) || !canViewCase(db, user, reference)) {
       page(res, 403, "Denied", "No permission to continue this case.");
       return true;
     }
@@ -447,7 +448,7 @@ export async function handleEscalations(
       return true;
     }
 
-    if (!canViewCase(user, escalation.case_reference)) {
+    if (!canViewCase(db, user, escalation.case_reference)) {
       // A decision attempt is recorded even when the actor may not see the procedure at all.
       if (req.method === "POST" && operation === "decision") {
         event(db, escalation.case_reference, id, "decision-rejected", user, {
@@ -463,7 +464,7 @@ export async function handleEscalations(
     }
     if (req.method !== "POST") return false;
     if (operation === "review" || operation === "awaiting-information") {
-      if (!canReview(user, escalation)) {
+      if (!canReview(db, user, escalation)) {
         page(res, 403, "Denied", "Reviewer lacks current authority.");
         return true;
       }
@@ -488,7 +489,7 @@ export async function handleEscalations(
     const recipient = values.get("named_recipient")?.trim() ?? "";
     const specifiedAction = values.get("specified_action")?.trim() ?? "";
     const targetRole = values.get("target_role") ?? "";
-    const authority = canReview(user, escalation);
+    const authority = canReview(db, user, escalation);
     const reject = (reason: string, status: number) => {
       event(db, escalation.case_reference, id, "decision-rejected", user, {
         accepted: false, authority_current_and_sufficient: authority,
@@ -518,14 +519,14 @@ export async function handleEscalations(
     const decisionEvent = {
       procedure_id: escalation.case_reference,
       escalation_id: id,
-      actor_role: roleOf(user),
+      actor_role: roleOf(db, user, escalation.case_reference),
       authority_current_and_sufficient: true,
       typed_outcome: outcome,
       rationale,
       ...(outcome === "return" ? { named_recipient: recipient, specified_action: specifiedAction } : {}),
       ...(outcome === "transfer" ? { target_role: targetRole } : {}),
       policy_version: escalation.policy_version,
-      source_attribution: { source: "officer-portal", actor_id: user, actor_role: roleOf(user) },
+      source_attribution: { source: "officer-portal", actor_id: user, actor_role: roleOf(db, user, escalation.case_reference) },
       occurrence_time: at,
       recording_time: at,
       evidence_refs: [`${escalation.case_reference}-eligibility-evidence`],

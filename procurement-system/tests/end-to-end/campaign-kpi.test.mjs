@@ -9,6 +9,21 @@ import { syntheticCampaign, workspaceImage } from "./fixtures/campaign-export.mj
 import { campaignKpis, loadCampaign } from "../../src/reporting/campaign.ts";
 import { compareWithRecompute, recomputeCampaignKpis } from "../../src/reporting/campaign-recompute.ts";
 
+test("campaign reporting does not attribute another tender's signed award to this case", () => {
+  const directory = mkdtempSync(join(tmpdir(), "campaign-award-scope-"));
+  const reference = "CASE-IN-SCOPE";
+  const image = workspaceImage(directory, "workspace.sqlite", (w) => {
+    w.needCase(reference, "2026-12-01T08:00:00.000Z");
+    w.award("2026-12-02T08:00:00.000Z", "2026-12-02T10:00:00.000Z", { tender: "OTHER-CASE" });
+  });
+  const manifestPath = join(directory, "manifest.json");
+  writeFileSync(manifestPath, JSON.stringify({ campaign: "TEST", synthetic: true, exportedAt: "2026-12-04T00:00:00Z",
+    units: [{ case: reference, workspace: "workspace", mode: "scripted", ...image }] }));
+  const unit = campaignKpis(loadCampaign(manifestPath)).datasets.scripted.units[0];
+  assert.equal(unit.signature, null);
+  assert.equal(unit.fullFlow.status, "missing-signature");
+});
+
 test("comparison arms use recorded case assignments rather than manifest flags, with separate coverage", () => {
   const directory = mkdtempSync(join(tmpdir(), "comparison-arms-"));
   const units = ["off", "assisted", "unknown"].map((arm) => {

@@ -7,7 +7,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { initAccess } from "../../src/officer-workspace/access.ts";
-import { initializeWorkspace } from "../../src/storage/initialize.ts";
+import { initializeWorkspace, workspaceProfile } from "../../src/storage/initialize.ts";
 import { openLocalWorkspace } from "../../src/storage/workspace.ts";
 import { createOfficerServer } from "../../src/officer-workspace/server.ts";
 
@@ -53,6 +53,160 @@ test("access schema initialization does not itself create synthetic identities o
   } finally { db.close(); }
 });
 
+test("workspace seed profiles are explicit and cannot silently open seeded data as empty", () => {
+  assert.equal(workspaceProfile({}), "empty");
+  assert.equal(workspaceProfile({ WORKSPACE_PROFILE: "synthetic" }), "synthetic");
+  assert.equal(workspaceProfile({ WORKSPACE_PROFILE: "test" }), "test");
+  assert.throws(() => workspaceProfile({ WORKSPACE_PROFILE: "unknown" }), /WORKSPACE_PROFILE/);
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeWorkspace(db, "empty");
+    for (const table of ["cases", "versions", "access_people", "access_audit_assignments", "offer_tenders",
+      "incident_work", "incident_role_assignments", "incident_supplier_assignments", "incident_pause_targets",
+      "recovery_probe_configuration", "recovery_probe_assignments", "notice_validation_contexts",
+      "transparency_assignments", "transparency_protected_evidence", "transparency_participants",
+      "transparency_supplier_records", "transparency_disclosure_policies",
+      "qualification_assignments",
+      "transparency_review_requests", "workspace_mock_principals", "workspace_entrypoints",
+      "requirement_version_prefixes", "offer_exercise_assignments", "tender_workspace_assignments",
+      "escalation_role_assignments", "evidence_delivery_assignments", "synthetic_seed_migrations"]) {
+      assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count, 0, table);
+    }
+    initializeWorkspace(db, "synthetic");
+    assert.ok(db.prepare("SELECT 1 FROM access_people LIMIT 1").get());
+    assert.ok(db.prepare("SELECT 1 FROM incident_work LIMIT 1").get());
+    assert.ok(db.prepare("SELECT 1 FROM transparency_review_requests LIMIT 1").get());
+    assert.throws(() => initializeWorkspace(db, "empty"), /requires the synthetic or test profile/);
+  } finally { db.close(); }
+});
+
+test("a failed seed migration leaves no partial grants and can be retried", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeWorkspace(db, "empty");
+    db.exec(`CREATE TRIGGER reject_test_seed BEFORE INSERT ON workspace_mock_principals
+      WHEN NEW.identity = 'staff-case-002' BEGIN SELECT RAISE(FAIL, 'test seed failure'); END`);
+    assert.throws(() => initializeWorkspace(db, "test"), /test seed failure/);
+    assert.equal(db.prepare("SELECT 1 FROM workspace_mock_principals WHERE identity = ?").get("officer-case-001"), undefined);
+    assert.equal(db.prepare("SELECT 1 FROM synthetic_seed_migrations WHERE version = ?").get("workspace-principals-v1"), undefined);
+    db.exec("DROP TRIGGER reject_test_seed");
+    initializeWorkspace(db, "test");
+    assert.ok(db.prepare("SELECT 1 FROM workspace_mock_principals WHERE identity = ?").get("officer-case-001"));
+    assert.ok(db.prepare("SELECT 1 FROM synthetic_seed_migrations WHERE version = ?").get("workspace-principals-v1"));
+  } finally { db.close(); }
+});
+
+test("an unclassified populated legacy workspace cannot silently open as empty", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`CREATE TABLE cases (
+      reference TEXT PRIMARY KEY, need TEXT NOT NULL, creator TEXT NOT NULL,
+      authorized_at_action INTEGER NOT NULL, created_at TEXT NOT NULL
+    );
+    INSERT INTO cases VALUES ('LEGACY-42', 'Existing record', 'planner', 1, '2026-01-01T00:00:00Z')`);
+    assert.throws(() => initializeWorkspace(db, "empty"), /unclassified.*workspace/i);
+    assert.equal(db.prepare("SELECT need FROM cases WHERE reference = 'LEGACY-42'").get().need, "Existing record");
+    initializeWorkspace(db, "test");
+    assert.equal(db.prepare("SELECT need FROM cases WHERE reference = 'LEGACY-42'").get().need, "Existing record");
+    assert.throws(() => initializeWorkspace(db, "empty"), /requires the synthetic or test profile/);
+  } finally { db.close(); }
+});
+
+test("a classified empty-profile workspace can reopen after product records are added", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeWorkspace(db, "empty");
+    db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run("RUNTIME-42", "Product record", "planner", "2026-01-01T00:00:00Z");
+    initializeWorkspace(db, "empty");
+    assert.equal(db.prepare("SELECT need FROM cases WHERE reference = ?").get("RUNTIME-42").need, "Product record");
+  } finally { db.close(); }
+});
+
+test("an explicitly configured non-fixture case uses scoped workspace, escalation and supplier access", async () => {
+  const store = await openLocalWorkspace(":memory:", (db) => initializeWorkspace(db, "empty"));
+  await store.run((db) => {
+    const principal = db.prepare(`INSERT INTO workspace_mock_principals
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 'active')`);
+    principal.run("planner", 1, 1, 1, 1, 0, "Procurement.Officer", "/workspace/officer");
+    principal.run("reviewer", 0, 0, 0, 1, 0, "Procurement.Reviewer", "/cases");
+    const person = db.prepare("INSERT INTO access_people VALUES (?, ?, ?)");
+    person.run("representative", "supplier-runtime", "representative");
+    person.run("auditor", "audit-runtime", "auditor");
+    db.prepare("INSERT INTO offer_supplier_memberships VALUES (?, ?)").run("DEMO-CASE-42", "supplier-runtime");
+    db.prepare("INSERT INTO offer_versions VALUES (?, ?, ?, ?, ?, 'draft', 0)")
+      .run("DEMO-CASE-42", "supplier-runtime", "offer-v1", "Configured offer", 100);
+    const assignment = db.prepare("INSERT INTO access_assignments VALUES (?, ?, ?, ?, 'active', 'administrator')");
+    assignment.run("representative", "supplier-runtime", "DEMO-CASE-42", "view-case");
+    assignment.run("auditor", "audit-runtime", "DEMO-CASE-42", "audit-limits");
+    db.prepare("INSERT INTO escalation_role_assignments VALUES (?, ?, ?, 'active')")
+      .run("reviewer", "DEMO-CASE-42", "procurement-reviewer");
+    db.prepare("INSERT INTO workspace_case_permissions VALUES (?, ?, ?, 'active')")
+      .run("reviewer", "DEMO-CASE-42", "view");
+  });
+  const server = createOfficerServer(store, undefined, { keyRequired: false, syntheticHarness: true });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    assert.equal((await request(base, "/login?identity=officer-case-001", "unknown")).status, 403);
+    for (const reference of ["DEMO-CASE-42", "DEMO-CASE-43"]) {
+      assert.equal((await request(base, "/cases", "planner", {
+        reference, need: "A configured case", quantity: "1", agent_mode: "off", assignment_reason: "Manual case",
+      })).status, 303);
+      assert.equal((await request(base, `/cases/${reference}/escalations`, "planner", {
+        reason: "Requires human review", kind: "manual",
+      })).status, 303);
+    }
+    const queue = await (await request(base, "/escalations", "reviewer")).text();
+    assert.match(queue, /DEMO-CASE-42/);
+    assert.doesNotMatch(queue, /DEMO-CASE-43/);
+    assert.equal((await request(base, "/escalations/DEMO-CASE-43-ESC-1/review", "reviewer", {})).status, 403);
+    assert.match(await (await request(base, "/workspace/supplier", "representative")).text(), /DEMO-CASE-42/);
+    assert.equal((await request(base, "/workspace/supplier/DEMO-CASE-42/offer-v1", "representative")).status, 200);
+    assert.equal((await request(base, "/workspace/supplier/DEMO-CASE-43/offer-v1", "representative")).status, 403);
+    assert.equal((await request(base, "/audit/workspace-signatures/DEMO-CASE-42", "auditor")).status, 200);
+    assert.equal((await request(base, "/audit/workspace-signatures/DEMO-CASE-43", "auditor")).status, 403);
+    await store.run((db) => {
+      db.prepare("INSERT INTO escalation_role_assignments VALUES (?, '*', ?, 'active')")
+        .run("reviewer", "procurement-reviewer");
+      db.prepare("UPDATE escalation_role_assignments SET status = 'revoked' WHERE identity = ? AND case_reference = ?")
+        .run("reviewer", "DEMO-CASE-42");
+    });
+    const afterRevocation = await (await request(base, "/escalations", "reviewer")).text();
+    assert.doesNotMatch(afterRevocation, /DEMO-CASE-42/);
+    assert.match(afterRevocation, /DEMO-CASE-43/);
+    assert.equal((await request(base, "/escalations/DEMO-CASE-42-ESC-1/review", "reviewer", {})).status, 403);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await store.close();
+  }
+});
+
+test("case creation preserves non-fixture references and reserved requirement prefixes", async () => {
+  const store = await openLocalWorkspace(":memory:", (db) => initializeWorkspace(db, "test"));
+  const server = createOfficerServer(store, undefined, { keyRequired: false, syntheticHarness: true });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    for (const [reference, version, author] of [
+      ["OPEN-CASE-SYNTHETIC", "OPEN-CASE-SYNTHETIC-REQ-V1", "requirements-agent-open-case-synthetic"],
+      ["OPEN-CASE", "OPEN-CASE-REQ-V1", "requirements-agent-open-case"],
+      ["CASE-001", "case:CASE-001-REQ-V1", "requirements-agent-case:case-001"],
+      ["CASE-001-SYNTHETIC", "CASE-001-REQ-V1", "requirements-agent-case-001"],
+    ]) {
+      assert.equal((await request(base, "/cases", "officer-case-001",
+        { reference, need: "Configured case", quantity: "1" })).status, 303, reference);
+      const saved = await store.run((db) => db.prepare("SELECT id, author FROM versions WHERE case_reference = ?").get(reference));
+      assert.equal(saved.id, version);
+      assert.equal(saved.author, author);
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await store.close();
+  }
+});
+
 test("extracted seeds preserve existing changes and do not restore deleted fixtures on reinitialization", () => {
   const db = new DatabaseSync(":memory:");
   try {
@@ -74,6 +228,10 @@ test("extracted seeds preserve existing changes and do not restore deleted fixtu
     db.prepare("DELETE FROM review_tender_configuration WHERE tender_id = ?").run("SYNTH-TENDER-R1");
     db.prepare("DELETE FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
       .run("SYNTH-TENDER-R1", "org-amber-pine");
+    db.prepare("UPDATE incident_role_assignments SET status = 'revoked' WHERE incident_id = ? AND identity = ?")
+      .run("OPS-001", "ops-reviewer-001");
+    db.prepare("DELETE FROM recovery_probe_configuration WHERE id = 'default'").run();
+    db.prepare("UPDATE recovery_probe_assignments SET status = 'revoked' WHERE identity = ?").run("recovery-operator-002");
     initializeWorkspace(db);
     assert.equal(db.prepare("SELECT private_content FROM access_case_resources WHERE case_id = ?").get("tender-amber-17").private_content, "updated");
     assert.equal(db.prepare("SELECT status FROM access_assignments WHERE subject = ? AND case_id = ? AND action = ?")
@@ -92,6 +250,10 @@ test("extracted seeds preserve existing changes and do not restore deleted fixtu
     assert.equal(db.prepare("SELECT 1 FROM review_tender_configuration WHERE tender_id = ?").get("SYNTH-TENDER-R1"), undefined);
     assert.equal(db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
       .get("SYNTH-TENDER-R1", "org-amber-pine"), undefined);
+    assert.equal(db.prepare("SELECT status FROM incident_role_assignments WHERE incident_id = ? AND identity = ?")
+      .get("OPS-001", "ops-reviewer-001").status, "revoked");
+    assert.equal(db.prepare("SELECT 1 FROM recovery_probe_configuration WHERE id = 'default'").get(), undefined);
+    assert.equal(db.prepare("SELECT status FROM recovery_probe_assignments WHERE identity = ?").get("recovery-operator-002").status, "revoked");
   } finally { db.close(); }
 });
 
@@ -108,11 +270,9 @@ test("the first limits seed migration preserves an existing revoked assignment",
   } finally { db.close(); }
 });
 
-test("access grants and case actions use configured records for a new case", async () => {
+test("an interface-created case follows scoped access, limits, clarification, offers, review and award", async () => {
   const store = await openLocalWorkspace(":memory:", initializeWorkspace);
   await store.run((db) => {
-    db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run("RUNTIME-42", "Need <review>", "person-planner", "2026-01-01");
-    db.prepare("INSERT INTO versions VALUES (?, ?, 1, 5, ?, NULL, ?)").run("RUNTIME-42-REQ-V1", "RUNTIME-42", "person-planner", "2026-01-01");
     db.prepare("INSERT INTO access_case_resources VALUES (?, ?, ?, 1)").run("RUNTIME-42", "org-runtime", "Tender <restricted>");
     for (const [identity, kind] of [["admin-runtime", "administrator"], ["person-planner", "officer"], ["agent-runtime", "agent"]]) {
       db.prepare("INSERT INTO access_people VALUES (?, ?, ?)").run(identity, "org-runtime", kind);
@@ -124,6 +284,9 @@ test("access grants and case actions use configured records for a new case", asy
   await once(server, "listening");
   try {
     const base = `http://127.0.0.1:${server.address().port}`;
+    assert.equal((await request(base, "/cases", "officer-case-001", {
+      reference: "RUNTIME-42", need: "Need <review>", quantity: "5",
+    })).status, 303);
     const grant = (subject, action) => request(base, "/access/grants", "admin-runtime", {
       subject, organisation: "org-runtime", case: "RUNTIME-42", action,
     });

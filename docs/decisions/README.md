@@ -6,7 +6,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 
 ## Current records
 
-- [Fixture seed boundary](fixture-seed-boundary.md) - partial access, limits, offer, review and award fixture extraction and CI ratchet under delegation, pending owner ratification; workspace-wide profile and zero-fixture enforcement remain open.
+- [Fixture seed boundary](fixture-seed-boundary.md) - delegated profile-gated synthetic seeds and strict recognized-identifier guard, pending owner ratification; legacy award resolution, independent campaign and real-account scope remain open.
 - [Ledger retention and case isolation](ledger-retention-and-isolation.md) - partial synthetic #202 implementation pending owner ratification; disposable SQL RLS/shredding/integrity observed, while production routing, Azure qualification, backup erasure and Entra case roles remain open.
 - [Product measurement context and SME declarations](product-measurement-context.md) - synthetic implementation pending owner ratification; live register, real-use acceptance and single-case evidence remain open.
 - [Resource naming migration](resource-naming-migration.md) - four-character fresh defaults and explicit live-name adoption under delegation, pending owner ratification; fresh-subscription creation, access and #140 recreation remain open.

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parquetReadObjects } from "hyparquet";
 import { syntheticCampaign } from "./fixtures/campaign-export.mjs";
-import { syntheticKpiEvidence } from "../../src/officer-workspace/kpis.ts";
+import { syntheticKpiEvidence } from "../../src/campaign/fixtures/reporting.ts";
 import { buildFabricKpiDataset, fabricSchemas, publishFabricKpis, readFabricTables, reconcileFabricKpis } from "../../src/reporting/fabric-kpis.ts";
 import { campaignFabricDatasets, reconcileCampaignFabric } from "../../src/reporting/fabric-campaign.ts";
 import { checkVisual, publishReconciliation, reportCaution, reportDefinition, semanticModelDefinition, visualChecks } from "../../src/reporting/fabric-dashboard.ts";

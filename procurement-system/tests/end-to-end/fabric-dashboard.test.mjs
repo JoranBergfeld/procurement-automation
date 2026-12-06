@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { parquetMetadata, parquetReadObjects, parquetSchema } from "hyparquet";
 import assert from "node:assert/strict";
-import { syntheticKpiEvidence } from "../../src/officer-workspace/kpis.ts";
+import { syntheticKpiEvidence, fabricKpiReconciliationScopes } from "../../src/campaign/fixtures/reporting.ts";
 import { readFileSync } from "node:fs";
 import { buildFabricKpiDataset, fabricSchemas, publishFabricKpis, readFabricTables, reconcileFabricKpis } from "../../src/reporting/fabric-kpis.ts";
 import { publishReconciliation, reportDefinition, semanticModelDefinition } from "../../src/reporting/fabric-dashboard.ts";
@@ -43,7 +43,8 @@ test("reconciliation outcomes are published to Fabric so the dashboard shows the
   const fabric = fakeFabric();
   const dataset = buildFabricKpiDataset("KPI-001", syntheticKpiEvidence("KPI-001"), asOf);
   await publishFabricKpis(fabric, [dataset]);
-  const result = reconcileFabricKpis(contract("kpi-001"), await readFabricTables(fabric, "KPI-001"), dataset.manifest);
+  const result = reconcileFabricKpis(contract("kpi-001"), await readFabricTables(fabric, "KPI-001"), dataset.manifest,
+    fabricKpiReconciliationScopes);
   await publishReconciliation(fabric, [result]);
   const rows = await fabric.readTable("kpi_reconciliation", "KPI-001");
   assert.equal(rows.length, result.checks.length);

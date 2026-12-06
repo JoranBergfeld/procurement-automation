@@ -70,12 +70,13 @@ const limits = await load("officer-workspace/limits.ts");
 const offers = await load("officer-workspace/offers.ts");
 const reviews = await load("officer-workspace/reviews.ts");
 const kpis = await load("officer-workspace/kpis.ts");
+const { syntheticKpiEvidence } = await load("campaign/fixtures/reporting.ts");
 const { initializeWorkspace } = await load("storage/initialize.ts");
 
 // The product's own schema and seed, so the lane follows the product when a table changes.
 function database() {
   const db = new DatabaseSync(":memory:");
-  initializeWorkspace(db);
+  initializeWorkspace(db, "test");
   return db;
 }
 
@@ -150,7 +151,7 @@ const supplier = JSON.parse(audit.text).suppliers.find((s) => s.supplier_organis
 const review = { current_offer_version: supplier.offer_version, selected_review_offer_version: supplier.selected_review?.offer_version ?? null };
 reviewDb.close();
 
-const data = kpis.syntheticKpiEvidence("KPI-002").slice(0, 2);
+const data = syntheticKpiEvidence("KPI-002").slice(0, 2);
 data[0].initiation[0].instant = "2026-01-03T19:00:00Z";
 data[0].signatures[0].instant = "2026-01-13T19:00:00Z";
 data[0].signatureCompleteAt = "2026-01-13T19:00:00Z";

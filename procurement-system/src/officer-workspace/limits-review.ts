@@ -1,21 +1,22 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { activeAssignment, supplierIdentity } from "./access.ts";
 
 // Procurement reviewers decide the escalations that a blocked limit change or consequential action raises. This is
 // their read-only officer-portal view of a case's limits against the system policy and of what was blocked. It
 // reads the limit records as they are stored and changes nothing; only the officer can publish or amend limits.
-const reviewers = new Set(["reviewer-esc-001", "reviewer-esc-002", "senior-reviewer-esc-001"]);
 type Row = Record<string, any>;
 
 export function handleLimitsReview(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string): boolean {
-  const route = /^\/officer\/cases\/(SYN-LIMIT-00[12])\/limits-review$/.exec(url.pathname);
+  const route = /^\/officer\/cases\/([A-Za-z0-9-]+)\/limits-review$/.exec(url.pathname);
   if (!route) return false;
   const send = (status: number, body: unknown) => {
     res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
     res.end(JSON.stringify(body));
     return true;
   };
-  if (req.method !== "GET" || !reviewers.has(user)) return send(403, { status: "denied" });
+  if (req.method !== "GET" || supplierIdentity(db, user)?.kind !== "reviewer" ||
+      !activeAssignment(db, user, route[1], "review-limits")) return send(403, { status: "denied" });
   const reference = route[1];
   const version = db.prepare("SELECT * FROM case_limit_versions WHERE case_reference = ? ORDER BY version_number DESC LIMIT 1")
     .get(reference) as Row | undefined;

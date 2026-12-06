@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { authorization, supplierIdentity } from "./access.ts";
-import { kpiFixtureCases, type DeclaredEffort } from "./kpis.ts";
+import type { DeclaredEffort } from "./kpis.ts";
 
 export const effortSource = "explicit self-declared report in the workspace";
 
@@ -34,7 +34,40 @@ export function initEffort(db: DatabaseSync): void {
       active_seconds INTEGER NOT NULL CHECK (active_seconds BETWEEN 1 AND 60), recorded_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS observed_effort_case_subject ON observed_effort (case_reference, subject, recorded_at);
+    CREATE TABLE IF NOT EXISTS reporting_datasets (
+      id TEXT PRIMARY KEY, source_kind TEXT NOT NULL CHECK (source_kind IN ('synthetic', 'operational')),
+      description TEXT NOT NULL, recorded_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS reporting_dataset_cases (
+      dataset_id TEXT NOT NULL REFERENCES reporting_datasets(id),
+      case_reference TEXT NOT NULL REFERENCES cases(reference),
+      PRIMARY KEY (dataset_id, case_reference)
+    );
+    CREATE TABLE IF NOT EXISTS reporting_dataset_unavailable_items (
+      dataset_id TEXT NOT NULL REFERENCES reporting_datasets(id), item_reference TEXT NOT NULL,
+      workflow TEXT, unit_type TEXT, reason TEXT NOT NULL, recorded_at TEXT NOT NULL,
+      PRIMARY KEY (dataset_id, item_reference)
+    );
+    CREATE TABLE IF NOT EXISTS reporting_response_observations (
+      case_reference TEXT NOT NULL REFERENCES cases(reference), subject TEXT NOT NULL,
+      started_at TEXT NOT NULL, submitted_at TEXT, recorded_at TEXT NOT NULL, source TEXT NOT NULL,
+      PRIMARY KEY (case_reference, subject)
+    );
   `);
+}
+
+export type ReportingPermission = "reporting-kpis" | "reporting-outcomes" | "reporting-business-case" |
+  "reporting-audit" | "reporting-records";
+
+export function reportingPermission(db: DatabaseSync, identity: string, permission: ReportingPermission, reference?: string): boolean {
+  if (reference === undefined) {
+    return !!db.prepare(`SELECT 1 FROM workspace_case_permissions
+      WHERE identity = ? AND permission = ? AND status = 'active' LIMIT 1`).get(identity, permission);
+  }
+  const row = db.prepare(`SELECT status FROM workspace_case_permissions
+    WHERE identity = ? AND permission = ? AND case_reference IN (?, '*')
+    ORDER BY CASE WHEN case_reference = ? THEN 0 ELSE 1 END LIMIT 1`).get(identity, permission, reference, reference);
+  return row?.status === "active";
 }
 
 export type EffortPromptLabels = {
@@ -184,7 +217,7 @@ async function form(req: IncomingMessage): Promise<URLSearchParams> {
 
 export async function handleEffort(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
-  roles: { officer: boolean; reader: boolean },
+  roles: { officer: boolean; reader: (reference: string) => boolean; mayViewCase: (reference: string) => boolean },
 ): Promise<boolean> {
   const person = supplierIdentity(db, user);
   const officer = roles.officer || person?.kind === "officer";
@@ -194,12 +227,12 @@ export async function handleEffort(
     const values = await form(req);
     const reference = values.get("case") ?? "", activity = values.get("activity") ?? "";
     const eventId = values.get("event_id") ?? "", seconds = Number(values.get("active_seconds"));
-    const subject = person?.kind === "representative" ? person.organisation : officer ? "buyer" : "";
+    const subject = person?.kind === "representative" ? person.organisation : officer && roles.mayViewCase(reference) ? "buyer" : "";
     const responseReference = values.get("response_reference") || null;
     const supplierAllowed = person?.kind === "representative" &&
       authorization(db, user, reference, "view-case") === "allowed";
     if (!subject || (subject !== "buyer" && !supplierAllowed)) { json(res, 403, { status: "denied" }); return true; }
-    if (!kpiFixtureCases.has(reference) && !db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) {
+    if (!db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) {
       json(res, 404, { status: "unknown-case" }); return true;
     }
     const validActivity = subject === "buyer" ? ["case-review", "award-review"].includes(activity)
@@ -229,14 +262,14 @@ export async function handleEffort(
   }
   if (url.pathname !== "/measurement/effort") return false;
   if (req.method === "GET") {
-    if (!officer && !roles.reader) { json(res, 403, { status: "denied" }); return true; }
     const reference = url.searchParams.get("case") ?? "";
+    if (!(officer && roles.mayViewCase(reference)) && !roles.reader(reference)) { json(res, 403, { status: "denied" }); return true; }
     const rows = db.prepare(`SELECT r.*, EXISTS (SELECT 1 FROM effort_reports s WHERE s.supersedes = r.id) AS replaced
       FROM effort_reports r WHERE r.case_reference = ? ORDER BY r.rowid`).all(reference);
     const observed = db.prepare(`SELECT case_reference, subject, actor, activity, response_reference, active_seconds, recorded_at
       FROM observed_effort WHERE case_reference = ? ORDER BY rowid`).all(reference);
     json(res, 200, {
-      case: reference, scope: "synthetic-local-only",
+      case: reference, scope: "workspace-records",
       reports: rows.map((r) => ({ id: r.id, subject: r.subject, hours: r.hours, kind: r.kind, activity: r.activity,
         source: r.source, actor: r.actor, supersedes: r.supersedes, recordedAt: r.recorded_at, active: !r.replaced })),
       observed: observed.map((r) => ({ case: r.case_reference, subject: r.subject, actor: r.actor, activity: r.activity,
@@ -252,14 +285,15 @@ export async function handleEffort(
   const hours = Number(values.get("hours")), kind = values.get("kind") ?? "", activity = values.get("activity")?.trim() ?? "";
   const supersedes = values.get("supersedes") || null;
   // Only the human side that did the work may declare it: officers for the buyer, representatives for their own organisation.
-  const allowed = subject === "buyer" ? officer : person?.kind === "representative" && person.organisation === subject;
+  const allowed = subject === "buyer" ? officer && roles.mayViewCase(reference)
+    : person?.kind === "representative" && person.organisation === subject &&
+      authorization(db, user, reference, "view-case") === "allowed";
   if (!allowed) { json(res, 403, { status: "denied" }); return true; }
   if (values.get("hours") === null || values.get("hours")!.trim() === "" || !Number.isFinite(hours) || hours < 0 ||
     !["measured", "stubbed-estimate"].includes(kind) || !activity) {
     json(res, 400, { status: "invalid", reason: "hours >= 0, kind measured|stubbed-estimate and an activity are required" }); return true;
   }
-  // Effort is declared against a workspace case or one of the planted KPI measurement fixture cases.
-  if (!kpiFixtureCases.has(reference) && !db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) {
+  if (!db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) {
     json(res, 404, { status: "unknown-case" }); return true;
   }
   if (supersedes) {

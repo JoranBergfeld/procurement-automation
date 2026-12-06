@@ -4,15 +4,17 @@ import type { InferenceClient } from "../agent-runtime/inference.ts";
 import { requirementStructuringAgent, type RequirementOutput } from "../agents/requirements.ts";
 import { applyProposal, decideProposal, isAgentActor, runAgent, type AgentRunContext, type ApplyResult } from "../agent-runtime/runtime.ts";
 import { validateAgainstSchema } from "../agent-runtime/schema.ts";
-import { noticeContexts } from "./notice-validation.ts";
+import { noticeContext, noticeContextHash, noticeContexts } from "./notice-validation.ts";
+import { initRequirementVersioning, requirementDraftAuthor, requirementVersionId } from "./requirement-versioning.ts";
 
 type Snapshot = { requirementVersion: string | null; noticeVersion: number; published: boolean };
 
 export function initRequirements(db: DatabaseSync): void {
+  initRequirementVersioning(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS requirement_proposal_inputs (
       run_id TEXT PRIMARY KEY REFERENCES agent_runs(run_id), case_reference TEXT NOT NULL REFERENCES cases(reference),
-      requirement_version TEXT, notice_version INTEGER NOT NULL, validation_context TEXT NOT NULL
+      requirement_version TEXT, notice_version INTEGER NOT NULL, validation_context TEXT NOT NULL, validation_context_hash TEXT
     );
     CREATE TABLE IF NOT EXISTS structured_requirements (
       version_id TEXT PRIMARY KEY REFERENCES versions(id), description TEXT NOT NULL,
@@ -22,6 +24,10 @@ export function initRequirements(db: DatabaseSync): void {
       version_id TEXT PRIMARY KEY REFERENCES versions(id), description TEXT NOT NULL
     );
   `);
+  const columns = db.prepare("PRAGMA table_info(requirement_proposal_inputs)").all();
+  if (!columns.some((column) => column.name === "validation_context_hash")) {
+    db.exec("ALTER TABLE requirement_proposal_inputs ADD COLUMN validation_context_hash TEXT");
+  }
 }
 
 function snapshot(db: DatabaseSync, reference: string): Snapshot {
@@ -37,11 +43,14 @@ export async function proposeRequirements(context: AgentRunContext, validationCo
   if (!item) throw new Error("Case not found");
   const before = snapshot(context.db, context.caseReference);
   if (before.published) throw new Error("Published requirements are locked; a formal amendment is required");
+  const validationFacts = noticeContext(context.db, validationContext);
   const run = await runAgent(requirementStructuringAgent, {
-    need: item.need, validationContext,
+    need: item.need, caseReference: context.caseReference, validationContext, validationFacts,
   }, context);
-  context.db.prepare("INSERT INTO requirement_proposal_inputs VALUES (?, ?, ?, ?, ?)")
-    .run(run.runId, context.caseReference, before.requirementVersion, before.noticeVersion, validationContext);
+  context.db.prepare(`INSERT INTO requirement_proposal_inputs
+    (run_id, case_reference, requirement_version, notice_version, validation_context, validation_context_hash)
+    VALUES (?, ?, ?, ?, ?, ?)`)
+    .run(run.runId, context.caseReference, before.requirementVersion, before.noticeVersion, validationContext, noticeContextHash(validationFacts));
   return run;
 }
 
@@ -57,7 +66,7 @@ export async function applyRequirementProposal(db: DatabaseSync, request: {
   if (!request.authorised || isAgentActor(request.appliedBy)) return { status: "blocked", reason: "applier-not-authorised" };
   const input = db.prepare(`SELECT * FROM requirement_proposal_inputs WHERE run_id = ? AND case_reference = ?`)
     .get(request.runId, request.caseReference) as {
-      requirement_version: string | null; notice_version: number; validation_context: string;
+      requirement_version: string | null; notice_version: number; validation_context: string; validation_context_hash: string | null;
     } | undefined;
   if (!input) return { status: "blocked", reason: "unknown-requirement-run" };
   const run = db.prepare("SELECT status FROM agent_runs WHERE run_id = ?").get(request.runId) as { status: string };
@@ -67,6 +76,10 @@ export async function applyRequirementProposal(db: DatabaseSync, request: {
   if (before.requirementVersion !== input.requirement_version || before.noticeVersion !== input.notice_version) {
     return { status: "blocked", reason: "stale-draft" };
   }
+  if (!input.validation_context_hash ||
+      noticeContextHash(noticeContext(db, input.validation_context)) !== input.validation_context_hash) {
+    return { status: "blocked", reason: "validation-context-changed" };
+  }
 
   return applyProposal(db, {
     runId: request.runId, appliedBy: request.appliedBy,
@@ -74,8 +87,8 @@ export async function applyRequirementProposal(db: DatabaseSync, request: {
       const draft = checkedOutput(output);
       const current = db.prepare("SELECT number FROM versions WHERE id = ?").get(input.requirement_version ?? "") as { number: number } | undefined;
       const number = (current?.number ?? 0) + 1;
-      const id = `${request.caseReference.replace(/-SYNTHETIC$/, "")}-REQ-V${number}`;
-      const author = `requirements-agent-${request.caseReference.replace(/-SYNTHETIC$/, "").toLowerCase()}`;
+      const id = requirementVersionId(db, request.caseReference, number);
+      const author = requirementDraftAuthor(db, request.caseReference);
       const now = new Date().toISOString();
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -125,7 +138,7 @@ export async function handleRequirementAgent(db: DatabaseSync, req: IncomingMess
       .all(options.caseReference, requirementStructuringAgent.agentId);
     return send(200, `${options.canEdit ? `<form method="post" action="${path}/propose">
       <label>Validation context <select name="context"><option value="missing">Missing (inconclusive)</option>
-      ${Object.entries(noticeContexts).map(([id, context]) => `<option value="${escape(id)}">${escape(context.label)}</option>`).join("")}</select></label>
+      ${Object.entries(noticeContexts(db)).map(([id, context]) => `<option value="${escape(id)}">${escape(context.label)}</option>`).join("")}</select></label>
       <button>Request model-driven proposal</button></form>` : ""}
       ${runs.map((run) => `<article><h2>Run ${escape(run.run_id)}: ${escape(run.status)}</h2>
         ${run.output_json ? `<pre>${escape(run.output_json)}</pre>` : ""}
@@ -150,7 +163,7 @@ export async function handleRequirementAgent(db: DatabaseSync, req: IncomingMess
   const values = new URLSearchParams(body);
   if (operation === "propose") {
     const context = values.get("context") ?? "missing";
-    if (context !== "missing" && !Object.hasOwn(noticeContexts, context)) return send(400, "Invalid validation context.");
+    if (context !== "missing" && !noticeContext(db, context)) return send(400, "Invalid validation context.");
     if (snapshot(db, options.caseReference).published) return send(409, "Published requirements are locked.");
     await proposeRequirements({
       db, caseReference: options.caseReference, requestedBy: options.user, requesterAuthorised: options.canEdit,

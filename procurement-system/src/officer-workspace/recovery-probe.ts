@@ -3,46 +3,54 @@ import type { DatabaseSync } from "node:sqlite";
 import { completeOfferAction, offerAudit, offerConfirmationPolicy, recordOfferAction, type OfferActionResult } from "./offers.ts";
 import { evidenceConsistency } from "./evidence-consistency.ts";
 
-// A dedicated fictional tender for recovery exercises. Its marker offers run the ordinary supplier offer lifecycle and
-// its confirmation boundary, but not supplier gateway authorisation: only these two fixed synthetic identities reach it.
-export const RECOVERY_TENDER = "SYN-RECOVERY-001";
-export const RECOVERY_OPERATOR = "recovery-operator-002";
-export const RECOVERY_OBSERVER = "recovery-observer-002";
-const organisation = "org-recovery-probe";
 const path = "/recovery/exercise/offers";
+
+type RecoveryProbe = { tender_id: string; organisation: string; marker_prefix: string };
+
+export function initRecoveryProbe(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS recovery_probe_configuration (
+    id TEXT PRIMARY KEY, tender_id TEXT NOT NULL, organisation TEXT NOT NULL, marker_prefix TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS recovery_probe_assignments (
+    identity TEXT NOT NULL, role TEXT NOT NULL, status TEXT NOT NULL,
+    PRIMARY KEY (identity, role)
+  )`);
+}
+
+export function recoveryProbe(db: DatabaseSync): RecoveryProbe | undefined {
+  return db.prepare("SELECT tender_id, organisation, marker_prefix FROM recovery_probe_configuration WHERE id = 'default'")
+    .get() as RecoveryProbe | undefined;
+}
+
+export function hasRecoveryRole(db: DatabaseSync, user: string, ...roles: string[]): boolean {
+  const assignment = db.prepare("SELECT 1 FROM recovery_probe_assignments WHERE identity = ? AND role = ? AND status = 'active'");
+  return roles.some((role) => !!assignment.get(user, role));
+}
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
   res.end(JSON.stringify(body));
 }
 
-// Created on first use so ordinary case lists and fixtures are unchanged until an exercise runs.
-function ensureFixture(db: DatabaseSync): void {
-  const now = new Date().toISOString();
-  db.prepare("INSERT OR IGNORE INTO cases VALUES (?, 'Synthetic recovery exercise marker tender', 'recovery-probe-fixture', 1, ?)").run(RECOVERY_TENDER, now);
-  db.prepare("INSERT OR IGNORE INTO offer_tenders VALUES (?, '2099-12-31T23:59:59.000Z', 1)").run(RECOVERY_TENDER);
-  db.prepare("INSERT OR IGNORE INTO offer_procedure VALUES (?, 0, 1)").run(RECOVERY_TENDER);
-  db.prepare("INSERT OR IGNORE INTO offer_supplier_memberships VALUES (?, ?)").run(RECOVERY_TENDER, organisation);
-  db.prepare(`INSERT OR IGNORE INTO case_limit_versions VALUES (?, 1, 'recovery-probe-limits-v1', 'published', 'recovery-probe-policy',
-    'synthetic-recovery-fixture', '2026-01-01', '{"maximum_total_value_eur":1}', '{}', NULL, 'recovery-probe-fixture', ?)`).run(RECOVERY_TENDER, now);
-}
-
 export async function handleRecoveryProbe(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
 ): Promise<boolean> {
   if (url.pathname === "/recovery/exercise/evidence-consistency") {
-    if (req.method !== "GET" || ![RECOVERY_OPERATOR, RECOVERY_OBSERVER].includes(user)) json(res, 403, { status: "denied" });
+    if (req.method !== "GET" || !hasRecoveryRole(db, user, "operator", "observer")) json(res, 403, { status: "denied" });
     else json(res, 200, evidenceConsistency(db));
     return true;
   }
   if (url.pathname !== path) return false;
   if (req.method === "GET") {
-    if (![RECOVERY_OPERATOR, RECOVERY_OBSERVER].includes(user)) json(res, 403, { status: "denied" });
-    else json(res, 200, { confirmation_mode: offerConfirmationPolicy().kind, ...offerAudit(db, RECOVERY_TENDER) });
+    const config = recoveryProbe(db);
+    if (!hasRecoveryRole(db, user, "operator", "observer")) json(res, 403, { status: "denied" });
+    else if (!config) json(res, 503, { status: "recovery-probe-not-configured" });
+    else json(res, 200, { confirmation_mode: offerConfirmationPolicy().kind, ...offerAudit(db, config.tender_id) });
     return true;
   }
   if (req.method !== "POST") { json(res, 405, { status: "method-not-allowed" }); return true; }
-  if (user !== RECOVERY_OPERATOR) { json(res, 403, { status: "denied" }); return true; }
+  if (!hasRecoveryRole(db, user, "operator")) { json(res, 403, { status: "denied" }); return true; }
+  if (!recoveryProbe(db)) { json(res, 503, { status: "recovery-probe-not-configured" }); return true; }
   let body = "";
   for await (const chunk of req) {
     body += chunk;
@@ -59,14 +67,15 @@ export async function handleRecoveryProbe(
  * ordinary offer lifecycle. The caller sends the result through `completeOfferAction` where a real fence applies.
  */
 export function recordRecoveryMarker(db: DatabaseSync, actionId: string, user: string, simulatedConfirmation: string): OfferActionResult {
-  ensureFixture(db);
+  const config = recoveryProbe(db);
+  if (!config) throw new Error("Recovery probe is not configured");
   const version = `marker-${actionId}`;
-  const content = `SYNTHETIC-RECOVERY-MARKER-${actionId}`;
+  const content = `${config.marker_prefix}${actionId}`;
   db.prepare(`INSERT OR IGNORE INTO offer_versions (tender_id, supplier_org, offer_version, content, amount_eur, status, current)
-    VALUES (?, ?, ?, ?, 1, 'draft', 0)`).run(RECOVERY_TENDER, organisation, version, content);
+    VALUES (?, ?, ?, ?, 1, 'draft', 0)`).run(config.tender_id, config.organisation, version, content);
   db.prepare("INSERT OR IGNORE INTO offer_evidence VALUES (?, ?, ?, ?, ?, 1)")
-    .run(`evidence-${actionId}`, RECOVERY_TENDER, organisation, version, `Synthetic supporting evidence for ${actionId}`);
-  return recordOfferAction(db, RECOVERY_TENDER, organisation, user, new URLSearchParams({
+    .run(`evidence-${actionId}`, config.tender_id, config.organisation, version, `Recovery supporting evidence for ${actionId}`);
+  return recordOfferAction(db, config.tender_id, config.organisation, user, new URLSearchParams({
     action_id: actionId, offer_version: version, signed_version: version, amount_eur: "1",
     evidence_ids: `evidence-${actionId}`, confidential_content: content,
   }), simulatedConfirmation);

@@ -4,6 +4,10 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createServer } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { initializeWorkspace } from "../../src/storage/initialize.ts";
+import { handleTransparency } from "../../src/officer-workspace/transparency.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -351,4 +355,89 @@ test("an uncertain disclosure request is escalated without being reported as pre
     assert.equal(audit.escalations[0].disclosure_before_decision, false);
     assert.equal(audit.disclosures.length, 1);
   });
+});
+
+test("stored snapshots incorporate later scoped events and never verify unbound content", async () => {
+  const db = new DatabaseSync(":memory:");
+  initializeWorkspace(db, "test");
+  db.prepare("INSERT INTO access_assignments VALUES (?, ?, ?, ?, 'active', 'test')")
+    .run("supplier-amber-pine", "org-amber-pine", "case-a", "view-timeline");
+  const server = createServer((req, res) => {
+    void handleTransparency(db, req, res, new URL(req.url, "http://localhost"), "supplier-amber-pine");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}/supplier/cases/case-a/record`;
+  try {
+    assert.equal((await (await fetch(base)).json()).integrity, "verified");
+    db.prepare("UPDATE transparency_supplier_records SET record_json = ? WHERE case_id = ?")
+      .run(JSON.stringify({ value: "unbound change" }), "case-a");
+    assert.equal((await (await fetch(base)).json()).integrity, "unknown");
+    db.prepare("UPDATE transparency_supplier_records SET record_json = NULL WHERE case_id = ?").run("case-a");
+    const insert = db.prepare(`INSERT INTO supplier_questions
+      (id, case_reference, organisation, actor, text, created_at) VALUES (?, ?, ?, ?, ?, ?)`);
+    insert.run("question-own", "case-a", "org-amber-pine", "supplier-amber-pine", "Own question", "2026-03-01T10:00:00Z");
+    insert.run("question-other", "case-a", "org-silver-birch", "supplier-silver-birch", "Private question", "2026-03-01T10:00:00Z");
+    const current = await (await fetch(base)).json();
+    assert.ok(current.events.some((event) => event.id === "question-own"));
+    assert.doesNotMatch(JSON.stringify(current), /question-other|Private question/);
+    assert.equal(current.integrity, "unknown");
+    assert.equal(current.completeness, "unknown");
+    const earlier = await (await fetch(`${base}?as_of=2026-02-01T00:00:00Z`)).json();
+    assert.equal(earlier.integrity, "verified");
+    assert.equal(earlier.as_of, "2026-01-03T12:00:00Z");
+    assert.ok(!earlier.events.some((event) => event.id === "question-own"));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+});
+
+test("configured transparency access, disclosures and revocation are isolated to the assigned case", async () => {
+    const db = new DatabaseSync(":memory:");
+    initializeWorkspace(db, "empty");
+    db.prepare("INSERT INTO transparency_protected_evidence VALUES (?, ?, ?)")
+      .run("P-101", "evidence-101", "protected-101");
+    db.prepare("INSERT INTO transparency_protected_evidence VALUES (?, ?, ?)")
+      .run("P-102", "evidence-102", "protected-102");
+    const assign = db.prepare("INSERT INTO transparency_assignments VALUES (?, ?, ?, 'active')");
+    assign.run("P-101", "reviewer", "reviewer");
+    assign.run("P-101", "auditor", "auditor");
+    assign.run("P-101", "officer", "disclosure-officer");
+    db.prepare("INSERT INTO transparency_disclosure_policies VALUES (?, ?, ?, ?, ?, 'active')")
+      .run("P-101", "rule-1", "supplier-1", JSON.stringify({ name: "Released name" }), "case-approved rule");
+    db.prepare("INSERT INTO access_people VALUES (?, ?, 'representative')").run("representative", "supplier-1");
+    db.prepare("INSERT INTO offer_supplier_memberships VALUES (?, ?)").run("P-101", "supplier-1");
+    db.prepare("INSERT INTO access_assignments VALUES (?, ?, ?, 'view-timeline', 'active', 'administrator')")
+      .run("representative", "supplier-1", "P-101");
+    const server = createServer(async (req, res) => {
+      if (!await handleTransparency(db, req, res, new URL(req.url, "http://localhost"), String(req.headers["x-test-user"]))) {
+        res.writeHead(404).end();
+      }
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const call = (path, user, policy) => fetch(base + path, {
+      method: policy ? "POST" : "GET",
+      headers: { "x-test-user": user, ...(policy ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
+      body: policy ? new URLSearchParams({ policy }) : undefined,
+    });
+    try {
+      assert.match(await (await call("/audit/transparency/P-101", "reviewer")).text(), /protected-101/);
+      const denied = await call("/audit/transparency/P-102", "reviewer");
+      assert.equal(denied.status, 403);
+      assert.doesNotMatch(await denied.text(), /protected-102/);
+      assert.equal((await call("/officer/transparency/P-101/disclosure", "officer", "rule-1")).status, 201);
+      const disclosed = await (await call("/supplier/cases/P-101/record", "representative")).json();
+      assert.equal(disclosed.disclosures[0].name, "Released name");
+      assert.equal((await call("/officer/transparency/P-102/disclosure", "officer", "rule-1")).status, 403);
+      const trace = await (await call("/audit/transparency/P-101/trace", "auditor")).json();
+      assert.deepEqual(trace.disclosures[0].disclosed_fields, { name: "Released name" });
+      assert.equal((await call("/audit/transparency/P-102/trace", "auditor")).status, 403);
+      db.prepare("UPDATE transparency_assignments SET status = 'revoked' WHERE subject = 'reviewer'").run();
+      initializeWorkspace(db, "empty");
+      assert.equal((await call("/audit/transparency/P-101", "reviewer")).status, 403);
+    } finally {
+      await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      db.close();
+    }
 });

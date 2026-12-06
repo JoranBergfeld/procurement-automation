@@ -2,18 +2,19 @@
 // different value or nothing (oracle/README.md, "Evidence conventions", condition 6).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { syntheticKpiEvidence } from "../../src/officer-workspace/kpis.ts";
-import { calculateOutcomes, syntheticOutcomes } from "../../src/officer-workspace/outcomes.ts";
-import { calculateBusinessCase, syntheticBusinessCase } from "../../src/officer-workspace/business-case.ts";
-import { kpiContractViews, outcomeContractViews, valueContractViews } from "../../src/reporting/contract-views.ts";
+import { syntheticKpiEvidence } from "../../src/campaign/fixtures/reporting.ts";
+import { calculateOutcomes } from "../../src/officer-workspace/outcomes.ts";
+import { calculateBusinessCase } from "../../src/officer-workspace/business-case.ts";
+import { kpiReportingViews, outcomeReportingViews, businessCaseReportingViews } from "../../src/reporting/views.ts";
 import { populationView, sourceObservations } from "../../src/reporting/fabric-kpis.ts";
+import { recordedReportingFixture } from "./fixtures/recorded-reporting.mjs";
 
 const asOf = "2026-03-01T00:00:00Z";
-const rollups = (data) => kpiContractViews("KPI-002", data, asOf)["kpi-view"]["workflow-rollups"];
+const rollups = (data) => kpiReportingViews(data, asOf)["kpi-view"]["workflow-rollups"];
 
-test("KPI-002 roll-ups say not-applicable only when nothing in the class applies; otherwise they show counts and no status", () => {
+test("KPI-002 roll-ups distinguish unknown response coverage and not-applicable publication", () => {
   const planted = rollups(syntheticKpiEvidence("KPI-002"));
-  assert.equal(planted["below-threshold"].supplier_effort_hours_per_started_response.status, "not-applicable");
+  assert.equal(planted["below-threshold"].supplier_effort_hours_per_started_response.status, "unknown");
   assert.equal(planted["below-threshold"].publication_to_signature_hours.status, "not-applicable");
   assert.equal("status" in planted["open-procedure"].supplier_effort_hours_per_started_response, false);
   assert.equal("status" in planted["open-procedure"].publication_to_signature_hours, false);
@@ -34,7 +35,7 @@ test("KPI-002 roll-ups say not-applicable only when nothing in the class applies
 });
 
 test("KPI-002 states and rows repeat the product's recorded statuses: missing, not applicable, unknown and observed stay distinct", () => {
-  const view = (data) => kpiContractViews("KPI-002", data, asOf);
+  const view = (data) => kpiReportingViews(data, asOf);
   const planted = view(syntheticKpiEvidence("KPI-002"));
   assert.deepEqual(Object.keys(planted["audit-export"]["source-observation-states"]).sort(), ["KPI002-BELOW-THRESHOLD", "KPI002-OPEN-B", "KPI002-OPEN-D"]);
   assert.deepEqual(planted["kpi-view"]["full-flow-rows"]["KPI002-OPEN-D"], { status: "unavailable", hours: null });
@@ -66,46 +67,33 @@ test("KPI-001 population flags are false when a timestamp has no offset or effor
   assert.equal(populationView(rows.filter((r) => r.observation_type !== "buyer-effort")).buyer_effort_report_count, 0);
 });
 
-test("VALUE-001 planning flag is false only on both product statements, true for a forecast, and otherwise unavailable", () => {
-  const report = calculateBusinessCase(syntheticBusinessCase("VALUE-001"));
-  const planning = (changes) => valueContractViews("VALUE-001", { ...report, planning: { ...report.planning, ...changes } })["kpi-view"]["planning-assumptions"];
-  assert.equal(planning({}).forecast_or_selected_target, false);
-  assert.equal(planning({ forecastOrExpectedReturn: true }).forecast_or_selected_target, true);
-  assert.equal(planning({ classification: "selected central scenario" }), undefined);
+test("business-case views preserve selected product observations and unknown returns", () => {
+  const { db, evidence } = recordedReportingFixture();
+  try {
+    const report = calculateBusinessCase(evidence(["CASE-100"]));
+    const view = businessCaseReportingViews(report);
+    assert.equal(view["kpi-view"]["buyer-effort"].reportedActiveHours, 10);
+    assert.equal(view["kpi-view"]["supplier-effort"].reportedActiveHours, 3);
+    assert.equal(view["kpi-view"].comparison.attribution, "unknown");
+    assert.equal(view["kpi-view"]["financial-view"].roi, "unknown");
+    assert.equal(view["audit-export"]["source-records"].buyer_effort_source, undefined,
+      "multiple buyer records cannot be represented as one source");
+    assert.equal(view["audit-export"]["source-records"].supplier_effort_source, "supplier-measured");
+    assert.doesNotMatch(JSON.stringify(view), /CASE-200|private bid/);
+  } finally { db.close(); }
 });
 
-test("business-case views repeat what the report says when evidence is present or absent", () => {
-  const withEvidence = valueContractViews("VALUE-002", calculateBusinessCase(syntheticBusinessCase("VALUE-001")));
-  assert.deepEqual(withEvidence["kpi-view"]["evidence-and-returns"], { comparator: "comparable post-reform without agents", incremental_programme_cost: 250,
-    evidenced_government_cash_savings: 100, agent_attribution: "not established", roi: "unknown", payback: "unknown", npv: "unknown" });
-  assert.equal(withEvidence["kpi-view"]["capacity-illustration"], undefined, "no illustration recorded means no observation, not a default");
-  assert.deepEqual(withEvidence["audit-export"]["source-records"].price_sources, []);
-  const without = valueContractViews("VALUE-001", calculateBusinessCase(syntheticBusinessCase("VALUE-002")));
-  assert.equal(without["kpi-view"].comparison.attribution, "unknown");
-  assert.equal(without["audit-export"]["source-records"].comparator_source, undefined);
-});
-
-test("outcome views follow the registers: sourced statuses, split buyer contexts and incomplete checks read differently", () => {
-  const view = (id, data) => outcomeContractViews(id, calculateOutcomes(data));
-  assert.equal(view("OUTCOME-001", syntheticOutcomes())["kpi-view"]["call-off-unknown-sme-status"], "unknown");
-  const sourced = syntheticOutcomes();
-  for (const bid of sourced.bids) if (bid.caseId === "CALL-SYN-001") bid.sme = "no";
-  const sourcedView = view("OUTCOME-001", sourced)["kpi-view"];
-  assert.equal(sourcedView["call-off-unknown-sme-status"], undefined, "no unsourced call-off bidder means nothing to observe");
-  assert.equal(sourcedView["competition-sme-by-workflow"]["competitive-call-off"].known_sme_participation_fraction, "0/1");
-  const split = syntheticOutcomes();
-  split.cases[1].buyer = "buyer-east";
-  assert.equal(view("OUTCOME-001", split)["kpi-view"]["competition-sme-by-workflow"], undefined, "two buyer contexts are not merged");
-
-  const summary = view("OUTCOME-002", syntheticOutcomes())["audit-export"]["guardrail-check-summary"];
-  assert.equal("compliance_assessment" in summary["equal-treatment"], false);
-  assert.deepEqual([summary["restricted-access-disclosure"].coverage_fraction_with_result, summary["restricted-access-disclosure"].compliance_assessment], ["3/5", "unknown"]);
-  const partial = syntheticOutcomes();
-  partial.checks.find((check) => check.rule === "equal-treatment").result = "not-performed";
-  const changed = view("OUTCOME-002", partial)["audit-export"]["guardrail-check-summary"]["equal-treatment"];
-  assert.deepEqual([changed.results_returned, changed.not_performed, changed.coverage_fraction_with_result, changed.compliance_assessment], [4, 1, "4/5", "unknown"]);
-  const escalated = syntheticOutcomes();
-  escalated.incidents[0].status = "confirmed";
-  assert.deepEqual(view("OUTCOME-002", escalated)["audit-export"]["incident-statuses"],
-    { suspected_incidents: 0, confirmed_incidents: 2, suspected_event_ids: [], confirmed_event_ids: ["INC-SYN-SUS-001", "INC-SYN-CONF-001"] });
+test("outcome views expose recorded observations without asserting unknown completeness or incidents", () => {
+  const { db, evidence } = recordedReportingFixture();
+  try {
+    const report = calculateOutcomes(evidence(["CASE-100", "CASE-200"]));
+    const view = outcomeReportingViews(report);
+    const competition = view["kpi-view"]["outcomes-by-workflow-and-buyer"]["open-procedure"]["unknown-buyer-context"].competition;
+    assert.equal(competition.observedAcceptedBidders, 1);
+    assert.equal(competition.exactlyOne, "unknown");
+    const guardrails = outcomeReportingViews(report);
+    assert.equal(guardrails["kpi-view"]["compliance-assessment-by-rule"]["restricted-access-disclosure"], "unknown");
+    assert.equal(guardrails["audit-export"]["incident-statuses"].confirmed, "unknown");
+    assert.equal(guardrails["audit-export"]["source-provenance"].units.length, 2);
+  } finally { db.close(); }
 });

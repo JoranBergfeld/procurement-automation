@@ -1,4 +1,4 @@
-// Runs the GEO-001 and GEO-002 campaign scenarios, scripted, against this release on loopback with the configured
+// Runs the geo-confirmation campaign scenarios, scripted, against this release on loopback with the configured
 // checkpoint datastore, and prints what each run observed. It is a live check of the scenarios against a real
 // failover group; it does not judge them and is not a campaign. It never listens beyond 127.0.0.1.
 import { once } from "node:events";
@@ -9,7 +9,7 @@ import { connectCheckpointRepository } from "../storage/azure-sql.ts";
 import { openCheckpointWorkspace } from "../storage/checkpoint.ts";
 import { initializeWorkspace } from "../storage/initialize.ts";
 import { runCampaign } from "../campaign/runner.ts";
-import { scenarioById } from "../campaign/registry.ts";
+import { SCENARIOS as geoScenarios } from "../campaign/scenarios/geo.ts";
 import { DirectoryEvidenceStore } from "../campaign/evidence.ts";
 
 if (process.env.WORKSPACE_STORAGE !== "azure-sql-checkpoint") throw new Error("WORKSPACE_STORAGE=azure-sql-checkpoint is required");
@@ -24,12 +24,8 @@ const directory = await mkdtemp(join(tmpdir(), "geo-scenario-check-"));
 const campaignId = `GEOCHECK${Date.now().toString(36).toUpperCase()}`;
 let failed = false;
 try {
-  const ids = ["geo-001", "geo-002"];
-  const scenarios = ids.map((id) => {
-    const scenario = scenarioById(id);
-    if (!scenario) throw new Error(`Scenario ${id} is not registered`);
-    return scenario;
-  });
+  const scenarios = geoScenarios;
+  const ids = scenarios.map((scenario) => scenario.id);
   const summary = await runCampaign({
     campaignId, profile: "developer-local", target: { target: `http://127.0.0.1:${address.port}`, warmupSeconds: 0 },
     environmentProfile: "loopback-release-on-configured-datastore", applicationVersion: process.env.RELEASE_IMAGE ?? "unknown", release: null,
