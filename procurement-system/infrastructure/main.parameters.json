@@ -7,6 +7,7 @@
     "imageReference": { "value": "${PROCUREMENT_IMAGE_REFERENCE}" },
     "agentVersion": { "value": "${PROCUREMENT_AGENT_VERSION}" },
     "containerRegistryResourceId": { "value": "${PROCUREMENT_REGISTRY_RESOURCE_ID}" },
-    "deploymentPhase": { "value": "${PROCUREMENT_DEPLOYMENT_PHASE=application}" }
+    "deploymentPhase": { "value": "${PROCUREMENT_DEPLOYMENT_PHASE=application}" },
+    "frontDoorOriginMode": { "value": "${PROCUREMENT_FRONT_DOOR_ORIGIN_MODE=disabled}" }
   }
 }

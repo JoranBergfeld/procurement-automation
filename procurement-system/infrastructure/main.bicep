@@ -29,6 +29,10 @@ param githubRepository string = 'JoranBergfeld/procurement-automation'
 @minValue(0)
 param minReplicas int = environmentName == 'test' ? 0 : 1
 
+@description('Keep disabled until real-user authentication and origin restrictions are deployed and exposure is approved. Enabled makes app ingress reachable at the internal environment boundary, not the public internet.')
+@allowed(['disabled', 'enabled'])
+param frontDoorOriginMode string = 'disabled'
+
 @description('Foundry inference for the government agents and the synthetic actors of the campaign (decision: foundry-agent-runtime). Access is granted separately by foundry-access.bicep; an environment without it fails closed.')
 param foundryOpenAiEndpoint string = 'https://aif-procurement-syn-sgr7pk.openai.azure.com/'
 
@@ -103,6 +107,7 @@ module environment 'modules/environment.bicep' = {
     registryLoginServer: imageRegistry == registry.properties.loginServer ? registry.properties.loginServer : fail('imageReference must come from the configured container registry')
     agentVersion: agentVersion
     minReplicas: minReplicas
+    frontDoorOriginMode: frontDoorOriginMode
     deployApplication: deploymentPhase == 'application'
     runtimeIdentityId: identities.outputs.runtimeIdentityId
     runtimePrincipalId: identities.outputs.runtimePrincipalId

@@ -72,7 +72,12 @@ test("private deployment mode requires the access key on every request except he
   try {
     assert.equal(server.started.host, "0.0.0.0");
     const base = `http://127.0.0.1:${server.started.port}`;
-    assert.equal((await fetch(`${base}/healthz`)).status, 200);
+    const health = await fetch(`${base}/healthz`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { status: "ok", synthetic_only: true });
+    const headHealth = await fetch(`${base}/healthz`, { method: "HEAD" });
+    assert.equal(headHealth.status, 200);
+    assert.equal(await headHealth.text(), "");
     assert.equal((await fetch(`${base}/`)).status, 401);
     assert.equal((await fetch(`${base}/`, { headers: { "x-synthetic-access-key": "wrong" } })).status, 401);
     const release = await fetch(`${base}/deployment/release`, { headers: { "x-synthetic-access-key": accessKey } });
