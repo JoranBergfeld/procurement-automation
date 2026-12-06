@@ -4,7 +4,8 @@ import { assertHonestObservations, judge, runContractScenario } from "./contract
 import { fakeProductInference } from "./support.mjs";
 
 // The AWARD-001 fixture tender takes offers for this long after its workspace is seeded; the journey waits it out.
-process.env.SYNTHETIC_SUBMISSION_WINDOW_SECONDS = "12";
+// The window is generous so that supplier stages still fit when the whole suite runs in parallel.
+process.env.SYNTHETIC_SUBMISSION_WINDOW_SECONDS = "25";
 
 const value = (observations, evidence) => observations.observations.find((item) => item.evidence === evidence);
 
