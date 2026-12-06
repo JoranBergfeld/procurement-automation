@@ -22,7 +22,7 @@ async function form(req: IncomingMessage): Promise<URLSearchParams> {
   return new URLSearchParams(body);
 }
 
-function commonFor(db: DatabaseSync, caseId: string, organisation: string) {
+export function commonFor(db: DatabaseSync, caseId: string, organisation: string) {
   return db.prepare(`SELECT c.text FROM common_clarifications c
     JOIN clarification_recipients r ON r.clarification_id = c.id
     WHERE c.case_reference = ? AND r.organisation = ? ORDER BY c.created_at, c.id`)

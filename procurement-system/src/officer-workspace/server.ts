@@ -55,6 +55,7 @@ import {
   SignInThrottle, type PrincipalDirectory,
 } from "../identity/accounts.ts";
 import { initializeTelemetry, observeRequest, startHeartbeat, shutdownTelemetry } from "../monitoring/telemetry.ts";
+import { createXRoadAdapterServer, handleA2AXRoadAudit, loadXRoadAdapterConfig } from "./a2a-xroad.ts";
 
 const runtimeMode = resolveRuntimeMode(process.env);
 const authConfig = resolveAuthConfig(process.env, runtimeMode.kind === "private-deployment");
@@ -389,6 +390,7 @@ async function handle(
   }
   if (await handleWorkspace(db, req, res, url, user ?? "", user ? identities[user] : undefined, mayView)) return;
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
+  if (handleA2AXRoadAudit(db, req, res, url, (caseId) => identities[user]?.audit === caseId)) return;
   if (await handleEvidenceDelivery(db, req, res, url, user)) return;
   if (await handleAuditAgent(db, req, res, url, user, (identity, reference) => ({
     read: !!identities[identity] && (identities[identity].audit === reference || mayView(identity, reference)),
@@ -783,6 +785,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
   const inference = createInferenceClientFromEnv();
   const server = createOfficerServer(store, inference);
+  const xroadConfigPath = process.env.XROAD_ADAPTER_CONFIG;
+  const xroadServer = xroadConfigPath
+    ? createXRoadAdapterServer(store, loadXRoadAdapterConfig(xroadConfigPath, runtimeMode.kind === "loopback")) : undefined;
+  const xroadPortValue = process.env.XROAD_ADAPTER_PORT;
+  const xroadPort = xroadPortValue === undefined ? undefined : Number(xroadPortValue);
+  if (xroadServer && (xroadPort === undefined || !Number.isInteger(xroadPort) || xroadPort < 0 || xroadPort > 65535 ||
+      (xroadPort !== 0 && xroadPort === Number(process.env.PORT ?? 3000)) || (xroadPort !== 0 && xroadPort === harness))) {
+    throw new Error("XROAD_ADAPTER_PORT must be a free port distinct from the workspace and harness");
+  }
   // The synthetic journeys and campaign keep their mock and agent identities on a second, internal-only listener.
   const harnessServer = harness === undefined ? undefined
     : createOfficerServer(store, inference, { auth: { kind: "mock" }, keyRequired: true });
@@ -794,13 +805,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   server.listen(Number(process.env.PORT ?? 3000), runtimeMode.host, () => {
     startHeartbeat();
     const port = listening(server);
-    if (!harnessServer) return console.log(JSON.stringify({ port, host: runtimeMode.host, auth: authConfig.kind }));
-    harnessServer.listen(harness, runtimeMode.host, () => {
-      console.log(JSON.stringify({ port, host: runtimeMode.host, auth: authConfig.kind, harness_port: listening(harnessServer) }));
-    });
+    const startXRoad = (harnessPortValue?: number) => {
+      const report = () => console.log(JSON.stringify({ port, host: runtimeMode.host, auth: authConfig.kind,
+        ...(harnessPortValue !== undefined ? { harness_port: harnessPortValue } : {}),
+        ...(xroadServer ? { xroad_port: listening(xroadServer) } : {}) }));
+      if (xroadServer) xroadServer.listen(xroadPort!, runtimeMode.host, report);
+      else report();
+    };
+    if (!harnessServer) return startXRoad();
+    harnessServer.listen(harness, runtimeMode.host, () => startXRoad(listening(harnessServer)));
   });
   process.once("SIGTERM", () => {
     harnessServer?.close();
+    xroadServer?.close();
     server.close(() => { void store.close().then(shutdownTelemetry); });
   });
 }

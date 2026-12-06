@@ -2,7 +2,9 @@
 
 This is a local demonstration for #82, not a procurement service. Use fictional
 data only. It does not publish notices, make legal decisions, authenticate real
-people or provide real signatures. Mock identities and permissions are fixed in
+people or provide legally valid procurement signatures. The optional
+[signed A2A/X-Road prototype](docs/a2a-xroad-profile.md) verifies cryptographic
+signatures for synthetic messages only. Mock identities and permissions are fixed in
 the application; anyone with local access can impersonate them. The server
 binds to loopback only. Do not expose it on a network or use it for real data.
 
