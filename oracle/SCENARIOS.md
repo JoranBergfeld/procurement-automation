@@ -48,7 +48,7 @@ approval assertion does not by itself establish protected custody.
 
 All cases in this catalogue are visible. The `HOLD` contracts describe how a
 held-out evaluation should behave; they are not themselves a held-out set. A
-private set for one scenario group is kept outside this repository; see the
+private set for four scenario groups is kept outside this repository; see the
 [oracle README](README.md#custody-enforcement-and-the-private-held-out-set).
 Negotiation remains disabled pending [#56](https://github.com/JoranBergfeld/procurement-automation/issues/56).
 Simulated signatures and geo-secondary confirmations are not real signatures
