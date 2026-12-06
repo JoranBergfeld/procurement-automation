@@ -79,15 +79,16 @@ once per workspace.
     Alternative rejected: defaulting every undeclared observation to `field`, which would present projections as
     product values.
 14. **A model rate limit is waited out, within bounds, and counted.** The product's agents, the campaign's actors
-    and the browser journeys share one deployment with a tokens-per-minute limit, and the two profiles run at the
-    same time. An HTTP 429 says nothing about the product, so a synthetic actor's model call waits as the
+    and the browser journeys share one deployment with a limit on requests and tokens per minute, and the two
+    profiles run at the same time. The first workflow run showed what happens otherwise (see the observed
+    evidence). An HTTP 429 says nothing about the product, so a synthetic actor's model call waits as the
     provider asks (at most 60 seconds per wait, 20 seconds when no wait is named, at most ten waits) and is then
     sent again. A call that is still limited after that ends as `HTTP 429`, an infrastructure failure, as before.
     The run record counts the waits in `cost.model_throttled_waits`, so a slow run can be told from a slow
     product. The product's own inference client waits too, but briefly; see
-    [the Foundry agent runtime record](foundry-agent-runtime.md). Alternatives rejected: running the profiles one
-    after the other, which doubles the elapsed time and is still available by dispatching them separately; and
-    raising the shared deployment's capacity, which changes a resource other sessions use.
+    [the Foundry agent runtime record](foundry-agent-runtime.md). The deployment's capacity was also raised from
+    50 to 500, recorded there. Alternative rejected: running the profiles one after the other, which doubles the
+    elapsed time and is still available by dispatching them separately.
 15. **The browser journeys run inside the `ci-local` job** (agreed with the session that owns them). The
     bilingual keyboard journeys for the UI contracts are a separate runner, `tests/browser/run-journeys.mjs`, with
     its own ephemeral portal. The workflow runs it after the contract scenarios, when the dispatched commit has
@@ -98,6 +99,13 @@ once per workspace.
     repeat them), `only` (run them without the contract scenarios) or `never`. A profile whose only results come
     from the oracle-side entry point is published as judged. The private environment has no browser, so the
     `deployed` profile never runs them.
+16. **A failed check does not fail the workflow step that judges.** The product-side oracle step exits 1 when a
+    check fails. In the first run that marked the job failed although the judging had worked. The step now fails
+    only when it could not judge; verdicts are read from the published result, as the workflow's header says. The
+    campaign step itself still fails the job when a run ends as an infrastructure failure or incomplete.
+17. **The job log gives the reason for a stage that failed or is incomplete.** The first run could not be
+    diagnosed from its log, only from the result artifact. Those two reasons are written by the runner or the
+    scenario and hold no page or offer content. A blocked actor's own words are still kept out of the log.
 
 ## Consequences
 
@@ -135,8 +143,14 @@ repository. One repetition per mode; no statistical claim.
   live runs. The officer's manual review path was used instead. Results vary between live runs: in one of them a
   scripted award stage could not finish for that reason.
 - A model-driven tender used about 50 model calls and 120,000 input tokens and took four to six minutes locally.
-- The workflow's `ci-local` script was run on a developer machine with the live model. It has not run on a
-  GitHub runner.
+- First workflow run, `ci-local` profile on a GitHub runner (run 47585967805, main at `abd02cc`, 2026-12-06):
+  34 contract scenarios in both modes in under five minutes. All 34 scripted runs completed. Of the model-driven
+  runs 13 completed and 21 ended as infrastructure failures, every one with `Model endpoint failed: HTTP 429`.
+  The deployment then allowed 50 requests and 50,000 tokens per minute; the completed model-driven runs alone
+  used about 53,000 input tokens per minute. The sign-in, the role and the endpoint worked. `oracle.campaign`
+  judged 34 contracts: 26 pass, 2 fail, 6 inconclusive. Three scripted stages were incomplete (`award-001`,
+  `neg-001`, `review-001`) for reasons the published files do not hold. This run predates decisions 14, 16
+  and 17 and the capacity change; none of them has been observed on a runner yet.
 - SDK actor, live: the reference agent on Agent Framework 1.26.0 with the sandbox model read its tender, asked a
   clarification, read its offers and requested approval for one submission. A model-driven representative
   approved it, the SDK sent it and the product accepted it. The gateway recorded all four requests as

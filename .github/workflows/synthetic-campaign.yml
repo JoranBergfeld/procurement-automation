@@ -135,8 +135,15 @@ jobs:
         if: always()
         env:
           PYTHONPATH: ${{ github.workspace }}/procurement-system
+          BROWSER_JOURNEYS: ${{ inputs.browser_journeys }}
         working-directory: ${{ github.workspace }}
-        run: python -m campaign_oracle --evidence-dir "$RUNNER_TEMP/evidence" --output-dir "$RUNNER_TEMP/result/ci-local"
+        # Exit 1 means a check failed: that is a result in the published file, not a failure of this step. Exit 2
+        # means it found no campaign of its own, which is expected only when just the browser journeys ran.
+        run: |
+          status=0
+          python -m campaign_oracle --evidence-dir "$RUNNER_TEMP/evidence" --output-dir "$RUNNER_TEMP/result/ci-local" || status=$?
+          if [ "$status" -eq 2 ] && [ "$BROWSER_JOURNEYS" = "only" ]; then status=0; fi
+          [ "$status" -le 1 ]
       - name: Judge with the oracle-side campaign entry point when this commit has one
         if: always()
         env:
@@ -223,7 +230,11 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/procurement-system
         working-directory: ${{ github.workspace }}
-        run: python -m campaign_oracle --evidence-dir "$RUNNER_TEMP/evidence" --output-dir "$RUNNER_TEMP/result/deployed"
+        # Exit 1 means a check failed: that is a result in the published file, not a failure of this step.
+        run: |
+          status=0
+          python -m campaign_oracle --evidence-dir "$RUNNER_TEMP/evidence" --output-dir "$RUNNER_TEMP/result/deployed" || status=$?
+          [ "$status" -le 1 ]
       - name: Judge with the oracle-side campaign entry point when this commit has one
         if: always()
         env:

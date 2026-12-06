@@ -45,10 +45,11 @@
 13. **An inference token obtained at sign-in outlives the browser journeys.** The journeys do not refresh their
     sign-in. The workflow obtains the token right after a fresh sign-in and bounds the step to 60 minutes.
     Inference: Entra access tokens for a workload identity are valid for about an hour. Not verified on a runner.
-14. **One deployment's rate limit is enough when callers wait.** The sandbox deployment allows 50,000 tokens per
-    minute. A model-driven tender used about 120,000 input tokens locally and the browser journeys about 280,000
-    in total, as their owner reports. With both profiles running at once the limit will be reached; the waits are
-    assumed to keep runs slower rather than failing. Not measured under concurrent load.
+14. **One deployment's rate limit is enough for every caller at once.** The sandbox deployment now allows 500
+    requests and 500,000 tokens per minute. Evidence: one campaign stream used about 53,000 input tokens per
+    minute for its actors on a runner, and the browser journeys about 280,000 tokens in total, as their owner
+    reports. Inference: both profiles, the product's agents and the journeys together stay under the limit, and
+    where they do not, the waits make runs slower rather than failing. Not measured under concurrent load.
 
 ## Impact if false
 

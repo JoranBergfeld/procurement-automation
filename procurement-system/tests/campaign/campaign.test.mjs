@@ -11,13 +11,13 @@ import { ModelRefused, ModelUnavailable } from "../../src/campaign/actors.ts";
 import { StepUnavailable } from "../../src/campaign/scenario.ts";
 import { fakePersonModel, fakeProductInference, withProduct } from "./support.mjs";
 
-async function campaign(run, { scenarios = [scenarioById("open-two-suppliers")], modes = ["scripted"], model = null, inference, maxTurns, profile = "ci-local" } = {}) {
+async function campaign(run, { scenarios = [scenarioById("open-two-suppliers")], modes = ["scripted"], model = null, inference, maxTurns, profile = "ci-local", log } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "campaign-evidence-"));
   try {
     await withProduct(async (target, fake) => {
       const summary = await runCampaign({
         campaignId: "TEST0001", profile, target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
-        environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios, modes, model, maxTurns,
+        environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios, modes, model, maxTurns, log,
         evidence: new DirectoryEvidenceStore(directory),
       });
       const read = async (path) => JSON.parse(await readFile(join(directory, "campaigns", "TEST0001", ...path.split("/")), "utf8"));
@@ -166,11 +166,15 @@ test("model-driven runs that stop are classified apart: not configured, blocked,
   }, { modes: ["model-driven"], model: refused });
 
   const failing = fakePersonModel([scenario], { onRequest: () => { throw new ModelUnavailable("HTTP 429"); } });
+  const progress = [];
   await campaign(async ({ summary }) => {
     const run = runOf(summary, "open-two-suppliers", "model-driven");
     assert.equal(run.status, "infrastructure-failure");
     assert.equal(summary.status, "infrastructure-failure");
-  }, { modes: ["model-driven"], model: failing });
+    // The job log says why a stage did not complete, so a run can be diagnosed without the evidence.
+    assert.equal(progress[0], `open-two-suppliers/model-driven/${scenario.stages[0].id}: infrastructure-failure (Model endpoint failed: HTTP 429)`);
+    assert.equal(progress.at(-1), "open-two-suppliers/model-driven: infrastructure-failure");
+  }, { modes: ["model-driven"], model: failing, log: (line) => progress.push(line) });
 });
 
 test("the varied tenders exercise blocked and escalated paths without the product accepting what it must stop", async () => {

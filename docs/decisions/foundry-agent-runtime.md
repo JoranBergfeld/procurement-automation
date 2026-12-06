@@ -82,6 +82,13 @@ in Azure, not yet observed in a promoted release.
   so the wait is short; a limit that lasts longer still fails closed as `InferenceUnavailable`. Other provider
   errors are not retried. The reason: the campaign's two profiles and its synthetic actors share this deployment's
   tokens-per-minute limit, and a rate limit would otherwise appear as a missing agent proposal.
+- The deployment's capacity is 500 (500 requests and 500,000 tokens per minute), raised from 50 on 2026-12-06
+  through `infrastructure/foundry.bicep` (deployment `foundry-capacity-20261206`). The first campaign run on a
+  runner was rate-limited at 50. The subscription's quota for this model and SKU is 6,000 with 500 now in use, so
+  this was the template's default, not a landing-zone limit. Capacity is a rate limit on a pay-per-token
+  deployment and reserves nothing. The model, its fixed version, `NoAutoUpgrade`, the content filter policy,
+  Entra-only access and the judge deployment were not changed. Observed afterwards with a developer sign-in: 80
+  calls in 79 seconds, all answered, none rate-limited.
 - The model-driven synthetic actors use the same deployment as the product's agents. That is a sandbox
   convenience, recorded as an assumption in
   [the campaign assumptions](../assumptions/synthetic-tender-campaign.md).

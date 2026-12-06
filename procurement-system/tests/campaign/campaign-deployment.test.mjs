@@ -174,6 +174,7 @@ test("the campaign workflow is manual, OIDC-only, pinned, and publishes an attes
     const oracle = job.steps.find((step) => step.run?.includes("python -m campaign_oracle"));
     assert.equal(oracle.if, "always()", "evidence is judged even when the campaign step failed");
     assert.equal(oracle["working-directory"], "${{ github.workspace }}", "the oracle and its contracts come from this commit's checkout");
+    assert.match(oracle.run, /\|\| status=\$\?[\s\S]*\[ "\$status" -le 1 \]/, "a failed check is a published result, not a failed step; not judging is a failure");
     const upload = job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
     assert.doesNotMatch(upload.with.path, /evidence/, "only the content-free result leaves the runner");
   }

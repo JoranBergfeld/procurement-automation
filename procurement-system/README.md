@@ -1098,7 +1098,8 @@ and `visible-results.json`, listing the profiles separately. Evidence files
 never become workflow artifacts.
 
 **Rate limits.** The product's agents, the synthetic actors and the browser
-journeys share one model deployment. A synthetic actor's model call waits
+journeys share one model deployment (500 requests and 500,000 tokens per
+minute; the first run on a runner was rate-limited at 50). A synthetic actor's model call waits
 out an HTTP 429 (up to ten waits of at most 60 seconds) and the run record
 counts the waits in `cost.model_throttled_waits`. The product's inference
 client waits at most twice, 20 seconds each, because a person is waiting on
@@ -1121,8 +1122,10 @@ it; after that the agent request fails closed as before.
   tender. Lots are unsupported.
 - Observers are mock read-only identities of the same application, so the
   product-side oracle step reports matched pairs as `inconclusive` at best.
-- The deployed job and the workflow have not run. Local runs used the sandbox
-  `gpt-4.1-mini` deployment; one repetition per mode; no statistical claim.
+- The workflow's `ci-local` profile has run once on a runner, where 21 of 34
+  model-driven runs were rate-limited; the fixes for that have not run there
+  yet. The deployed job has not run. One repetition per mode; no statistical
+  claim.
 - The evidence registry is tamper-evident and append-only by role, not a
   write-once lock, and has no retention rule.
 

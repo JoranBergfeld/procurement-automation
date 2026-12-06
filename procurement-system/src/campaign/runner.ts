@@ -264,7 +264,9 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
         checkpoints.raw.push(...observed.raw);
         reached.add(stage.id);
       }
-      options.log?.(`${scenario.id}/${mode}/${stage.id}: ${run.outcome.status}`);
+      // Reasons for these two statuses are written by the runner or the scenario and hold no page or offer content.
+      const why = ["incomplete", "infrastructure-failure"].includes(run.outcome.status) && run.outcome.reason ? ` (${run.outcome.reason})` : "";
+      options.log?.(`${scenario.id}/${mode}/${stage.id}: ${run.outcome.status}${why}`);
     }
     client.forgetSessions();
     if (scenario.tender) {
