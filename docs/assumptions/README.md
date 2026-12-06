@@ -39,7 +39,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Shared synthetic resource deployment](shared-resource-deployment.md)
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)
-- [Negotiation policy](negotiation-policy.md) - conditional, unreviewed assumptions behind the live #142 rules, recorded context, conservative periods, disclosure and fail-closed legacy migration.
+- [Negotiation policy](negotiation-policy.md) - legal interpretations assumed in lieu of legal review (not legal approval) that permit the live #142 rules, plus conditional assumptions on recorded context, periods, disclosure and legacy migration.
 - [Offer geo-confirmation](offer-geo-confirmation.md)
 - [Regional recovery exercise](regional-recovery-exercise.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)

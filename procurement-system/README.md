@@ -642,9 +642,16 @@ Negotiation was blocked everywhere until
 [issue #56](https://github.com/JoranBergfeld/procurement-automation/issues/56)
 was decided. The [negotiation policy decision](../docs/decisions/negotiation-policy.md)
 now permits it in one situation only. **It is a synthetic-implementation
-policy pending qualified legal review. It is not legal advice and does not
-authorise negotiation in a real procurement.** Its unverified assumptions are
-in [the assumptions record](../docs/assumptions/negotiation-policy.md).
+policy whose legal basis is documented assumptions, assumed in lieu of legal
+review — not legal approval. It is not legal advice and does not authorise
+negotiation in a real procurement.** The assumptions are in
+[the assumptions record](../docs/assumptions/negotiation-policy.md); legal
+review remains pending in #192 but does not block the synthetic workspace.
+
+`NEGOTIATION_LEGAL_BASIS` selects the basis. `documented-assumptions` (the
+default) permits negotiation under the rules; `disabled` blocks every
+position; any other value is `unrecognised` and blocks. No value records a
+legal approval.
 
 ### Rules
 
@@ -652,8 +659,8 @@ Issue #142 connects `src/officer-workspace/negotiation-rules.ts` to the live
 workspace gate. The canonical `RHS-2026-11-v1` rules cover cited procedures,
 ordinary 2026 value bands, recorded buyer restrictions, multi-term price
 envelopes and conservative synthetic tender periods. They do not establish
-legal permission for real procurement; owner ratification and legal review
-remain pending in #192.
+legal permission for real procurement; owner ratification is pending and no
+legal approval is recorded.
 
 `src/officer-workspace/negotiation.ts` holds the versioned policy storage, case
 records and one deterministic gate.
@@ -750,7 +757,10 @@ Every new position and blocked attempt records `policy_basis` (`source`,
 `system_version`, `case_version`) and the separate `governing_rules_version`.
 Position records also retain the policy's effective date. Historical records
 do not receive an inferred governing version. Positions
-also carry `legal_status: synthetic-policy-pending-legal-review`.
+also carry `legal_status: synthetic-policy-pending-legal-review`. Positions
+and attempts store the `legal_basis` in force (mode, configured value, label,
+assumptions record, `legal_review: pending`, `approval: null`), and the
+negotiation evidence reports the current `legal_basis`.
 
 ### Buyer agent negotiation task
 
