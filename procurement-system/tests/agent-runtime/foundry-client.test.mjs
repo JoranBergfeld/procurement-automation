@@ -72,6 +72,43 @@ test("provider errors, filtered or truncated replies and token failures all surf
   }
 });
 
+test("usage and cached tokens are retained even when a provider reply is truncated or refused", async () => {
+  for (const [status, payload] of [
+    [200, { model: "observed-model", choices: [{ finish_reason: "length", message: { content: "partial" } }],
+      usage: { prompt_tokens: 120, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 30 } } }],
+    [400, { model: "observed-model", error: { code: "content_filter" },
+      usage: { prompt_tokens: 120, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 30 } } }],
+  ]) {
+    const foundry = await fakeFoundry(() => [status, payload]);
+    try {
+      await assert.rejects(client(foundry.endpoint).complete({ messages: [] }), (error) => {
+        assert.ok(error instanceof InferenceUnavailable);
+        assert.equal(error.servedModel, "observed-model");
+        assert.deepEqual(error.usage, { inputTokens: 120, outputTokens: 20, cachedInputTokens: 30 });
+        assert.doesNotMatch(error.message, /partial/);
+        return true;
+      });
+    } finally { foundry.close(); }
+  }
+});
+
+test("invalid token counts are not reported as measured usage", async () => {
+  for (const usage of [
+    { prompt_tokens: -1, completion_tokens: 2 },
+    { prompt_tokens: 1.5, completion_tokens: 2 },
+    { prompt_tokens: 1, completion_tokens: "2" },
+  ]) {
+    const foundry = await fakeFoundry(() => [200, { ...ok("{}")[1], usage }]);
+    try { assert.equal((await client(foundry.endpoint).complete({ messages: [] })).usage, null); }
+    finally { foundry.close(); }
+  }
+  const foundry = await fakeFoundry(() => [200, { ...ok("{}")[1],
+    usage: { prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 11 } } }]);
+  try {
+    assert.deepEqual((await client(foundry.endpoint).complete({ messages: [] })).usage, { inputTokens: 10, outputTokens: 2 });
+  } finally { foundry.close(); }
+});
+
 test("a rate-limited agent request waits briefly as the provider asks and is then answered; a lasting limit fails closed", async () => {
   const waits = [];
   const sleep = async (ms) => { waits.push(ms); };
@@ -79,6 +116,7 @@ test("a rate-limited agent request waits briefly as the provider asks and is the
   try {
     const result = await client(recovering.endpoint, { sleep }).complete({ messages: [{ role: "user", content: "u" }] });
     assert.equal(result.content, "{}");
+    assert.deepEqual(result.usage, { inputTokens: 21, outputTokens: 9, unmeasuredRetryAttempts: 2 });
     assert.deepEqual(waits, [4_000, 5_000], "the provider's wait, then the default when it names none");
     assert.equal(recovering.requests.length, 3);
   } finally { recovering.close(); }

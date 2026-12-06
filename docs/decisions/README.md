@@ -6,6 +6,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 
 ## Current records
 
+- [Programme cost instrumentation](programme-costs.md) - synthetic allocation and coverage rules under delegation, pending owner ratification; sourced operating data and live reconciliation remain open.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - partial delegated implementation pending owner ratification; promotion-safe interim tag defaults and an undeployed email-only anomaly template outside release, with live coverage and monetary alerting open.
 - [Personal-data release gate](personal-data-release-gate.md) - synthetic-only startup gate under delegation, pending owner ratification; DPIA, retention and AI classification remain unapproved.
 - [Microsoft Entra sign-in and accounts](entra-sign-in.md) - implemented for #130, off by default; enabling waits on user creation (User Administrator) and the Front Door host. Role mapping awaits the owner's review.
