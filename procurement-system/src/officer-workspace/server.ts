@@ -40,6 +40,7 @@ import { guardFrontDoorOrigin, resolveFrontDoorOrigin } from "./front-door-origi
 import { NOTICE_DISCLAIMER, noticeContexts, noticeDescription, noticeKnownGaps, validateNotice, type NoticeValidation } from "./notice-validation.ts";
 import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
 import { handleEffort } from "./effort.ts";
+import { agentAssignment, agentsOff } from "./agent-assignment.ts";
 import { contractViewIds, contractViews, type ContractViewId } from "../reporting/contract-views.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import {
@@ -453,7 +454,8 @@ async function handle(
       WHERE versions.case_reference = ? ORDER BY versions.number`).all(reference);
     const attempt = db.prepare("SELECT * FROM approval_attempts WHERE case_reference = ? ORDER BY id DESC LIMIT 1").get(reference);
     const evidence = {
-      case: { creation: { reference, actor_id: item.creator, authorized_at_action: !!item.authorized_at_action, created_at: item.created_at, need: item.need } },
+      case: { creation: { reference, actor_id: item.creator, authorized_at_action: !!item.authorized_at_action, created_at: item.created_at, need: item.need },
+        agent_assignment: agentAssignment(db, reference) ?? null },
       requirements: {
         draft: { status: versions.length ? "draft" : "not-prepared", author_id: versions[0]?.author ?? null },
         version: Object.fromEntries(versions.map((v) => [v.id, { quantity: v.quantity, author_id: v.author, supersedes: v.supersedes }])),
@@ -463,6 +465,8 @@ async function handle(
         approval_history: approvalHistory.map((entry) => ({ version_id: entry.version_id, actor_id: entry.actor, created_at: entry.created_at })),
         structured_versions: db.prepare(`SELECT structured_requirements.* FROM structured_requirements
           JOIN versions ON versions.id = structured_requirements.version_id WHERE versions.case_reference = ?`).all(reference),
+        manual_versions: db.prepare(`SELECT manual_requirement_descriptions.* FROM manual_requirement_descriptions
+          JOIN versions ON versions.id = manual_requirement_descriptions.version_id WHERE versions.case_reference = ?`).all(reference),
         agent_runs: db.prepare(`SELECT run_id, agent_id, agent_version, status, reason, input_hash, output_hash,
           model_json, served_model, problems_json, duration_ms, usage_json FROM agent_runs
           WHERE case_reference = ? AND agent_id = 'requirement-structuring'`).all(reference),
@@ -494,8 +498,11 @@ async function handle(
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>
       <input type="hidden" name="draft_mode" value="model">
+      <label>Agent mode <select name="agent_mode"><option value="assisted">Agent-assisted</option><option value="off">Agents off</option></select></label>
+      <label>Assignment reason <input name="assignment_reason" maxlength="500" required></label>
+      <label>Quantity for agents-off manual draft <input name="quantity" type="number" min="1"></label>
       <label>Validation context <select name="context">${contextOptions("missing")}</select></label>
-      <button>Create and request model proposal</button></form>` : ""}
+      <button>Create case</button></form>` : ""}
       ${["reviewer-esc-001", "reviewer-esc-002", "senior-reviewer-esc-001"].includes(user)
         ? '<p><a href="/escalations">Shared reviewer queue</a></p>' : ""}`));
   }
@@ -505,9 +512,15 @@ async function handle(
     const reference = values.get("reference")?.trim() ?? "";
     const need = values.get("need")?.trim() ?? "";
     const quantity = Number(values.get("quantity"));
-    const modelDriven = values.get("draft_mode") === "model";
+    const requestedMode = values.get("agent_mode");
+    const agentMode = requestedMode ?? "assisted";
+    const assignmentReason = values.get("assignment_reason")?.trim() ?? "";
+    const modelDriven = values.get("draft_mode") === "model" && agentMode !== "off";
     const validationContext = values.get("context") ?? "missing";
     if (!/^[A-Z0-9-]+-SYNTHETIC$/.test(reference) || !need ||
+      !["off", "assisted"].includes(agentMode) ||
+      (agentMode === "off" && need.length > 4000) ||
+      (requestedMode !== null && (!assignmentReason || assignmentReason.length > 500)) ||
       (!modelDriven && (!Number.isSafeInteger(quantity) || quantity < 1)) ||
       (modelDriven && validationContext !== "missing" && !Object.hasOwn(noticeContexts, validationContext))) {
       return send(res, 400, page("Invalid input", "Use a synthetic reference, need and positive integer quantity."));
@@ -516,8 +529,14 @@ async function handle(
     db.exec("BEGIN IMMEDIATE");
     try {
       db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(identities[user].create), new Date().toISOString());
+      db.prepare("INSERT INTO case_agent_assignments VALUES (?, ?, ?, ?, ?, ?)").run(reference, agentMode,
+        requestedMode === null ? "legacy-default" : "manual-non-randomised",
+        requestedMode === null ? "Existing case creation interface" : assignmentReason, user, new Date().toISOString());
       if (!modelDriven) db.prepare("INSERT INTO versions VALUES (?, ?, 1, ?, ?, NULL, ?)").run(
-        versionId(reference, 1), reference, quantity, `requirements-agent-${reference.replace(/-SYNTHETIC$/, "").toLowerCase()}`, new Date().toISOString());
+        versionId(reference, 1), reference, quantity, agentMode === "off" ? user :
+          `requirements-agent-${reference.replace(/-SYNTHETIC$/, "").toLowerCase()}`, new Date().toISOString());
+      if (agentMode === "off") db.prepare("INSERT INTO manual_requirement_descriptions VALUES (?, ?)")
+        .run(versionId(reference, 1), need);
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
@@ -534,6 +553,7 @@ async function handle(
   if (requirementAgent) {
     const [, reference, operation = ""] = requirementAgent;
     if (!mayView(user, reference)) return send(res, 403, page("Denied", "No assignment for this case."));
+    if (agentsOff(db, reference)) return send(res, 409, page("Agents off", "Agent actions are unavailable for this case."));
     return handleRequirementAgent(db, req, res, {
       caseReference: reference, user, canEdit: identities[user].edit, canApprove: identities[user].approve, inference,
     }, operation);
@@ -549,19 +569,23 @@ async function handle(
       <a href="/cases/${match[1]}/requirements-agent">Review Requirement Structuring agent</a>`));
     const approved = isApproved(db, version.id);
     const structured = db.prepare("SELECT description, uncertainties_json FROM structured_requirements WHERE version_id = ?").get(String(version.id));
+    const manual = db.prepare("SELECT description FROM manual_requirement_descriptions WHERE version_id = ?").get(String(version.id));
     const notice = db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(match[1]);
     const validation = notice && noticeValidation(db, match[1], Number(notice.version));
     const validationDetails = validation ? JSON.parse(String(validation.details)) as Partial<NoticeValidation> : null;
     return send(res, 200, page(String(item.reference), `<p>Need: ${escape(item.need)}</p>
-      <p><a href="/cases/${match[1]}/requirements-agent">Requirement Structuring agent proposals</a></p>
+      ${agentsOff(db, match[1]) ? "<p>Agents off; requirements are prepared by the officer.</p>" :
+        `<p><a href="/cases/${match[1]}/requirements-agent">Requirement Structuring agent proposals</a></p>`}
       ${match[1] === "SYN-REVIEW-001" && user === "officer-case-001" ? '<p><a href="/officer/cases/SYN-REVIEW-001/award/portal">Synthetic award workspace</a></p>' : ""}
       <h2>Requirements</h2><p>Version: ${escape(version.id)}</p><p>Quantity: ${escape(version.quantity)}</p>
       ${structured ? `<p>Description: ${escape(structured.description)}</p><p>Uncertainties: ${escape(structured.uncertainties_json)}</p>` : ""}
+      ${manual ? `<p>Description: ${escape(manual.description)}</p>` : ""}
       <p>Status: ${approved ? "approved" : "draft"}</p><p>Author: ${escape(version.author)}</p>
       ${identities[user].edit ? `<form method="post" action="/cases/${match[1]}/edit">
       <input type="hidden" name="version" value="${escape(version.id)}">
       <label>Correct quantity <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label>
       ${structured ? `<label>Correct description <textarea name="description" maxlength="4000" required>${escape(structured.description)}</textarea></label>` : ""}
+      ${manual ? `<label>Correct description <textarea name="description" maxlength="4000" required>${escape(manual.description)}</textarea></label>` : ""}
       <button>Save new version</button></form>` : ""}
       ${identities[user].approve && !approved ? `<form method="post" action="/cases/${match[1]}/approve">
       <input type="hidden" name="version" value="${escape(version.id)}"><button>Approve this version</button></form>` : ""}
@@ -658,14 +682,16 @@ async function handle(
       if (!Number.isSafeInteger(quantity) || quantity < 1) return workspace ? officerError(req, res, 400, reference) : send(res, 400, page("Invalid input", "Quantity must be a positive integer."));
       const number = Number(version.number) + 1;
       const structured = db.prepare("SELECT * FROM structured_requirements WHERE version_id = ?").get(String(version.id));
-      const description = values.get("description")?.trim() ?? String(structured?.description ?? "");
-      if (structured && (!description || description.length > 4000)) return send(res, 400, page("Invalid input", "A description of at most 4000 characters is required."));
+      const manual = db.prepare("SELECT description FROM manual_requirement_descriptions WHERE version_id = ?").get(String(version.id));
+      const description = values.get("description")?.trim() ?? String(structured?.description ?? manual?.description ?? "");
+      if ((structured || manual) && (!description || description.length > 4000)) return send(res, 400, page("Invalid input", "A description of at most 4000 characters is required."));
       db.exec("BEGIN IMMEDIATE");
       try {
         db.prepare("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?, ?)").run(
           versionId(reference, number), reference, number, quantity, user, String(version.id), new Date().toISOString());
         if (structured) db.prepare("INSERT INTO structured_requirements VALUES (?, ?, ?, ?)").run(
           versionId(reference, number), description, structured.uncertainties_json, structured.run_id);
+        if (manual) db.prepare("INSERT INTO manual_requirement_descriptions VALUES (?, ?)").run(versionId(reference, number), description);
         db.exec("COMMIT");
       } catch (error) {
         db.exec("ROLLBACK");

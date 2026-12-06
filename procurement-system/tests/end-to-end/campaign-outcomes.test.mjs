@@ -130,7 +130,7 @@ test("the measured business case separates observations, labelled estimates, ass
   assert.ok(withoutCosts.register.gaps.includes("Controlled-phase Azure cost actuals"));
 });
 
-test("a synthetic no-agent run gives a descriptive difference only, never attribution", () => {
+test("manifest flags alone cannot establish a no-agent comparison", () => {
   const { manifestPath, manifest } = syntheticCampaign();
   manifest.units.push({ ...manifest.units[2], workspace: "ws-c-agent", workflow: "below-threshold" });
   manifest.units[2].agentAssisted = false;
@@ -140,10 +140,10 @@ test("a synthetic no-agent run gives a descriptive difference only, never attrib
   manifest.units[3].case = "TENDER-A-SYNTHETIC";
   writeFileSync(manifestPath, JSON.stringify(manifest));
   const direct = campaignBusinessCase(loadCampaign(manifestPath), null).classes.find((c) => c.workflow === "below-threshold");
-  // No-agent run declared 0.5 h; the agent-assisted run declared 1.5 h.
+  // Neither image records assignment, so the declared flags cannot establish a comparator.
   assert.deepEqual([direct.comparison.agentRunMeanHours, direct.comparison.noAgentRunMeanHours, direct.comparison.differenceHours,
-    direct.comparison.classification, direct.comparison.attribution], [1.5, 0.5, -1, "descriptive capacity, not cash", "not established"]);
-  assert.match(direct.comparison.comparator, /not a post-reform Estonian comparator/);
+    direct.comparison.classification, direct.comparison.attribution], ["unknown", "unknown", "unknown", "descriptive capacity, not cash", "unknown"]);
+  assert.equal(direct.comparison.comparator, "unknown");
 });
 
 test("a run with no offer stage has unobserved bids, which is unknown competition and never zero bids", () => {

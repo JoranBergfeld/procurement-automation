@@ -26,6 +26,7 @@ export type AgentRun = { runId: string; agent: string; status: string; decision:
 export type UnitEvidence = {
   id: string; case: string; mode: string; workflow: string; unitType: "procedure" | "call-off"; buyerContext: string;
   competitive: boolean | null; agentAssisted: boolean | null;
+  recordedAgentMode: "off" | "assisted" | null; assignmentIssue: string | null;
   declared: { scenario: string | null; journeyStatus: string | null; plannedEnding: string | null; observedEnding: string | null };
   /** False when the run had no offer stage, so its bids were not part of the run and are unknown, not zero. */
   bidsObserved: boolean;
@@ -99,6 +100,30 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
 
   const runs = all("agent_runs", `SELECT run_id, agent_id, status, output_hash, duration_ms FROM agent_runs WHERE case_reference IN (${inCases}) ORDER BY started_at, run_id`, ...cases);
   const agentKinds = new Set(all("access_people", "SELECT identity FROM access_people WHERE kind = 'agent'").map((r) => String(r.identity)));
+  const gatewayActivity = all("gateway_exchanges", "SELECT caller, path FROM gateway_exchanges WHERE authorization = 'allowed'")
+    .some((entry) => {
+      const reference = /^\/gateway\/(?:v1\/)?cases\/([^/]+)(?:\/|$)/.exec(String(entry.path))?.[1];
+      return !!reference && cases.includes(reference) && agentKinds.has(String(entry.caller));
+    });
+  const signedGatewayActivity = all("a2a_signed_messages", `SELECT case_id FROM a2a_signed_messages
+    WHERE direction = 'out' AND http_status >= 200 AND http_status < 300 AND case_id IN (${inCases})`, ...cases).length > 0;
+  const assignments = all("case_agent_assignments", `SELECT case_reference, mode FROM case_agent_assignments
+    WHERE case_reference IN (${inCases})`, ...cases);
+  let recordedAgentMode: UnitEvidence["recordedAgentMode"] = null;
+  let assignmentIssue: string | null = null;
+  if (assignments.length !== cases.length || assignments.some((a) => !["off", "assisted"].includes(a.mode))) {
+    assignmentIssue = "A linked case has no recorded agent assignment.";
+  } else if (assignments.some((a) => a.mode !== assignments[0].mode)) {
+    assignmentIssue = "Linked cases have conflicting agent assignments.";
+  } else if (assignments[0].mode === "off" &&
+      (runs.some((run) => run.status !== "blocked") || gatewayActivity || signedGatewayActivity)) {
+    assignmentIssue = "Agent activity was observed on an agents-off case.";
+  } else if (assignments[0].mode === "off" &&
+      ["agent_runs", "access_people", "gateway_exchanges", "a2a_signed_messages"].some((table) => !tables.has(table))) {
+    assignmentIssue = "Agent activity screening evidence is missing from the workspace image.";
+  } else {
+    recordedAgentMode = assignments[0].mode;
+  }
   const human = (actor: unknown) => typeof actor === "string" && !isAgentActor(actor) && !agentKinds.has(actor);
   const checks: GuardrailCheck[] = [];
   const check = (rule: string, result: CheckResult, evidence: string[]) => checks.push({ rule, unit: id, applicable: true, result, evidence });
@@ -153,7 +178,7 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
       missing, verified: snapshots.length - mismatched, mismatched };
   }
   return {
-    ...base, excluded: null, kpi, signed, agentRuns, checks, audit, bidsObserved,
+    ...base, excluded: null, kpi, signed, agentRuns, checks, audit, bidsObserved, recordedAgentMode, assignmentIssue,
     bidders: attempts.filter((r) => r.submitted_at).map((r) => String(r.supplier_org)), startedResponses: responses.map((r) => r.id),
     escalations: all("escalations", `SELECT id, kind, status, mandatory_guardrail FROM escalations WHERE case_reference IN (${inCases}) ORDER BY raised_at, id`, ...cases)
       .map((e) => ({ id: String(e.id), kind: String(e.kind), status: String(e.status), mandatoryGuardrail: !!e.mandatory_guardrail })),
@@ -179,6 +204,7 @@ export function loadCampaign(manifestPath: string): Campaign {
     const base = { id, case: declared.case, mode: declared.mode ?? "unspecified-mode", workflow: declared.workflow ?? "unknown-workflow",
       unitType: declared.unit ?? "procedure" as const, buyerContext: declared.buyerContext ?? "unknown-buyer-context",
       competitive: declared.competitive ?? null, agentAssisted: declared.agentAssisted ?? null, bidsObserved: true,
+      recordedAgentMode: null, assignmentIssue: "Workspace image not assessed.",
       declared: { scenario: declared.scenario ?? null, journeyStatus: declared.journeyStatus ?? null,
         plannedEnding: declared.plannedEnding ?? null, observedEnding: declared.observedEnding ?? null },
       image: { file: declared.image, sha256: digest, declaredSha256: declared.imageSha256 ?? null },
@@ -215,10 +241,17 @@ export const kpiLimitations = [
 
 export function campaignKpis(campaign: Campaign, asOf = campaign.manifest.exportedAt) {
   const datasets = Object.fromEntries(Object.entries(byMode(campaign)).map(([mode, units]) => [mode, calculateKpis(units.map((u) => u.kpi!), asOf)]));
+  const agentArms = Object.fromEntries(Object.entries(byMode(campaign)).map(([mode, units]) => [mode,
+    Object.fromEntries((["off", "assisted"] as const).map((arm) => [arm,
+      calculateKpis(units.filter((u) => u.recordedAgentMode === arm).map((u) => u.kpi!), asOf)]))]));
   return { campaign: campaign.manifest.campaign, synthetic: true, scope: "synthetic-controlled-implementation", asOf,
-    source: "campaign workspace images; workflow and buyer context are campaign-declared labels", datasets,
+    source: "campaign workspace images; workflow and buyer context are campaign-declared labels", datasets, agentArms,
+    agentArmUnclassified: campaign.units.filter((u) => !u.excluded && !u.recordedAgentMode)
+      .map((u) => ({ id: u.id, mode: u.mode, reason: u.assignmentIssue })),
     runs: campaign.units.map((u) => ({ id: u.id, mode: u.mode, workflow: u.workflow, ...u.declared, signedAwardInImage: u.excluded ? null : u.signed })),
-    excludedUnits: excluded(campaign), limitations: [...kpiLimitations, ...new Set(campaign.units.flatMap((u) => u.limitations))] };
+    excludedUnits: excluded(campaign), limitations: [...kpiLimitations,
+      "Agent arms use recorded assignments on every linked case, not the manifest flag. Assignment alone does not establish matching or prove the absence of all external agent activity.",
+      ...new Set(campaign.units.flatMap((u) => u.limitations))] };
 }
 export type CampaignKpiReport = ReturnType<typeof campaignKpis>;
 
@@ -375,7 +408,7 @@ export function campaignBusinessCase(campaign: Campaign, costs: CostActuals | nu
         return { observed: hours.length, hours, excluded: statuses };
       };
       const mean = (assisted: boolean) => {
-        const hours = measured.filter((m) => group.find((u) => u.id === m.id)!.agentAssisted === assisted).flatMap((m) => m.buyer.hours === null ? [] : [m.buyer.hours]);
+        const hours = measured.filter((m) => group.find((u) => u.id === m.id)!.recordedAgentMode === (assisted ? "assisted" : "off")).flatMap((m) => m.buyer.hours === null ? [] : [m.buyer.hours]);
         return hours.length ? sum(hours) / hours.length : null;
       };
       const withAgent = mean(true), withoutAgent = mean(false);

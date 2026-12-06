@@ -23,6 +23,7 @@ import { initRecoverySimulation } from "../officer-workspace/recovery-simulation
 import { initGatewayLog } from "../officer-workspace/gateway-log.ts";
 import { initAuth } from "../identity/accounts.ts";
 import { initA2AXRoad } from "../officer-workspace/a2a-xroad.ts";
+import { initAgentAssignments } from "../officer-workspace/agent-assignment.ts";
 
 export function initializeWorkspace(db: DatabaseSync): void {
   db.exec(`
@@ -57,6 +58,7 @@ export function initializeWorkspace(db: DatabaseSync): void {
       details TEXT NOT NULL, created_at TEXT NOT NULL
     );
   `);
+  initAgentAssignments(db);
   initAccess(db);
   initEscalations(db);
   initLimits(db);
