@@ -107,33 +107,42 @@ inconclusive until an independent evaluator assesses it.
 
 KPI, outcomes and business-case reports read selected workspace records.
 The generic `/reporting/views/<kind>/<dataset>/<surface>` views select kind
-and dataset independently rather than branching on a contract identifier. An
-item without a recorded case initiation is marked unavailable rather than
-given an invented initiation. The outcome and business-case contract datasets
-are not yet seeded, and the generic missing-data KPI records do not establish
-the response-population completeness assumed by the legacy contract.
+and dataset independently rather than branching on a contract identifier.
 
-**Temporary reporting compatibility, pending owner ratification:** The
-synthetic campaign retains the prior calculated contract snapshots under
-`src/campaign/fixtures/` and reads them through
-`/campaign/reporting/contract-views/<contract>/<surface>`. This restores the
-historical synthetic journeys without claiming that the generic product views
-can yet reproduce them. KPI timing and the other side's effort are planted;
-the journey side's effort is taken from the actor's workspace declarations.
-Outcome and business-case snapshots are closed fictional registers, not
-operational reports. The adapter requires a persisted synthetic/test profile,
-mock identity, wildcard reporting grant and permission for every snapshot
-case; audit exports also require the audit grant. A case-level revocation
-denies the whole snapshot. Empty or minimal workspaces and the Entra listener
-do not expose it. A KPI snapshot is unavailable if its seeded cases or
-missing-item record are absent, preventing collision with a pre-existing
-non-fixture case. Snapshot routes do not accept case selection or historical
-`as_of` parameters. This adapter is an explicit fixture dependency and is not
-evidence that fixture decoupling is complete.
+**Reporting measurement facts and source registers, pending owner
+ratification:**
 
-Locally, all 35 reporting-contract checks passed in both scripted and
-stand-in model-driven modes; this is a compatibility check against existing
-contracts, not an independent campaign or deployment result.
+- A unit with no recorded initiation becomes a case with a recorded
+  `case_initiation_unobserved` fact. No initiation date is invented, and its
+  initiation-dependent measures report unknown. Earlier workspaces recorded
+  such units as unavailable items; a one-time migration converts them.
+- Publication applicability and response-population completeness are
+  explicit recorded facts. A KPI reports not-applicable only when such a fact
+  establishes it. Otherwise, a missing observation reports unknown.
+- Outcome and business-case reports are calculated by generic product code
+  (`src/reporting/source-registers.ts`) from recorded source registers. A
+  register holds source records (cases, bids, effort, comparators, incidents,
+  financial records) and calculation settings; it never holds calculated
+  answers. Records recorded after `as_of` are excluded. The ordinary report
+  omits provenance; the audit export includes it.
+- `/reporting/views/<kind>/<dataset>/<surface>` serves a register only as its
+  own kind. A reader needs a wildcard grant for the report and an active grant
+  for every case in the register, and audit exports also need the audit grant.
+  A revoked case assignment therefore withholds the whole register. Registers
+  are not served through the case-membership KPI, outcome or business-case
+  routes.
+- The synthetic profile seeds the campaign registers from
+  `src/campaign/fixtures/`. The campaign reads the product views and projects
+  them onto contract field names in `src/campaign/reporting-projections.ts`.
+  The former `/campaign/reporting/contract-views` adapter and its stored
+  snapshots are removed.
+- There is no interface yet for recording registers, measurement facts,
+  guardrail checks, incidents or financial records. They can be recorded only
+  through seeds or the storage API.
+
+Locally, the campaign reporting test passed against the product routes. This
+is a compatibility check against existing contracts, not an independent
+campaign or deployment result.
 
 CI checks known fixture-identifier patterns in product source and fails on
 every recognized occurrence, without a baseline. Synthetic campaign and
