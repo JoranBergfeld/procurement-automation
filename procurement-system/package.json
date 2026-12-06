@@ -16,6 +16,8 @@
     "deploy:promote": "node scripts/promote.mjs",
     "deploy:collect": "node scripts/collect-deployment-evidence.mjs",
     "deploy:recovery": "node scripts/recovery-exercise.mjs",
+    "monitoring:drill": "node scripts/monitoring-drill.mjs",
+    "monitoring:noise-check": "node scripts/monitoring-noise-check.mjs",
     "fabric:apply": "node scripts/fabric-kpis.mjs apply",
     "fabric:destroy": "node scripts/fabric-kpis.mjs destroy",
     "report:campaign": "node scripts/campaign-report.mjs",
