@@ -255,6 +255,7 @@ test("shared resources use a signed bundle, an owner-reviewed plan, and a distin
   assert.deepEqual(release.on.workflow_dispatch.inputs.target.options, ["application", "shared"]);
   assert.equal(release.on.workflow_dispatch.inputs.target.default, "application");
   assert.equal(release.jobs.build.if, "inputs.target != 'shared'");
+  assert.equal(release.on.workflow_dispatch.inputs["shared-manifest"].default, "shared-resources.json");
   const preflight = release.jobs["shared-preflight"];
   assert.equal(preflight.if, "inputs.target == 'shared'");
   assert.match(preflight.steps[0].run, /refs\/heads\/main/);
@@ -267,6 +268,10 @@ test("shared resources use a signed bundle, an owner-reviewed plan, and a distin
   const build = release.jobs["build-shared"];
   assert.deepEqual(build.needs, ["shared-preflight"]);
   assert.equal(build.environment, "build");
+  const compile = build.steps.find((step) => step.name === "Compile the reviewed shared-resource bundle");
+  assert.equal(compile.env.SHARED_MANIFEST, "${{ inputs.shared-manifest }}");
+  assert.match(compile.run, /--manifest "\$SHARED_MANIFEST"/);
+  assert.ok(!compile.run.includes("${{"), "dispatch input must not be interpolated into shell code");
   assert.ok(build.steps.some((step) => step.uses?.startsWith("actions/attest-build-provenance@") &&
     step.with["subject-path"].endsWith("/shared-resources.tar")));
   const sbom = build.steps.find((step) => step.uses?.startsWith("actions/attest-sbom@"));
@@ -350,6 +355,9 @@ test("pull requests and scheduled drift use the preview identity, never the depl
   const job = preview.jobs["what-if"];
   assert.deepEqual(job.needs, ["preview-preflight"]);
   assert.equal(job.environment, "shared-preview");
+  const compile = job.steps.find((step) => step.name === "Compile before Azure sign-in");
+  assert.equal(compile.env.SHARED_MANIFEST, "${{ inputs.shared-manifest || 'shared-resources.json' }}");
+  assert.match(compile.run, /--manifest "\$SHARED_MANIFEST"/);
   assert.deepEqual(job.permissions, { contents: "read", "id-token": "write" });
   assert.match(job.steps.find((step) => step.name === "Preview the candidate or check scheduled drift").run, /--drift/);
   assert.ok(!job.steps.some((step) => /\bapply\b|deployment group create/.test(step.run ?? "")));

@@ -11,6 +11,10 @@ on:
           - shared
         default: application
         required: true
+      shared-manifest:
+        description: Reviewed JSON filename in infrastructure (shared target only)
+        type: string
+        default: shared-resources.json
 
 permissions:
   contents: read
@@ -139,10 +143,13 @@ jobs:
         with:
           node-version: "24"
       - name: Compile the reviewed shared-resource bundle
+        env:
+          SHARED_MANIFEST: ${{ inputs.shared-manifest }}
         run: |
           set -euo pipefail
           node procurement-system/scripts/shared-resources.mjs bundle \
-            --source procurement-system --output "$RUNNER_TEMP/shared-bundle"
+            --source procurement-system --output "$RUNNER_TEMP/shared-bundle" \
+            --manifest "$SHARED_MANIFEST"
           tar -C "$RUNNER_TEMP/shared-bundle" -cf "$RUNNER_TEMP/shared-resources.tar" \
             manifest.json shared-resources.mjs templates
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2

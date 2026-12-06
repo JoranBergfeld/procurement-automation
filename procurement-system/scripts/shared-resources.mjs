@@ -21,6 +21,12 @@ const safeValues = new Set([
   "properties.roleAssignmentMode", "properties.networkRuleSet.defaultAction",
   "properties.model.name", "properties.model.version",
   "properties.versionUpgradeOption", "properties.raiPolicyName",
+  "kind", "identity.type", "properties.disableLocalAuth",
+  "properties.allowProjectManagement", "properties.customSubDomainName",
+  "properties.networkAcls.defaultAction", "properties.encryption.status",
+  "properties.policies.azureADAuthenticationAsArmPolicy.status",
+  "tags.data-classification", "tags.not-production",
+  "properties.dataEndpointEnabled", "properties.policies.exportPolicy.status", "properties.model.format",
 ]);
 
 const fail = (message) => { throw new Error(message); };
@@ -42,8 +48,15 @@ export function validateManifest(manifest) {
   if (!isObject(manifest.foundry) || !validName(manifest.foundry.resourceGroup) || !validName(manifest.foundry.accountName)) {
     fail("Invalid Foundry inventory target");
   }
+  const bootstrap = manifest.bootstrap !== undefined;
+  if (bootstrap && (!isObject(manifest.bootstrap) || Object.keys(manifest.bootstrap).join() !== "subscription" ||
+      checkedSubscription(manifest.bootstrap.subscription) !== manifest.bootstrap.subscription ||
+      (manifest.retirements ?? []).length)) {
+    fail("Bootstrap requires one explicit subscription and no retirements");
+  }
   const names = new Set();
   const managedDeployments = new Set();
+  const existence = new Map();
   for (const target of manifest.targets) {
     if (!isObject(target) || !validName(target.name) || names.has(target.name) ||
         !validName(target.resourceGroup) || !templates.has(target.template) ||
@@ -51,6 +64,21 @@ export function validateManifest(manifest) {
       fail("Invalid or duplicate shared-resource target");
     }
     names.add(target.name);
+    if (bootstrap && !/^rg-procurement-(shared|evidence|foundry)-[a-z0-9]{4}$/.test(target.resourceGroup)) {
+      fail(`${target.name}: bootstrap requires a fresh four-character resource-group name`);
+    }
+    if (bootstrap) {
+      const parameters = target.parameters;
+      if (["location", "costCenter", "owner"].some((key) =>
+        Object.hasOwn(parameters, key) && !nonemptyString(parameters[key])) ||
+        (target.template === "foundry" &&
+          ((Object.hasOwn(parameters, "location") && parameters.location !== "swedencentral") ||
+           (Object.hasOwn(parameters, "publicNetworkAccess") && !["Enabled", "Disabled"].includes(parameters.publicNetworkAccess)))) ||
+        (target.template === "evidence-registry" && Object.hasOwn(parameters, "sku") &&
+          !["Basic", "Standard", "Premium"].includes(parameters.sku))) {
+        fail(`${target.name}: invalid bootstrap template parameters`);
+      }
+    }
     if (target.template === "shared-registry" && !emptyArray(target.parameters.pullDelegatePrincipalIds)) {
       fail(`${target.name}: registry role grants must remain an owner action`);
     }
@@ -68,12 +96,15 @@ export function validateManifest(manifest) {
           target.parameters.deploymentSku !== "DataZoneStandard") {
         fail(`${target.name}: invalid Foundry deployment parameters`);
       }
-      if (target.template.endsWith("registry")) {
-        const registry = target.expected.filter((item) => item.type === "Microsoft.ContainerRegistry/registries");
-        if (registry.length !== 1 || target.parameters.registryName !== registry[0].name) {
-          fail(`${target.name}: the adopted registry name must be pinned in parameters`);
-        }
+    }
+    if (target.template.endsWith("registry")) {
+      if (target.expected.length !== 1 ||
+          target.expected[0].type !== "Microsoft.ContainerRegistry/registries" ||
+          target.parameters.registryName !== target.expected[0].name) {
+        fail(`${target.name}: the registry name must be pinned in parameters`);
       }
+    } else if (target.expected.length !== 3) {
+      fail(`${target.name}: exactly three Foundry resources must be expected`);
     }
     const seen = new Set();
     for (const item of target.expected) {
@@ -85,7 +116,15 @@ export function validateManifest(manifest) {
       const key = `${item.type}/${item.name}`.toLowerCase();
       if (seen.has(key)) fail(`${target.name}: duplicate expected resource`);
       seen.add(key);
-      if (!item.mustExist && item.type !== "Microsoft.CognitiveServices/accounts/deployments") {
+      const scope = `${target.resourceGroup}/${key}`.toLowerCase();
+      if (existence.has(scope) && existence.get(scope) !== item.mustExist) {
+        fail(`${target.name}: inconsistent resource existence policy`);
+      }
+      existence.set(scope, item.mustExist);
+      if (bootstrap && (item.mustExist || !freshResourceName(item))) {
+        fail(`${target.name}: bootstrap requires absent resources with fresh four-character names`);
+      }
+      if (!bootstrap && !item.mustExist && item.type !== "Microsoft.CognitiveServices/accounts/deployments") {
         fail(`${target.name}: new shared accounts and registries require a separate migration`);
       }
     }
@@ -106,6 +145,15 @@ export function validateManifest(manifest) {
   if (!managedDeployments.size) fail("The Foundry inventory has no managed deployments");
   validateRetirements(manifest);
   return manifest;
+}
+
+function freshResourceName(item) {
+  if (item.type === "Microsoft.ContainerRegistry/registries") {
+    return /^(crprocurementsyn|crprocevid)[a-z0-9]{4}$/.test(item.name);
+  }
+  const [account, child] = item.name.split("/");
+  return /^aif-procurement-syn-[a-z0-9]{4}$/.test(account) &&
+    (!child || (/^[a-zA-Z0-9][a-zA-Z0-9_.-]*-[a-z0-9]{4}$/.test(child) && child.length <= 64));
 }
 
 const retirementKeys = ["accountName", "deploymentName", "modelName", "modelVersion", "name", "resourceGroup", "sku"];
@@ -166,11 +214,12 @@ function parseJson(text, context) {
   try { return JSON.parse(text); } catch { fail(`${context} did not return valid JSON`); }
 }
 
-export function buildBundle(source, output, runner = runAz) {
+export function buildBundle(source, output, runner = runAz, manifestName = "shared-resources.json") {
   const root = resolve(source);
   const directory = resolve(output);
   if (existsSync(directory) && readdirSync(directory).length) fail("Bundle output directory must be empty");
-  const manifest = validateManifest(parseJson(readFileSync(join(root, "infrastructure", "shared-resources.json"), "utf8"), "Manifest"));
+  if (!/^[a-z0-9][a-z0-9-]*\.json$/.test(manifestName)) fail("Manifest must be a JSON filename in infrastructure");
+  const manifest = validateManifest(parseJson(readFileSync(join(root, "infrastructure", manifestName), "utf8"), "Manifest"));
   mkdirSync(join(directory, "templates"), { recursive: true });
   writeFileSync(join(directory, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   copyFileSync(fileURLToPath(import.meta.url), join(directory, "shared-resources.mjs"));
@@ -249,7 +298,71 @@ function summarizeDelta(delta) {
   return result;
 }
 
-export function summarizeWhatIf(response, target, subscription) {
+function assertResolved(value) {
+  if (typeof value === "string" && value.trim().startsWith("[")) fail("Bootstrap Create contains an unresolved ARM expression");
+  if (Array.isArray(value)) value.forEach(assertResolved);
+  else if (isObject(value)) Object.values(value).forEach(assertResolved);
+}
+
+const valueAt = (object, path) => path.split(".").reduce((value, key) => isObject(value) ? value[key] : undefined, object);
+const nonemptyString = (value) => typeof value === "string" && value.trim().length > 0;
+function expectedCreateValues(item, target) {
+  const parameters = target.parameters;
+  const common = {
+    "tags.data-classification": "synthetic-only", "tags.not-production": "true",
+    "tags.cost-center": parameters.costCenter ?? "procurement-synthetic",
+    "tags.owner": parameters.owner ?? "JoranBergfeld",
+  };
+  const location = parameters.location ?? "swedencentral";
+  const values = {
+    "Microsoft.ContainerRegistry/registries": {
+      location, "sku.name": target.template === "shared-registry" ? "Premium" : parameters.sku ?? "Basic",
+      "properties.adminUserEnabled": false, "properties.anonymousPullEnabled": false,
+      "properties.publicNetworkAccess": "Enabled", "properties.roleAssignmentMode": "LegacyRegistryPermissions",
+      ...(target.template === "shared-registry" ? {
+        "properties.networkRuleSet.defaultAction": "Allow", "properties.policies.exportPolicy.status": "enabled",
+      } : {
+        "properties.dataEndpointEnabled": false, "properties.encryption.status": "disabled",
+        "properties.policies.azureADAuthenticationAsArmPolicy.status": "enabled", "tags.purpose": "campaign-evidence",
+      }),
+    },
+    "Microsoft.CognitiveServices/accounts": {
+      location, kind: "AIServices", "sku.name": "S0", "identity.type": "SystemAssigned",
+      "properties.disableLocalAuth": true, "properties.allowProjectManagement": true,
+      "properties.publicNetworkAccess": parameters.publicNetworkAccess ?? "Enabled",
+      "properties.networkAcls.defaultAction": "Allow", "properties.customSubDomainName": parameters.accountName,
+    },
+    "Microsoft.CognitiveServices/accounts/projects": {
+      location, "identity.type": "SystemAssigned", "properties.displayName": "Procurement agents (synthetic)",
+      "properties.description": "Inference for government procurement agents. Synthetic data only.",
+    },
+    "Microsoft.CognitiveServices/accounts/deployments": {
+      "sku.name": parameters.deploymentSku, "sku.capacity": parameters.capacity,
+      "properties.model.format": "OpenAI", "properties.model.name": parameters.modelName,
+      "properties.model.version": parameters.modelVersion, "properties.versionUpgradeOption": "NoAutoUpgrade",
+      "properties.raiPolicyName": "Microsoft.DefaultV2",
+    },
+  };
+  return { ...common, ...values[item.type] };
+}
+
+function createSettings(after, item, target) {
+  const expected = expectedCreateValues(item, target);
+  if (!nonemptyString(after.name) || after.name.toLowerCase() !== item.name.toLowerCase() ||
+      !nonemptyString(after.type) || after.type.toLowerCase() !== item.type.toLowerCase() ||
+      Object.entries(expected).some(([path, value]) => typeof valueAt(after, path) !== typeof value)) {
+    fail(`${target.name}: incomplete Create configuration for ${item.type}/${item.name}`);
+  }
+  for (const [path, value] of Object.entries(expected)) {
+    if (valueAt(after, path) !== value) fail(`${target.name}: ${path} contradicts reviewed Create settings`);
+  }
+  return Object.fromEntries([...safeValues].sort().flatMap((path) => {
+    const value = valueAt(after, path);
+    return value === null || ["string", "number", "boolean"].includes(typeof value) ? [[path, value]] : [];
+  }));
+}
+
+export function summarizeWhatIf(response, target, subscription, bootstrap = false) {
   if (!isObject(response) || response.status !== "Succeeded" || !Array.isArray(response.changes) ||
       (response.diagnostics && (Array.isArray(response.diagnostics) ? response.diagnostics.length : true)) ||
       (response.potentialChanges && (Array.isArray(response.potentialChanges) ? response.potentialChanges.length : true))) {
@@ -272,6 +385,10 @@ export function summarizeWhatIf(response, target, subscription) {
       fail(`${target.name}: unsafe or unevaluated ${change.changeType} for ${id}`);
     }
     if (change.changeType === "Create" && item.mustExist) fail(`${target.name}: refusing to replace or recreate ${id}`);
+    if (bootstrap && (change.changeType !== "Create" || !isObject(change.after))) {
+      fail(`${target.name}: bootstrap requires fully evaluated Create details for ${id}`);
+    }
+    if (bootstrap) assertResolved(change.after);
     if (change.changeType === "Modify" && (!Array.isArray(change.delta) || !change.delta.length)) {
       fail(`${target.name}: property details are missing for ${id}`);
     }
@@ -279,6 +396,10 @@ export function summarizeWhatIf(response, target, subscription) {
       resourceId: id,
       changeType: change.changeType,
       delta: (change.delta ?? []).map(summarizeDelta).sort((a, b) => a.path.localeCompare(b.path)),
+      ...(bootstrap ? {
+        afterSha256: digest(json(change.after)),
+        createSettings: createSettings(change.after, item, target),
+      } : {}),
     });
   }
   for (const id of expected.keys()) if (!seen.has(id)) fail(`${target.name}: expected resource was not evaluated: ${id}`);
@@ -333,14 +454,44 @@ function inspectRetirements(manifest, subscription, runner) {
 export function planBundle(directory, subscriptionId, runner = runAz) {
   const subscription = checkedSubscription(subscriptionId);
   const bundle = loadBundle(directory);
+  const bootstrap = bundle.manifest.bootstrap !== undefined;
+  if (bootstrap) {
+    if (bundle.manifest.bootstrap.subscription !== subscription) fail("Bootstrap subscription differs from the reviewed manifest");
+    for (const group of new Set(bundle.manifest.targets.map((target) => target.resourceGroup))) {
+      const live = parseJson(runner([
+        "resource", "list", "--subscription", subscription, "--resource-group", group,
+        "--output", "json", "--only-show-errors",
+      ]), `${group} resource inventory`);
+      if (!Array.isArray(live) || live.some((item) => !isObject(item) || typeof item.id !== "string")) {
+        fail(`${group}: incomplete bootstrap resource inventory`);
+      }
+      const expected = new Set(bundle.manifest.targets.filter((target) => target.resourceGroup === group)
+        .flatMap((target) => target.expected.map((item) => resourceId(subscription, group, item))));
+      if (live.some((item) => expected.has(item.id.toLowerCase()))) {
+        fail(`${group}: bootstrap resource already exists; review an adoption manifest instead`);
+      }
+    }
+  }
   const targets = bundle.manifest.targets.map((target) => withParameterFile(target.parameters, (file) => {
     const args = deploymentArgs(target, bundle, subscription, file, "what-if");
     args.push("--validation-level", "ProviderNoRbac", "--no-pretty-print", "--output", "json");
     const response = parseJson(runner(args), `${target.name} what-if`);
-    return { name: target.name, resourceGroup: target.resourceGroup, changes: summarizeWhatIf(response, target, subscription) };
+    return { name: target.name, resourceGroup: target.resourceGroup, changes: summarizeWhatIf(response, target, subscription, bootstrap) };
   }));
+  if (bootstrap) {
+    const predictions = new Map();
+    for (const target of targets) {
+      for (const change of target.changes) {
+        if (predictions.has(change.resourceId) && predictions.get(change.resourceId) !== change.afterSha256) {
+          fail(`${target.name}: incompatible repeated resource predictions for ${change.resourceId}`);
+        }
+        predictions.set(change.resourceId, change.afterSha256);
+      }
+    }
+  }
   const foundry = bundle.manifest.foundry;
-  const live = listDeployments(runner, subscription, foundry.resourceGroup, foundry.accountName, "Foundry inventory");
+  // The account's absence was explicitly inventoried above; listing its children would return 404.
+  const live = bootstrap ? [] : listDeployments(runner, subscription, foundry.resourceGroup, foundry.accountName, "Foundry inventory");
   const expected = new Set(bundle.manifest.targets.filter((target) => target.template === "foundry")
     .map((target) => target.parameters.deploymentName.toLowerCase()));
   const actual = live.map((item) => item.name.toLowerCase());
@@ -435,6 +586,9 @@ function markdown(plan) {
     for (const change of target.changes.filter((item) => item.changeType !== "NoChange")) {
       const paths = change.delta.map((item) => item.path.replace(/[`\r\n]/g, "")).join(", ");
       lines.push(`- **${change.changeType}** \`${change.resourceId.replace(/[`\r\n]/g, "")}\`${paths ? `: ${paths}` : ""}`);
+      for (const [path, value] of Object.entries(change.createSettings ?? {})) {
+        lines.push(`  - \`${path}\`: \`${JSON.stringify(value).replace(/[`\r\n]/g, "")}\``);
+      }
     }
     if (target.changes.every((item) => item.changeType === "NoChange")) lines.push("- No predicted changes.");
     lines.push("");
@@ -478,8 +632,9 @@ function required(value, name) {
 export function main(args) {
   const [command, ...rest] = args;
   if (command === "bundle") {
-    const parsed = options(rest, ["--source", "--output"]);
-    buildBundle(required(parsed["--source"], "--source"), required(parsed["--output"], "--output"));
+    const parsed = options(rest, ["--source", "--output", "--manifest"]);
+    buildBundle(required(parsed["--source"], "--source"), required(parsed["--output"], "--output"),
+      runAz, parsed["--manifest"]);
     console.log("Compiled shared-resource bundle.");
   } else if (command === "plan") {
     const parsed = options(rest, ["--bundle", "--subscription", "--output", "--drift"]);
