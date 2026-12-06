@@ -256,7 +256,7 @@ export function recordNegotiationPosition(db: DatabaseSync, request: Negotiation
   return { status: 201, body: { status: "sent", position_id: id, policy_basis: check.basis, recipients, legal_status: LEGAL_STATUS } };
 }
 
-function messagesFor(db: DatabaseSync, caseReference: string, organisation: string) {
+export function messagesFor(db: DatabaseSync, caseReference: string, organisation: string) {
   return db.prepare(`SELECT p.number, p.message AS text, p.created_at AS sent_at FROM negotiation_positions p
     JOIN negotiation_position_recipients r ON r.position_id = p.id
     WHERE p.case_reference = ? AND r.organisation = ? ORDER BY p.number`).all(caseReference, organisation);
