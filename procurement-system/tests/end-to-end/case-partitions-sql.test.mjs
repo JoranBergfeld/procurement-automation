@@ -101,7 +101,7 @@ test("on SQL Server, cases split and create into case partitions and released au
         root.prepare("INSERT INTO access_assignments VALUES ('officer-kept', 'org-kept', ?, 'read', 'active', 'synthetic')").run(KEPT);
       });
       assert.equal(await shared.run((root) => cases.release(root, CREATED)), true);
-      const shredded = await shredCaseAuthorization(shared, partitions, CREATED);
+      const shredded = await shredCaseAuthorization(shared, partitions, CREATED, null);
       assert.deepEqual(shredded.tables, ["access_assignments"]);
       assert.equal(shredded.rows_deleted, 1);
       assert.equal(shredded.keys_requested, 2);

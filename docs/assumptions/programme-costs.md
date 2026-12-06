@@ -36,13 +36,13 @@ The [programme-cost decision](../decisions/programme-costs.md) describes the rep
   - Every journaled call runs inside an awaited operation of the same workspace store.
   - No agent run outlives the 15-minute reconciliation lease.
   - Migrations 4 and 6 run before an application revision that journals calls starts.
-  - Losing cost attribution for calls whose case partition is released before reconciliation is acceptable, because retention takes precedence.
-  - The runtime identity's schema-wide `SELECT`, `INSERT` and `UPDATE` grants on `procurement` cover the append-only journal table and erasing keys in `inference_call_key`.
+  - Losing cost attribution for calls whose case is shredded, or whose key expires, before reconciliation is acceptable, because retention takes precedence.
+  - The runtime identity's schema-wide `SELECT`, `INSERT` and `UPDATE` grants on `procurement` cover the append-only journal table and erasing keys in `inference_call_key`. The owner reruns bootstrap after migration 6, so the retention role can erase expired keys and the runtime cannot move an expiry.
 - **Evidence:**
   - The checkpoint and ledger stores serialise operations through one promise chain, and the agent runtime awaits the model call within the operation.
   - The agent execution bound is `3 × timeout + 40` seconds; no product handler overrides the 60-second default, giving 220 seconds.
   - Migrations run in the attested promotion before the container revision changes.
-  - The append-only table needs only `INSERT` and `SELECT`, and key erasure needs `UPDATE`. A local test confirms the runtime user has `UPDATE` but not `DELETE` on the key table. This was exercised against SQL Server 2022 locally, not against the deployed database or identity.
+  - The append-only table needs only `INSERT` and `SELECT`, and key erasure needs `UPDATE`. A local test confirms the runtime user can erase a key but cannot delete one or change its expiry. It also confirms the retention role erases due keys in batches and cannot read secrets or case references. This was exercised against SQL Server 2022 locally, not against the deployed database or identity.
 - **Inference:** Same-instance reconciliation cannot race an in-flight call, and another instance's entry older than the lease belongs to a stopped or finished call.
 - **Impact if false:**
   - A handler that calls the runtime outside a store operation, or a run longer than the lease, could be reconciled as `interrupted` while still in flight. Its later record would then upgrade the row, but its usage could be counted only after it settles.

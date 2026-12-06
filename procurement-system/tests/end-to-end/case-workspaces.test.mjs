@@ -463,9 +463,14 @@ test("a released case's shared authorization rows are deleted and every key that
     const now = new Date().toISOString();
     const dueBefore = await ledger.expiredKeys(now);
 
-    await assert.rejects(shredCaseAuthorization(shared, partitions, SHREDDED), /released/);
+    const erasedCases = [];
+    const journal = { async eraseCase(reference) { erasedCases.push(reference); return 1; } };
+    await assert.rejects(shredCaseAuthorization(shared, partitions, SHREDDED, journal), /released/);
+    assert.deepEqual(erasedCases, []);
     assert.equal(await shared.run((root) => cases.release(root, SHREDDED)), true);
-    const shredded = await shredCaseAuthorization(shared, partitions, SHREDDED);
+    const shredded = await shredCaseAuthorization(shared, partitions, SHREDDED, journal);
+    assert.deepEqual(erasedCases, [SHREDDED]);
+    assert.equal(shredded.journal_keys_erased, 1);
     assert.deepEqual(shredded.tables.sort(), ["access_assignments", "negotiation_case_access"]);
     assert.equal(shredded.rows_deleted, 2);
     // Two live rows, each with its insert, update (one) and deletion keys.
@@ -481,7 +486,8 @@ test("a released case's shared authorization rows are deleted and every key that
     assert.equal(await ledger.expiredKeys(now), 0);
 
     // Re-running is idempotent and finds no keys left; the kept case's rows still read.
-    const again = await shredCaseAuthorization(shared, partitions, SHREDDED);
+    const again = await shredCaseAuthorization(shared, partitions, SHREDDED, null);
+    assert.equal(again.journal_keys_erased, null);
     assert.equal(again.rows_deleted, 0);
     assert.equal(again.keys_requested, 0);
     await restored(ledger, SHARED_CASE_PARTITION, (db) => {

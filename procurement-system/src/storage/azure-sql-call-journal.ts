@@ -1,23 +1,34 @@
 // The inference call journal in Azure SQL (see call-journal-schema.ts), shared by every replica. Entries are sealed
 // with a per-call key in procurement.inference_call_key; erasing that key (an UPDATE the runtime is already granted)
-// leaves the append-only entries unreadable.
+// leaves the append-only entries unreadable. Retention erases expired keys under the dedicated retention role.
 import sql from "mssql";
 import {
-  journalCallId, journaledCall, newJournalKey, PROCESS_INSTANCE, sealJournalEntry, type InferenceCallJournal,
+  journalCallId, journaledCall, journalKeyExpiryOf, newJournalKey, NO_KEY_EXPIRY, PROCESS_INSTANCE, retentionClock,
+  sealJournalEntry, type InferenceCallJournal, type JournalKeyExpiry,
 } from "../agent-runtime/call-journal.ts";
 
 const DUPLICATE_KEY = new Set([2627, 2601]);
 const duplicate = (error: unknown) => DUPLICATE_KEY.has((error as { number?: number }).number ?? 0);
+const ERASE = "secret = NULL, case_reference = NULL, erased_at = SYSUTCDATETIME()";
+const RETENTION_ROLE = `IF COALESCE(IS_MEMBER(N'procurement_retention'),0) <> 1
+  THROW 51023, 'Retention requires the dedicated retention role', 1;`;
 
-export function sqlCallJournal(pool: sql.ConnectionPool, instance = PROCESS_INSTANCE): InferenceCallJournal {
+export function sqlCallJournal(
+  pool: sql.ConnectionPool, instance = PROCESS_INSTANCE, keyExpiry: JournalKeyExpiry = NO_KEY_EXPIRY,
+): InferenceCallJournal {
   return {
     instance,
     async begin(start) {
       const callId = journalCallId(start.callId), key = newJournalKey();
+      const expiresAt = journalKeyExpiryOf(keyExpiry, start);
+      const sealed = sealJournalEntry(key, callId, "started", { ...start, instance });
       await pool.request().input("call_id", sql.Char(36), callId).input("secret", sql.VarBinary(32), key)
-        .input("entry_json", sql.NVarChar(sql.MAX), sealJournalEntry(key, callId, "started", { ...start, instance }))
+        .input("case_reference", sql.NVarChar(256), start.caseReference)
+        .input("expires_at", sql.DateTime2, expiresAt === null ? null : new Date(expiresAt))
+        .input("entry_json", sql.NVarChar(sql.MAX), sealed)
         .query(`SET XACT_ABORT ON; BEGIN TRANSACTION;
-          INSERT INTO procurement.inference_call_key (call_id, secret) VALUES (@call_id, @secret);
+          INSERT INTO procurement.inference_call_key (call_id, secret, case_reference, expires_at)
+            VALUES (@call_id, @secret, @case_reference, @expires_at);
           INSERT INTO procurement.inference_call_journal (call_id, event, entry_json) VALUES (@call_id, 'started', @entry_json);
           COMMIT;`);
     },
@@ -34,24 +45,23 @@ export function sqlCallJournal(pool: sql.ConnectionPool, instance = PROCESS_INST
         if (!duplicate(error)) throw error;
       }
     },
-    async open(limit) {
-      const result = await pool.request().input("limit", sql.Int, limit).query<{
+    async open(limit, after = "") {
+      const result = await pool.request().input("limit", sql.Int, limit).input("after", sql.Char(36), after).query<{
         call_id: string; started: string; outcome_event: string | null; outcome: string | null; secret: Buffer | null;
       }>(`SELECT TOP (@limit) s.call_id, s.entry_json AS started, o.event AS outcome_event, o.entry_json AS outcome, k.secret
         FROM procurement.inference_call_journal s
         LEFT JOIN procurement.inference_call_journal o ON o.call_id = s.call_id AND o.event IN ('answered', 'failed')
         LEFT JOIN procurement.inference_call_key k ON k.call_id = s.call_id
-        WHERE s.event = 'started' AND NOT EXISTS (
+        WHERE s.event = 'started' AND s.call_id > @after AND NOT EXISTS (
           SELECT 1 FROM procurement.inference_call_journal r WHERE r.call_id = s.call_id AND r.event = 'reconciled')
-        ORDER BY s.recorded_at, s.call_id`);
+        ORDER BY s.call_id`);
       return result.recordset.map((row) => journaledCall(row.call_id, row.started, row.outcome_event, row.outcome, row.secret));
     },
     async reconciled(callIds) {
       for (const callId of callIds) {
         try {
           await pool.request().input("call_id", sql.Char(36), journalCallId(callId)).query(`SET XACT_ABORT ON; BEGIN TRANSACTION;
-            UPDATE procurement.inference_call_key SET secret = NULL, erased_at = SYSUTCDATETIME()
-              WHERE call_id = @call_id AND secret IS NOT NULL;
+            UPDATE procurement.inference_call_key SET ${ERASE} WHERE call_id = @call_id AND erased_at IS NULL;
             IF NOT EXISTS (SELECT 1 FROM procurement.inference_call_journal WHERE call_id = @call_id AND event = 'reconciled')
               INSERT INTO procurement.inference_call_journal (call_id, event, entry_json) VALUES (@call_id, 'reconciled', N'{}');
             COMMIT;`);
@@ -60,10 +70,56 @@ export function sqlCallJournal(pool: sql.ConnectionPool, instance = PROCESS_INST
         }
       }
       // Erases any key a lost earlier pass left behind for an already reconciled call.
-      await pool.request().query(`UPDATE k SET secret = NULL, erased_at = SYSUTCDATETIME() FROM procurement.inference_call_key k
-        WHERE k.secret IS NOT NULL AND EXISTS (SELECT 1 FROM procurement.inference_call_journal r
+      await pool.request().query(`UPDATE k SET ${ERASE} FROM procurement.inference_call_key k
+        WHERE k.erased_at IS NULL AND EXISTS (SELECT 1 FROM procurement.inference_call_journal r
           WHERE r.call_id = k.call_id AND r.event = 'reconciled')`);
     },
+    async eraseCase(caseReference) {
+      const result = await pool.request().input("case_reference", sql.NVarChar(256), caseReference)
+        .query(`UPDATE procurement.inference_call_key SET ${ERASE} WHERE case_reference = @case_reference AND erased_at IS NULL;
+          SELECT @@ROWCOUNT AS erased;`);
+      return Number(result.recordset[0].erased);
+    },
+    retainKeys: (now) => sqlRetainJournalKeys(pool, now),
+    expiredKeys: (now) => sqlExpiredJournalKeyCount(pool, now),
     async close() { await pool.close(); },
   };
+}
+
+/**
+ * Erases journal keys due at `now`; only the retention role may, and it needs no access to secrets or references.
+ * Batches bound each transaction's locks and log, and the job runs to completion rather than stopping at a cap.
+ */
+export async function sqlRetainJournalKeys(pool: sql.ConnectionPool, now: string, batch = 5_000): Promise<number> {
+  const at = new Date(retentionClock(now));
+  let total = 0;
+  for (;;) {
+    const result = await pool.request().input("now", sql.DateTime2, at).input("batch", sql.Int, batch).query(`${RETENTION_ROLE}
+      UPDATE TOP (@batch) procurement.inference_call_key SET ${ERASE} WHERE expires_at <= @now AND erased_at IS NULL;
+      SELECT @@ROWCOUNT AS erased;`);
+    const erased = Number(result.recordset[0].erased);
+    total += erased;
+    if (erased < batch) return total;
+  }
+}
+
+/**
+ * Journal keys erased so far, for any reason. Erasure is final (TR_inference_call_key_erasure_final), so a
+ * geo-secondary whose count reaches the primary's has replayed every erasure the primary had made, including
+ * shredded and reconciled keys that carry no expiry.
+ */
+export async function sqlErasedJournalKeyCount(pool: sql.ConnectionPool): Promise<number> {
+  const result = await pool.request().query<{ n: number }>(`${RETENTION_ROLE}
+    SELECT COUNT_BIG(call_id) AS n FROM procurement.inference_call_key WHERE erased_at IS NOT NULL;`);
+  return Number(result.recordset[0].n);
+}
+
+/**
+ * Journal keys due at `now` that are still readable. It reads only expiry and erasure times, so it also runs on a
+ * read-only geo-secondary to confirm that erasure has replicated there.
+ */
+export async function sqlExpiredJournalKeyCount(pool: sql.ConnectionPool, now: string): Promise<number> {
+  const result = await pool.request().input("now", sql.DateTime2, new Date(retentionClock(now))).query<{ n: number }>(`${RETENTION_ROLE}
+    SELECT COUNT(call_id) AS n FROM procurement.inference_call_key WHERE expires_at <= @now AND erased_at IS NULL;`);
+  return Number(result.recordset[0].n);
 }

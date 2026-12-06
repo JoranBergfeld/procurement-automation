@@ -3,13 +3,15 @@
 // reconciliation later writes it into the workspace against its case.
 //
 // The journal is append-only, so every entry that could identify a case or describe its calls is sealed with a key
-// held for that call alone in a separate, mutable key table. The key is erased when the call is reconciled into the
-// workspace, or when its case partition has been released, so the journal keeps no readable case data after that.
+// held for that call alone in a separate, mutable key table. The key row also holds the call's case reference and an
+// expiry on the case retention schedule. The key is erased when the call is reconciled into the workspace, when its
+// case is shredded, when its case partition has been released, or by the retention job once it expires, so the
+// journal keeps no readable case data after any of those.
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { InferenceClient, ModelBinding, TokenUsage } from "./inference.ts";
 import type { WorkspaceStore } from "../storage/workspace.ts";
-import { casePartitionOf } from "../storage/case-partition-map.ts";
+import { casePartitionOf, casePartitionsRequired } from "../storage/case-partition-map.ts";
 import { recoverJournaledCall } from "./runtime.ts";
 
 export type JournaledCallStart = {
@@ -30,11 +32,50 @@ export interface InferenceCallJournal {
   /** Must durably hold the call's key and sealed entry when it resolves; the model is not called if it rejects. */
   begin(start: JournaledCallStart): Promise<void>;
   settle(callId: string, outcome: JournaledCallOutcome): Promise<void>;
-  /** Started calls not yet confirmed in the workspace, oldest first. */
-  open(limit: number): Promise<OpenJournaledCall[]>;
+  /**
+   * Up to `limit` started calls not yet confirmed in the workspace, in call-id order after `after`. Paging with the
+   * last call id returned reaches every open call, however many earlier ones stay open.
+   */
+  open(limit: number, after?: string): Promise<OpenJournaledCall[]>;
   /** Erases each call's key, then closes it; a call whose key is erased is never readable again. */
   reconciled(callIds: string[]): Promise<void>;
+  /** Erases the keys of every unreconciled call for this case now; returns how many it erased. */
+  eraseCase(caseReference: string): Promise<number>;
+  /** Erases every key whose retention expiry is at or before `now`; returns how many it erased. */
+  retainKeys(now: string): Promise<number>;
+  /** Keys due at `now` that are still readable; zero once retention has run. */
+  expiredKeys(now: string): Promise<number>;
   close(): Promise<void>;
+}
+
+/** When a call's key expires, on the same schedule as the case data written with it; null never expires. */
+export type JournalKeyExpiry = (start: JournaledCallStart) => string | null;
+export const NO_KEY_EXPIRY: JournalKeyExpiry = () => null;
+
+/**
+ * The synthetic case-partition retention schedule (CASE_LEDGER_SYNTHETIC_RETENTION_DAYS), measured from the call's
+ * start. Every call's key gets it, even a call for a shared-workspace case, which is never later than the schedule of
+ * any case row written with or after the call. Unset means no expiry, as for case partitions.
+ */
+export function syntheticJournalKeyExpiry(env: NodeJS.ProcessEnv): JournalKeyExpiry {
+  const value = env.CASE_LEDGER_SYNTHETIC_RETENTION_DAYS;
+  if (value === undefined || value === "") return NO_KEY_EXPIRY;
+  const days = Number(value);
+  if (!Number.isInteger(days) || days < 1) throw new Error("CASE_LEDGER_SYNTHETIC_RETENTION_DAYS must be a positive whole number");
+  return (start) => new Date(Date.parse(start.startedAt) + days * 86_400_000).toISOString();
+}
+
+export function journalKeyExpiryOf(expiry: JournalKeyExpiry, start: JournaledCallStart): string | null {
+  const expiresAt = expiry(start);
+  if (expiresAt !== null && (!Number.isFinite(Date.parse(expiresAt)) || new Date(expiresAt).toISOString() !== expiresAt)) {
+    throw new Error("Journal key expiry must be an explicit UTC timestamp");
+  }
+  return expiresAt;
+}
+
+export function retentionClock(now: string): string {
+  if (!Number.isFinite(Date.parse(now))) throw new Error("Invalid retention clock");
+  return new Date(now).toISOString();
 }
 
 export const PROCESS_INSTANCE = randomUUID();
@@ -49,13 +90,59 @@ type SealedEntry = { v: typeof SEALED_FORMAT; iv: string; tag: string; data: str
 export const newJournalKey = () => randomBytes(32);
 const aad = (callId: string, event: JournalEvent) => Buffer.from(`inference-call-journal|${callId.toLowerCase()}|${event}`);
 
+// The journal sits outside case-scoped row-level security, so it may hold call metadata only, never case content
+// (prompts, answers, documents). Every entry is rebuilt from this allowlist: other fields are dropped, and any
+// metadata string longer than a label or identifier is refused.
+const METADATA_TEXT_LIMIT = 256;
+function metadataText(value: unknown, field: string, nullable = false): string | null {
+  if (nullable && value === null) return null;
+  if (typeof value !== "string" || value.length > METADATA_TEXT_LIMIT) throw new Error(`Journal field ${field} is not call metadata`);
+  return value;
+}
+function metadataCount(value: unknown, field: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (!Number.isSafeInteger(value) || (value as number) < 0) throw new Error(`Journal field ${field} is not call metadata`);
+  return value as number;
+}
+type EntryFields = Record<string, unknown>;
+export function journalMetadataOf(event: JournalEvent, entry: EntryFields): EntryFields {
+  if (event === "started") {
+    const model = entry.model as EntryFields | null;
+    if (typeof model !== "object" || model === null) throw new Error("Journal field model is not call metadata");
+    return {
+      callId: metadataText(entry.callId, "callId"), runId: metadataText(entry.runId, "runId"),
+      caseReference: metadataText(entry.caseReference, "caseReference"), agentId: metadataText(entry.agentId, "agentId"),
+      agentVersion: metadataText(entry.agentVersion, "agentVersion"),
+      model: Object.fromEntries((["provider", "deployment", "modelName", "modelVersion", "endpointHost"] as const)
+        .map((field) => [field, metadataText(model[field], `model.${field}`)])),
+      startedAt: metadataText(entry.startedAt, "startedAt"), instance: metadataText(entry.instance, "instance"),
+    };
+  }
+  if (event === "answered" || event === "failed") {
+    const usage = entry.usage as EntryFields | null;
+    if (usage !== null && (typeof usage !== "object" || Array.isArray(usage))) throw new Error("Journal field usage is not call metadata");
+    return {
+      servedModel: metadataText(entry.servedModel, "servedModel", true),
+      usage: usage === null ? null : JSON.parse(JSON.stringify({
+        inputTokens: metadataCount(usage.inputTokens, "usage.inputTokens") ?? 0,
+        outputTokens: metadataCount(usage.outputTokens, "usage.outputTokens") ?? 0,
+        cachedInputTokens: metadataCount(usage.cachedInputTokens, "usage.cachedInputTokens"),
+        unmeasuredRetryAttempts: metadataCount(usage.unmeasuredRetryAttempts, "usage.unmeasuredRetryAttempts"),
+      })),
+      completedAt: metadataText(entry.completedAt, "completedAt"),
+    };
+  }
+  throw new Error(`Journal event ${event} carries no sealed entry`);
+}
+
 /** Seals one journal entry with its call's key, bound to the call and event so it cannot be replayed elsewhere. */
-export function sealJournalEntry(key: Buffer, callId: string, event: JournalEvent, entry: unknown): string {
+export function sealJournalEntry(key: Buffer, callId: string, event: JournalEvent, entry: EntryFields): string {
   if (key.length !== 32) throw new Error("Journal keys must be 32 bytes");
+  const metadata = journalMetadataOf(event, entry);
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   cipher.setAAD(aad(callId, event));
-  const data = Buffer.concat([cipher.update(JSON.stringify(entry), "utf8"), cipher.final()]);
+  const data = Buffer.concat([cipher.update(JSON.stringify(metadata), "utf8"), cipher.final()]);
   const sealed: SealedEntry = { v: SEALED_FORMAT, iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: data.toString("base64") };
   return JSON.stringify(sealed);
 }
@@ -89,7 +176,9 @@ export function journaledCall(
 export const isErasedCall = (call: OpenJournaledCall): call is ErasedJournaledCall => "erased" in call;
 
 /** A local SQLite journal for single-process workspaces, flushed to disk before each call is made. */
-export function sqliteCallJournal(path: string, instance = PROCESS_INSTANCE): InferenceCallJournal {
+export function sqliteCallJournal(
+  path: string, instance = PROCESS_INSTANCE, keyExpiry: JournalKeyExpiry = NO_KEY_EXPIRY,
+): InferenceCallJournal {
   const db = new DatabaseSync(path);
   // secure_delete overwrites an erased key's bytes; a truncating checkpoint after erasure drops its earlier WAL pages.
   db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON;
@@ -98,8 +187,11 @@ export function sqliteCallJournal(path: string, instance = PROCESS_INSTANCE): In
       entry_json TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY (call_id, event)
     );
     CREATE TABLE IF NOT EXISTS inference_call_key (
-      call_id TEXT PRIMARY KEY, secret BLOB NOT NULL CHECK (length(secret) = 32), created_at TEXT NOT NULL
-    );`);
+      call_id TEXT PRIMARY KEY, secret BLOB NOT NULL CHECK (length(secret) = 32), case_reference TEXT NOT NULL,
+      created_at TEXT NOT NULL, expires_at TEXT NULL
+    );
+    CREATE INDEX IF NOT EXISTS inference_call_key_case ON inference_call_key (case_reference);
+    CREATE INDEX IF NOT EXISTS inference_call_key_expiry ON inference_call_key (expires_at) WHERE expires_at IS NOT NULL;`);
   const insert = db.prepare(
     "INSERT OR IGNORE INTO inference_call_journal (call_id, event, entry_json, recorded_at) VALUES (?, ?, ?, ?)");
   const keyOf = (callId: string) => {
@@ -110,14 +202,23 @@ export function sqliteCallJournal(path: string, instance = PROCESS_INSTANCE): In
     db.exec("BEGIN IMMEDIATE");
     try { work(); db.exec("COMMIT"); } catch (error) { db.exec("ROLLBACK"); throw error; }
   };
+  // Deleting a key row drops the secret and the case reference together; the checkpoint drops their WAL copies.
+  const erase = (where: string, ...params: string[]) => {
+    const erased = Number(db.prepare(`DELETE FROM inference_call_key WHERE ${where}`).run(...params).changes);
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    return erased;
+  };
   return {
     instance,
     async begin(start) {
       const callId = journalCallId(start.callId), key = newJournalKey(), now = new Date().toISOString();
+      const expiresAt = journalKeyExpiryOf(keyExpiry, start);
+      const sealed = sealJournalEntry(key, callId, "started", { ...start, instance });
       transaction(() => {
-        db.prepare("INSERT INTO inference_call_key (call_id, secret, created_at) VALUES (?, ?, ?)").run(callId, key, now);
+        db.prepare("INSERT INTO inference_call_key (call_id, secret, case_reference, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+          .run(callId, key, start.caseReference, now, expiresAt);
         db.prepare("INSERT INTO inference_call_journal (call_id, event, entry_json, recorded_at) VALUES (?, 'started', ?, ?)")
-          .run(callId, sealJournalEntry(key, callId, "started", { ...start, instance }), now);
+          .run(callId, sealed, now);
       });
     },
     async settle(callId, { outcome, ...rest }) {
@@ -125,13 +226,14 @@ export function sqliteCallJournal(path: string, instance = PROCESS_INSTANCE): In
       if (!key) throw new Error("The journaled call's key is erased");
       insert.run(callId, outcome, sealJournalEntry(key, callId, outcome, rest), new Date().toISOString());
     },
-    async open(limit) {
+    async open(limit, after = "") {
       return db.prepare(`SELECT s.call_id, s.entry_json AS started, o.event AS outcome_event, o.entry_json AS outcome, k.secret
         FROM inference_call_journal s
         LEFT JOIN inference_call_journal o ON o.call_id = s.call_id AND o.event IN ('answered', 'failed')
         LEFT JOIN inference_call_key k ON k.call_id = s.call_id
-        WHERE s.event = 'started' AND NOT EXISTS (SELECT 1 FROM inference_call_journal r WHERE r.call_id = s.call_id AND r.event = 'reconciled')
-        ORDER BY s.recorded_at, s.call_id LIMIT ?`).all(limit)
+        WHERE s.event = 'started' AND s.call_id > ?
+          AND NOT EXISTS (SELECT 1 FROM inference_call_journal r WHERE r.call_id = s.call_id AND r.event = 'reconciled')
+        ORDER BY s.call_id LIMIT ?`).all(after, limit)
         .map((row) => journaledCall(row.call_id as string, row.started as string, row.outcome_event as string | null,
           row.outcome as string | null, row.secret ? Buffer.from(row.secret as Uint8Array) : null));
     },
@@ -143,8 +245,13 @@ export function sqliteCallJournal(path: string, instance = PROCESS_INSTANCE): In
           insert.run(callId, "reconciled", "{}", new Date().toISOString());
         });
       }
-      db.exec(`DELETE FROM inference_call_key WHERE call_id IN (SELECT call_id FROM inference_call_journal WHERE event = 'reconciled');
-        PRAGMA wal_checkpoint(TRUNCATE);`);
+      erase("call_id IN (SELECT call_id FROM inference_call_journal WHERE event = 'reconciled')");
+    },
+    async eraseCase(caseReference) { return erase("case_reference = ?", caseReference); },
+    async retainKeys(now) { return erase("expires_at IS NOT NULL AND expires_at <= ?", retentionClock(now)); },
+    async expiredKeys(now) {
+      return Number((db.prepare("SELECT count(*) AS n FROM inference_call_key WHERE expires_at IS NOT NULL AND expires_at <= ?")
+        .get(retentionClock(now)) as { n: number }).n);
     },
     async close() { db.close(); },
   };
@@ -164,29 +271,43 @@ export const RECONCILE_STALE_AFTER_MS = 15 * 60 * 1000;
  * interruption, then erases their keys and marks them reconciled. A call this process started is reconciled as soon as
  * the store is idle, because the store serialises operations; another process's call waits until it is older than
  * `staleAfterMs`. A call whose case partition has been released is erased without being recorded, so the journal does
- * not outlive the case's shredding; a call for an active case partition is left open (`unrouted`), because this store
- * is the shared workspace and may not write that case's rows.
+ * not outlive the case's shredding. A call that this store may not record is left open and sealed (`unrouted`) until
+ * its case is shredded or its key expires: one for an active case partition, because this store is the shared
+ * workspace and may not write that case's rows, and, once case partitions are required, one for an unmapped case,
+ * because the shared workspace has no retention schedule for it. Each pass pages through every open call, so calls
+ * left open never hold back newer ones.
  */
 export async function reconcileInferenceCallJournal(
   store: WorkspaceStore, journal: InferenceCallJournal, options: { staleAfterMs?: number; now?: () => number; limit?: number } = {},
 ): Promise<{ recovered: number; confirmed: number; deferred: number; erased: number; unrouted: number }> {
   const staleAfterMs = options.staleAfterMs ?? RECONCILE_STALE_AFTER_MS;
   const now = options.now ?? Date.now;
-  const outcome = await store.run(async (db) => {
-    const done: string[] = [];
-    let recovered = 0, deferred = 0, erased = 0, unrouted = 0;
-    for (const call of await journal.open(options.limit ?? RECONCILE_BATCH)) {
-      if (isErasedCall(call)) { erased++; done.push(call.callId); continue; }
-      if (call.instance !== journal.instance && now() - Date.parse(call.startedAt) < staleAfterMs) { deferred++; continue; }
-      const partition = casePartitionOf(db, call.caseReference);
-      if (partition?.status === "released") { erased++; done.push(call.callId); continue; }
-      if (partition) { unrouted++; continue; }
-      if (recoverJournaledCall(db, call)) recovered++;
-      done.push(call.callId);
-    }
-    return { done, recovered, deferred, erased, unrouted };
-  });
-  if (outcome.done.length) await journal.reconciled(outcome.done);
-  const { recovered, deferred, erased, unrouted } = outcome;
-  return { recovered, confirmed: outcome.done.length - recovered - erased, deferred, erased, unrouted };
+  const limit = options.limit ?? RECONCILE_BATCH;
+  const totals = { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 };
+  let after = "";
+  for (;;) {
+    const page = await store.run(async (db) => {
+      const calls = await journal.open(limit, after);
+      const done: string[] = [];
+      let recovered = 0, deferred = 0, erased = 0, unrouted = 0;
+      for (const call of calls) {
+        if (isErasedCall(call)) { erased++; done.push(call.callId); continue; }
+        if (call.instance !== journal.instance && now() - Date.parse(call.startedAt) < staleAfterMs) { deferred++; continue; }
+        const partition = casePartitionOf(db, call.caseReference);
+        if (partition?.status === "released") { erased++; done.push(call.callId); continue; }
+        if (partition || casePartitionsRequired(db)) { unrouted++; continue; }
+        if (recoverJournaledCall(db, call)) recovered++;
+        done.push(call.callId);
+      }
+      return { last: calls.at(-1)?.callId, full: calls.length >= limit, done, recovered, deferred, erased, unrouted };
+    });
+    if (page.done.length) await journal.reconciled(page.done);
+    totals.recovered += page.recovered;
+    totals.confirmed += page.done.length - page.recovered - page.erased;
+    totals.deferred += page.deferred;
+    totals.erased += page.erased;
+    totals.unrouted += page.unrouted;
+    if (!page.full || !page.last) return totals;
+    after = page.last;
+  }
 }

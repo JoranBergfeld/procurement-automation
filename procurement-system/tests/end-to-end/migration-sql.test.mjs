@@ -4,7 +4,9 @@ import { randomBytes } from "node:crypto";
 import sql from "mssql";
 import { bootstrapGrants } from "../../src/storage/bootstrap.ts";
 import { migrateDatabase, migrations } from "../../src/storage/migrations.ts";
-import { sqlCallJournal } from "../../src/storage/azure-sql-call-journal.ts";
+import {
+  sqlCallJournal, sqlErasedJournalKeyCount, sqlExpiredJournalKeyCount, sqlRetainJournalKeys,
+} from "../../src/storage/azure-sql-call-journal.ts";
 
 // Bootstrap's Entra users (WITH SID, TYPE = E) cannot exist on a local server, so the same grants are applied to a
 // SQL-login migration user and a loginless runtime user; the migration then runs as that login alone.
@@ -64,9 +66,10 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
 
     // v6: journal entries are sealed, and reconciling a call erases its key with the runtime's existing UPDATE grant.
     const runtimeCan = await admin.request().query(`EXECUTE AS USER = 'procurement_runtime';
-      SELECT HAS_PERMS_BY_NAME('procurement.inference_call_key', 'OBJECT', 'UPDATE') AS can_update,
+      SELECT HAS_PERMS_BY_NAME('procurement.inference_call_key', 'OBJECT', 'UPDATE', 'secret', 'COLUMN') AS can_erase,
+        HAS_PERMS_BY_NAME('procurement.inference_call_key', 'OBJECT', 'UPDATE', 'expires_at', 'COLUMN') AS can_move_expiry,
         HAS_PERMS_BY_NAME('procurement.inference_call_key', 'OBJECT', 'DELETE') AS can_delete; REVERT;`);
-    assert.deepEqual({ ...runtimeCan.recordset[0] }, { can_update: 1, can_delete: 0 });
+    assert.deepEqual({ ...runtimeCan.recordset[0] }, { can_erase: 1, can_move_expiry: 0, can_delete: 0 });
     const journal = sqlCallJournal(admin, "sql-test");
     const callId = "3f0c8a52-7e43-4b1d-9a2e-5c6d7e8f9a01";
     await journal.begin({ callId, runId: "run", caseReference: "SQL-SEALED-CASE-4410", agentId: "a", agentVersion: "a@1",
@@ -83,11 +86,47 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
     assert.equal(key.recordset[0].secret, null);
     assert.ok(key.recordset[0].erased_at);
     await assert.rejects(journal.settle(callId, { outcome: "failed", servedModel: null, usage: null, completedAt: new Date().toISOString() }), /erased/);
+
+    // Erasure is final, even for an identity that may update the key table.
+    await assert.rejects(admin.request().query(`UPDATE procurement.inference_call_key
+      SET secret = CRYPT_GEN_RANDOM(32), case_reference = N'SQL-SEALED-CASE-4410', erased_at = NULL`), /cannot be restored/);
+    // The runtime erases keys but cannot move an expiry.
+    await assert.rejects(admin.request().batch(`EXECUTE AS USER = 'procurement_runtime';
+      BEGIN TRY UPDATE procurement.inference_call_key SET expires_at = '2999-01-01'; END TRY
+      BEGIN CATCH REVERT; THROW; END CATCH; REVERT;`), /UPDATE permission was denied/);
+
+    // Retention erases due keys in batches, counts erasures, and refuses any other identity.
+    await master.request().batch(`CREATE LOGIN [${login}_retention] WITH PASSWORD = '${password}';`);
+    await admin.request().batch(`CREATE USER retention_job FOR LOGIN [${login}_retention];
+      ALTER ROLE procurement_retention ADD MEMBER retention_job;`);
+    const retention = await new sql.ConnectionPool(config(name, `${login}_retention`, password)).connect();
+    pools.push(retention);
+    const past = "2026-01-01T00:00:00.000Z", due = "2026-01-02T00:00:00.000Z";
+    const expiring = sqlCallJournal(admin, "sql-test", () => past);
+    const begin = (id, caseReference) => expiring.begin({ callId: id, runId: "run", caseReference, agentId: "a", agentVersion: "a@1",
+      model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" }, startedAt: past });
+    for (const id of ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"]) {
+      await begin(id, "SQL-EXPIRING-CASE");
+    }
+    await sqlCallJournal(admin, "sql-test").begin({ callId: "00000000-0000-4000-8000-000000000004", runId: "run",
+      caseReference: "SQL-SHREDDED-CASE", agentId: "a", agentVersion: "a@1",
+      model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" }, startedAt: past });
+    await assert.rejects(sqlRetainJournalKeys(migration, due), /dedicated retention role/);
+    assert.equal(await sqlExpiredJournalKeyCount(retention, due), 3);
+    assert.equal(await sqlRetainJournalKeys(retention, due, 2), 3, "every due key is erased across batches");
+    assert.equal(await sqlExpiredJournalKeyCount(retention, due), 0);
+    assert.equal(await journal.eraseCase("SQL-SHREDDED-CASE"), 1);
+    assert.equal(await sqlErasedJournalKeyCount(retention), 5);
+    const left = await admin.request().query("SELECT COUNT(*) AS n FROM procurement.inference_call_key WHERE secret IS NOT NULL OR case_reference IS NOT NULL");
+    assert.equal(left.recordset[0].n, 0, "no secret or case reference survives erasure");
+    await assert.rejects(retention.request().query("SELECT case_reference FROM procurement.inference_call_key"), /SELECT permission was denied/);
+    await assert.rejects(retention.request().query("SELECT secret FROM procurement.inference_call_key"), /SELECT permission was denied/);
   } finally {
     for (const pool of pools) await pool.close();
     await master.request().batch(`IF DB_ID('${name}') IS NOT NULL BEGIN
       ALTER DATABASE [${name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${name}]; END;
-      IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name='${login}') DROP LOGIN [${login}];`);
+      IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name='${login}') DROP LOGIN [${login}];
+      IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name='${login}_retention') DROP LOGIN [${login}_retention];`);
     await master.close();
   }
 });
