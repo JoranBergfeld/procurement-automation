@@ -27,7 +27,7 @@ The [landing-zone review in #132](https://github.com/JoranBergfeld/procurement-a
 
 ## Consequences and gaps
 
-- Alert intake is on for the test environment since 2026-12-06 (see the [runbook evidence](../sre-agent-incident-response.md#evidence-so-far)). The filter covers all severities and every procurement group the agent reads, so qualification and prod-sim alerts also start investigations.
+- Alert intake is on for the test environment since 2026-12-06 (see the [runbook evidence](../sre-agent-incident-response.md#evidence-so-far)). The filter covers all severities but only alerts whose title contains `alert-procurement-tst-` (since 10:41 UTC). Before that change, one qualification and one prod-sim alert opened read-only investigations. Intake for qualification and prod-sim needs the owner's approval as part of the cost decision (8).
 - The agent's terminal can read files in its repository checkout, including a stored credential. The hook and safety prompt forbid credential reads and terminal GitHub writes; this is pattern-based and is a residual risk once a token is connected.
 - Issue writing needs the owner to create the repository-scoped token and connect it (see the [runbook](../sre-agent-incident-response.md#connect-github)).
 - The agent's own telemetry (`log-sre-procurement-syn`, `appi-sre-procurement-syn`) is its audit trail. It is separate from the application monitoring of #131.
