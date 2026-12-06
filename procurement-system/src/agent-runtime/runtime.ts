@@ -5,6 +5,7 @@ import { validateAgainstSchema } from "./schema.ts";
 import { checkAgentAction } from "../officer-workspace/limits.ts";
 import { agentLabel, observeOperation, setOperationStatus, signal } from "../monitoring/telemetry.ts";
 import { agentsOff } from "../officer-workspace/agent-assignment.ts";
+import type { DiscardPreservation, DiscardReason } from "../storage/workspace.ts";
 
 export type JsonSchema = Record<string, unknown>;
 
@@ -136,8 +137,6 @@ export function recordInferenceCall(db: DatabaseSync, call: InferenceCallRecord)
     call.outcome, call.usage ? JSON.stringify(call.usage) : null, call.startedAt, call.completedAt);
 }
 
-export type DiscardReason = "operation-failed" | "commit-failed";
-
 // Copies the calls a discarded operation made into a later checkpoint, marked as recovered. Returns how many were copied.
 export function recoverInferenceCalls(discarded: DatabaseSync, target: DatabaseSync, reason: DiscardReason): number {
   const source = discarded.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'inference_calls'").get();
@@ -159,7 +158,8 @@ export function recoverInferenceCalls(discarded: DatabaseSync, target: DatabaseS
 }
 
 // Passed to the checkpoint store so a discarded operation never discards the record of a billable model call.
-export const inferenceCallPreservation = {
+export const inferenceCallPreservation: DiscardPreservation = {
+  tables: ["inference_calls"],
   preserve: recoverInferenceCalls,
   lost: () => signal("inference.capture_lost"),
 };

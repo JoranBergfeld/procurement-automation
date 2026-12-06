@@ -18,7 +18,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Resource naming migration](resource-naming-migration.md) - conditional; fresh-name availability, adopted topology and shared Foundry endpoint derivation require owner validation before a new scope or cutover.
 - [Review-application register](review-application-register.md) - conditional coverage, evidence matching, outcome denominator and campaign case-mapping assumptions.
 - [Agents-off comparison](agents-off-comparison.md) - conditional case binding, contamination controls and matching remain unverified.
-- [Regional health model](regional-health-model.md) - conditional thresholds, flow dependencies and interim human routing require validation.
+- [Regional health model](regional-health-model.md) - conditional thresholds, flow dependencies, probe thresholds, read-only flow probes, undeployed components and interim human routing require validation.
 - [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture and call attribution, billing tags and complete cohorts require validation.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - conditional; billing allocation and subscription-wide anomaly notification need validation.
 - [Personal-data release](personal-data-release.md) - conditional; accountable authority and future approval-verification mechanism remain unknown.
@@ -39,16 +39,17 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Shared synthetic resource deployment](shared-resource-deployment.md)
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)
-- [Negotiation policy](negotiation-policy.md) - conditional, unreviewed assumptions behind the live #142 rules, recorded context, conservative periods, disclosure and fail-closed legacy migration.
+- [Negotiation policy](negotiation-policy.md) - legal interpretations assumed in lieu of legal review (not legal approval) that permit the live #142 rules, plus conditional assumptions on recorded context, periods, disclosure and legacy migration.
 - [Offer geo-confirmation](offer-geo-confirmation.md)
 - [Regional recovery exercise](regional-recovery-exercise.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)
 - [Qualification report: protected oracle results](qualification-protected-results.md)
 - [Procurement records and retention](records-and-retention.md)
 - [X-Road service scope and registration](xroad-service.md)
-- [X-Road A2A transport](xroad-a2a-transport.md) - conditional Security Server, hosting, supplier trust and evidence assumptions; local stand-in only.
+- [X-Road A2A transport](xroad-a2a-transport.md) - conditional Security Server, intermediary failure, hosting, supplier trust and evidence assumptions; local stand-in only, unsigned fixtures isolated.
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)
 - [Synthetic tender campaign](synthetic-tender-campaign.md)
+- [System of record: ledger tables](system-of-record-ledger.md) - snapshot isolation, migration grants, global sequencing and load-test limits for #153; live verification and the agreed-peak load test pending.
 - [Review evidence delivery](review-evidence-delivery.md)
 - [Security maintenance](security-maintenance.md)
 - [Container base image and npm registry](container-base-and-registry.md)

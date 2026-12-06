@@ -1,0 +1,106 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { runProbes, checkProbeOptions, FLOWS, COMPONENTS } from "../../src/monitoring/probe.ts";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
+async function listen(handler) {
+  const server = createServer(handler);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { server, host: `127.0.0.1:${server.address().port}` };
+}
+async function workspace(run) {
+  const app = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
+    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:" }, stdio: ["ignore", "pipe", "inherit"],
+  });
+  try {
+    const [chunk] = await once(app.stdout, "data");
+    await run(`http://127.0.0.1:${JSON.parse(chunk.toString()).port}`);
+  } finally { app.kill(); await once(app, "exit"); }
+}
+const seen = [];
+async function stubs(run) {
+  const vault = await listen((req, res) => {
+    seen.push(req.url);
+    res.writeHead(req.headers.authorization === "Bearer vault-token" ? 200 : 401, { "content-type": "application/json" });
+    res.end('{"value":[]}');
+  });
+  const registry = await listen(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const form = new URLSearchParams(body);
+    seen.push(`${req.method} ${req.url} ${form.get("scope") ?? ""}`);
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/oauth2/exchange") return res.end(JSON.stringify({ refresh_token: "refresh" }));
+    if (req.url === "/oauth2/token") return res.end(JSON.stringify({ access_token: "access" }));
+    res.writeHead(req.url === "/v2/" && req.headers.authorization === "Bearer access" ? 200 : 401).end("{}");
+  });
+  try {
+    await run({
+      vaultUri: `http://${vault.host}/`, vaultSecret: "synthetic-access-key", getVaultToken: async () => "vault-token",
+      registry: registry.host, registryRepository: "campaign-evidence/test", getRegistryToken: async () => "aad",
+    });
+  } finally { vault.server.close(); registry.server.close(); }
+}
+const byName = (results) => Object.fromEntries(results.map((r) => [r.name, r]));
+
+test("drill faults are refused outside test and must name a health-model entity", async () => {
+  assert.throws(() => checkProbeOptions({ environment: "qualification", fault: "sql" }), /test-only/);
+  assert.throws(() => checkProbeOptions({ environment: "test", fault: "app" }), /must name/);
+  await assert.rejects(runProbes({ environment: "prod-sim", flows: false, fault: "award" }), /test-only/);
+  checkProbeOptions({ environment: "test", fault: "sql-failover-group" });
+});
+
+test("component probes read metadata only and report undeployed components as not configured", async () => {
+  await stubs(async (endpoints) => {
+    const results = byName(await runProbes({ environment: "test", flows: false, ...endpoints,
+      sql: async () => ({ server: "sql-a", version: 7 }) }));
+    assert.deepEqual(Object.keys(results), ["sql", "sql-failover-group", "key-vault", "evidence-registry", "x-road", "fabric-refresh"],
+      "a scale-to-zero schedule neither wakes the app nor calls a model");
+    assert.equal(results.sql.outcome, "completed");
+    assert.equal(results["key-vault"].outcome, "completed");
+    assert.equal(results["evidence-registry"].outcome, "completed");
+    for (const name of ["sql-failover-group", "x-road", "fabric-refresh"]) assert.equal(results[name].outcome, "not-configured", name);
+    assert.ok(seen.includes("/secrets/synthetic-access-key/versions?maxresults=1&api-version=7.4"), "only version metadata is read");
+    assert.ok(seen.includes("POST /oauth2/token repository:campaign-evidence/test:pull"), "registry sign-in asks for pull only");
+    assert.ok(!seen.some((url) => /\/secrets\/[^/]+(\?|$)|push|tags\/list|manifests/.test(url)));
+  });
+});
+
+test("the failover group is healthy only when the secondary reaches the primary version", async () => {
+  const reader = (secondaryVersions) => async (server) => server
+    ? { server: "sql-b", version: secondaryVersions.shift() } : { server: "sql-a", version: 5 };
+  const run = (sql, catchUp) => runProbes({ environment: "test", flows: false, sql, geoPartners: ["sql-a", "sql-b"], failoverCatchUpMs: catchUp });
+  assert.equal(byName(await run(reader([4, 5]), 10_000))["sql-failover-group"].outcome, "completed");
+  const behind = byName(await run(reader([4]), 0))["sql-failover-group"];
+  assert.deepEqual([behind.outcome, behind.reason], ["failed", "secondary-behind"]);
+  const foreign = byName(await run(async () => ({ server: "sql-x", version: 1 }), 0))["sql-failover-group"];
+  assert.deepEqual([foreign.outcome, foreign.reason], ["failed", "primary-not-a-geo-partner"]);
+});
+
+test("flow probes read every core flow on the real workspace, and a drilled entity fails alone", async () => {
+  await workspace(async (target) => {
+    const healthy = byName(await runProbes({ environment: "test", flows: true, target, accessKey: "synthetic" }));
+    assert.equal(healthy["container-app"].outcome, "completed");
+    for (const flow of Object.keys(FLOWS)) assert.deepEqual([flow, healthy[flow].outcome], [flow, "completed"]);
+
+    const drilled = byName(await runProbes({ environment: "test", flows: true, target, accessKey: "synthetic", fault: "negotiate" }));
+    assert.deepEqual([drilled.negotiate.outcome, drilled.negotiate.reason, drilled.negotiate.fault], ["failed", "http-404", true]);
+    assert.ok(Object.keys(FLOWS).filter((f) => f !== "negotiate").every((f) => drilled[f].outcome === "completed"));
+  });
+  await stubs(async (endpoints) => {
+    const results = byName(await runProbes({ environment: "test", flows: false, ...endpoints, fault: "key-vault" }));
+    assert.deepEqual([results["key-vault"].outcome, results["key-vault"].reason, results["key-vault"].fault], ["failed", "fault-injected", true]);
+    assert.equal(results["evidence-registry"].outcome, "completed");
+  });
+  // Every component can be drilled, including ones without a live probe or deployment, to prove its path to the alert.
+  for (const component of COMPONENTS) {
+    const results = byName(await runProbes({ environment: "test", flows: false, fault: component }));
+    assert.deepEqual([component, results[component].outcome, results[component].fault], [component, "failed", true]);
+  }
+});

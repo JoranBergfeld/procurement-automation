@@ -27,12 +27,12 @@ const directory = await mkdtemp(join(tmpdir(), "campaign-ci-local-"));
 await refreshAzureLogin();
 const stopRefresh = keepAzureLoginFresh();
 const server = start(process.execPath, ["src/officer-workspace/server.ts"], {
-  env: { ...base, PORT: "0", CASE_DB: join(directory, "workspace.sqlite") }, stdio: ["ignore", "pipe", "inherit"],
+  env: { ...base, PORT: "0", HARNESS_PORT: "0", CASE_DB: join(directory, "workspace.sqlite") }, stdio: ["ignore", "pipe", "inherit"],
 });
 let exitCode = 1;
 try {
   const [line] = await once(server.stdout, "data");
-  const target = `http://127.0.0.1:${JSON.parse(String(line).split("\n")[0]).port}`;
+  const target = `http://127.0.0.1:${JSON.parse(String(line).split("\n")[0]).harness_port}`;
   const job = start(process.execPath, ["src/campaign/job.ts"], {
     stdio: "inherit",
     env: {

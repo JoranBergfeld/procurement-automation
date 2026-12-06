@@ -72,7 +72,7 @@ export async function initializeTelemetry(env: NodeJS.ProcessEnv = process.env):
   await configureTelemetry(exporter, env);
 }
 
-export function signal(name: "workload.heartbeat" | "agent.started" | "agent.timeout" | "monitoring.drill" | "inference.capture_lost", attributes: Attributes = {}): void {
+export function signal(name: "workload.heartbeat" | "agent.started" | "agent.timeout" | "monitoring.drill" | "component.probe" | "flow.probe" | "inference.capture_lost", attributes: Attributes = {}): void {
   if (!tracer) return;
   const span = tracer.startSpan(name, { attributes: { ...operationalAttributes(), ...attributes } });
   span.end();

@@ -9,7 +9,7 @@ const caseId = "SYN-LIMIT-002";
 
 async function local(run) {
   const store = await openLocalWorkspace(":memory:", initializeWorkspace);
-  const server = createOfficerServer(store);
+  const server = createOfficerServer(store, undefined, { syntheticHarness: true });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const base = `http://127.0.0.1:${server.address().port}`;

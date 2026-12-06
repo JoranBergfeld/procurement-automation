@@ -3,7 +3,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { CheckpointCommit, SecondaryConfirmation, WorkspaceStore } from "./workspace.ts";
+import { PRESERVE_ATTEMPTS, type CheckpointCommit, type DiscardPreservation, type DiscardReason, type SecondaryConfirmation,
+  type WorkspaceStore } from "./workspace.ts";
 
 export const MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024;
 export interface CheckpointRepository {
@@ -16,15 +17,6 @@ export interface CheckpointRepository {
   close(): Promise<void>;
 }
 
-// Lets an operation's audit records outlive the operation. `preserve` copies them from the discarded workspace into a
-// fresh copy of the latest checkpoint and returns how many it copied; `lost` is told when that cannot be committed.
-export type DiscardPreservation = {
-  preserve(discarded: DatabaseSync, target: DatabaseSync, reason: "operation-failed" | "commit-failed"): number;
-  lost(error: unknown): void;
-};
-
-const PRESERVE_ATTEMPTS = 3;
-
 export async function openCheckpointWorkspace(
   repository: CheckpointRepository,
   initialize: (db: DatabaseSync) => void = () => {},
@@ -35,7 +27,7 @@ export async function openCheckpointWorkspace(
   const recoveryPath = join(directory, "recovery.sqlite");
   let pending: Promise<unknown> = Promise.resolve();
   let closed = false;
-  async function preserve(reason: "operation-failed" | "commit-failed"): Promise<void> {
+  async function preserve(reason: DiscardReason): Promise<void> {
     const preservation = options.preserveOnDiscard;
     if (!preservation) return;
     try {

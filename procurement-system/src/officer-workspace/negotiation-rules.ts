@@ -1,5 +1,6 @@
 // Research-backed synthetic rules, not a legal opinion or an authorisation to negotiate.
-// The live workspace consumes this version; non-synthetic use remains blocked pending qualified legal review.
+// The live workspace consumes this version on the basis of documented assumptions made in lieu of a legal review
+// (docs/assumptions/negotiation-policy.md). Qualified legal review remains pending; nothing here records an approval.
 
 export type Procedure =
   | "below-simple-threshold" | "simple-procedure" | "open-procedure" | "restricted-procedure"
@@ -224,7 +225,7 @@ export function evaluateNegotiation(facts: RuleFacts): RuleResult {
   if (!rule) return { allowed: false, reason: "unknown procedure" };
   if (rule.disposition === "prohibited") return { allowed: false, reason: rule.reason };
   if (rule.disposition === "pending-review") return { allowed: false, reason: rule.reason };
-  if (facts.synthetic !== true) return { allowed: false, reason: "qualified legal review required for non-synthetic use" };
+  if (facts.synthetic !== true) return { allowed: false, reason: "non-synthetic data handling is not supported" };
   const band = valueBand(facts);
   if (!band) return { allowed: false, reason: "unknown value band or legal version" };
   if (band !== "simple") return { allowed: false, reason: "recorded simple procedure does not match the value band" };

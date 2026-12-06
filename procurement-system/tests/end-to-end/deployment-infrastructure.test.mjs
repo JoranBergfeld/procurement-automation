@@ -54,7 +54,7 @@ test("a datastore-phase provision creates everything the migration needs but no 
   assert.match(JSON.stringify(environment.properties.parameters.deployApplication), /equals\(parameters\('deploymentPhase'\), 'application'\)/);
   const regions = find("regions", ({ key }) => key === "regions");
   assert.equal(regions.properties.parameters.deployApplication.value, "[parameters('deployApplication')]");
-  for (const gated of ["ca", "job", "campaign"]) assert.equal(find(gated, named(`[format('${gated}-{0}', parameters('location'))]`)).condition, "[parameters('deployApplication')]", gated);
+  for (const gated of ["ca", "job", "campaign", "health-probe"]) assert.equal(find(gated, named(`[format('${gated}-{0}', parameters('location'))]`)).condition, "[parameters('deployApplication')]", gated);
   for (const [label, match] of [
     ["vault", named("[format('kv-{0}', parameters('location'))]")], ["container environment", named("[format('cae-{0}', parameters('location'))]")],
     ["storage jobs", ({ key }) => key === "storageJobs"], ["datastore", ({ key }) => key === "datastore"], ["regions", ({ key }) => key === "regions"],
@@ -233,6 +233,31 @@ test("health alerts use the local model and human action group; workbooks includ
   ]);
 });
 
+test("every application region runs a scheduled health probe that feeds the health model without waking a scale-to-zero app", async () => {
+  const probe = nestedDeployments(template).find(({ name }) => name === "[format('health-probe-{0}', parameters('location'))]").deployment;
+  const parameters = probe.properties.parameters;
+  assert.equal(parameters.triggerType.value, "Schedule");
+  assert.equal(parameters.scheduleTriggerConfig.value.cronExpression, "*/5 * * * *");
+  assert.equal(parameters.name.value, "[parameters('resourceNames').healthJob]");
+  assert.deepEqual(parameters.managedIdentities.value.userAssignedResourceIds, ["[parameters('runtimeIdentityId')]", "[parameters('journeyIdentityId')]"]);
+  const [container] = parameters.containers.value;
+  assert.deepEqual(container.command, ["node", "src/monitoring/probe.ts"]);
+  const env = Object.fromEntries(container.env.map(({ name, value, secretRef }) => [name, value ?? `secret:${secretRef}`]));
+  assert.match(env.HEALTH_PROBE_FLOWS, /greater\(parameters\('minReplicas'\), 0\)/, "flows are probed on the schedule only when the app is always on");
+  assert.equal(env.HEALTH_PROBE_FAULT, undefined, "faults are injected only by a manual drill start");
+  assert.equal(env.AZURE_CLIENT_ID, "[parameters('runtimeClientId')]");
+  assert.equal(env.PROBE_REGISTRY_CLIENT_ID, "[parameters('journeyClientId')]");
+  assert.match(env.SYNTHETIC_ACCESS_KEY, /^secret:/);
+  for (const required of ["PROBE_TARGET_URL", "AZURE_SQL_SERVER", "AZURE_SQL_GEO_PARTNERS", "PROBE_VAULT_URI", "PROBE_REGISTRY", "APPLICATIONINSIGHTS_CONNECTION_STRING"]) assert.ok(env[required], required);
+  const names = await readFile(resolve(root, "infrastructure/modules/resource-names.bicep"), "utf8");
+  assert.match(names, /healthJob: .*'job-h'/, "fresh job names stay within the 32-character limit like job-c and job-m");
+  assert.ok(template.outputs.HEALTH_PROBE_JOB_NAMES);
+  const kql = await readFile(resolve(root, "infrastructure/modules/health-model.kql"), "utf8");
+  assert.match(kql, /"component\.probe", "flow\.probe"/);
+  assert.match(kql, /"not-deployed"/);
+  assert.doesNotMatch(kql, /max_of\(rank, 1\)/, "flows are decided by their own probe, not floored at unknown");
+});
+
 // ARM validates every reference() in an unconditional nested template when the deployment starts, even inside a false if().
 // A single-region deployment has only copy index 0, so any other index fails there (promotion run 47642186088).
 test("no unconditional template expression references a regional copy other than its own or the primary", () => {
@@ -345,7 +370,7 @@ test("the private journey and storage jobs pass container cpu as the string the 
       JSON.stringify(node.properties.template ?? {}).includes('"Microsoft.App/jobs"')) jobs.push(node.properties.parameters.containers.value);
     Object.values(node).forEach(walk);
   })(template);
-  assert.equal(jobs.length, 4, "expected journey, campaign, test monitoring drill and looped storage job deployments");
+  assert.equal(jobs.length, 5, "expected journey, campaign, health probe, test monitoring drill and looped storage job deployments");
   // A json() expression compiles to "[json('0.25')]" and reaches ARM as a Float, which the job module rejects.
   for (const containers of jobs) for (const container of containers) assert.match(container.resources.cpu, /^\d+(\.\d+)?$/);
 });

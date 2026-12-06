@@ -20,10 +20,10 @@ class SupplierAgentTests(unittest.TestCase):
     def setUp(self):
         self.server = subprocess.Popen(
             ["node", "src/officer-workspace/server.ts"], cwd=ROOT,
-            env={**os.environ, "PORT": "0", "CASE_DB": ":memory:"},
+            env={**os.environ, "PORT": "0", "HARNESS_PORT": "0", "CASE_DB": ":memory:"},
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         )
-        self.port = json.loads(self.server.stdout.readline())["port"]
+        self.port = json.loads(self.server.stdout.readline())["harness_port"]
         self.base = f"http://127.0.0.1:{self.port}"
         self.addCleanup(self.stop_server)
 
