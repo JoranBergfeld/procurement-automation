@@ -238,3 +238,42 @@ test("campaign report reads case-scoped workspace telemetry and places the cost 
       /changed after verification/);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+test("recovered model calls are priced against their case and never double-count a recorded run", () => {
+  const directory = mkdtempSync(join(tmpdir(), "programme-costs-"));
+  try {
+    const usage = JSON.stringify({ inputTokens: 1000, outputTokens: 100, cachedInputTokens: 200 });
+    const call = (workspace, callId, runId, recoveredAt, reason) => workspace.sql(`INSERT INTO inference_calls (call_id, run_id,
+      case_reference, agent_id, agent_version, model_json, served_model, outcome, usage_json, started_at, completed_at, recovered_at,
+      recovery_reason) VALUES (?, ?, 'COST-CASE-SYNTHETIC', 'requirements', 'v1', ?, NULL, 'answered', ?, '2026-12-02T11:00:00Z',
+      '2026-12-02T11:00:01Z', ?, ?)`, callId, runId, JSON.stringify(binding), usage, recoveredAt, reason);
+    const image = workspaceImage(directory, "workspace.sqlite", (workspace) => {
+      workspace.needCase("COST-CASE-SYNTHETIC", "2026-12-01T08:00:00Z");
+      workspace.caseContext("COST-CASE-SYNTHETIC", "2026-12-01T08:00:00Z",
+        { procedure: "open-procedure", buyerType: "local-authority", competitive: true });
+      workspace.agentRun("COST-CASE-SYNTHETIC", "legacy-run", "requirements", "proposed", "2026-12-02T10:00:00Z");
+      workspace.sql("UPDATE agent_runs SET model_json = ?, usage_json = ? WHERE run_id = ?", JSON.stringify(binding), usage, "legacy-run");
+      workspace.agentRun("COST-CASE-SYNTHETIC", "recorded-run", "requirements", "proposed", "2026-12-02T11:00:00Z");
+      call(workspace, "call-recorded", "recorded-run", null, null);
+      call(workspace, "call-discarded", "discarded-run", "2026-12-02T11:00:05Z", "operation-failed");
+    });
+    const manifestPath = join(directory, "manifest.json");
+    writeFileSync(manifestPath, JSON.stringify({ campaign: "TEST", synthetic: true, exportedAt: asOf, units: [{
+      case: "COST-CASE-SYNTHETIC", workspace: "workspace-1", mode: "scripted", workflow: "open-procedure", unit: "procedure",
+      publicationApplicable: false, competitive: false, ...image,
+      fixtures: { needCase: "COST-CASE-SYNTHETIC", limitsTender: null, reviewTender: null },
+    }] }));
+    const inference = campaignProgrammeCosts(loadCampaign(manifestPath), manifestPath, parseProgrammeCostModel(modelInput()), asOf)
+      .units[0].inference;
+    assert.equal(inference.attemptedRuns, 3, "the recorded run is counted once, through its call");
+    assert.equal(inference.ledgerCalls, 2);
+    assert.equal(inference.recoveredCalls, 1);
+    assert.equal(inference.runsWithoutCallRecord, 1);
+    const discarded = inference.runs.find((run) => run.callId === "call-discarded");
+    assert.equal(discarded.status, "discarded");
+    assert.equal(discarded.recovered, true);
+    assert.equal(discarded.caseReference, "COST-CASE-SYNTHETIC");
+    nearly(discarded.amount, 0.0022);
+    nearly(inference.byAgent.requirements.amount, 0.0066);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});

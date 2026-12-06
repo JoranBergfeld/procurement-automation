@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { changedRows, type ChangesetValue } from "./changeset.ts";
-import type { CheckpointCommit, SecondaryConfirmation, WorkspaceStore } from "./workspace.ts";
+import { PRESERVE_ATTEMPTS, type CheckpointCommit, type DiscardPreservation, type DiscardReason, type SecondaryConfirmation,
+  type WorkspaceStore } from "./workspace.ts";
 
 // The system of record held as rows in SQL ledger tables. Each replica keeps a disposable local SQLite cache of the
 // workspace, runs every operation against it under a session, and commits the rows the operation touched as one
@@ -237,10 +238,13 @@ export function restoreDatabase(path: string, read: LedgerRead): DatabaseSync {
 export async function openLedgerWorkspace(
   repository: LedgerRepository,
   initialize: (db: DatabaseSync) => void = () => {},
-  options: { memoryOnly?: boolean; refreshEveryOperation?: boolean; discardAfterOperation?: boolean } = {},
+  options: {
+    memoryOnly?: boolean; refreshEveryOperation?: boolean; discardAfterOperation?: boolean; preserveOnDiscard?: DiscardPreservation;
+  } = {},
 ): Promise<WorkspaceStore> {
   const directory = await mkdtemp(join(tmpdir(), "procurement-ledger-"));
   let generation = 0;
+  let discards = 0;
   let db: DatabaseSync | undefined;
   let head: LedgerHead | null = null;
   let cache = new Map<string, TableInfo>();
@@ -280,54 +284,106 @@ export async function openLedgerWorkspace(
     }
   }
 
+  // Before the next sync reverts a discarded operation, keeps a copy of the local cache if the operation may have
+  // changed a preserved table. A copy cannot be taken while the operation left a transaction open.
+  async function snapshot(changeset: Uint8Array | undefined): Promise<string | null> {
+    const tables = options.preserveOnDiscard?.tables;
+    if (!options.preserveOnDiscard || !db) return null;
+    if (changeset && tables && !changedRows(changeset).some((row) => tables.includes(row.table))) return null;
+    const copy = join(directory, `discarded-${++discards}.sqlite`);
+    try {
+      db.prepare("VACUUM INTO ?").run(copy);
+      return copy;
+    } catch (error) {
+      console.error(error);
+      options.preserveOnDiscard.lost(error);
+      await rm(copy, { force: true });
+      return null;
+    }
+  }
+
+  async function preserve(copy: string | null, reason: DiscardReason): Promise<void> {
+    const preservation = options.preserveOnDiscard;
+    if (!copy || !preservation) return;
+    try {
+      const discarded = new DatabaseSync(copy, { readOnly: true });
+      try {
+        for (let attempt = 1; ; attempt++) {
+          try {
+            await apply((local) => { preservation.preserve(discarded, local, reason); }, false);
+            return;
+          } catch (error) {
+            if (attempt >= PRESERVE_ATTEMPTS || !/Checkpoint conflict/.test(String((error as Error)?.message))) throw error;
+          }
+        }
+      } finally { discarded.close(); }
+    } catch (error) {
+      console.error(error);
+      preservation.lost(error);
+    } finally {
+      await rm(copy, { force: true });
+    }
+  }
+
+  async function apply<T>(operation: (db: DatabaseSync) => T | Promise<T>, preserveDiscarded: boolean) {
+    await sync();
+    const local = db!;
+    const schemaBefore = schemaOf(local);
+    const sequencesBefore = sequencesOf(local);
+    const session = local.createSession();
+    let output: T;
+    let changeset: Uint8Array | undefined;
+    let failure: { error: unknown } | undefined;
+    try {
+      output = await operation(local);
+      changeset = session.changeset();
+      await repository.validateRead?.();
+    } catch (error) {
+      try { changeset = session.changeset(); } catch { changeset = undefined; }
+      failure = { error };
+    } finally {
+      session.close();
+    }
+    if (failure) {
+      const copy = preserveDiscarded ? await snapshot(changeset) : null;
+      remember(changeset, schemaOf(local) !== schemaBefore);
+      await preserve(copy, "operation-failed");
+      throw failure.error;
+    }
+    const schemaAfter = schemaOf(local);
+    const sequencesAfter = sequencesOf(local);
+    const touched = new Map<string, { table: string; key: string }>();
+    for (const row of changedRows(changeset!)) {
+      const key = keyOf(row.key);
+      touched.set(rowIdOf(row.table, key), { table: row.table, key });
+    }
+    if (touched.size === 0 && schemaAfter === schemaBefore && sequencesAfter === sequencesBefore) {
+      return { output: output!, commit: { version: head!.sequence, sha256: head!.sha256, committedAt: head!.committedAt } };
+    }
+    const schemaChanged = schemaAfter !== schemaBefore;
+    if (schemaChanged) cache = new Map();
+    let committed: { committedAt: string; sha256?: string } | void;
+    let change: LedgerChange;
+    try {
+      const rows = schemaChanged ? allRows(local, cache) : [...touched.values()].map((row) => rowFor(local, cache, row.table, row.key));
+      change = buildChange(head, rows, schemaChanged ? schemaAfter : null, sequencesAfter);
+      committed = await repository.append(change);
+    } catch (error) {
+      // Whether rejected or of unknown outcome, the local cache is reconciled with SQL before it is used again.
+      const copy = preserveDiscarded ? await snapshot(changeset) : null;
+      remember(changeset, schemaChanged);
+      await preserve(copy, "commit-failed");
+      throw error;
+    }
+    const committedAt = committed?.committedAt ?? new Date().toISOString();
+    const committedSha256 = committed?.sha256 ?? change.sha256;
+    head = { sequence: change.sequence, sha256: committedSha256, sequences: change.sequences, committedAt };
+    return { output: output!, commit: { version: change.sequence, sha256: committedSha256, committedAt } };
+  }
+
   function commit<T>(operation: (db: DatabaseSync) => T | Promise<T>) {
     if (closed) return Promise.reject(new Error("Workspace is closed"));
-    const result = pending.then(async () => {
-      await sync();
-      const local = db!;
-      const schemaBefore = schemaOf(local);
-      const sequencesBefore = sequencesOf(local);
-      const session = local.createSession();
-      let output: T;
-      let changeset: Uint8Array | undefined;
-      try {
-        output = await operation(local);
-        changeset = session.changeset();
-        await repository.validateRead?.();
-      } catch (error) {
-        try { changeset = session.changeset(); } catch { changeset = undefined; }
-        remember(changeset, schemaOf(local) !== schemaBefore);
-        throw error;
-      } finally {
-        session.close();
-      }
-      const schemaAfter = schemaOf(local);
-      const sequencesAfter = sequencesOf(local);
-      const touched = new Map<string, { table: string; key: string }>();
-      for (const row of changedRows(changeset)) {
-        const key = keyOf(row.key);
-        touched.set(rowIdOf(row.table, key), { table: row.table, key });
-      }
-      if (touched.size === 0 && schemaAfter === schemaBefore && sequencesAfter === sequencesBefore) {
-        return { output, commit: { version: head!.sequence, sha256: head!.sha256, committedAt: head!.committedAt } };
-      }
-      const schemaChanged = schemaAfter !== schemaBefore;
-      if (schemaChanged) cache = new Map();
-      const rows = schemaChanged ? allRows(local, cache) : [...touched.values()].map((row) => rowFor(local, cache, row.table, row.key));
-      const change = buildChange(head, rows, schemaChanged ? schemaAfter : null, sequencesAfter);
-      let committed: { committedAt: string; sha256?: string } | void;
-      try {
-        committed = await repository.append(change);
-      } catch (error) {
-        // Whether rejected or of unknown outcome, the local cache is reconciled with SQL before it is used again.
-        remember(changeset, schemaChanged);
-        throw error;
-      }
-      const committedAt = committed?.committedAt ?? new Date().toISOString();
-      const committedSha256 = committed?.sha256 ?? change.sha256;
-      head = { sequence: change.sequence, sha256: committedSha256, sequences: change.sequences, committedAt };
-      return { output, commit: { version: change.sequence, sha256: committedSha256, committedAt } };
-    }).finally(() => {
+    const result = pending.then(() => apply(operation, true)).finally(() => {
       if (options.discardAfterOperation) {
         db?.close();
         db = undefined;
