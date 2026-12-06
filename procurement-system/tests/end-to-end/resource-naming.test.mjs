@@ -25,19 +25,24 @@ function templateSnapshot(t, templateName, parameters, subscriptionId = subscrip
   return JSON.parse(readFileSync(join(directory, "names.snapshot.json"), "utf8"));
 }
 
+// An environment is two templates: the release scope (main.bicep) and the data scope (data.bicep) in <group>-data.
+// Both must resolve the same names, so the snapshot is their union.
 function snapshot(t, environmentName, subscriptionId = subscription, resourceGroup = "rg-fresh") {
-  return templateSnapshot(t, "main.bicep", {
+  const common = {
     environmentName, primaryLocation: "swedencentral", standbyLocation: "francecentral",
     imageReference: `crexample.azurecr.io/procurement@sha256:${"a".repeat(64)}`,
     containerRegistryResourceId: `/subscriptions/${subscriptionId}/resourceGroups/shared/providers/Microsoft.ContainerRegistry/registries/crexample`,
-    agentVersion: "snapshot", minReplicas: 0, frontDoorOriginMode: "disabled", frontDoorId: "",
-    foundryOpenAiEndpoint: "https://example.invalid/",
-    evidenceRegistryLoginServer: "crexample.azurecr.io", monitoringOwnerEmail: "snapshot@example.invalid", monitoringActionGroupId: "",
+    agentVersion: "snapshot", minReplicas: 0, frontDoorOriginMode: "disabled",
+    foundryOpenAiEndpoint: "https://example.invalid/", authMode: "mock",
+  };
+  const release = templateSnapshot(t, "main.bicep", {
+    ...common, evidenceRegistryLoginServer: "crexample.azurecr.io", monitoringOwnerEmail: "snapshot@example.invalid", monitoringActionGroupId: "",
     syntheticAccessKey: "snapshot-placeholder-key-not-a-credential",
-    authMode: "mock", ...sqlAdminGroup,
   }, subscriptionId, resourceGroup);
+  const data = templateSnapshot(t, "data.bicep", { ...common, ...sqlAdminGroup, frontDoorId: "", releaseResourceGroupName: resourceGroup },
+    subscriptionId, `${resourceGroup}-data`);
+  return { predictedResources: [...release.predictedResources, ...data.predictedResources], release, data };
 }
-
 test("a fresh environment parameter set produces four-character resource names", (t) => {
   const result = snapshot(t, "qualification");
   const types = new Set([
@@ -85,7 +90,7 @@ for (const [scope, adoption] of Object.entries(inventory.environments)) {
       `vnet-procurement-${abbreviation}-swedencentral`,
       `cae-procurement-${abbreviation}-pri`, `ca-procurement-${abbreviation}-pri`,
       `job-procurement-${abbreviation}-pri-journey`, `job-procurement-${abbreviation}-pri-tenders`,
-      ...["runtime", "journey", "migration", "deployment"].map((role) => `id-procurement-${abbreviation}-${role}`),
+      ...["runtime", "journey", "migration", "bootstrap"].map((role) => `id-procurement-${abbreviation}-${role}`),
       ...["bootstrap", "migrate", "probe-rt", "probe-mig"].map((role) => `job-procurement-${abbreviation}-${role}`),
     ];
     if (adoption.environmentName !== "test") expected.push(
@@ -95,6 +100,7 @@ for (const [scope, adoption] of Object.entries(inventory.environments)) {
       `job-procurement-${abbreviation}-sby-journey`, `job-procurement-${abbreviation}-sby-tenders`,
     );
     for (const name of expected) assert.ok(names.has(name), `missing adopted name ${name}`);
+    assert.ok(!names.has(`id-procurement-${abbreviation}-deployment`), "the legacy deployment identity is not redeployed");
   });
 }
 

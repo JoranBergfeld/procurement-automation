@@ -57,13 +57,16 @@ test("promotion before shared-model creation defaults every caller to an existin
 test("the deployed app has Foundry inference configured and the campaign job runs privately as the journey identity", () => {
   const template = compile("main.bicep");
   const deployments = containers(template);
+  // The officer-workspace app runs in the data scope, next to the SQL identity it uses.
+  const data = compile("data.bicep");
   let runtimeEnv;
-  walk(template, (node) => { if (Array.isArray(node.runtimeEnv)) runtimeEnv = node.runtimeEnv; });
+  walk(data, (node) => { if (Array.isArray(node.runtimeEnv)) runtimeEnv = node.runtimeEnv; });
   const appEnv = envOf({ env: runtimeEnv });
   assert.equal(appEnv.FOUNDRY_OPENAI_ENDPOINT, "[parameters('foundry').endpoint]");
   for (const name of ["FOUNDRY_MODEL_DEPLOYMENT", "FOUNDRY_MODEL_NAME", "FOUNDRY_MODEL_VERSION"]) assert.ok(appEnv[name], name);
   assert.equal(Object.keys(appEnv).some((name) => /KEY/.test(name) && name !== "SYNTHETIC_ACCESS_KEY"), false, "inference uses the managed identity, never a key");
   assert.equal(template.parameters.foundryModelVersion.defaultValue, "2025-04-14", "the model version is fixed by the release");
+  assert.equal(data.parameters.foundryModelVersion.defaultValue, "2025-04-14");
 
   const campaign = deployments.find((item) => item.containers.value[0].name === "private-campaign");
   assert.deepEqual(campaign.containers.value[0].command, ["node", "src/campaign/job.ts"]);

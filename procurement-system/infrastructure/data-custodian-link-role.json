@@ -1,0 +1,22 @@
+{
+  "Name": "Procurement synthetic data custodian link",
+  "IsCustom": true,
+  "Description": "Release scope, held by the data custodian: place data-scope apps, jobs and SQL private endpoints on the release network and Container Apps environment, deploy the nested runtime-grants module, and start the release journey job. No writes to release resources.",
+  "Actions": [
+    "*/read",
+    "Microsoft.Resources/deployments/*",
+    "Microsoft.App/managedEnvironments/join/action",
+    "Microsoft.Network/virtualNetworks/join/action",
+    "Microsoft.Network/virtualNetworks/subnets/join/action",
+    "Microsoft.Network/virtualNetworks/subnets/joinViaServiceEndpoint/action",
+    "Microsoft.App/jobs/start/action"
+  ],
+  "NotActions": [],
+  "DataActions": [],
+  "NotDataActions": [],
+  "AssignableScopes": [
+    "/subscriptions/fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77/resourceGroups/rg-procurement-test-synthetic",
+    "/subscriptions/fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77/resourceGroups/rg-procurement-qualification-synthetic",
+    "/subscriptions/fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77/resourceGroups/rg-procurement-prod-sim-synthetic"
+  ]
+}

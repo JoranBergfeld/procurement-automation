@@ -57,7 +57,8 @@ export function registrationPlan({ environment, tenantId, publicBaseUrl, runtime
     appRoles: appRoles(),
     servicePrincipal: { appRoleAssignmentRequired: true },
     runtimeIdentity: `id-procurement-${abbreviation}-runtime`,
-    resourceGroup: `rg-procurement-${environment}-synthetic`,
+    // The runtime identity lives in the owner-gated data scope (infrastructure/data.bicep).
+    resourceGroup: `rg-procurement-${environment}-synthetic-data`,
     federatedCredential: {
       name: `runtime-${environment}`,
       issuer: `https://login.microsoftonline.com/${tenantId}/v2.0`,
@@ -96,7 +97,7 @@ async function main() {
   const tenantId = az(["account", "show", "--query", "tenantId"]);
   const abbreviation = ENVIRONMENTS[environment];
   const runtimePrincipalId = abbreviation
-    ? az(["identity", "show", "--subscription", SUBSCRIPTION, "--resource-group", `rg-procurement-${environment}-synthetic`, "--name", `id-procurement-${abbreviation}-runtime`, "--query", "principalId"])
+    ? az(["identity", "show", "--subscription", SUBSCRIPTION, "--resource-group", `rg-procurement-${environment}-synthetic-data`, "--name", `id-procurement-${abbreviation}-runtime`, "--query", "principalId"])
     : undefined;
   const plan = registrationPlan({ environment, tenantId, publicBaseUrl, runtimePrincipalId });
   if (!apply) {

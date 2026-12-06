@@ -24,7 +24,8 @@ resource account 'Microsoft.CognitiveServices/accounts@2025-06-01' existing = {
 }
 
 resource identities 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = [for grant in grants: {
-  scope: resourceGroup('rg-procurement-${grant.environment}-synthetic')
+  // The runtime identity lives in the environment's owner-gated data scope (data.bicep), the others in the release scope.
+  scope: resourceGroup(grant.role == 'runtime' ? 'rg-procurement-${grant.environment}-synthetic-data' : 'rg-procurement-${grant.environment}-synthetic')
   // Release identities are named by the full environment name; the template's own identities by its abbreviation.
   name: grant.role == 'release' ? 'id-procurement-${grant.environment}-release' : 'id-procurement-${abbreviation[grant.environment]}-${grant.role}'
 }]

@@ -4,25 +4,56 @@
 
 ## Assumptions
 
-- An owner can provide a dedicated Entra security group with PIM-controlled
-  just-in-time membership and connect to each private SQL primary to create
-  the bootstrap database user. If not, bootstrap and promotion stop. Validation
-  owner: system administrator; trigger: before the first approved cutover.
-- The provider-scoped release role, together with the documented constrained
-  RBAC and registry grants, is sufficient for both provision phases, job
-  execution and evidence collection. This is an inference from the templates
-  and workflow, not an observed successful deployment. If false, promotion
-  stops; inspect the denied action before narrowly changing the role.
-  Validation owner: system administrator; trigger: first gated promotion.
-- The bootstrap identity's database-owner membership permits the existing
-  bootstrap SQL, and runtime and migration grants remain sufficient after
-  failover. If false, jobs fail or lose the intended separation. Validation
-  owner: system administrator; trigger: approved promotion and failover test.
+- **Scope of "deployment and release identity".** This means each
+  `id-procurement-<env>-release` identity and the legacy
+  `id-procurement-<abbr>-deployment` identity, which the templates no longer
+  create and the owner removes. The data custodian is a separate, owner-gated
+  identity that necessarily has SQL reach. Validation owner: repository owner;
+  trigger: ratification of the decision.
+- **Officer API use is not SQL access.** Calling the application through the
+  harness key or sign-in is application access, governed by the application's
+  rules and audit. Validation owner: repository owner; trigger: ratification.
+- **Cross-group placement.** A Container App or job can live in a different
+  resource group from its Container Apps environment and subnet, given
+  `join/action` on them. This is inferred from the ARM model and has not been
+  observed. If it is false, the data provision fails at the app or job.
+  Validation owner: system administrator; trigger: first gated data promotion.
+- **Role sufficiency.** The release, data custodian and link roles, together
+  with the ABAC-constrained grants, are sufficient for their stages. This is
+  inferred from the templates, not observed. If a role is short, promotion
+  stops on a denied action; add only that action, and keep the proof test
+  green. Validation owner: system administrator; trigger: first gated promotion.
+- **Stable grant names.** The runtime grants module recreates the runtime's
+  Key Vault and Application Insights assignments with the same deterministic
+  names as before. If existing names differ, the cutover meets
+  `RoleAssignmentExists`; remove the old assignment first (#192).
+- **Data group naming.** Each data group is named `<release group>-data` and
+  the template refuses any other. A new environment needs the role assignable
+  scopes extended.
+- **Environment approval as the control.** Required reviewers on `<env>-data`
+  are an adequate gate for synthetic data until PIM is considered. Validation
+  owner: repository owner; trigger: ratification or a move beyond synthetic
+  data.
+- **SQL administrator group and bootstrap grant.** An owner can provide a
+  dedicated Entra group with PIM-controlled membership and grant the bootstrap
+  identity database owner once. If not, bootstrap stops. Validation owner:
+  system administrator; trigger: before the first approved cutover.
+- **Bootstrap rights after failover.** The bootstrap identity's database-owner
+  membership permits the existing bootstrap SQL, and the runtime and migration
+  grants survive failover. Validation owner: system administrator; trigger:
+  approved promotion and failover test.
 
 ## Evidence and sources
 
-The existing bootstrap creates contained users and grants their rights; the
-compiled templates now pass a group to the SQL server and a separate identity
-to that job. Neither observation verifies the live tenant's PIM, permissions,
-or role propagation. See [the decision](../decisions/ci-sql-identity-separation.md)
-and [#158](https://github.com/JoranBergfeld/procurement-automation/issues/158).
+**Evidence:**
+- The proof test checks the roles, the snapshot of the delegable built-in
+  roles (read from the Sandbox subscription) and the compiled templates.
+- The bootstrap creates SQL users only for the runtime and migration
+  identities.
+
+**Inference:** live RBAC behaviour, cross-group placement and role
+sufficiency.
+
+See [the decision](../decisions/ci-sql-identity-separation.md),
+[#158](https://github.com/JoranBergfeld/procurement-automation/issues/158) and
+[#192](https://github.com/JoranBergfeld/procurement-automation/issues/192).

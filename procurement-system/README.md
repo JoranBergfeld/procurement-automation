@@ -1562,14 +1562,20 @@ Executable paths (dry run unless `--execute`; every Azure call names `--subscrip
 
 - `npm run deploy:promote -- --image <registry>/<repo>@sha256:<digest> --agent-version <v> [--execute --subscription <id>]`
   verifies provenance and SPDX attestations, then provisions each environment
-  in order in two phases. The `datastore` phase (`azd provision` with
+  in order. `--stages release,data` (the default) selects the scopes:
+  `release` provisions `main.bicep` into the release group as
+  `procurement-<env>-release` and writes the ledger; `data` provisions
+  `data.bicep` into `<release group>-data` as `procurement-<env>-data-<phase>`
+  and needs `--release-resource-group` when run alone. The workflow runs them as
+  separate jobs under separate identities (see "SQL access boundary" below).
+  The data scope runs in two phases. The `datastore` phase (`azd provision` with
   `PROCUREMENT_DEPLOYMENT_PHASE=datastore`, Bicep `deploymentPhase`) creates or
-  updates network, SQL, Container Apps environment, vault and the SQL jobs for
-  the new digest, but no application revision or journey job. SQL bootstrap and
+  updates SQL, the SQL-capable identities and the SQL jobs for the new digest,
+  but no application revision. SQL bootstrap and
   migration (with its replication wait where a geo-secondary exists) then run.
-  Only after both succeed does the `application` phase create the revision and
-  journey job for the same digest, followed by the permission probes and the
-  private journey. Each phase writes its own `provision` ledger row with
+  Only after both succeed does the `application` phase create the revision
+  for the same digest, followed by the permission probes and the private
+  journey, whose job the release scope already holds. Each phase writes its own `provision` ledger row with
   `details.phase` and the `release_image` azd reports; a mismatching image, a
   failed or timed-out bootstrap or migration stops the stage before any new
   revision exists. It appends `promotion-ledger.jsonl` and stops at the first
@@ -2185,11 +2191,14 @@ tag**, signs GitHub build provenance, scans that exact digest for an SPDX JSON
 SBOM, and signs the SBOM. Both attestations are stored in GitHub and ACR.
 `test` -> `qualification` -> `prod-sim` call `promote-environment.yml` with the
 same `registry/repository@sha256:...` output and the source commit as agent
-version. Each environment uses its own OIDC identity and calls the existing
-`npm run deploy:promote` with `--execute` for that single stage; it verifies both
-attestations and writes the ledger before provisioning, provisions the
-datastore phase, runs bootstrap and migration, provisions the application
-phase, then waits for the private journey. A failed stage blocks later stages. Concurrency serializes
+version. Each environment runs two jobs. The `<stage>` job signs in as
+`id-procurement-<stage>-release` and runs `npm run deploy:promote --execute
+--stages release`: it verifies both attestations, writes the ledger and
+provisions the release scope. The `<stage>-data` job then waits for its own
+approval, signs in as the data custodian `id-procurement-<stage>-data` and runs
+`--stages data`: it verifies the attestations again, provisions the datastore
+phase, runs bootstrap and migration, provisions the application phase, then
+waits for the private journey. A failed stage blocks later stages. Concurrency serializes
 releases without cancelling an active deployment.
 
 All action references are full commit SHAs. GitHub token rights are
@@ -2221,11 +2230,11 @@ ABAC repository permissions. Do not silently change its role-assignment mode.
 
 Run this PowerShell from the repository root as the approved administrator,
 after signing into that tenant. Review grants first; none are subscription-wide
-for workflow identities. This creates **dedicated release identities**, separate
-from the template's `id-procurement-<abbreviation>-deployment` identities. The
-latter no longer receive RBAC or registry pull in the template. ARM incremental
-deployment does not remove existing assignments; an administrator must remove
-them separately after reviewing the cutover below.
+for workflow identities. This creates **dedicated release identities** and, in
+the second block, **data custodian identities**. The templates no longer create
+the legacy `id-procurement-<abbreviation>-deployment` identities. ARM
+incremental deployment does not remove existing resources or assignments; an
+administrator must remove them separately after reviewing the cutover below.
 
 ```powershell
 $subscription = 'fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77'
@@ -2294,36 +2303,92 @@ issues this repository's OIDC tokens with **immutable subjects**
 `use_immutable_subject: true`, e.g.
 `repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:<stage>`),
 so the release identities must trust that form; the `repo:owner/name` form alone
-fails with `AADSTS700213`. The template's own `id-procurement-*-deployment`
-identities still carry the `repo:owner/name` subject that `DEPLOY-001`
-expects; the workflow does not log in with them. `deploy:collect` therefore
+fails with `AADSTS700213`. The legacy `id-procurement-*-deployment`
+identities carried the `repo:owner/name` subject that `DEPLOY-001`
+expects; the templates no longer create them. `deploy:collect` therefore
 reports, as `deployment.identity.oidc_subjects`, only the immutable,
 environment-scoped subject trusted by each `id-procurement-<stage>-release`
 identity; until the contract is amended this differs from its scenario
 expectation. The environment-scoped RBAC-administrator grant permits only Key
 Vault Secrets User and Monitoring Metrics Publisher; the ACR-scoped grant
 permits only AcrPull. The release identity still needs AcrPull to download and
-verify OCI attestations; the unused template deployment identity does not.
+verify OCI attestations.
 
-**Important security limit:** the custom role is narrower than Contributor by
-provider, but is not a proven minimal role. It can write SQL servers, managed
-identities and Container Apps jobs. Consequently it can potentially change a
-SQL administrator or cause a privileged bootstrap job to run different code;
-it is not a boundary against a malicious release operator. It has no direct
-SQL database user by design, but this does not prove it cannot obtain database
-access indirectly. Protect environment approval and workflow changes; a
-separate, independently controlled infrastructure/bootstrap boundary is
-needed before claiming that stronger isolation. Do not grant the workflow Owner, subscription Contributor,
-unrestricted User Access Administrator, or Key Vault secret-data access.
-The custom roles are one-time creations; if either already exists, review it
-rather than creating a duplicate. The workflow never creates role definitions.
+**Data custodian bootstrap (administrator only; not executed).** Run after the
+block above, in the same session. It creates the data groups, the custodian
+roles and one custodian per stage. The custodian trusts only the
+`<stage>-data` GitHub environment.
 
-**Owner cutover, per synthetic environment (not performed by the pipeline):**
+```powershell
+foreach ($stage in @('test', 'qualification', 'prod-sim')) {
+  az group create --name "rg-procurement-$stage-synthetic-data" --location swedencentral --subscription $subscription --tags data-classification=synthetic-only not-production=true procurement-scope=data
+}
+# Assignable only to the three -data groups and to the three release groups respectively.
+az role definition create --role-definition 'procurement-system/infrastructure/data-custodian-role.json' --subscription $subscription
+az role definition create --role-definition 'procurement-system/infrastructure/data-custodian-link-role.json' --subscription $subscription
+
+foreach ($stage in @('test', 'qualification', 'prod-sim')) {
+  $group = "rg-procurement-$stage-synthetic"
+  $scope = "/subscriptions/$subscription/resourceGroups/$group"
+  $dataScope = "$scope-data"
+  $identityName = "id-procurement-$stage-data"
+  $identity = az identity create --name $identityName --resource-group "$group-data" --location swedencentral --subscription $subscription | ConvertFrom-Json
+  $prefix = gh api "repos/$repository/actions/oidc/customization/sub" --jq .sub_claim_prefix
+  az identity federated-credential create --name "github-$stage-data" --identity-name $identityName --resource-group "$group-data" --issuer 'https://token.actions.githubusercontent.com' --subject "${prefix}:environment:$stage-data" --audiences 'api://AzureADTokenExchange' --subscription $subscription
+  $custodian = $identity.principalId
+  az role assignment create --assignee-object-id $custodian --assignee-principal-type ServicePrincipal --role 'Procurement synthetic data custodian' --scope $dataScope --subscription $subscription
+  az role assignment create --assignee-object-id $custodian --assignee-principal-type ServicePrincipal --role 'Procurement synthetic data custodian link' --scope $scope --subscription $subscription
+  # The runtime's Key Vault and Application Insights grants live in the release group.
+  az role assignment create --assignee-object-id $custodian --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $scope --condition-version '2.0' --condition (Limit-Roles "$secretsUser, $metricsPublisher") --subscription $subscription
+  az role assignment create --assignee-object-id $custodian --assignee-principal-type ServicePrincipal --role $roleName --scope $shared --subscription $subscription
+  az role assignment create --assignee-object-id $custodian --assignee-principal-type ServicePrincipal --role AcrPull --scope $registry --subscription $subscription
+  az role assignment create --assignee-object-id $custodian --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $registry --condition-version '2.0' --condition (Limit-Roles $acrPull) --subscription $subscription
+  Write-Output "$stage-data AZURE_CLIENT_ID=$($identity.clientId)"
+}
+```
+
+**SQL access boundary (#158).** The release and deployment identities have no
+SQL data-plane access, directly or indirectly. SQL, the runtime, migration and
+bootstrap identities, the SQL jobs and the officer-workspace app live only in
+the `-data` group. The release role cannot be assigned there. In its own group
+it has no SQL, app, federated-credential, exec, auth-token, secret-listing or
+RBAC operations. Its identity-assignment and job rights reach only the journey
+identity, which is never a database user. Its RBAC Administrator grants are
+limited to Key Vault Secrets User, Monitoring Metrics Publisher and AcrPull,
+none of which reach SQL. `tests/end-to-end/sql-access-boundary.test.mjs`
+checks these paths against the roles and the compiled templates. The release
+identity can still disrupt availability, networking and telemetry in its group;
+SQL TLS certificate validation prevents a DNS redirect from capturing tokens.
+The data custodian necessarily has SQL reach. Its boundary is the required
+reviewers on `<stage>-data` and its own credential, so protect both, and the
+workflow, as SQL administration. See
+`docs/decisions/ci-sql-identity-separation.md`. The roles are proposed, not
+measured minimums; no live promotion has validated them. Do not grant either
+workflow identity Owner, subscription Contributor, unrestricted User Access
+Administrator, or Key Vault secret-data access. The custom roles are one-time
+creations; if one already exists, review it rather than creating a duplicate.
+The workflow never creates role definitions.
+
+**Owner cutover, per synthetic environment (not performed by the pipeline; tracked in #192):**
+
+0. Live environments still hold SQL, the SQL-capable identities, the jobs and
+   the app in the release group, where the release identity can reach them.
+   Run the data custodian bootstrap above and update the release role
+   (`az role definition update --role-definition
+   'procurement-system/infrastructure/release-role.json'`). Then, in a
+   maintenance window, delete the release-group SQL jobs, apps, SQL servers
+   (after a verified export or accepted synthetic loss) and the
+   `id-procurement-<abbr>-runtime`, `-migration`, `-bootstrap` and
+   `-deployment` identities. Let the data promotion recreate them in the data
+   group, then repeat the bootstrap database grant in step 3 for the new
+   bootstrap identity. Remove stale runtime role assignments in the release
+   group before the first data promotion if their names differ.
 
 1. Create a dedicated Entra security group for SQL server administration with
    PIM-controlled just-in-time membership; configure its object ID and display
    name as `PROCUREMENT_SQL_ADMIN_GROUP_ID` and
-   `PROCUREMENT_SQL_ADMIN_GROUP_NAME` in the protected GitHub environment.
+   `PROCUREMENT_SQL_ADMIN_GROUP_NAME` in the protected `<stage>-data` GitHub
+   environment.
    Verify membership and PIM independently. The approved promotion replaces
    each SQL server's current Entra administrator with this group.
 2. Before dispatching, approve and assign the custom role. For an existing
@@ -2407,18 +2472,33 @@ variables**, not secrets, using that stage's client ID printed above:
 gh variable set AZURE_CLIENT_ID --env <stage> --body <that-stage-release-client-id> --repo JoranBergfeld/procurement-automation
 gh variable set AZURE_TENANT_ID --env <stage> --body 24eab5ed-cc38-4964-b9d4-e6c478353360 --repo JoranBergfeld/procurement-automation
 gh variable set AZURE_SUBSCRIPTION_ID --env <stage> --body fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77 --repo JoranBergfeld/procurement-automation
-gh variable set PROCUREMENT_SQL_ADMIN_GROUP_ID --env <stage> --body <group-object-id> --repo JoranBergfeld/procurement-automation
-gh variable set PROCUREMENT_SQL_ADMIN_GROUP_NAME --env <stage> --body <group-display-name> --repo JoranBergfeld/procurement-automation
 ```
 
-Repeat for all four stages. No image, location, resource-group, or registry
+Repeat for all four stages. Then create `test-data`, `qualification-data` and
+`prod-sim-data` with the same branch policy and required reviewers. Prefer
+reviewers who may administer SQL, because approving one releases SQL-capable
+deployments. Set the custodian's client ID printed by the data custodian
+bootstrap, the same tenant and subscription, and the SQL administrator group:
+
+```powershell
+gh variable set AZURE_CLIENT_ID --env <stage>-data --body <that-stage-data-client-id> --repo JoranBergfeld/procurement-automation
+gh variable set AZURE_TENANT_ID --env <stage>-data --body 24eab5ed-cc38-4964-b9d4-e6c478353360 --repo JoranBergfeld/procurement-automation
+gh variable set AZURE_SUBSCRIPTION_ID --env <stage>-data --body fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77 --repo JoranBergfeld/procurement-automation
+gh variable set PROCUREMENT_SQL_ADMIN_GROUP_ID --env <stage>-data --body <group-object-id> --repo JoranBergfeld/procurement-automation
+gh variable set PROCUREMENT_SQL_ADMIN_GROUP_NAME --env <stage>-data --body <group-display-name> --repo JoranBergfeld/procurement-automation
+```
+
+Set any shared-resource variables the release environment uses on the data
+environment too. No image, location, resource-group, or registry
 variable is needed: the workflow deliberately fixes those to the synthetic
 topology. Do not set these identities as repository-wide fallback variables.
 After bootstrap and human release approval, run
 `gh workflow run attested-promotion.yml --ref <reviewed-ref> --repo JoranBergfeld/procurement-automation`
-or use the Actions UI. Approve each protected environment in order. Download
-`promotion-ledger-test-<attempt>`, `promotion-ledger-qualification-<attempt>`,
-and `promotion-ledger-prod-sim-<attempt>` from the same run/attempt.
+or use the Actions UI. Approve each protected environment in order, the
+`<stage>` environment and then `<stage>-data`. Download
+`promotion-ledger-<stage>-<attempt>` and `promotion-ledger-<stage>-data-<attempt>`
+for `test`, `qualification` and `prod-sim` from the same run/attempt, and pass
+both to `deploy:collect --ledger`.
 Ledgers upload on failure too; an absent ledger is an explicit artifact error,
 not evidence of successful verification. They contain only pipeline records,
 not `.azure` state, generated access keys, or credentials. Retention is 30 days;
@@ -2431,7 +2511,7 @@ Local checks (no Azure access):
 cd procurement-system
 npm ci
 npm run typecheck
-node --test tests/end-to-end/deployment-*.test.mjs
+node --test tests/end-to-end/deployment-*.test.mjs tests/end-to-end/sql-access-boundary.test.mjs
 ```
 ## Synthetic supplier records (#97)
 

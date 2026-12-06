@@ -9,7 +9,7 @@ const read = (file) => readFileSync(resolve(infrastructure, file), "utf8");
 
 test("each resource-producing entry point propagates configurable interim cost allocation tags", () => {
   for (const file of [
-    "main.bicep", "shared-registry.bicep", "foundry.bicep", "evidence-registry.bicep",
+    "main.bicep", "data.bicep", "shared-registry.bicep", "foundry.bicep", "evidence-registry.bicep",
     "fabric-capacity.bicep", "sre-agent.bicep", "datastore-validation.bicep", "datastore-runner.bicep",
   ]) {
     const source = read(file);
@@ -53,7 +53,7 @@ test("resource and module declarations pass tags without overriding owner", () =
     }
     const modules = [...source.matchAll(/^module\s+(\w+)\s+'([^']+)'\s*=/gm)];
     for (const [index, module] of modules.entries()) {
-      if (module[2].endsWith("registry-access.bicep") || module[2].endsWith("sre-agent-reader.bicep")) continue;
+      if (["registry-access.bicep", "sre-agent-reader.bicep", "runtime-grants.bicep"].some((grantOnly) => module[2].endsWith(grantOnly))) continue;
       const body = source.slice(module.index, modules[index + 1]?.index ?? source.length).split(/\n(?:resource|module|output|var)\s/)[0];
       assert.match(body, /\btags:\s*(?:tags\b|regionTags\b|union\(tags,|\{)/, `${file}: ${module[1]} must receive tags`);
     }

@@ -7,7 +7,16 @@ export const PROMOTION_SIGNER_WORKFLOW = `${SOURCE_REPOSITORY}/.github/workflows
 export const SPDX_PREDICATE = "https://spdx.dev/Document/v2.3";
 
 export type CommandResult = { exitCode: number; stdout: string; stderr: string };
-export type CommandRunner = (command: string, args: string[]) => Promise<CommandResult>;
+// `env` adds variables for that command only.
+export type CommandRunner = (command: string, args: string[], env?: Record<string, string>) => Promise<CommandResult>;
+
+// The release stage runs as id-procurement-<env>-release and touches only the release scope, which holds nothing that
+// can reach Azure SQL. The data stage runs as the owner-gated data custodian and owns the <release>-data scope: SQL,
+// the SQL-capable identities, the officer workspaces and the storage jobs.
+export const PROMOTION_STAGES = ["release", "data"] as const;
+export type PromotionStage = (typeof PROMOTION_STAGES)[number];
+export const DATA_TEMPLATE_PARAMETERS = "infrastructure/data.bicepparam";
+export const dataResourceGroup = (releaseResourceGroup: string) => `${releaseResourceGroup}-data`;
 
 export type PromotionRecord = {
   recorded_by: "promotion-pipeline";
@@ -30,8 +39,10 @@ export type PromotionInput = {
   signerWorkflow?: string;
   journeyPollAttempts?: number;
   sleep?: (ms: number) => Promise<void>;
+  stages?: PromotionStage[];
+  // Release resource group, required when the data stage runs without the release stage (a separate workflow job).
+  releaseResourceGroup?: string;
 };
-
 const DIGEST_REFERENCE = /^(?<registry>[a-z0-9.-]+(?::\d+)?)\/(?<repository>[a-z0-9._/-]+)@(?<digest>sha256:[0-9a-f]{64})$/;
 
 export function parseImageReference(reference: string) {
@@ -52,8 +63,8 @@ export function assertPromotionOrder(environments: string[]): EnvironmentName[] 
   return environments as EnvironmentName[];
 }
 
-async function run(runner: CommandRunner, command: string, args: string[]) {
-  const result = await runner(command, args);
+async function run(runner: CommandRunner, command: string, args: string[], env?: Record<string, string>) {
+  const result = await (env ? runner(command, args, env) : runner(command, args));
   return { ...result, ok: result.exitCode === 0 };
 }
 
@@ -69,6 +80,9 @@ export async function promote(input: PromotionInput) {
   const sleep = input.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const attempts = input.journeyPollAttempts ?? 60;
   const completed: EnvironmentName[] = [];
+  const stages = input.stages ?? [...PROMOTION_STAGES];
+  if (stages.length === 0 || stages.some((stage) => !PROMOTION_STAGES.includes(stage))) throw new Error(`Stages must be drawn from ${PROMOTION_STAGES.join(", ")}`);
+  if (input.releaseResourceGroup && environments.length !== 1) throw new Error("An explicit release resource group applies to exactly one environment");
   const note = (environment: EnvironmentName, step: PromotionRecord["step"], outcome: string, details?: Record<string, unknown>) =>
     input.record({ recorded_by: "promotion-pipeline", environment, step, outcome, image, at: input.clock(), ...(details ? { details } : {}) });
 
@@ -84,63 +98,90 @@ export async function promote(input: PromotionInput) {
     }
     await note(environment, "attestation-verification", "verified", verification);
 
-    for (const [name, value] of [
-      ["AZURE_SUBSCRIPTION_ID", input.subscriptionId],
-      ["PROCUREMENT_IMAGE_REFERENCE", image],
-      ["PROCUREMENT_AGENT_VERSION", input.agentVersion],
-    ]) await must(input.runner, "azd", ["env", "set", name, value, "-e", environment]);
-
-    // The datastore phase updates everything except the application revision and journey job to the attested digest,
-    // so the schema is migrated (with its replication wait) before any revision of this release exists.
+    const stopped = { status: "stopped" as const, stopped_at: environment, completed };
     const values: Record<string, string> = {};
-    const provisionPhase = async (phase: "datastore" | "application") => {
-      await must(input.runner, "azd", ["env", "set", "PROCUREMENT_DEPLOYMENT_PHASE", phase, "-e", environment]);
-      const provision = await run(input.runner, "azd", ["provision", "-e", environment, "--no-prompt"]);
-      if (!provision.ok) {
-        await note(environment, "provision", "failed", { phase, stderr: provision.stderr.slice(-2000) });
-        return false;
-      }
-      Object.assign(values, JSON.parse((await must(input.runner, "azd", ["env", "get-values", "-e", environment, "--output", "json"])).stdout));
-      if (values.RELEASE_IMAGE !== image) {
-        await note(environment, "provision", "release-image-mismatch", { phase, release_image: values.RELEASE_IMAGE ?? null });
-        return false;
-      }
-      await note(environment, "provision", "succeeded", { phase, release_image: values.RELEASE_IMAGE });
-      return true;
-    };
-    const runJobs = async (jobs: { name: string; step: PromotionRecord["step"] }[]) => {
-      const scope = ["--resource-group", values.AZURE_RESOURCE_GROUP, "--subscription", input.subscriptionId];
+    const scopes = { release: input.releaseResourceGroup ?? "", data: "" };
+    const runJobs = async (scope: keyof typeof scopes, jobs: { name: string; step: PromotionRecord["step"] }[]) => {
+      const target = ["--resource-group", scopes[scope], "--subscription", input.subscriptionId];
       for (const job of jobs) {
         if (!job.name) throw new Error(`Provisioning did not export the ${job.step} job name`);
-        const started = JSON.parse((await must(input.runner, "az", ["containerapp", "job", "start", "--name", job.name, ...scope, "--output", "json"])).stdout);
+        const started = JSON.parse((await must(input.runner, "az", ["containerapp", "job", "start", "--name", job.name, ...target, "--output", "json"])).stdout);
         let status = "Unknown";
         for (let attempt = 0; attempt < attempts; attempt++) {
           const execution = JSON.parse((await must(input.runner, "az", [
-            "containerapp", "job", "execution", "show", "--name", job.name, "--job-execution-name", started.name, ...scope, "--output", "json",
+            "containerapp", "job", "execution", "show", "--name", job.name, "--job-execution-name", started.name, ...target, "--output", "json",
           ])).stdout);
           status = execution.properties?.status ?? "Unknown";
           if (!["Running", "Processing", "Unknown"].includes(status)) break;
           await sleep(10_000);
         }
-        await note(environment, job.step, status, { job: job.name, execution: started.name });
+        await note(environment, job.step, status, { job: job.name, execution: started.name, scope });
         if (status !== "Succeeded") return false;
       }
       return true;
     };
-    const stopped = { status: "stopped" as const, stopped_at: environment, completed };
+    const checkImage = async (scope: PromotionStage, phase: string | undefined, releaseImage: string | undefined) => {
+      if (releaseImage !== image) {
+        await note(environment, "provision", "release-image-mismatch", { scope, ...(phase ? { phase } : {}), release_image: releaseImage ?? null });
+        return false;
+      }
+      await note(environment, "provision", "succeeded", { scope, ...(phase ? { phase } : {}), release_image: releaseImage });
+      return true;
+    };
 
-    if (!(await provisionPhase("datastore"))) return stopped;
-    if (!(await runJobs([
-      { name: values.SQL_BOOTSTRAP_JOB_NAME, step: "storage-bootstrap" },
-      { name: values.SQL_MIGRATION_JOB_NAME, step: "schema-migration" },
-    ]))) return stopped;
-    if (!(await provisionPhase("application"))) return stopped;
-    if (!(await runJobs([
-      { name: values.SQL_RUNTIME_PROBE_JOB_NAME, step: "datastore-probe" },
-      { name: values.SQL_MIGRATION_PROBE_JOB_NAME, step: "datastore-probe" },
-      { name: values.JOURNEY_JOB_NAME, step: "private-journey" },
-    ]))) return stopped;
-    completed.push(environment);
+    if (stages.includes("release")) {
+      for (const [name, value] of [
+        ["AZURE_SUBSCRIPTION_ID", input.subscriptionId],
+        ["PROCUREMENT_IMAGE_REFERENCE", image],
+        ["PROCUREMENT_AGENT_VERSION", input.agentVersion],
+      ]) await must(input.runner, "azd", ["env", "set", name, value, "-e", environment]);
+      const provision = await run(input.runner, "azd", ["provision", "-e", environment, "--no-prompt"]);
+      if (!provision.ok) {
+        await note(environment, "provision", "failed", { scope: "release", stderr: provision.stderr.slice(-2000) });
+        return stopped;
+      }
+      Object.assign(values, JSON.parse((await must(input.runner, "azd", ["env", "get-values", "-e", environment, "--output", "json"])).stdout));
+      if (!(await checkImage("release", undefined, values.RELEASE_IMAGE))) return stopped;
+      scopes.release = values.AZURE_RESOURCE_GROUP;
+    }
+
+    if (stages.includes("data")) {
+      if (!scopes.release) throw new Error("The data stage needs the release resource group");
+      scopes.data = dataResourceGroup(scopes.release);
+      // The datastore phase deploys SQL, its identities and the storage jobs, so the schema is migrated (with its
+      // replication wait) before any officer-workspace revision of this release exists.
+      const deployPhase = async (phase: "datastore" | "application") => {
+        const deployment = await run(input.runner, "az", [
+          "deployment", "group", "create", "--resource-group", scopes.data, "--subscription", input.subscriptionId,
+          "--name", `procurement-${environment}-data-${phase}`, "--parameters", DATA_TEMPLATE_PARAMETERS, "--output", "json",
+        ], {
+          AZURE_ENV_NAME: environment,
+          PROCUREMENT_RELEASE_RESOURCE_GROUP: scopes.release,
+          PROCUREMENT_DEPLOYMENT_PHASE: phase,
+          PROCUREMENT_IMAGE_REFERENCE: image,
+          PROCUREMENT_AGENT_VERSION: input.agentVersion,
+        });
+        if (!deployment.ok) {
+          await note(environment, "provision", "failed", { scope: "data", phase, stderr: deployment.stderr.slice(-2000) });
+          return false;
+        }
+        const outputs = JSON.parse(deployment.stdout).properties?.outputs ?? {};
+        for (const [name, output] of Object.entries(outputs)) values[name] = String((output as { value: unknown }).value ?? "");
+        return checkImage("data", phase, values.RELEASE_IMAGE);
+      };
+      if (!(await deployPhase("datastore"))) return stopped;
+      if (!(await runJobs("data", [
+        { name: values.SQL_BOOTSTRAP_JOB_NAME, step: "storage-bootstrap" },
+        { name: values.SQL_MIGRATION_JOB_NAME, step: "schema-migration" },
+      ]))) return stopped;
+      if (!(await deployPhase("application"))) return stopped;
+      if (!(await runJobs("data", [
+        { name: values.SQL_RUNTIME_PROBE_JOB_NAME, step: "datastore-probe" },
+        { name: values.SQL_MIGRATION_PROBE_JOB_NAME, step: "datastore-probe" },
+      ]))) return stopped;
+      // The journey job lives in the release scope and runs as the journey identity, which has no SQL access.
+      if (!(await runJobs("release", [{ name: values.JOURNEY_JOB_NAME, step: "private-journey" }]))) return stopped;
+    }    completed.push(environment);
   }
   return { status: "promoted" as const, completed };
 }

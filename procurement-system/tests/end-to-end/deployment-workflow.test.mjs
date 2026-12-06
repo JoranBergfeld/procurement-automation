@@ -116,8 +116,6 @@ test("monitoring routing reaches the protected step and fails before provisionin
       env: {
         ...process.env, MONITORING_OWNER_EMAIL: email, MONITORING_ACTION_GROUP_ID: group,
         PROCUREMENT_COST_CENTER: "synthetic", PROCUREMENT_RESOURCE_OWNER: "procurement",
-        PROCUREMENT_SQL_ADMIN_GROUP_ID: "00112233-4455-6677-8899-aabbccddeeff",
-        PROCUREMENT_SQL_ADMIN_GROUP_NAME: "SQL administrators",
       },
     });
     assert.equal(result.status, expected, result.stderr);
@@ -131,7 +129,6 @@ test("monitoring routing reaches the protected step and fails before provisionin
       encoding: "utf8",
       env: {
         ...process.env, MONITORING_OWNER_EMAIL: "owner@example.invalid", PROCUREMENT_COST_CENTER: costCenter, PROCUREMENT_RESOURCE_OWNER: owner,
-        PROCUREMENT_SQL_ADMIN_GROUP_ID: "00112233-4455-6677-8899-aabbccddeeff", PROCUREMENT_SQL_ADMIN_GROUP_NAME: "SQL administrators",
       },
     });
     assert.equal(result.status, 0, result.stderr);
@@ -140,14 +137,18 @@ test("monitoring routing reaches the protected step and fails before provisionin
   assert.doesNotMatch(initialize.run, /cost-anomaly|deployment sub/);
 });
 
-test("SQL administrator group configuration is required before provisioning", () => {
-  const job = workflow("promote-environment").jobs.promote;
-  const initialize = job.steps.find((step) => step.name === "Initialize isolated azd environment");
+test("SQL administrator group configuration lives only in the owner-gated data job", () => {
+  const promotion = workflow("promote-environment");
+  const release = promotion.jobs.promote;
+  const data = promotion.jobs.data;
   for (const name of ["PROCUREMENT_SQL_ADMIN_GROUP_ID", "PROCUREMENT_SQL_ADMIN_GROUP_NAME"]) {
-    assert.equal(job.env[name], `\${{ vars.${name} }}`);
-    assert.match(initialize.run, new RegExp(`azd env set ${name} "\\$${name}"`));
+    assert.equal(data.env[name], `\${{ vars.${name} }}`);
+    assert.equal(release.env[name], undefined, "the release job never sees SQL administration settings");
   }
-  const guard = /node --input-type=module -e '([^']+)'/s.exec(initialize.run);
+  assert.doesNotMatch(JSON.stringify(release), /SQL_ADMIN/);
+  const check = data.steps.find((step) => step.name === "Check the data custodian configuration");
+  const guard = /node --input-type=module -e '([^']+)'/s.exec(check.run);
+  assert.ok(data.steps.indexOf(check) < data.steps.findIndex((s) => s.uses?.startsWith("azure/login@")), "validate before signing in");
   for (const [id, name, expected] of [
     ["", "SQL administrators", 1], ["not-a-guid", "SQL administrators", 1],
     ["00112233-4455-6677-8899-aabbccddeeff", " ", 1],
@@ -155,16 +156,12 @@ test("SQL administrator group configuration is required before provisioning", ()
   ]) {
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", guard[1]], {
       encoding: "utf8",
-      env: {
-        ...process.env, MONITORING_OWNER_EMAIL: "owner@example.invalid",
-        PROCUREMENT_SQL_ADMIN_GROUP_ID: id, PROCUREMENT_SQL_ADMIN_GROUP_NAME: name,
-      },
+      env: { ...process.env, PROCUREMENT_SQL_ADMIN_GROUP_ID: id, PROCUREMENT_SQL_ADMIN_GROUP_NAME: name },
     });
     assert.equal(result.status, expected, result.stderr);
     if (expected) assert.match(result.stderr, /Configure the SQL administrator group ID and name/);
   }
 });
-
 test("each protected environment uses OIDC and the existing verifying, ledger-writing promotion CLI", () => {
   const promotion = workflow("promote-environment");
   assert.deepEqual(Object.keys(promotion.on), ["workflow_call"]);
@@ -196,23 +193,32 @@ test("each protected environment uses OIDC and the existing verifying, ledger-wr
   for (const name of ["AZURE_RESOURCE_GROUP", "PROCUREMENT_REGISTRY_RESOURCE_ID"]) {
     assert.match(initialize.run, new RegExp(`azd env set ${name} `));
   }
-  const deploy = job.steps.find((s) => s.name === "Verify and promote the attested digest");
-  assert.match(deploy.run, /npm run deploy:promote --/);
-  for (const flag of ['--image "\\$IMAGE_REFERENCE"', '--agent-version "\\$AGENT_VERSION"', '--environments "\\$TARGET_ENVIRONMENT"', '--execute', '--subscription "\\$AZURE_SUBSCRIPTION_ID"', '--ledger promotion-ledger.jsonl']) {
-    assert.match(deploy.run, new RegExp(flag));
-  }
-  assert.ok(!job.steps.some((s) => /azd (provision|deploy)\b/.test(s.run ?? "")), "do not bypass attestation verification");
-  const ledger = job.steps.find((s) => s.uses?.startsWith("actions/upload-artifact@"));
-  assert.equal(ledger.if, "always()");
-  assert.equal(ledger.with.path, "procurement-system/promotion-ledger.jsonl");
-  assert.equal(ledger.with["if-no-files-found"], "error");
-  assert.equal(ledger.with.name, "promotion-ledger-${{ inputs.environment }}-${{ github.run_attempt }}");
-  for (const step of job.steps) {
-    if (step.uses) assert.match(step.uses, /^[\w-]+\/[\w-]+@[0-9a-f]{40}$/);
-    assert.equal(step["continue-on-error"], undefined);
-    const secretReferences = JSON.stringify(step).match(/secrets\.[A-Z_]+/g) ?? [];
-    assert.deepEqual(secretReferences, step === initialize ? ["secrets.MONITORING_OWNER_EMAIL"] : [],
-      "the notification destination is not an Azure login credential");
+  const data = promotion.jobs.data;
+  // The data custodian signs in through its own protected environment, after the release scope is in place.
+  assert.equal(data.needs, "promote");
+  assert.equal(data.environment, "${{ inputs.environment }}-data");
+  for (const name of ["AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID"]) assert.equal(data.env[name], `\${{ vars.${name} }}`);
+  assert.ok(data.steps.some((s) => s.name === "Authenticate to the attestation registry"));
+  for (const [current, stage, suffix] of [[job, "release", ""], [data, "data", "-data"]]) {
+    const deploy = current.steps.find((s) => s.name === `Verify and promote the attested digest to the ${stage} scope`);
+    assert.match(deploy.run, /npm run deploy:promote --/);
+    for (const flag of ['--image "\\$IMAGE_REFERENCE"', '--agent-version "\\$AGENT_VERSION"', '--environments "\\$TARGET_ENVIRONMENT"', `--stages ${stage} `, '--execute', '--subscription "\\$AZURE_SUBSCRIPTION_ID"', '--ledger promotion-ledger.jsonl']) {
+      assert.match(deploy.run, new RegExp(flag));
+    }
+    if (stage === "data") assert.match(deploy.run, /--release-resource-group "\$TARGET_RESOURCE_GROUP"/);
+    assert.ok(!current.steps.some((s) => /azd (provision|deploy)\b|az deployment/.test(s.run ?? "")), "do not bypass attestation verification");
+    const ledger = current.steps.find((s) => s.uses?.startsWith("actions/upload-artifact@"));
+    assert.equal(ledger.if, "always()");
+    assert.equal(ledger.with.path, "procurement-system/promotion-ledger.jsonl");
+    assert.equal(ledger.with["if-no-files-found"], "error");
+    assert.equal(ledger.with.name, `promotion-ledger-\${{ inputs.environment }}${suffix}-\${{ github.run_attempt }}`);
+    for (const step of current.steps) {
+      if (step.uses) assert.match(step.uses, /^[\w-]+\/[\w-]+@[0-9a-f]{40}$/);
+      assert.equal(step["continue-on-error"], undefined);
+      const secretReferences = JSON.stringify(step).match(/secrets\.[A-Z_]+/g) ?? [];
+      assert.deepEqual(secretReferences, step === initialize ? ["secrets.MONITORING_OWNER_EMAIL"] : [],
+        "the notification destination is not an Azure login credential");
+    }
   }
 });
 

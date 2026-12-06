@@ -23,7 +23,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Cost tags and alerts](cost-tags-and-alerts.md) - conditional; billing allocation and subscription-wide anomaly notification need validation.
 - [Personal-data release](personal-data-release.md) - conditional; accountable authority and future approval-verification mechanism remain unknown.
 - [Entra sign-in](entra-sign-in.md)
-- [CI and SQL identity separation](ci-sql-identity-separation.md) - conditional; group, bootstrap privileges and release role await live validation.
+- [CI and SQL identity separation](ci-sql-identity-separation.md) - conditional; cross-group placement, role sufficiency and the data-environment approval await live validation.
 - [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; Sandbox Entra ingestion validated in all three environments, thresholds and noise await owner acceptance.
 - [Regional monitoring](regional-monitoring.md) - conditional; standby failover, shared routing and per-region costs await validation.
 - [Front Door origin](front-door-origin.md)
