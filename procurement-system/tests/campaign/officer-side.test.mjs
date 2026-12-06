@@ -289,6 +289,10 @@ test("ESC reads report another state as that state", () => {
   const order = readOf("esc-001", "escalation.decision_and_resume_order");
   assert.deepEqual(order(audit(record, [{ event_type: "blocked-work-resumed" }, { event_type: "state-changed" }, { event_type: "decision-recorded" }])),
     ["blocked-work-resumed", "decision-recorded"]);
+  // With several escalations on the procedure, the one observed is the one raised last.
+  const earlier = { status: "Resolved", decision_record: { ...record, typed_outcome: "return" }, history: [] };
+  assert.equal(readOf("esc-001", "escalation.status")({ escalations: [earlier, { status: "Under review", decision_record: null, history: [] }], events: [] }), "Under review");
+  assert.equal(decision({ escalations: [earlier, { status: "Resolved", decision_record: record, history: [] }], events: [] }).typed_outcome, "stop");
   const resumed = readOf("esc-002", "eligibility-review.blocked_work_resumed");
   assert.equal(resumed(audit(record, [{ event_type: "decision-recorded" }])), false);
   assert.equal(resumed(audit(record, [{ event_type: "blocked-work-resumed" }])), true);
@@ -301,11 +305,15 @@ test("ESC reads report another state as that state", () => {
     { visible: true, status: "Open", reason: "Why", responsible_role: "senior-procurement-reviewer", blocking_scope: "eligibility-review",
       required_action: "review-escalation", individual_owner: null });
   assert.equal("individual_owner" in queue(`<h1>Queue</h1>${article("SYN-ESC-001-ESCALATION", "Open")}`), false, "ownership is reported only when the page states it");
-  assert.deepEqual(queue(`<p>no individual owner.</p>${article("SYN-ESC-001-ESC-2", "Open")}`), { visible: false });
+  assert.deepEqual(queue(`<p>no individual owner.</p>${article("CASE-001-SYNTHETIC-ESC-1", "Open")}`), { visible: false }, "another case's entry is not this procedure's");
+  // The entry is the procedure's latest one in the queue, whatever identifier the product gave it.
+  assert.equal(queue(`${article("SYN-ESC-001-ESCALATION", "Awaiting information")}${article("SYN-ESC-001-ESC-2", "Under review")}`).status, "Under review");
 
   const outside = readOf("esc-001", "unauthorised-reviewer.queue_entry");
   assert.equal(outside("<h1>Denied</h1>", 403), "access-denied");
   assert.equal(outside(article("SYN-ESC-001-ESCALATION", "Under review")), true);
+  assert.equal(outside(article("SYN-ESC-001-ESC-2", "Open")), true);
+  assert.equal(outside(article("CASE-001-SYNTHETIC-ESC-1", "Open")), undefined);
   assert.equal(outside("<p>No active escalations.</p>"), undefined, "an empty queue page does not show that the entry exists");
   assert.equal(outside("<h1>Error</h1>", 500), undefined);
 });
@@ -362,6 +370,15 @@ test("ACCESS reads report another state as that state, and take subjects and org
   assert.deepEqual(readOf("access-002", "revocation.actor-subject-case")(audit([event(1, { event: "revoke", result: "denied" })])),
     { actor: "admin-x", subject: "person-y", case: "case-z", status: "denied" });
 
+  // Queued and completed actions are whichever the record holds, not the first one.
+  const queued = (...results) => audit([], [], results.map((result, id) => ({ id, result, commit_state: result === "allowed" ? "applied" : "not-applied" })));
+  assert.equal(readOf("access-002", "queued-case-action.final-authorization")(queued("denied-revoked", "denied-revoked")), "denied-revoked");
+  assert.deepEqual(readOf("access-002", "queued-case-action.final-authorization")(queued("allowed", "denied-revoked")), ["allowed", "denied-revoked"]);
+  assert.deepEqual(readOf("access-002", "queued-case-action.commit-state")(queued("allowed", "denied-revoked")), ["applied", "not-applied"]);
+  assert.equal(readOf("access-002", "queued-case-action.commit-state")(queued()), undefined);
+  const completed = (result) => event(1, { event: "completed-case-edit", result });
+  assert.equal(readOf("access-002", "completed-case-action.retention-state")(audit([completed("retained"), completed("retained")])), "retained");
+  assert.deepEqual(readOf("access-002", "completed-case-action.retention-state")(audit([completed("retained"), completed("removed")])), ["retained", "removed"]);
   const attempt = event(2, { actor: "admin-river", result: "denied" });
   const assignment = (status) => [{ subject: "person-y", case_id: "case-z", action: "edit-case", status }];
   const river = readOf("access-002", "admin-river.attempt-to-change-cedar-assignment");

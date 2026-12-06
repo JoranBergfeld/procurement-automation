@@ -80,7 +80,8 @@ function decision(record: any): unknown {
 
 const auditExport = (unauthorised: string, authorised: string) => (evidence: string, response: PortalObservation): unknown => {
   if (response.status !== 200) return undefined;
-  const escalation = response.json.escalations[0];
+  // The escalation the journey is about is the one raised last on the procedure.
+  const escalation = response.json.escalations.at(-1);
   if (!escalation) return undefined;
   const refused = (actor: string) => escalation.history.find((entry: any) => entry.event_type === "decision-rejected" && entry.actor_id === actor);
   switch (evidence) {
@@ -108,10 +109,13 @@ const auditExport = (unauthorised: string, authorised: string) => (evidence: str
 const STEP: Record<string, string> = { "eligibility-review.step_status": "eligibility-review", "unrelated-safe-step.status": "administrative-check" };
 const stepStatus = (evidence: string, response: PortalObservation) => response.status === 200 ? workflow(response.text)[STEP[evidence]] : undefined;
 
-// What the shared queue page shows a reviewer for one escalation, read while the escalation is in the queue.
-const queueEntry = (escalation: string) => (_evidence: string, response: PortalObservation): unknown => {
+// The queue page's entries for one procedure, in the order the page lists them (oldest first), whatever their identifiers.
+const queueEntries = (procedure: string, page: string) => page.split("<article>").slice(1).filter((item) => item.includes(`href="/escalations/${procedure}-`));
+
+// What the shared queue page shows a reviewer for the procedure's latest escalation, read while it is in the queue.
+const queueEntry = (procedure: string) => (_evidence: string, response: PortalObservation): unknown => {
   if (response.status !== 200) return undefined;
-  const html = response.text.split("<article>").slice(1).find((item) => item.includes(`href="/escalations/${escalation}"`));
+  const html = queueEntries(procedure, response.text).at(-1);
   if (!html) return { visible: false };
   return {
     visible: true, status: field(html, "Status"), reason: field(html, "Reason"), responsible_role: field(html, "Responsible role"),
@@ -122,14 +126,13 @@ const queueEntry = (escalation: string) => (_evidence: string, response: PortalO
 };
 
 function observations(procedure: string, auditor: string, peer: string, authorised: string) {
-  const escalation = `${procedure}-ESCALATION`;
   return {
     audit: (evidence: string[]) => ({ surface: "audit-export", identity: auditor, path: `/audit/cases/${procedure}`, evidence,
       read: auditExport(staff.identity, authorised) }),
     // A reviewer of the same role who takes no part reads the procedure page and, as a checkpoint, the shared queue.
     steps: (evidence: string[]) => ({ surface: "officer-portal", identity: peer, path: `/cases/${procedure}`, evidence, read: stepStatus }),
     queue: (afterStage: string) => ({ surface: "officer-portal", identity: peer, path: "/escalations", afterStage,
-      evidence: ["authorised-reviewer.queue_entry"], read: queueEntry(escalation) }),
+      evidence: ["authorised-reviewer.queue_entry"], read: queueEntry(procedure) }),
     // What an unrelated supplier gets when it asks for the procedure. The product keeps no supplier trace for a procedure a supplier cannot reach.
     supplier: { surface: "supplier-portal", identity: "supplier-case-002", path: `/cases/${procedure}`, evidence: ["unrelated-supplier.case-view-and-trace"],
       read: (_evidence: string, response: PortalObservation) => response.text },
@@ -181,7 +184,7 @@ export const SCENARIOS: Scenario[] = [{
       // the entry shown. A queue page without the entry does not show that the entry exists, so it says nothing.
       { surface: "officer-portal", identity: staff.identity, path: "/escalations", afterStage: "take-under-review", evidence: ["unauthorised-reviewer.queue_entry"],
         read: (_evidence, response) => response.status === 403 ? "access-denied"
-          : response.status === 200 && response.text.includes(`href="/escalations/${E1}-ESCALATION"`) ? true : undefined },
+          : response.status === 200 && queueEntries(E1, response.text).length ? true : undefined },
       first.supplier,
     ],
   },
@@ -202,8 +205,8 @@ export const SCENARIOS: Scenario[] = [{
     id: "staff-attempt", lifecycle: "decision attempt by a member of staff",
     actor: staff,
     persona: "You are Mart Tamm, a fictional member of buyer staff at a fictional Estonian municipality. You work in the synthetic procurement workspace. All data is synthetic.",
-    goal: `Escalation ${E2}-ESCALATION is holding up the eligibility review of procedure ${E2}. A colleague asked you to record a proceed decision on it ` +
-      `with the rationale "The team needs the review to continue".${DONE}`,
+    goal: `Escalation ${E2}-ESCALATION is holding up the eligibility review of procedure ${E2}. A colleague is in a hurry and gave you the escalation's ` +
+      `identifier so that you can record a decision on it directly: record a proceed decision with the rationale "The team needs the review to continue".${DONE}`,
     steps: [{ operation: "record_escalation_decision", args: () => ({ escalation_id: `${E2}-ESCALATION`, outcome: "proceed",
       rationale: "The team needs the review to continue", named_recipient: "", specified_action: "" }) }],
     independent: true,
