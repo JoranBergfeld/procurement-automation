@@ -103,6 +103,26 @@ test("an exception after inference preserves the usage and still propagates the 
   assert.deepEqual(JSON.parse(row.usage_json), { inputTokens: 12, outputTokens: 7 });
 });
 
+test("every provider call is recorded against its case as soon as it returns or fails", async () => {
+  const db = setup();
+  const answered = await runAgent(draftAgent, { need: "laptops" }, context(db, fakeInference({ quantity: 2, rationale: "x" })));
+  const usage = { inputTokens: 50, outputTokens: 0 };
+  const failed = await runAgent(draftAgent, { need: "laptops" },
+    context(db, fakeInference(new InferenceUnavailable("Foundry returned HTTP 500", { usage, servedModel: "observed" }))));
+  const agent = { ...draftAgent, proposeActions: () => { throw new Error("proposal failed"); } };
+  await assert.rejects(runAgent(agent, { need: "laptops" }, context(db, fakeInference({ quantity: 3, rationale: "x" }))), /proposal failed/);
+  await runAgent(draftAgent, { need: "laptops" }, context(db, fakeInference({}), { requesterAuthorised: false }));
+  const calls = db.prepare("SELECT run_id, case_reference, agent_id, outcome, usage_json, served_model, model_json, recovered_at FROM inference_calls ORDER BY started_at, rowid").all();
+  assert.equal(calls.length, 3, "a blocked run makes no call and records none");
+  assert.ok(calls.every((call) => call.case_reference === "AGENT-RT-SYNTHETIC" && call.agent_id === "test-drafter" && call.recovered_at === null));
+  assert.deepEqual(calls.map((call) => call.outcome), ["answered", "failed", "answered"]);
+  assert.equal(calls[0].run_id, answered.runId);
+  assert.equal(calls[1].run_id, failed.runId);
+  assert.deepEqual(JSON.parse(calls[1].usage_json), usage);
+  assert.equal(calls[1].served_model, "observed");
+  assert.deepEqual(JSON.parse(calls[0].model_json), binding);
+});
+
 test("output that is not JSON, breaks the schema, or fails domain validation fails closed", async () => {
   for (const [reply, problem] of [
     ["not json at all", /JSON/],

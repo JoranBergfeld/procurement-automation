@@ -37,6 +37,12 @@ access restriction or tamper protection. An incomplete event can have no
 status, and a local business mutation is not guaranteed to roll back if its
 audit completion fails. None of these settings enables or approves real data.
 
+Entra accounts use generated principals and explicit case assignments. This is
+a partial synthetic implementation: unsupported case routes are denied, not
+migrated, and the real-data gate remains closed. See the [case-scoped
+authorization decision](../docs/decisions/case-scoped-authorization.md) for
+the legacy-binding migration, supported routes and remaining work.
+
 Observed-effort capture is **off by default** in local, test, qualification
 and prod-sim environments. Only the exact server setting
 `OBSERVED_EFFORT_ENABLED=true` enables it for explicitly authorised synthetic

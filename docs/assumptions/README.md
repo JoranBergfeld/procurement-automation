@@ -19,9 +19,10 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Review-application register](review-application-register.md) - conditional coverage, evidence matching, outcome denominator and campaign case-mapping assumptions.
 - [Agents-off comparison](agents-off-comparison.md) - conditional case binding, contamination controls and matching remain unverified.
 - [Regional health model](regional-health-model.md) - conditional thresholds, flow dependencies, probe thresholds, read-only flow probes, undeployed components and interim human routing require validation.
-- [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture, billing tags and complete cohorts require validation.
+- [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture and call attribution, billing tags and complete cohorts require validation.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - conditional and unverified; billing allocation, subscription-wide anomaly email, resource-group cost-query scope, cost latency and collector deployment need validation.
 - [Personal-data release](personal-data-release.md) - conditional assumptions in lieu of legal/DPIA review, not approval; partial synthetic audit controls and real-data technical gaps.
+- [Case-scoped authorization](case-scoped-authorization.md) - conditional organisation, supplier authority, approval-duty and deprovisioning assumptions require validation.
 - [Entra sign-in](entra-sign-in.md)
 - [CI and SQL identity separation](ci-sql-identity-separation.md) - conditional; cross-group placement, role sufficiency and the data-environment approval await live validation.
 - [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; Sandbox Entra ingestion validated in all three environments; post-deployment heartbeat grace and drill representativeness added; thresholds and noise await owner acceptance.

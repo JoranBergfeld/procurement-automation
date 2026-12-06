@@ -45,18 +45,18 @@ import { caseProcedureTypes, caseProductContext, handleProductData, saveCaseProd
 import { agentAssignment, agentsOff } from "./agent-assignment.ts";
 import { contractViewIds, contractViews, type ContractViewId } from "../reporting/contract-views.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
+import { inferenceCallPreservation } from "../agent-runtime/runtime.ts";
 import {
   TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, createTenderWorkspace, exportTenderWorkspace,
   listTenderWorkspaces, releaseTenderWorkspace, tenderWorkspaceStore,
 } from "../storage/tender-workspaces.ts";
 import { createHash } from "node:crypto";
 import { handleGatewayClients, recordGatewayCall } from "./gateway-clients.ts";
-import { supplierIdentity } from "./access.ts";
-import { resolveAuthConfig, type AuthConfig, type EntraRole } from "../identity/config.ts";
+import { resolveAuthConfig, type AuthConfig } from "../identity/config.ts";
 import { EntraOidc, safeReturnTo } from "../identity/oidc.ts";
 import {
-  completeSignIn, handleAccountAdministration, PLATFORM_ADMINS, resolveSession, sameOriginWrite, signInPage, signOut,
-  SignInThrottle, type PrincipalDirectory,
+  completeSignIn, handleAccountAdministration, handleInstitutionAdministration, hasCaseAssignment, PLATFORM_ADMINS,
+  principalDirectory, recordCaseOwner, resolveSession, sameOriginWrite, signInPage, signOut, SignInThrottle, type Session,
 } from "../identity/accounts.ts";
 import { applyPrivacyRetention, beginPrivacyAccess, finishPrivacyAccess, resolvePrivacyAuditPolicy } from "../identity/privacy-audit.ts";
 import { initializeTelemetry, observeRequest, startHeartbeat, shutdownTelemetry } from "../monitoring/telemetry.ts";
@@ -126,41 +126,11 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "campaign-evidence-collector": { create: false, edit: false, approve: false, view: false, audit: null },
   // Reads which client library and interface version each supplier-agent gateway request declared.
   "gateway-route-auditor": { create: false, edit: false, approve: false, view: false, audit: null },
-  // Platform administrators bind Entra accounts to principals; they hold no case, bid or approval permission.
+  // Fixture-only platform administrators hold no case, bid or approval permission.
   ...Object.fromEntries(PLATFORM_ADMINS.map((identity) =>
     [identity, { create: false, edit: false, approve: false, view: false, audit: null }])),
 };
 const mockTokens = new Map<string, string>();
-
-// Which Entra app role a person must hold to act as a workspace principal. Agents, controllers and
-// campaign identities have no entry: they act only through the access-key-guarded harness listener.
-function requiredRole(principal: string, accessKind: string | undefined): EntraRole | undefined {
-  if ((PLATFORM_ADMINS as readonly string[]).includes(principal)) return "Platform.Administrator";
-  if (accessKind === "administrator") return "Institution.Administrator";
-  if (accessKind === "representative") return "Supplier.Representative";
-  if (accessKind === "officer") return principal.startsWith("reviewer-") ? "Procurement.Reviewer" : "Procurement.Officer";
-  if (accessKind === "auditor") return "Procurement.Auditor";
-  if (accessKind !== undefined || !Object.hasOwn(identities, principal)) return undefined;
-  if (/^supplier-case-\d+$/.test(principal)) return "Supplier.Representative";
-  if (principal === "officer-case-001") return "Procurement.Officer";
-  if (principal === "staff-case-002") return "Procurement.Staff";
-  if (/^(senior-)?reviewer-|^ops-reviewer-\d+$/.test(principal)) return "Procurement.Reviewer";
-  if (/auditor|^(programme|assurance)-owner$|^ops-(kpi|trace)-reader-\d+$/.test(principal)) return "Procurement.Auditor";
-  return undefined;
-}
-
-const principalDirectory: PrincipalDirectory = (db, principal) => {
-  const person = supplierIdentity(db, principal);
-  const role = requiredRole(principal, person?.kind);
-  if (!role) return undefined;
-  const landing = role === "Platform.Administrator" ? "/admin/accounts"
-    : principal === "officer-case-001" ? "/workspace/officer"
-    : principal === "supplier-amber-pine" ? "/workspace/supplier"
-    : person && !Object.hasOwn(identities, principal) ? "/access"
-    : principal.startsWith("supplier-") ? "/supplier/notices"
-    : role === "Procurement.Officer" || role === "Procurement.Staff" ? "/cases" : "/workspace";
-  return { role, landing };
-};
 
 function actor(req: IncomingMessage): string | undefined {
   const token = req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7) : req.headers.cookie?.split(";").map((part) => part.trim())
@@ -206,8 +176,48 @@ function isApproved(db: DatabaseSync, id: unknown): boolean {
   return !!db.prepare("SELECT 1 FROM approvals WHERE version_id = ?").get(String(id));
 }
 
-function mayView(user: string, reference: string): boolean {
-  return identities[user].view && (user !== "staff-case-002" || reference === "CASE-002-SYNTHETIC");
+function mockMayView(user: string, reference: string): boolean {
+  return !!identities[user]?.view && (user !== "staff-case-002" || reference === "CASE-002-SYNTHETIC");
+}
+
+function humanPermissions(session: Session) {
+  const officer = session.role === "Procurement.Officer";
+  return {
+    create: officer, edit: officer, approve: officer,
+    view: officer || session.role === "Procurement.Staff" || session.role === "Procurement.Reviewer",
+    audit: null,
+  };
+}
+
+function humanRouteAllowed(db: DatabaseSync, req: IncomingMessage, url: URL, session: Session): boolean {
+  const permissions = humanPermissions(session);
+  if (req.method === "GET" && ["/cases", "/workspace/officer"].includes(url.pathname)) return permissions.view;
+  if (req.method === "GET" && url.pathname === "/audit/cases") return session.role === "Procurement.Auditor";
+  if (req.method === "POST" && url.pathname === "/cases") return permissions.create;
+  if (req.method === "POST" && url.pathname === "/workspace/language") return true;
+  if (req.method === "GET" && url.pathname === "/workspace/supplier") return session.role === "Supplier.Representative";
+  const supplier = /^\/workspace\/supplier\/([A-Z0-9-]+)\/[A-Za-z0-9-]+(?:\/(sign|submit))?$/.exec(url.pathname);
+  if (supplier && ((req.method === "GET" && !supplier[2]) || (req.method === "POST" && !!supplier[2]))) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplier[1]);
+  }
+  const offers = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
+  if (offers && ["GET", "POST"].includes(req.method ?? "")) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, offers[1]);
+  }
+  const detail = /^\/(?:cases|workspace\/officer)\/([A-Z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && detail) return permissions.view && hasCaseAssignment(db, session, detail[1]);
+  const audit = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && audit) return session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, audit[1]);
+  const requirements = /^\/cases\/([A-Z0-9-]+)\/requirements-agent(?:\/(propose|approve|reject|apply))?$/.exec(url.pathname);
+  if (requirements && ((req.method === "GET" && !requirements[2] && permissions.view) ||
+    (req.method === "POST" && !!requirements[2] && permissions.edit))) {
+    return hasCaseAssignment(db, session, requirements[1]);
+  }
+  const notice = /^\/cases\/([A-Z0-9-]+)\/notice\/(edit|validate|publish)$/.exec(url.pathname);
+  if (req.method === "POST" && notice) return permissions.edit && hasCaseAssignment(db, session, notice[1]);
+  const action = /^\/cases\/([A-Z0-9-]+)\/(edit|approve)$/.exec(url.pathname);
+  if (req.method === "POST" && action) return permissions.edit && hasCaseAssignment(db, session, action[1]);
+  return false;
 }
 
 function noticeEvent(db: DatabaseSync, reference: string, version: number, type: string, user: string, details: object): void {
@@ -303,9 +313,13 @@ async function handleTenderWorkspaces(
 
 async function handle(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient, inTender: boolean, user: string | undefined,
-  businessRegister?: BusinessRegisterAdapter,
+  businessRegister?: BusinessRegisterAdapter, session?: Session,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
+  const permissions = session ? humanPermissions(session) : user ? identities[user] : undefined;
+  const mayView = session
+    ? (identity: string, reference: string) => identity === session.principal && !!permissions?.view && hasCaseAssignment(db, session, reference)
+    : mockMayView;
   if (await handleTenderWorkspaces(db, req, res, url, user, inTender)) return;
   if (handleGatewayClients(db, req, res, url, user)) return;
   if (user) recordGatewayCall(db, req, url, user);
@@ -409,7 +423,7 @@ async function handle(
     res.end();
     return;
   }
-  if (await handleWorkspace(db, req, res, url, user ?? "", user ? identities[user] : undefined, mayView)) return;
+  if (await handleWorkspace(db, req, res, url, user ?? "", permissions, mayView, !session)) return;
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
   if (await handleReviewApplications(db, req, res, url, user)) return;
   if (handleA2AXRoadAudit(db, req, res, url, (caseId) => identities[user]?.audit === caseId)) return;
@@ -440,7 +454,13 @@ async function handle(
   if (await handleBuyerNegotiation(db, req, res, url, user, inference)) return;
   if (await handleNegotiation(db, req, res, url, user)) return;
   if (await handleEscalations(db, req, res, url, user)) return;
-  if (!Object.hasOwn(identities, user)) return send(res, 403, page("Denied", "No officer workspace access."));
+  if (!permissions) return send(res, 403, page("Denied", "No officer workspace access."));
+  if (session?.role === "Procurement.Auditor" && req.method === "GET" && url.pathname === "/audit/cases") {
+    const cases = db.prepare(`SELECT case_reference FROM auth_case_assignments
+      WHERE principal = ? AND role = ? AND status = 'active' ORDER BY case_reference`).all(session.principal, session.role);
+    return send(res, 200, page("Assigned case evidence", `<ul>${cases.map((item) =>
+      `<li><a href="/audit/cases/${encodeURIComponent(String(item.case_reference))}">${escape(item.case_reference)}</a></li>`).join("")}</ul>`));
+  }
   if (req.method === "GET" && url.pathname === "/supplier/notices") {
     const assigned = user === "supplier-case-001" ? "CASE-001-SYNTHETIC" : user === "supplier-case-002" ? "CASE-002-SYNTHETIC" : null;
     if (!assigned) return send(res, 403, page("Denied", "No supplier assignment."));
@@ -453,7 +473,8 @@ async function handle(
   const auditMatch = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && auditMatch) {
     const reference = auditMatch[1];
-    if (identities[user].audit !== reference) return send(res, 403, page("Denied", "No audit assignment for this case."));
+    if (session ? session.role !== "Procurement.Auditor" || !hasCaseAssignment(db, session, reference)
+      : permissions.audit !== reference) return send(res, 403, page("Denied", "No audit assignment for this case."));
     const item = db.prepare("SELECT * FROM cases WHERE reference = ?").get(reference);
     const version = current(db, reference);
     if (!item) return send(res, 404, page("Not found", "Case not found."));
@@ -495,15 +516,16 @@ async function handle(
     res.end(JSON.stringify(evidence));
     return;
   }
-  if (!identities[user].view) return send(res, 403, page("Denied", "No officer workspace access."));
+  if (!permissions.view) return send(res, 403, page("Denied", "No officer workspace access."));
   if (req.method === "GET" && url.pathname === "/cases") {
     const cases = db.prepare("SELECT reference FROM cases ORDER BY created_at DESC").all().filter((item) => mayView(user, String(item.reference)));
     return send(res, 200, page("Cases", `<p>Signed in as ${escape(user)}</p>
+      ${session && url.searchParams.get("assignment") === "pending" ? "<p>Case created. A platform administrator must assign a case role before it can be opened.</p>" : ""}
       <p><a href="/workspace/officer">Hangete ülevaatekeskus / Procurement review centre</a></p>
       <ul>${cases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.reference))}">${escape(item.reference)}</a></li>`).join("")}</ul>
       ${user === "officer-case-001" ? `<h2>Case limits</h2><ul><li><a href="/cases/SYN-LIMIT-001/limits">SYN-LIMIT-001</a></li><li><a href="/cases/SYN-LIMIT-002/limits">SYN-LIMIT-002</a></li></ul>
         <h2>Negotiation</h2><ul>${negotiationCaseReferences(db, user).map((reference) => `<li><a href="/cases/${reference}/negotiation">${reference}</a></li>`).join("")}</ul>` : ""}
-      ${identities[user].create ? `<h2>Create a synthetic case</h2><form method="post" action="/cases">
+      ${permissions.create ? `<h2>Create a synthetic case</h2><form method="post" action="/cases">
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>
       <input type="hidden" name="draft_mode" value="model">
@@ -520,7 +542,7 @@ async function handle(
         ? '<p><a href="/escalations">Shared reviewer queue</a></p>' : ""}`));
   }
   if (req.method === "POST" && url.pathname === "/cases") {
-    if (!identities[user].create) return send(res, 403, page("Denied", "No permission to create a case."));
+    if (!permissions.create) return send(res, 403, page("Denied", "No permission to create a case."));
     const values = await form(req);
     const reference = values.get("reference")?.trim() ?? "";
     const need = values.get("need")?.trim() ?? "";
@@ -545,7 +567,8 @@ async function handle(
     if (!productContext) return send(res, 400, page("Invalid input", "Procedure, competition or buyer context conflicts with the selected facts."));
     db.exec("BEGIN IMMEDIATE");
     try {
-      db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(identities[user].create), createdAt);
+      db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(permissions.create), createdAt);
+      if (session) recordCaseOwner(db, session, reference, createdAt);
       saveCaseProductContext(db, productContext);
       db.prepare("INSERT INTO case_agent_assignments VALUES (?, ?, ?, ?, ?, ?)").run(reference, agentMode,
         requestedMode === null ? "legacy-default" : "manual-non-randomised",
@@ -561,9 +584,10 @@ async function handle(
       throw error;
     }
     if (modelDriven) await proposeRequirements({
-      db, caseReference: reference, requestedBy: user, requesterAuthorised: identities[user].create, inference,
+      db, caseReference: reference, requestedBy: user, requesterAuthorised: permissions.create, inference,
     }, validationContext);
-    res.writeHead(303, { location: `/cases/${encodeURIComponent(reference)}${modelDriven ? "/requirements-agent" : ""}` });
+    res.writeHead(303, { location: session ? "/cases?assignment=pending"
+      : `/cases/${encodeURIComponent(reference)}${modelDriven ? "/requirements-agent" : ""}` });
     res.end();
     return;
   }
@@ -573,7 +597,7 @@ async function handle(
     if (!mayView(user, reference)) return send(res, 403, page("Denied", "No assignment for this case."));
     if (agentsOff(db, reference)) return send(res, 409, page("Agents off", "Agent actions are unavailable for this case."));
     return handleRequirementAgent(db, req, res, {
-      caseReference: reference, user, canEdit: identities[user].edit, canApprove: identities[user].approve, inference,
+      caseReference: reference, user, canEdit: permissions.edit, canApprove: permissions.approve, inference,
     }, operation);
   }
   const match = /^\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
@@ -599,13 +623,13 @@ async function handle(
       ${structured ? `<p>Description: ${escape(structured.description)}</p><p>Uncertainties: ${escape(structured.uncertainties_json)}</p>` : ""}
       ${manual ? `<p>Description: ${escape(manual.description)}</p>` : ""}
       <p>Status: ${approved ? "approved" : "draft"}</p><p>Author: ${escape(version.author)}</p>
-      ${identities[user].edit ? `<form method="post" action="/cases/${match[1]}/edit">
+      ${permissions.edit ? `<form method="post" action="/cases/${match[1]}/edit">
       <input type="hidden" name="version" value="${escape(version.id)}">
       <label>Correct quantity <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label>
       ${structured ? `<label>Correct description <textarea name="description" maxlength="4000" required>${escape(structured.description)}</textarea></label>` : ""}
       ${manual ? `<label>Correct description <textarea name="description" maxlength="4000" required>${escape(manual.description)}</textarea></label>` : ""}
       <button>Save new version</button></form>` : ""}
-      ${identities[user].approve && !approved ? `<form method="post" action="/cases/${match[1]}/approve">
+      ${permissions.approve && !approved ? `<form method="post" action="/cases/${match[1]}/approve">
       <input type="hidden" name="version" value="${escape(version.id)}"><button>Approve this version</button></form>` : ""}
       <h2>Synthetic notice</h2><p>${escape(NOTICE_DISCLAIMER)}</p>
       <p>Local validation generates an eForms notice from this synthetic draft and executes the pinned eForms SDK's own schema and
@@ -615,13 +639,13 @@ async function handle(
       ${validationDetails ? renderValidation(validationDetails) : ""}
       ${renderNoticeHistory(db, match[1])}
       <h3>Not checked</h3><ul>${noticeKnownGaps.map((gap) => `<li>${escape(gap)}</li>`).join("")}</ul>
-      ${identities[user].edit && !notice?.published ? `<form method="post" action="/cases/${match[1]}/notice/edit">
+      ${permissions.edit && !notice?.published ? `<form method="post" action="/cases/${match[1]}/notice/edit">
       <input type="hidden" name="version" value="${escape(notice?.version ?? 0)}">
       <label>Synthetic title <input name="title" value="${escape(notice?.title ?? "")}"></label>
       <label>Validation context <select name="context">${contextOptions(notice?.context ?? "missing")}</select></label>
       <button>Save notice draft</button></form>` : ""}
-      ${notice && !notice.published && identities[user].edit ? `<form method="post" action="/cases/${match[1]}/notice/validate"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Run local eForms validation</button></form>` : ""}
-      ${notice && !notice.published && identities[user].approve ? `<form method="post" action="/cases/${match[1]}/notice/publish"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Approve synthetic platform publication</button></form>` : ""}
+      ${notice && !notice.published && permissions.edit ? `<form method="post" action="/cases/${match[1]}/notice/validate"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Run local eForms validation</button></form>` : ""}
+      ${notice && !notice.published && permissions.approve ? `<form method="post" action="/cases/${match[1]}/notice/publish"><input type="hidden" name="version" value="${escape(notice.version)}"><button>Approve synthetic platform publication</button></form>` : ""}
       ${renderEscalationPanel(db, user, match[1])}`));
   }
   const noticeAction = /^\/cases\/([A-Z0-9-]+)\/notice\/(edit|validate|publish)$/.exec(url.pathname);
@@ -633,11 +657,11 @@ async function handle(
     const values = await form(req);
     const notice = db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(reference);
     const submitted = values.get("version") ?? "";
-    if (operation === "publish" && !identities[user].approve) {
+    if (operation === "publish" && !permissions.approve) {
       noticeEvent(db, reference, Number(notice?.version ?? 0), "approval-denied", user, { reason: "No approval authority" });
       return send(res, 403, page("Denied", "No permission to approve publication."));
     }
-    if (operation !== "publish" && !identities[user].edit) return send(res, 403, page("Denied", "No permission to edit or validate."));
+    if (operation !== "publish" && !permissions.edit) return send(res, 403, page("Denied", "No permission to edit or validate."));
     if (notice?.published || submitted !== String(notice?.version ?? 0)) return send(res, 409, page("Conflict", "Review the current unpublished notice."));
     if (operation === "edit") {
       const title = values.get("title")?.trim() ?? "";
@@ -693,7 +717,7 @@ async function handle(
     const submitted = values.get("version") ?? "";
     const workspace = values.get("workspace") === "1";
     if (operation === "edit") {
-      if (!identities[user].edit) return workspace ? officerError(req, res, 403, reference) : send(res, 403, page("Denied", "No permission to edit requirements."));
+      if (!permissions.edit) return workspace ? officerError(req, res, 403, reference) : send(res, 403, page("Denied", "No permission to edit requirements."));
       if (db.prepare("SELECT 1 FROM notices WHERE case_reference = ? AND published = 1").get(reference)) return workspace ? officerError(req, res, 409, reference, "published") : send(res, 409, page("Conflict", "Published requirements are locked; a formal amendment is not supported."));
       if (submitted !== version.id) return workspace ? officerError(req, res, 409, reference) : send(res, 409, page("Conflict", "The requirements have changed. Review the current version."));
       const quantity = Number(values.get("quantity"));
@@ -716,7 +740,7 @@ async function handle(
         throw error;
       }
     } else {
-      const authorized = identities[user].approve;
+      const authorized = permissions.approve;
       const approved = isApproved(db, version.id);
       const result = !authorized ? "denied" : submitted !== version.id || approved ? "conflict" : "approved";
       db.exec("BEGIN IMMEDIATE");
@@ -867,14 +891,20 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
           return signOut(database, response, session);
         }
         if (url.pathname === "/auth/callback") return send(response, 405, page("Method not allowed", "Sign in again."));
-        if (req.method === "GET" && url.pathname === "/") return signInPage(response, session, session && principalDirectory(database, session.principal)?.landing);
+        if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/workspace")) {
+          return signInPage(response, session, session && principalDirectory(database, session.principal)?.landing);
+        }
         if (await handleAccountAdministration(database, req, response, url, session, principalDirectory)) return;
+        if (await handleInstitutionAdministration(database, req, response, url, session, principalDirectory)) return;
         if (!session && req.method === "GET" && !url.pathname.startsWith("/reporting/")) {
           response.writeHead(303, { location: `/auth/login?returnTo=${encodeURIComponent(safeReturnTo(url.pathname + url.search))}`, "cache-control": "no-store" });
           response.end();
           return;
         }
-        return handle(database, req, response, inference, false, user, businessRegister);
+        if (!session || !humanRouteAllowed(database, req, url, session)) {
+          return send(response, 403, page("Denied", "No assignment for this route or case."));
+        }
+        return handle(database, req, response, inference, false, user, businessRegister, session);
       }, recordAnswer);
     })().catch((error: unknown) => failed(res, error));
   })));
@@ -897,10 +927,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (!["sqlite", ...DURABLE_SQL_STORAGE].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
   const harness = harnessPort();
   const store = storageMode === "azure-sql-checkpoint"
-    ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env), initializeWorkspace)
+    ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env), initializeWorkspace,
+      { preserveOnDiscard: inferenceCallPreservation })
     : storageMode === "azure-sql-ledger"
       ? await (await import("../storage/ledger-store.ts")).openLedgerWorkspace(
-        await (await import("../storage/azure-sql-ledger.ts")).connectLedgerRepository(process.env), initializeWorkspace)
+        await (await import("../storage/azure-sql-ledger.ts")).connectLedgerRepository(process.env), initializeWorkspace,
+        { preserveOnDiscard: inferenceCallPreservation })
       : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
   if (privacyAudit) await store.run((database) => applyPrivacyRetention(database, privacyAudit));
   const privacyRetention = privacyAudit ? setInterval(() => {
