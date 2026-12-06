@@ -4,11 +4,12 @@ import { randomBytes } from "node:crypto";
 import sql from "mssql";
 import { bootstrapGrants } from "../../src/storage/bootstrap.ts";
 import { migrateDatabase, migrations } from "../../src/storage/migrations.ts";
+import { sqlCallJournal } from "../../src/storage/azure-sql-call-journal.ts";
 
 // Bootstrap's Entra users (WITH SID, TYPE = E) cannot exist on a local server, so the same grants are applied to a
 // SQL-login migration user and a loginless runtime user; the migration then runs as that login alone.
 const configured = Boolean(process.env.LEDGER_SQL_TEST_SERVER && process.env.LEDGER_SQL_TEST_PASSWORD);
-test("the migration identity applies v3-v5 over an existing v2 database with only bootstrap's grants", {
+test("the migration identity applies v3-v6 over an existing v2 database with only bootstrap's grants", {
   skip: !configured && "no SQL test server configured",
 }, async () => {
   const name = `migration_${Date.now()}`;
@@ -42,7 +43,7 @@ test("the migration identity applies v3-v5 over an existing v2 database with onl
           VALUES (@version, @checksum, USER_NAME(), SYSUTCDATETIME(), 'earlier')`);
     }
 
-    assert.deepEqual((await migrateDatabase(migration, "image")).applied, [3, 4, 5]);
+    assert.deepEqual((await migrateDatabase(migration, "image")).applied, [3, 4, 5, 6]);
     assert.deepEqual((await migrateDatabase(migration, "image")).applied, []);
     const policy = await admin.request().query(`SELECT is_enabled, is_schema_bound FROM sys.security_policies
       WHERE object_id = OBJECT_ID('procurement.case_isolation')`);
@@ -60,6 +61,28 @@ test("the migration identity applies v3-v5 over an existing v2 database with onl
       { principal: "procurement_runtime", permission: "DELETE", state: "DENY", column_name: null },
       { principal: "procurement_runtime", permission: "UPDATE", state: "DENY", column_name: null },
     ]);
+
+    // v6: journal entries are sealed, and reconciling a call erases its key with the runtime's existing UPDATE grant.
+    const runtimeCan = await admin.request().query(`EXECUTE AS USER = 'procurement_runtime';
+      SELECT HAS_PERMS_BY_NAME('procurement.inference_call_key', 'OBJECT', 'UPDATE') AS can_update,
+        HAS_PERMS_BY_NAME('procurement.inference_call_key', 'OBJECT', 'DELETE') AS can_delete; REVERT;`);
+    assert.deepEqual({ ...runtimeCan.recordset[0] }, { can_update: 1, can_delete: 0 });
+    const journal = sqlCallJournal(admin, "sql-test");
+    const callId = "3f0c8a52-7e43-4b1d-9a2e-5c6d7e8f9a01";
+    await journal.begin({ callId, runId: "run", caseReference: "SQL-SEALED-CASE-4410", agentId: "a", agentVersion: "a@1",
+      model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" }, startedAt: new Date().toISOString() });
+    await journal.settle(callId, { outcome: "answered", servedModel: "served", usage: { inputTokens: 1, outputTokens: 2 }, completedAt: new Date().toISOString() });
+    const [open] = await journal.open(10);
+    assert.equal(open.caseReference, "SQL-SEALED-CASE-4410");
+    assert.equal(open.outcome.servedModel, "served");
+    const stored = await admin.request().query("SELECT entry_json FROM procurement.inference_call_journal");
+    assert.ok(stored.recordset.every((row) => !row.entry_json.includes("SQL-SEALED-CASE-4410")), "no plaintext case reference");
+    await journal.reconciled([callId]);
+    assert.deepEqual(await journal.open(10), []);
+    const key = await admin.request().query("SELECT secret, erased_at FROM procurement.inference_call_key");
+    assert.equal(key.recordset[0].secret, null);
+    assert.ok(key.recordset[0].erased_at);
+    await assert.rejects(journal.settle(callId, { outcome: "failed", servedModel: null, usage: null, completedAt: new Date().toISOString() }), /erased/);
   } finally {
     for (const pool of pools) await pool.close();
     await master.request().batch(`IF DB_ID('${name}') IS NOT NULL BEGIN

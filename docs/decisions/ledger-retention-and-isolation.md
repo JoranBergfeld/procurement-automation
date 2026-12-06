@@ -67,7 +67,7 @@ The shared partition itself has no retention schedule.
 
 ### Known gaps
 
-- The SQL inference call journal (`procurement.inference_call_journal.entry_json`) stores `caseReference` in plaintext in an append-only table, outside case keys. Routing reconciliation to case partitions would not make it shreddable. It is a retention gap to resolve before real use.
+- The inference call journal now seals each new entry under a per-call key in `procurement.inference_call_key` (migration 6). The key is erased when the call is reconciled or its case partition is released; see [inference call ledger](inference-call-ledger.md). Legacy plaintext entries written before migration 6 stay in the append-only table and cannot be shredded; they are assumed to be synthetic-only because real-data mode was refused while that code ran. Erased keys persist in backups until backup retention expires. Calls for an active partition stay open with their key until the partition is released, because reconciliation is not yet routed to partitions.
 - Observed-effort and other application-level record cleanup inside case partitions is owned by the routed handlers (#203); the storage layer supplies the durable `shred`.
 - The storage guards cover inserts and updates in tables with a case key column. They do not cover deletes, or foreign-key descendant tables without such a column.
 

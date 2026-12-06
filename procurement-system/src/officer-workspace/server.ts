@@ -965,6 +965,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     ? (await import("../storage/azure-sql-call-journal.ts")).sqlCallJournal(await (await import("../storage/azure-sql.ts")).connectSql(process.env))
     : sqliteCallJournal(process.env.CASE_DB === ":memory:" ? ":memory:" : `${process.env.CASE_DB ?? "cases.sqlite"}.calls.sqlite`);
   const reconcileCalls = () => reconcileInferenceCallJournal(store, inferenceCallJournal)
+    .then(({ unrouted }) => {
+      if (unrouted) console.error(JSON.stringify({ event: "inference.journal.reconcile_unrouted", calls: unrouted }));
+    })
     .catch(() => console.error(JSON.stringify({ event: "inference.journal.reconcile_failed" })));
   await reconcileCalls();
   const callReconciliation = setInterval(() => { void reconcileCalls(); }, 5 * 60 * 1000);
