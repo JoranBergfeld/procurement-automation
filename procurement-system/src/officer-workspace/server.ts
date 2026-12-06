@@ -254,15 +254,15 @@ async function handleTenderWorkspaces(
   return true;
 }
 
-/** A member case of the dataset (indexed or named by a register record) whose content has moved to its own partition. */
-function reportingMembersMoved(db: DatabaseSync, datasetId: string): string | undefined {
-  if (!mapsAnyCase(db)) return undefined;
+/** Member cases of the dataset (indexed or named by a register record) whose content has moved to their own partition. */
+function reportingMembersMoved(db: DatabaseSync, datasetId: string): string[] {
+  if (!mapsAnyCase(db)) return [];
   const members = [
     ...db.prepare("SELECT case_reference FROM reporting_dataset_cases WHERE dataset_id = ?").all(datasetId).map((row) => String(row.case_reference)),
     ...sourceRegisterCases(db, datasetId),
   ];
   const mapped = db.prepare("SELECT 1 FROM case_partition_map WHERE case_reference = ?");
-  return members.find((reference) => mapped.get(reference));
+  return [...new Set(members)].sort().filter((reference) => mapped.get(reference));
 }
 
 function reportingSelection(
@@ -340,8 +340,14 @@ async function handle(
       : outcomeRoute || reportView?.[1] === "outcomes" ? "reporting-outcomes" : "reporting-kpis";
     const datasetId = businessCaseRoute?.[1] ?? kpiRoute?.[1] ?? reportView?.[2] ?? null;
     // Shared holds no content for a case moved to its own partition, so a report over it would silently undercount.
-    const movedMember = datasetId ? reportingMembersMoved(db, datasetId) : undefined;
-    if (movedMember) return sendJson(res, 409, { status: "case-partition-not-routed", case_reference: movedMember });
+    const moved = datasetId ? reportingMembersMoved(db, datasetId) : [];
+    if (moved.length) {
+      // Only a caller entitled to a moved case learns its reference; anyone else gets the ordinary denial.
+      const disclosed = moved.find((reference) => reportingPermission(db, user, permission, reference) &&
+        (!audit || reportingPermission(db, user, "reporting-audit", reference)));
+      if (!disclosed) return send(res, 403, page("Denied", "No reporting assignment for this scope."));
+      return sendJson(res, 409, { status: "case-partition-not-routed", case_reference: disclosed });
+    }
     const registerKind = datasetId ? sourceRegisterKind(db, datasetId) : null;
     if (registerKind && (!reportView || reportView[1] === "kpis")) {
       return send(res, 404, page("Not found", "The reporting dataset is not configured."));

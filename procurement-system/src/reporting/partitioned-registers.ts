@@ -43,12 +43,16 @@ function snapshot(root: DatabaseSync, datasetId: string, authorize: MembershipAu
   if (!header) return { status: "not-found" };
   const members = root.prepare("SELECT case_reference FROM reporting_dataset_cases WHERE dataset_id = ? ORDER BY case_reference")
     .all(datasetId).map((row) => String(row.case_reference));
-  // Any case-keyed record left in shared is either unsplit case content or a member missing from the index.
+  // Authorize before any refusal can name a case, so an unauthorized caller learns no member or stray reference.
+  if (!authorize(root, members)) return { status: "denied" };
+  // Any case-keyed record left in shared is either unsplit case content or a member missing from the index. A stray
+  // that is not a member was never authorized, so its refusal does not name it.
   const stray = root.prepare(`SELECT case_id FROM reporting_source_records WHERE dataset_id = ? AND case_id IS NOT NULL
     ORDER BY case_id LIMIT 1`).get(datasetId);
   if (stray) {
     const reference = String(stray.case_id);
-    throw new PartitionedReportRefused(members.includes(reference) ? "case-content-in-shared" : "membership-incomplete", reference);
+    throw members.includes(reference)
+      ? new PartitionedReportRefused("case-content-in-shared", reference) : new PartitionedReportRefused("membership-incomplete");
   }
   const routes: string[] = [];
   for (const reference of members) {
@@ -56,7 +60,6 @@ function snapshot(root: DatabaseSync, datasetId: string, authorize: MembershipAu
     if (!entry?.routable) throw new PartitionedReportRefused("case-partition-not-routable", reference);
     routes.push(`${reference}=${entry.partition_id}`);
   }
-  if (!authorize(root, members)) return { status: "denied" };
   return { status: "authorized", header, members, routes: routes.join("\n") };
 }
 

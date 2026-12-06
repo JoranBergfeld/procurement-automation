@@ -674,6 +674,9 @@ test("a register report read across case partitions equals the unsplit report an
 test("a register report fails closed when a member case is unsplit, and the shared route refuses moved members", async () => {
   const { asOf, shared, provider } = await registerSplitAcrossPartitions([SPLIT]);
   try {
+    // An unauthorized caller is denied before any refusal could name the unsplit member.
+    assert.deepEqual(await partitionedSourceRegisterReport(shared, provider, OUTCOME_REGISTER_DATASET, asOf, true, () => false),
+      { status: "denied" });
     await assert.rejects(partitionedSourceRegisterReport(shared, provider, OUTCOME_REGISTER_DATASET, asOf, true, () => true),
       (error) => error instanceof PartitionedReportRefused && error.reason === "case-content-in-shared" && error.caseReference === KEPT);
     await shared.commit((db) => {
@@ -682,10 +685,30 @@ test("a register report fails closed when a member case is unsplit, and the shar
       db.prepare("INSERT INTO reporting_source_records VALUES (?, 9998, 'UNINDEXED', 'case', ?, 's', '1', ?, ?, 'o', NULL, '{}')")
         .run(OUTCOME_REGISTER_DATASET, KEPT, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z");
     });
+    assert.deepEqual(await partitionedSourceRegisterReport(shared, provider, OUTCOME_REGISTER_DATASET, asOf, true, () => false),
+      { status: "denied" }, "the unindexed stray is not named to an unauthorized caller");
     await assert.rejects(partitionedSourceRegisterReport(shared, provider, OUTCOME_REGISTER_DATASET, asOf, true, () => true),
-      (error) => error instanceof PartitionedReportRefused && error.reason === "membership-incomplete");
+      (error) => error instanceof PartitionedReportRefused && error.reason === "membership-incomplete" && error.caseReference === null
+        && !error.message.includes(KEPT), "a stray outside the authorized membership is never named");
+    await shared.commit((db) => {
+      const principal = db.prepare(`INSERT INTO workspace_mock_principals VALUES (?, 0, 0, 0, 1, 0, 1, NULL, NULL, 'active')`);
+      for (const identity of ["reporting-stranger", "reporting-kept-only", "reporting-split-reader"]) principal.run(identity);
+      const grant = db.prepare("INSERT INTO workspace_case_permissions VALUES (?, ?, ?, 'active')");
+      for (const permission of ["reporting-outcomes", "reporting-audit"]) grant.run("reporting-kept-only", KEPT, permission);
+      // A per-case grant for a moved case cannot stay in shared (workspace_case_permissions is not a shared
+      // authorization table), so the entitled caller here is a programme-wide reporter.
+      grant.run("reporting-split-reader", "*", "reporting-outcomes");
+    });
     await serve(shared, {}, async (call) => {
-      const response = await call(`/reporting/views/outcomes/${OUTCOME_REGISTER_DATASET}/kpi-view`, { identity: "officer-case-001" });
+      const view = `/reporting/views/outcomes/${OUTCOME_REGISTER_DATASET}/kpi-view`;
+      // Neither a caller without any grant nor one entitled only to the stray, unmoved case learns the moved reference.
+      for (const identity of ["reporting-stranger", "reporting-kept-only"]) {
+        const denied = await call(view, { identity });
+        assert.equal(denied.status, 403, identity);
+        assert.ok(!(await denied.text()).includes(SPLIT), `${identity} must not learn the moved case reference`);
+      }
+      // Only a caller entitled to the moved case is told which case is not yet routed.
+      const response = await call(view, { identity: "reporting-split-reader" });
       assert.equal(response.status, 409);
       assert.deepEqual(await response.json(), { status: "case-partition-not-routed", case_reference: SPLIT });
     });
