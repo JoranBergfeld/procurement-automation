@@ -161,6 +161,21 @@ test("a future-dated policy does not permit clearance or disclosure", async (t) 
   assert.equal(run.reason, "invalid-output");
 });
 
+test("a case pinned to the previous agent version stays blocked until a checkpoint moves the pin", async (t) => {
+  const { db, questionId } = setup();
+  t.after(() => db.close());
+  const inference = fakeInference(questionId);
+  db.prepare("INSERT INTO agent_version_pins VALUES (?, ?, ?, ?, ?, ?)").run(caseReference, "buyer-clarification",
+    "buyer-clarification@1.0.2", JSON.stringify(inference.binding), "2026-01-01", "officer-case-001");
+  const run = await draftBuyerClarification({ db, caseReference, questionId, requestedBy: "officer-case-001", inference });
+  assert.equal(run.reason, "version-pin-mismatch");
+  assert.equal(inference.calls.length, 0);
+  assert.equal(db.prepare("SELECT agent_version FROM agent_version_pins WHERE case_reference = ? AND agent_id = ?")
+    .get(caseReference, "buyer-clarification").agent_version, "buyer-clarification@1.0.2");
+  assert.equal(publishCommonClarification(db, { caseReference, questionId, caseLimitsVersion: "case-limits-v1",
+    text: commonText, actor: "officer-case-001", approvalBasis: "officer-reviewed-disclosure" }).status, 201);
+});
+
 test("a superseded clearance or revoked officer assignment blocks an already approved draft", async (t) => {
   const { db, questionId } = setup();
   t.after(() => db.close());

@@ -569,6 +569,12 @@ clearance. The same officer may review and approve; the
 require validation before non-synthetic use. Unknown questions, unreviewed or
 changed text, stale versions and unavailable policies fail closed.
 
+The changed prompt and schema are versioned as `buyer-clarification@1.1.0`.
+Cases pinned to an earlier version cannot draft with it until qualification and
+an authorised human checkpoint move the pin; an officer-facing checkpoint route
+is not yet available. Manual publication of separately reviewed text remains
+available to an assigned officer.
+
 `tests/agent-runtime/buyer-clarification.test.mjs` injects a fake
 `InferenceClient` and exercises the runtime and officer HTTP handler, with
 supplier-scoped observations checked against the unchanged draft NEG-001

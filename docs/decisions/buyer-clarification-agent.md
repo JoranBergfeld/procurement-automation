@@ -68,6 +68,12 @@ Whether that process and its grounding are sufficient for any production use
 is unverified. It is not legal clearance or a production confidentiality
 classifier.
 
+The changed prompt and schema use `buyer-clarification@1.1.0`. A case already
+pinned to an earlier version cannot draft with it until that version is
+qualified and a named human moves the pin at an authorised checkpoint. There
+is no officer-facing checkpoint route yet; pins must not be changed silently.
+An assigned officer can still manually publish separately reviewed text.
+
 The NEG-001/002 contracts were unapproved drafts when this was written and
 have since received approval assertions. NEG-001 expects a permitted
 negotiation adjustment; it was outside this clarification-only scope and is
