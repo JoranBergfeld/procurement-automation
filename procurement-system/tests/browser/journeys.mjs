@@ -411,9 +411,15 @@ export async function runJourneys({
     const both = evidence.journeys.filter((j) => j.role === role);
     const mine = findings.filter((f) => f.role === role);
     const statuses = both.map((j) => j.status);
+    // Whether a journey reached its goal is read from the audit record, never taken from the participant. A scripted
+    // run has completed when its steps were performed; a model-driven run only when the records also show the goal.
+    const unreached = mode === "model-driven" ? both.filter((j) => j.status === "completed" && !j.record_matches) : [];
     const stopped = !configured ? "Model runtime is not configured; no model endpoint was called and no journey was attempted"
-      : statuses.every((status) => status === "completed") ? null
-        : `The participant did not finish: ${both.filter((j) => j.status !== "completed").map((j) => `${j.language}: ${j.reason ?? j.status}`).join("; ")}`;
+      : statuses.every((status) => status === "completed") && !unreached.length ? null
+        : `The participant did not finish: ${[
+          ...both.filter((j) => j.status !== "completed").map((j) => `${j.language}: ${j.reason ?? j.status}`),
+          ...unreached.map((j) => `${j.language}: the participant stopped without the audit record showing the goal was reached`),
+        ].join("; ")}`;
     const pages = both.flatMap((j) => j.pages.map((page) => ({ language: j.language, fixture: j.fixture, ...page })));
     const material = {
       source, stopped: configured ? null : stopped,

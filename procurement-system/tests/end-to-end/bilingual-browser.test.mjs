@@ -175,7 +175,12 @@ test("a model that cannot be reached or refuses the task is not a finding about 
   const refused = await runJourneys({ root, executable, mode: "model-driven", model: { describe,
     complete: async () => { throw new ModelRefused("content filter"); } } });
   assert.deepEqual(refused.journeys.map((j) => j.status), Array(4).fill("incomplete"));
-  for (const [evidence, status] of [[unreachable, "infrastructure-failure"], [refused, "incomplete"]]) {
+  // A participant that says it has finished without the audit record showing its goal has not completed the journey.
+  const gaveUp = await runJourneys({ root, executable, mode: "model-driven", model: { describe,
+    complete: async () => ({ message: { role: "assistant", content: "I have finished." }, usage: {}, model: "fake" }) } });
+  assert.deepEqual(gaveUp.journeys.map((j) => [j.status, j.record_matches]), Array(4).fill(["completed", false]));
+  for (const id of CONTRACTS) assert.match(gaveUp.observation_files[id].run.reason, /without the audit record showing the goal was reached/);
+  for (const [evidence, status] of [[unreachable, "infrastructure-failure"], [refused, "incomplete"], [gaveUp, "incomplete"]]) {
     for (const id of CONTRACTS) {
       const { observations: file, run } = evidence.observation_files[id];
       assert.equal(run.status, status);
