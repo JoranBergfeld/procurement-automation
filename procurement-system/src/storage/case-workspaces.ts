@@ -23,6 +23,11 @@ export const SHARED_CASE_PARTITION = "shared-synthetic";
 /** Case-scoped ledger repositories by partition id; each call must return a fresh repository. */
 export interface CasePartitions {
   repository(partitionId: string): LedgerRepository;
+  /**
+   * Requests deletion of every data key that encrypted any version of these ledger rows in the partition; the retention
+   * identity performs it. Returns the number of keys still held for them.
+   */
+  shred?(partitionId: string, rowIds: string[]): Promise<number>;
 }
 
 async function withTempDatabase<T>(image: Buffer | undefined, work: (db: DatabaseSync, path: string) => T | Promise<T>) {

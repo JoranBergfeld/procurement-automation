@@ -4,8 +4,11 @@ import {
   IncompleteCasePartition, UnknownCasePartition, casePartitionId, casePartitionOf, isCaseReference, registerCasePartition,
   releaseCasePartition, type CasePartitionEntry,
 } from "./case-partition-map.ts";
-import { seedCasePartition, type CasePartitions } from "./case-workspaces.ts";
-import { caseReferenceDataOf, insertCaseReferenceData } from "./case-split.ts";
+import { SHARED_CASE_PARTITION, seedCasePartition, type CasePartitions } from "./case-workspaces.ts";
+import {
+  SHARED_AUTHORIZATION_TABLES, authorizationCaseColumns, caseReferenceDataOf, insertCaseReferenceData,
+} from "./case-split.ts";
+import { ledgerRowIdsWhere } from "./ledger-store.ts";
 import { initializeWorkspace } from "./initialize.ts";
 import type { WorkspaceStore } from "./workspace.ts";
 
@@ -90,4 +93,42 @@ export function casePartitionedCases(
     },
     release: releaseCasePartition,
   };
+}
+
+export type CaseAuthorizationShred = { case_reference: string; tables: string[]; rows_deleted: number; keys_requested: number };
+
+/**
+ * Crypto-shreds a released case's rows in the shared authorisation tables: one shared commit deletes them and records
+ * their ledger row ids, then every key that encrypted any version of those rows (including history and the deletion
+ * itself) is requested for deletion by the retention job. Safe to retry; the recorded row ids find keys a lost request
+ * left behind. The content-free `cases` stub and the map entry remain, so the reference itself stays in shared.
+ */
+export async function shredCaseAuthorization(
+  shared: WorkspaceStore, partitions: CasePartitions, reference: string,
+): Promise<CaseAuthorizationShred> {
+  if (!partitions.shred) throw new Error("This case ledger backend cannot shred keys");
+  const deleted = await shared.run((root) => {
+    const entry = casePartitionOf(root, reference);
+    if (!entry || entry.status !== "released") throw new Error("Only a released case partition's authorisation can be shredded");
+    const tables: string[] = [];
+    let rows = 0;
+    const record = root.prepare("INSERT OR IGNORE INTO case_authorization_shred VALUES (?, ?)");
+    for (const table of SHARED_AUTHORIZATION_TABLES) {
+      if (!root.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)) continue;
+      for (const column of authorizationCaseColumns(root, table)) {
+        const where = `"${column}" = ?`;
+        const ids = ledgerRowIdsWhere(root, table, where, reference);
+        if (!ids.length) continue;
+        for (const id of ids) record.run(reference, id);
+        rows += Number(root.prepare(`DELETE FROM "${table}" WHERE ${where}`).run(reference).changes);
+        if (!tables.includes(table)) tables.push(table);
+      }
+    }
+    root.prepare("UPDATE case_partition_map SET authorization_tables = '[]' WHERE case_reference = ?").run(reference);
+    const rowIds = (root.prepare("SELECT row_id FROM case_authorization_shred WHERE case_reference = ? ORDER BY row_id")
+      .all(reference) as { row_id: string }[]).map((row) => row.row_id);
+    return { tables, rows, rowIds };
+  });
+  const keys = await partitions.shred(SHARED_CASE_PARTITION, deleted.rowIds);
+  return { case_reference: reference, tables: deleted.tables, rows_deleted: deleted.rows, keys_requested: keys };
 }

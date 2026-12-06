@@ -55,6 +55,11 @@ export function initCasePartitionMap(db: DatabaseSync): void {
   db.exec(`CREATE TABLE IF NOT EXISTS case_partition_policy (
     id INTEGER PRIMARY KEY CHECK (id = 1), required_by TEXT NOT NULL, required_at TEXT NOT NULL
   )`);
+  // Ledger row ids of a released case's deleted shared authorisation rows, kept so a shred retried after a lost key
+  // request can find every key again. They are hashes of the row keys and hold no case content.
+  db.exec(`CREATE TABLE IF NOT EXISTS case_authorization_shred (
+    case_reference TEXT NOT NULL, row_id TEXT NOT NULL, PRIMARY KEY (case_reference, row_id)
+  )`);
 }
 
 /** Makes case partitions mandatory for this workspace; irreversible by design. True when newly required. */

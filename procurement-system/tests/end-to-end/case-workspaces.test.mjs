@@ -14,7 +14,7 @@ import {
 } from "../../src/storage/case-workspaces.ts";
 import {
   CASE_PARTITION_STUB, IncompleteCasePartition, UnknownCasePartition, casePartitionId, casePartitionOf, casePartitionedCases,
-  casePartitionsRequired, listCasePartitions, requireCasePartitions,
+  casePartitionsRequired, listCasePartitions, requireCasePartitions, shredCaseAuthorization,
 } from "../../src/storage/case-partitions.ts";
 
 const HEADER = "x-synthetic-tender-workspace";
@@ -46,7 +46,10 @@ const createCase = (call, workspace, reference, need = "Synthetic notebooks") =>
 
 // Tender partitions expire at a fixed synthetic instant; the shared partition has no schedule.
 function partitionsOf(ledger) {
-  return { repository: (id) => ledger.forCase(id, id === SHARED_CASE_PARTITION ? undefined : () => EXPIRY) };
+  return {
+    repository: (id) => ledger.forCase(id, id === SHARED_CASE_PARTITION ? undefined : () => EXPIRY),
+    shred: (id, rowIds) => ledger.shred(id, rowIds),
+  };
 }
 
 async function caseLedgerServer(ledger, run) {
@@ -417,6 +420,53 @@ test("once partitions are required, shared accepts only partition stubs and the 
     await restored(ledger, SHARED_CASE_PARTITION, (db) => {
       assert.equal(casePartitionsRequired(db), true);
       assert.throws(() => db.prepare("INSERT INTO cases VALUES ('NEED-X-SYNTHETIC', 'n', 'x', 1, 'now')").run(), /case-partition-required/);
+    });
+  } finally { await shared.close(); }
+});
+
+test("a released case's shared authorization rows are deleted and every key that encrypted them is shredded", async () => {
+  const ledger = createMemoryCaseLedger();
+  const partitions = partitionsOf(ledger);
+  const SHREDDED = "NEED-SHRED-SYNTHETIC";
+  await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace, "synthetic-test");
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  try {
+    const cases = casePartitionedCases(partitions);
+    assert.equal(await shared.run((root) => cases.create(root, SHREDDED, "officer-case-001")), "created");
+    await shared.run((root) => {
+      root.prepare("INSERT INTO access_assignments VALUES ('officer-shred', 'org-shred', ?, 'read', 'active', 'synthetic')").run(SHREDDED);
+      root.prepare("INSERT INTO negotiation_case_access VALUES (?, 'officer-shred', 'buyer')").run(SHREDDED);
+    });
+    // Rewriting a row adds another key for the same row; every version's key must go.
+    await shared.run((root) => root.prepare("UPDATE access_assignments SET status = 'revoked' WHERE case_id = ?").run(SHREDDED));
+    await shared.run((root) => root.prepare("INSERT INTO access_assignments VALUES ('officer-kept', 'org-kept', 'KEPT-CASE', 'read', 'active', 'synthetic')").run());
+    const now = new Date().toISOString();
+    const dueBefore = await ledger.expiredKeys(now);
+
+    await assert.rejects(shredCaseAuthorization(shared, partitions, SHREDDED), /released/);
+    assert.equal(await shared.run((root) => cases.release(root, SHREDDED)), true);
+    const shredded = await shredCaseAuthorization(shared, partitions, SHREDDED);
+    assert.deepEqual(shredded.tables.sort(), ["access_assignments", "negotiation_case_access"]);
+    assert.equal(shredded.rows_deleted, 2);
+    // Two live rows, each with its insert, update (one) and deletion keys.
+    assert.equal(shredded.keys_requested, 5);
+    await shared.run((root) => {
+      assert.equal(root.prepare("SELECT count(*) AS n FROM access_assignments WHERE case_id = ?").get(SHREDDED).n, 0);
+      assert.equal(root.prepare("SELECT count(*) AS n FROM negotiation_case_access WHERE case_reference = ?").get(SHREDDED).n, 0);
+      assert.equal(root.prepare("SELECT count(*) AS n FROM access_assignments WHERE case_id = 'KEPT-CASE'").get().n, 1);
+    });
+    // Requested shreds are due for the retention job, which alone may delete keys.
+    assert.equal(await ledger.expiredKeys(now), dueBefore + 5);
+    assert.equal(await ledger.retain(now), dueBefore + 5);
+    assert.equal(await ledger.expiredKeys(now), 0);
+
+    // Re-running is idempotent and finds no keys left; the kept case's rows still read.
+    const again = await shredCaseAuthorization(shared, partitions, SHREDDED);
+    assert.equal(again.rows_deleted, 0);
+    assert.equal(again.keys_requested, 0);
+    await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+      assert.equal(db.prepare("SELECT count(*) AS n FROM access_assignments WHERE case_id = 'KEPT-CASE'").get().n, 1);
+      assert.equal(casePartitionOf(db, SHREDDED).status, "released");
     });
   } finally { await shared.close(); }
 });

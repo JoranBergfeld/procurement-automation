@@ -7,7 +7,7 @@ export const SHARED_AUTHORIZATION_TABLES = new Set([
   "auth_case_owners", "auth_case_assignments", "access_assignments", "access_case_resources", "access_events",
   "negotiation_case_access", "offer_supplier_memberships",
 ]);
-const NEVER_MOVED = new Set(["case_partition_map", "synthetic_seed_migrations", "tender_workspaces"]);
+const NEVER_MOVED = new Set(["case_partition_map", "case_authorization_shred", "synthetic_seed_migrations", "tender_workspaces"]);
 /**
  * Case-independent reference data that case rows name by text rather than foreign key. It holds no case content, so
  * every partition gets a snapshot copy; it is never moved out of shared.
@@ -141,6 +141,11 @@ export function copyCaseReferenceData(partition: DatabaseSync, source = "source"
     const shared = columns(partition, table, source).map((column) => column.name).filter((name) => target.has(name)).map(quote).join(", ");
     partition.exec(`INSERT OR IGNORE INTO main.${quote(table)} (${shared}) SELECT ${shared} FROM ${source}.${quote(table)}`);
   }
+}
+
+/** The columns that name a case in a shared authorisation table. */
+export function authorizationCaseColumns(db: DatabaseSync, table: string): string[] {
+  return columns(db, table).map((column) => column.name).filter((name) => KEY_COLUMNS.includes(name));
 }
 
 /**
