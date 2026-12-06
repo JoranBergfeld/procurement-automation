@@ -76,8 +76,16 @@ test("the single-region test environment scales to zero while standby environmen
   assert.match(fallback, /equals\(parameters\('environmentName'\), 'test'\), 0, 1\)/);
 });
 
-test("app ingress, container environments and vaults are private", () => {
-  assert.deepEqual(moduleParameterValues(template, "ingressExternal"), [false]);
+test("Front Door origin ingress is opt-in and environments and vaults stay private", async () => {
+  assert.deepEqual(template.parameters.frontDoorOriginMode.allowedValues, ["disabled", "enabled"]);
+  assert.equal(template.parameters.frontDoorOriginMode.defaultValue, "disabled");
+  const parameters = JSON.parse(await readFile(resolve(root, "infrastructure", "main.parameters.json"), "utf8")).parameters;
+  assert.equal(parameters.frontDoorOriginMode.value, "${PROCUREMENT_FRONT_DOOR_ORIGIN_MODE=disabled}");
+  assert.deepEqual(moduleParameterValues(template, "frontDoorOriginMode"), [
+    "[parameters('frontDoorOriginMode')]",
+    "[parameters('frontDoorOriginMode')]",
+  ]);
+  assert.deepEqual(moduleParameterValues(template, "ingressExternal"), ["[equals(parameters('frontDoorOriginMode'), 'enabled')]"]);
   assert.deepEqual(moduleParameterValues(template, "internal"), [true]);
   assert.deepEqual(moduleParameterValues(template, "publicNetworkAccess"), ["Disabled", "Disabled"]);
   assert.deepEqual(moduleParameterValues(template, "enableRbacAuthorization"), [true]);

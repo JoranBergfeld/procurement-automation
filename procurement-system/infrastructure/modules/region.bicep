@@ -27,6 +27,7 @@ param imageReference string
 param registryLoginServer string
 param agentVersion string
 param minReplicas int
+param frontDoorOriginMode string
 @description('False in the datastore phase: the existing revision, journey job and campaign job are left untouched until the release has migrated the schema.')
 param deployApplication bool
 @secure()
@@ -112,7 +113,7 @@ var runtimeEnv = [
   { name: 'SYNTHETIC_ACCESS_KEY', secretRef: accessKeySecret }
 ]
 
-// Ingress is not exposed outside the internal environment; only the journey job in the same environment can reach it.
+// The opt-in reaches the internal environment boundary; public network access remains disabled.
 module app 'br/public:avm/res/app/container-app:0.23.1' = if (deployApplication) {
   name: 'ca-${location}'
   params: {
@@ -121,7 +122,7 @@ module app 'br/public:avm/res/app/container-app:0.23.1' = if (deployApplication)
     tags: regionTags
     environmentResourceId: containerEnvironment.outputs.resourceId
     workloadProfileName: 'Consumption'
-    ingressExternal: false
+    ingressExternal: frontDoorOriginMode == 'enabled'
     ingressTargetPort: 3000
     ingressAllowInsecure: false
     activeRevisionsMode: 'Single'
