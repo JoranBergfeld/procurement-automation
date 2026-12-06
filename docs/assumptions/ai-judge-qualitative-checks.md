@@ -47,3 +47,12 @@ Assumptions behind using a second model to judge qualitative rubric checks, and 
 - **Uncertainty:** the oracle cannot tell a real failed request from a stand-in error, and the control records are written by product-side code. No control evidence from a real campaign had been judged when this was written.
 - **Impact if false:** MATCH-002 is reported as passed on records that do not represent the conditions the contract names. The verdict is labelled a self-check of the harness and is not independent evidence in either case.
 - **Validation owner:** repository owner. **Trigger:** review of the campaign runner's control code and its tests before a MATCH-002 result is relied on.
+
+## 6. No confirmation timeout can be arranged for REV-002 in the deployed two-region profile
+
+- **Status:** conditional; taken from a report, not checked against evidence by the oracle session.
+- **Assumption:** in `prod-sim` and `qualification` the REV-002 scenario cannot make the geo-secondary confirmation of its first revision attempt time out, because its declared fault exists only in the labelled local simulation and the exercise controller holds the real fence only for the GEO fixture tenders.
+- **Why it matters:** it is the reason REV-002 is not judged in that profile instead of being reported as failed.
+- **Evidence:** the coordinating session's account of deployed run 47595829802 (the revision was confirmed in about a second; the timeout checks failed in both modes). The oracle session did not read that run's evidence.
+- **Impact if false:** a real defect in timeout handling for revisions in a deployed environment would be listed as not judged. GEO-002 judges timeout, late confirmation and retry against the actual geo-secondary on its own fixture tender.
+- **Validation owner:** repository owner. **Trigger:** any change that lets the exercise controller hold the fence for other tenders; REV-002 should then be judged in the deployed profile again.
