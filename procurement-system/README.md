@@ -95,13 +95,17 @@ result. Run `npm run eforms:prepare` before `npm start` if you have not run
 the tests; without the prepared rules every notice validation is inconclusive.
 
 Open `http://127.0.0.1:3000`, select the fictional officer, and create a
-synthetic case. A reference must end in `-SYNTHETIC`. Choose an agent mode and
-record the reason; this is manual, non-randomised assignment, not matching.
-For agents-off, enter a quantity and prepare and approve the requirements
-yourself. The case-scoped agent runtime and supplier gateway refuse agents for
-that case. The existing campaign's separate fixture identifiers are not
+synthetic case. A reference must end in `-SYNTHETIC`. Choose an agent mode or
+randomised 50/50 assignment and record the reason. Randomisation is
+independent per case and does not by itself establish comparable groups;
+manual assignment is not matching. Enter a quantity for agents-off or
+randomised assignment. In an agents-off case, prepare and approve the
+requirements yourself. The case-scoped agent runtime and supplier gateway
+refuse agents for that case. The existing campaign's separate fixture identifiers are not
 automatically bound to it, so a complete agents-off campaign is not yet
-available. See the [decision](../docs/decisions/agents-off-comparison.md).
+available. Lawfulness and feasibility are assumed, not approved; see the
+[decision](../docs/decisions/agents-off-comparison.md) and
+[assumptions](../docs/assumptions/agents-off-comparison.md).
 
 For an agent-assisted case, the agent is a
 model-driven Requirement Structuring agent (L2) using the shared Foundry
@@ -1202,7 +1206,7 @@ npm run campaign
 | `CAMPAIGN_TARGET_URL` | The product to act on. Required. |
 | `CAMPAIGN_EVIDENCE_DIR` or `CAMPAIGN_EVIDENCE_REGISTRY` | Where evidence goes. One is required; without it the job refuses to run. |
 | `CAMPAIGN_PROFILE` | `ci-local`, `deployed` or `developer-local` (default). Recorded in every result. |
-| `CAMPAIGN_SCENARIOS` | `all`, `tenders`, `contracts` or a comma-separated list of scenario ids. |
+| `CAMPAIGN_SCENARIOS` | `all`, `tenders`, `contracts`, `agents-off` (the no-agent arm only), `comparison` (each award tender in both arms) or a comma-separated list of scenario ids. The agents-off arm runs only when selected. |
 | `CAMPAIGN_MODES` | `scripted,model-driven` (default) or one of them. |
 | `CAMPAIGN_MODEL_ENDPOINT`, `_DEPLOYMENT`, `_NAME`, `_VERSION` | The model that plays the synthetic people. Locally also set `AZURE_TENANT_ID` and `FOUNDRY_AZURE_SUBSCRIPTION_ID` for the Azure CLI sign-in. Without a model, model-driven runs are recorded as `incomplete` and no endpoint is called. |
 | `CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION` | Local simulation only (`positive`). Refused in the `deployed` profile. |

@@ -1,14 +1,18 @@
 # Agents-off comparison
 
 **Status:** Partial synthetic implementation under delegation, pending owner
-ratification. This is not a decision to randomise, an approval for real
-procurements, or an established comparison.
+ratification. This is not an approval for real procurements or an established
+comparison.
 
 ## Decision
 
 New synthetic cases can record an agent-assisted or agents-off assignment at
-creation. Explicit assignments record a human, time, reason and the method
-`manual-non-randomised`; this method does not claim that cases were matched.
+creation. The officer can request independent random assignment with equal
+probability, drawn on the server after input validation and recorded as
+`randomised-50-50` in the same transaction as the case. A reason, responsible
+human and time are recorded. The result cannot be changed through an exposed
+route. The manual option remains `manual-non-randomised`; this method does not
+claim that cases were matched.
 Older creation clients retain their prior assisted behavior and are marked
 `legacy-default`. Existing cases without an assignment remain unknown for
 reporting rather than being backfilled as either arm.
@@ -34,31 +38,61 @@ or establish comparability, matching or causality.
 
 - [#13](https://github.com/JoranBergfeld/procurement-automation/issues/13)
   prefers randomisation only when lawful and feasible; otherwise cases should
-  be matched with uncertainty disclosed. No randomisation is implemented or
-  presumed lawful. Manual assignment is not the matching procedure.
-- The campaign currently composes a created need case with separate, seeded
-  limits and review fixtures. Assignment of the need case does not assign or
-  protect those other identifiers. The campaign has **not** been adapted to
-  run both arms and the same complete workflow manually; that needs a reliable
-  case binding and manual routes, alongside
-  [#146](https://github.com/JoranBergfeld/procurement-automation/issues/146).
-  Until then, a full no-agent campaign and its KPI comparison remain open.
+  be matched with uncertainty disclosed. Following the owner's 2026-12-06
+  direction not to block work on legal review, lawfulness and feasibility are
+  assumed, not verified or approved; see the linked assumptions. Manual
+  assignment is not the matching procedure.
+- The random draw uses the platform's cryptographic random integer source.
+  Assignments are independent, with no balancing or stratification. The
+  selection of which cases enter randomisation is not protected against
+  selection bias, and manual and legacy assignments can coexist with
+  randomised ones. Arm reports do not currently separate these methods.
+  Randomisation alone does not establish a comparable cohort or causality.
+- Every case is still composed with separate, seeded limits and review
+  fixtures. To let one assignment govern the whole workflow without waiting
+  for [#146](https://github.com/JoranBergfeld/procurement-automation/issues/146),
+  an officer links each tender identifier to the case it serves
+  (`POST /cases/:ref/workflow-links`, audited). A linked tender inherits the
+  case's assignment at the runtime, the supplier authorization boundary and
+  offer review. A link is refused if the tender is already linked elsewhere,
+  has its own assignment, or (for an agents-off case) already shows agent
+  activity. Links cannot be removed through an exposed route. This is an
+  interim binding; #146's authoritative case model should replace it.
+- On an agents-off tender, agent offer review (`/start`, `/agent`) is refused
+  and the officer records a manual review directly, without first needing a
+  failed agent review.
+- The campaign has a two-arm harness. Each tender that reaches a signed award
+  (`open-two-suppliers`, `revision-withdrawal`, `late-offer-human-exclusion`)
+  has an `-agents-off` counterpart with the same need, offers, assessments and
+  award. In it the officer writes the requirements, answers clarifications
+  and reviews offers herself, and the supplier's representative uses the
+  portal. Both arms link their tenders to the need case, which adds one
+  `workflow-links` stage to the three assisted scenarios so reporting can
+  classify them. The off arm runs only with `CAMPAIGN_SCENARIOS=agents-off`
+  or `comparison` (both arms); default selections are unchanged.
+- The agent-guardrail probes (`policy-block-hostile`,
+  `cross-supplier-signature`, `variants-unsupported`) have no counterpart:
+  they test agent controls and stop before an award. The two arms therefore
+  cover three of the six tender scenarios, and the assisted cohort is not
+  the whole assisted campaign.
+- The arms are paired synthetic scenarios, not a randomised cohort. Their
+  differences describe these scripted paths, not agent benefit.
 - Existing synthetic fixture journeys and contracts are unchanged. The new
   assignment and manual description tables are local workspace state, not the
   production ledger. The case mode cannot be switched by an exposed route.
 - A local test is not a deployed campaign, independent audit, or legal
-  assurance. No paid deployed campaign was run for this change.
+  assurance. No paid deployed campaign was run for this change; the live
+  two-arm campaign waits for deployment.
 
 ## Open questions
 
-- Product owner and qualified legal reviewer: determine whether randomised
-  assignment is lawful and operationally feasible; trigger: before any real
-  pilot assignment.
-- Product and measurement owners: choose and validate matching dimensions,
-  allocation, minimum coverage and contamination handling; trigger: before
-  presenting a comparative result. Owners unknown where not assigned.
-- Product owner: ratify or change this partial implementation and define how
-  all lifecycle stages share one authoritative case; trigger: #146 integration.
+- Product and measurement owners: choose and validate cohort selection,
+  allocation, measurement coverage and contamination handling; trigger:
+  before presenting a comparative result. Owners unknown where not assigned.
+- Product owner: ratify or change this implementation, and replace workflow
+  links with #146's authoritative case model; trigger: #146 integration.
+- Campaign operator: run the `comparison` selection against a deployed
+  environment once all code is merged and deployed.
 
 ## Sources
 
