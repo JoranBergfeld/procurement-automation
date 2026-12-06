@@ -1,6 +1,6 @@
 # Microsoft Entra sign-in and accounts
 
-**Status:** Implemented in code and infrastructure for [#130](https://github.com/JoranBergfeld/procurement-automation/issues/130), off by default (`authMode=mock`). The `test` app registration `procurement-test-sign-in` exists (client id `7873a435-e96f-4924-98e2-03342b9a7362`, redirect on the `test` Front Door host from [#132](https://github.com/JoranBergfeld/procurement-automation/issues/132), created 2026-12-06 with the registration script). Qualification and prod-sim have no Front Door host and no registration yet. Sign-in has not been switched on in any environment: user creation is blocked on directory permissions, and the Front Door route is not yet open. The partial [case-scoped authorization decision](case-scoped-authorization.md) for #203 replaces the fixture-principal binding described by the original implementation and awaits owner ratification. Supporting assumptions: [Entra sign-in](../assumptions/entra-sign-in.md), [case-scoped authorization](../assumptions/case-scoped-authorization.md).
+**Status:** Implemented in code and infrastructure for [#130](https://github.com/JoranBergfeld/procurement-automation/issues/130), off by default (`authMode=mock`). The `test` app registration `procurement-test-sign-in` exists (client id `7873a435-e96f-4924-98e2-03342b9a7362`, redirect on the `test` Front Door host from [#132](https://github.com/JoranBergfeld/procurement-automation/issues/132), created 2026-12-06 with the registration script). `procurement-qualification-sign-in` (client id `0298510e-99ee-4bf1-85d6-64b4431e0434`) and `procurement-prod-sim-sign-in` (client id `1fec4b5e-530d-4d8e-af47-69589b185378`) were created 2026-12-06 with the same roles, without redirect URIs until their Front Door hosts exist. All three federated credentials trust the runtime identity in the release resource group (`id-procurement-<tst|qual|psim>-runtime`); rerun the registration script once the data scope split moves that identity to `<release resource group>-data`. Pilot users: one tenant-wide member account per role (`pilot-*`), each in one security group `sg-procurement-pilot-<role>`; each group holds its app role on all three service principals, so a user has the same role in every environment. Sign-in has not been switched on in any environment: the Front Door route is not yet open. The partial [case-scoped authorization decision](case-scoped-authorization.md) for #203 replaces the fixture-principal binding described by the original implementation and awaits owner ratification. Supporting assumptions: [Entra sign-in](../assumptions/entra-sign-in.md), [case-scoped authorization](../assumptions/case-scoped-authorization.md).
 
 ## Decision
 
@@ -41,7 +41,7 @@
    `node scripts/entra-app-registration.mjs --environment <env> --public-base-url https://<front-door-host> --apply`
    Without `--apply` it prints the plan. It is idempotent and derives stable app-role ids.
 2. `azd env set PROCUREMENT_ENTRA_CLIENT_ID <appId>`, `PROCUREMENT_PUBLIC_BASE_URL https://<front-door-host>` and `PROCUREMENT_ENTRA_BOOTSTRAP_ADMIN_OID <object id of the first platform administrator>`.
-3. Create member users and assign their app role (needs **User Administrator**; currently blocked):
+3. Create member users and assign their app role (needs **User Administrator**). For the pilot, users instead inherit roles from the `sg-procurement-pilot-<role>` groups assigned on each service principal; the script remains for per-user assignment:
    `node scripts/entra-provision-user.mjs --environment <env> --upn <name>@<verified domain> --display-name "<name>" --role <App.Role> --apply`
    It refuses guest UPNs, forces a password change at first sign-in and prints the temporary password once, on standard error. Hand it over out of band.
 4. `azd env set PROCUREMENT_AUTH_MODE entra` and promote through `attested-promotion.yml`.
@@ -52,7 +52,7 @@
 ## Consequences
 
 - Deployed environments behave as before until step 4; nothing changes on merge.
-- Enabling sign-in needs the Front Door host (#132), user creation by someone with User Administrator, and a promotion.
+- Enabling sign-in needs the Front Door host (#132) and a promotion; the pilot users and groups exist.
 - The harness port is plain HTTP inside the Container Apps environment, protected by the internal-only mapping and the access key.
 - Disabling an account or revoking sessions takes effect on the next request; case-assignment revocation also applies to an existing session on its next request. Disabling an account does not remove its case grants, so revoke them separately if they must not return on re-enablement. Entra-side disablement takes effect at the next sign-in, at most 8 hours later.
 - Case authorization is partial and synthetic-only; real-data mode remains refused. See [#203](https://github.com/JoranBergfeld/procurement-automation/issues/203) and [#202](https://github.com/JoranBergfeld/procurement-automation/issues/202).
