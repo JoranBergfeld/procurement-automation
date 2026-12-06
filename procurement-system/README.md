@@ -2546,13 +2546,28 @@ lane; there is no model-driven path or second judge, and cost is not measured.
 No deployment, production reliability, or legal permission is implied.
 
 `tests/end-to-end/held_out_adapter.py` is the product-side adapter the
-held-out runner calls. It supports the CASE-001 and CASE-002 journeys against
-a throwaway local workspace (or `target_url`), receives journey steps only,
-and reads evidence through the audit export. The audit export is readable
-only for the two public case references, so held-out cases cannot vary the
-reference. Run its tests with
+held-out runner calls. It receives journey steps only, never checks or
+expected values, and supports two kinds of journey:
+
+- direct portal requests for the CASE-001 and CASE-002 journeys against a
+  throwaway local workspace (or `target_url`), with evidence read through the
+  audit export. The audit export is readable only for the two public case
+  references, so those held-out cases cannot vary the reference;
+- variants of a registered campaign scenario. `src/campaign/held-out-variant.ts`
+  takes a variant document that names a base scenario and replaces the scripted
+  steps of some of its stages (literal arguments, or `{"$from": "operation.field"}`
+  for a value from an earlier result in the same stage). It runs the variant
+  once, scripted, in a fresh tender workspace under the labelled local
+  simulation, with the base scenario's own actors, operations and read-only
+  observation definitions. A variant cannot add a stage, an operation of
+  another role or an observation. Variation is confined to step arguments,
+  because fixtures such as `SYN-LIMIT-001` are seeded by the product, and
+  journeys that need a product agent need the model configured.
+
+Run the tests with
 `python procurement-system/tests/end-to-end/test_held_out_adapter.py`
-(needs `oracle/requirements.txt`).
+(needs `oracle/requirements.txt`) and
+`node --test tests/campaign/held-out-variant.test.mjs`.
 
 ## Shared agent runtime (Foundry inference)
 
