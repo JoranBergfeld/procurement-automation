@@ -4,19 +4,29 @@ import {
   IncompleteCasePartition, UnknownCasePartition, casePartitionId, casePartitionOf, isCaseReference, registerCasePartition,
   releaseCasePartition, type CasePartitionEntry,
 } from "./case-partition-map.ts";
-import { seedCasePartition, type CasePartitions } from "./case-workspaces.ts";
+import { SHARED_CASE_PARTITION, seedCasePartition, type CasePartitions } from "./case-workspaces.ts";
+import {
+  SHARED_AUTHORIZATION_TABLES, authorizationCaseColumns, caseReferenceDataOf, insertCaseReferenceData,
+} from "./case-split.ts";
+import { ledgerRowIdsWhere } from "./ledger-store.ts";
 import { initializeWorkspace } from "./initialize.ts";
 import type { WorkspaceStore } from "./workspace.ts";
 
 export {
   CASE_PARTITION_STUB, CASE_REFERENCE_PATTERN, IncompleteCasePartition, UnknownCasePartition, casePartitionId,
-  casePartitionOf, isCaseReference, listCasePartitions, type CasePartitionEntry,
+  casePartitionOf, casePartitionsRequired, isCaseReference, listCasePartitions, requireCasePartitions, type CasePartitionEntry,
 } from "./case-partition-map.ts";
 
 /** Case partitions always start from the schema alone, never the synthetic fixture cases. */
 export const minimalCasePartition = (db: DatabaseSync) => initializeWorkspace(db, { fixtures: false });
 
 export type CasePartitionCreation = "created" | "exists" | "unsplit-case" | "invalid";
+
+/**
+ * Case content written into a new partition before its map entry is published. `content` must be idempotent: it runs
+ * in the partition's first commit and again on a retry whose earlier attempt left `verify` false.
+ */
+export type CasePartitionContent = { content: (db: DatabaseSync) => void; verify: (db: DatabaseSync) => boolean };
 
 export interface CasePartitionProvider {
   /** The authoritative mapping for a case, read from the shared workspace on every call. */
@@ -25,7 +35,7 @@ export interface CasePartitionProvider {
    * Gives a new case its own minimal partition and a content-free shared stub, so shared authorisation rows can
    * reference it. An existing unsplit case is refused: it must be migrated, never handed an empty partition.
    */
-  create(root: DatabaseSync, reference: string, actor: string): Promise<CasePartitionCreation>;
+  create(root: DatabaseSync, reference: string, actor: string, content?: CasePartitionContent): Promise<CasePartitionCreation>;
   /**
    * The case's partition store. Every operation re-reads the map first and throws UnknownCasePartition when the case
    * is unmapped or released, or IncompleteCasePartition when shared tables still hold rows the migration did not
@@ -40,12 +50,30 @@ export function casePartitionedCases(
 ): CasePartitionProvider {
   return {
     partitionOf: (shared, reference) => shared.run((root) => casePartitionOf(root, reference)),
-    async create(root, reference, actor) {
+    async create(root, reference, actor, content) {
       if (!isCaseReference(reference)) return "invalid";
       if (casePartitionOf(root, reference)) return "exists";
       if (root.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) return "unsplit-case";
       const id = casePartitionId(reference);
-      if (await seedCasePartition(partitions.repository(id), initialize, `case-partition:${reference}`) === "exists") return "exists";
+      const reference_data = caseReferenceDataOf(root);
+      // A partition that exists without a map entry was seeded by an attempt whose shared map commit was lost; the
+      // map row (or the absence of a shared case row, checked above) is the only authority, so registration resumes.
+      await seedCasePartition(partitions.repository(id), (db) => {
+        initialize(db);
+        insertCaseReferenceData(db, reference_data);
+        content?.content(db);
+      }, `case-partition:${reference}`);
+      if (content) {
+        const { content: write, verify } = content;
+        // The partition is unmapped, so nothing else writes to it; publishing waits until its content verifies.
+        const store = await openCaseLedgerWorkspace(partitions.repository(id), initialize);
+        try {
+          await store.commit!((db) => {
+            if (!verify(db)) write(db);
+            if (!verify(db)) throw new Error("case-partition-content-unverified");
+          });
+        } finally { await store.close(); }
+      }
       registerCasePartition(root, reference, actor);
       return "created";
     },
@@ -65,4 +93,42 @@ export function casePartitionedCases(
     },
     release: releaseCasePartition,
   };
+}
+
+export type CaseAuthorizationShred = { case_reference: string; tables: string[]; rows_deleted: number; keys_requested: number };
+
+/**
+ * Crypto-shreds a released case's rows in the shared authorisation tables: one shared commit deletes them and records
+ * their ledger row ids, then every key that encrypted any version of those rows (including history and the deletion
+ * itself) is requested for deletion by the retention job. Safe to retry; the recorded row ids find keys a lost request
+ * left behind. The content-free `cases` stub and the map entry remain, so the reference itself stays in shared.
+ */
+export async function shredCaseAuthorization(
+  shared: WorkspaceStore, partitions: CasePartitions, reference: string,
+): Promise<CaseAuthorizationShred> {
+  if (!partitions.shred) throw new Error("This case ledger backend cannot shred keys");
+  const deleted = await shared.run((root) => {
+    const entry = casePartitionOf(root, reference);
+    if (!entry || entry.status !== "released") throw new Error("Only a released case partition's authorisation can be shredded");
+    const tables: string[] = [];
+    let rows = 0;
+    const record = root.prepare("INSERT OR IGNORE INTO case_authorization_shred VALUES (?, ?)");
+    for (const table of SHARED_AUTHORIZATION_TABLES) {
+      if (!root.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)) continue;
+      for (const column of authorizationCaseColumns(root, table)) {
+        const where = `"${column}" = ?`;
+        const ids = ledgerRowIdsWhere(root, table, where, reference);
+        if (!ids.length) continue;
+        for (const id of ids) record.run(reference, id);
+        rows += Number(root.prepare(`DELETE FROM "${table}" WHERE ${where}`).run(reference).changes);
+        if (!tables.includes(table)) tables.push(table);
+      }
+    }
+    root.prepare("UPDATE case_partition_map SET authorization_tables = '[]' WHERE case_reference = ?").run(reference);
+    const rowIds = (root.prepare("SELECT row_id FROM case_authorization_shred WHERE case_reference = ? ORDER BY row_id")
+      .all(reference) as { row_id: string }[]).map((row) => row.row_id);
+    return { tables, rows, rowIds };
+  });
+  const keys = await partitions.shred(SHARED_CASE_PARTITION, deleted.rowIds);
+  return { case_reference: reference, tables: deleted.tables, rows_deleted: deleted.rows, keys_requested: keys };
 }

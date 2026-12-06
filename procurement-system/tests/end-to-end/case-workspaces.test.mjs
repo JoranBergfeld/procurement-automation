@@ -14,7 +14,7 @@ import {
 } from "../../src/storage/case-workspaces.ts";
 import {
   CASE_PARTITION_STUB, IncompleteCasePartition, UnknownCasePartition, casePartitionId, casePartitionOf, casePartitionedCases,
-  listCasePartitions,
+  casePartitionsRequired, listCasePartitions, requireCasePartitions, shredCaseAuthorization,
 } from "../../src/storage/case-partitions.ts";
 
 const HEADER = "x-synthetic-tender-workspace";
@@ -36,7 +36,7 @@ async function serve(store, options, run) {
     },
     body: data ? new URLSearchParams(data) : undefined,
   });
-  try { await run(call); }
+  try { await run(call, base); }
   finally { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
 }
 
@@ -46,7 +46,10 @@ const createCase = (call, workspace, reference, need = "Synthetic notebooks") =>
 
 // Tender partitions expire at a fixed synthetic instant; the shared partition has no schedule.
 function partitionsOf(ledger) {
-  return { repository: (id) => ledger.forCase(id, id === SHARED_CASE_PARTITION ? undefined : () => EXPIRY) };
+  return {
+    repository: (id) => ledger.forCase(id, id === SHARED_CASE_PARTITION ? undefined : () => EXPIRY),
+    shred: (id, rowIds) => ledger.shred(id, rowIds),
+  };
 }
 
 async function caseLedgerServer(ledger, run) {
@@ -231,6 +234,12 @@ test("legacy cases migrate one partition per case with a shared stub, an authori
   // A seeded case keeps its authorisation rows in shared and lists them, rather than silently dropping them.
   assert.ok(byReference["SYN-LIMIT-001"].authorization_tables.includes("access_assignments"));
   assert.ok(byReference["SYN-LIMIT-001"].moved.case_limit_configuration >= 1);
+  // Case-independent policy reference data is copied, so the case's limits still resolve a governing policy.
+  await restored(ledger, casePartitionId("SYN-LIMIT-001"), (db) => {
+    const policy = db.prepare("SELECT policy_version FROM case_limit_configuration WHERE case_reference = ?").get("SYN-LIMIT-001").policy_version;
+    assert.ok(db.prepare("SELECT 1 FROM system_limit_policies WHERE policy_version = ?").get(policy));
+    assert.deepEqual(db.prepare("SELECT reference FROM cases").all().map((row) => row.reference), ["SYN-LIMIT-001"]);
+  });
 
   // The case partition holds that case only; the shared partition keeps a content-free stub row.
   await restored(ledger, casePartitionId(SPLIT), (db) => {
@@ -258,6 +267,11 @@ test("legacy cases migrate one partition per case with a shared stub, an authori
     /case reference/);
   await assert.rejects(migrateWorkspaceToCaseLedger(image, partitionsOf(createMemoryCaseLedger()), "s", { cases: ["NEED-ABSENT-SYNTHETIC"] }),
     /not in the source workspace/);
+  // An operator can make the first shared seed require a partition for every later case.
+  const strictLedger = createMemoryCaseLedger();
+  await migrateWorkspaceToCaseLedger(image, partitionsOf(strictLedger), "s", { cases: [SPLIT], requirePartitions: true });
+  await restored(strictLedger, SHARED_CASE_PARTITION, (db) => assert.equal(casePartitionsRequired(db), true));
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => assert.equal(casePartitionsRequired(db), false));
 
   const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
   try {
@@ -270,6 +284,14 @@ test("legacy cases migrate one partition per case with a shared stub, an authori
     await routed.run((db) => { db.prepare("UPDATE cases SET need = ? WHERE reference = ?").run("SPLIT-CASE-EDITED", SPLIT); });
     await restored(ledger, casePartitionId(SPLIT), (db) => assert.equal(db.prepare("SELECT need FROM cases").get().need, "SPLIT-CASE-EDITED"));
     await assert.rejects(cases.store(shared, KEPT).run(() => 1), UnknownCasePartition);
+    // Any shared-store writer (journal recovery, adapters, handlers) is refused case data for a mapped case at the
+    // storage layer, while shared authorisation for it stays writable.
+    await assert.rejects(shared.commit((db) => db.prepare("INSERT INTO case_limit_configuration VALUES (?, ?)").run(SPLIT, "policy-limits-v3")),
+      /case-partition-not-routed/);
+    await assert.rejects(shared.commit((db) => db.prepare("UPDATE cases SET need = ? WHERE reference = ?").run("LEAKED-NEED", SPLIT)),
+      /case-partition-not-routed/);
+    await shared.commit((db) => db.prepare(`INSERT INTO access_assignments (subject, organisation, case_id, action, status, granted_by)
+      VALUES ('officer-case-002', 'synthetic-authority', ?, 'view', 'active', 'synthetic-test')`).run(SPLIT));
     if (byReference["SYN-LIMIT-001"].unassigned_tables.length) {
       await assert.rejects(cases.store(shared, "SYN-LIMIT-001").run(() => 1), IncompleteCasePartition);
     }
@@ -303,14 +325,148 @@ test("a new case partition starts minimal and an existing unsplit case cannot be
     assert.equal(await create("NEED-NEW-SYNTHETIC"), "exists");
     assert.equal(await create("SYN-LIMIT-001"), "unsplit-case");
     assert.equal(await create("lower-case"), "invalid");
+    // A partition seeded before its shared map commit was lost is registered on retry, not orphaned.
+    await assert.rejects(shared.run(async (root) => {
+      await cases.create(root, "NEED-LOST-SYNTHETIC", "officer-case-001");
+      throw new Error("lost map commit");
+    }), /lost map commit/);
+    assert.equal(await shared.run((root) => casePartitionOf(root, "NEED-LOST-SYNTHETIC")), undefined);
+    assert.equal(await create("NEED-LOST-SYNTHETIC"), "created");
+    assert.equal(await shared.run((root) => casePartitionOf(root, "NEED-LOST-SYNTHETIC").routable), true);
+    // Case content is written and verified in the partition before the map is published; a retry completes it.
+    const content = (db) => db.prepare("INSERT OR IGNORE INTO cases VALUES ('NEED-CONTENT-SYNTHETIC', 'content need', 'officer-case-001', 1, '2026-01-01T00:00:00.000Z')").run();
+    const verify = (db) => Boolean(db.prepare("SELECT 1 FROM cases WHERE reference = 'NEED-CONTENT-SYNTHETIC'").get());
+    await assert.rejects(shared.run(async (root) => {
+      await cases.create(root, "NEED-CONTENT-SYNTHETIC", "officer-case-001");
+      throw new Error("lost map commit");
+    }), /lost map commit/);
+    await assert.rejects(shared.run((root) => cases.create(root, "NEED-CONTENT-SYNTHETIC", "officer-case-001", { content: () => {}, verify })),
+      /case-partition-content-unverified/);
+    assert.equal(await shared.run((root) => casePartitionOf(root, "NEED-CONTENT-SYNTHETIC")), undefined);
+    assert.equal(await shared.run((root) => cases.create(root, "NEED-CONTENT-SYNTHETIC", "officer-case-001", { content, verify })), "created");
+    await restored(ledger, casePartitionId("NEED-CONTENT-SYNTHETIC"), (db) => assert.equal(verify(db), true));
     await restored(ledger, casePartitionId("NEED-NEW-SYNTHETIC"), (db) => {
       assert.equal(db.prepare("SELECT count(*) AS n FROM cases").get().n, 0);
       for (const table of caseKeyed(db)) assert.equal(db.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n, 0, table);
+      assert.ok(db.prepare("SELECT count(*) AS n FROM system_limit_policies").get().n > 0);
     });
     await shared.run((root) => {
       assert.equal(root.prepare("SELECT need FROM cases WHERE reference = ?").get("NEED-NEW-SYNTHETIC").need, CASE_PARTITION_STUB);
       assert.deepEqual(listCasePartitions(root).map((item) => [item.case_reference, item.status, item.routable]),
-        [["NEED-NEW-SYNTHETIC", "active", true]]);
+        [["NEED-CONTENT-SYNTHETIC", "active", true], ["NEED-LOST-SYNTHETIC", "active", true], ["NEED-NEW-SYNTHETIC", "active", true]]);
+    });
+  } finally { await shared.close(); }
+});
+
+test("the shared server refuses a partitioned case named only in a form, JSON or multipart body, then replays others", async () => {
+  const ledger = createMemoryCaseLedger();
+  const partitions = partitionsOf(ledger);
+  await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace, "synthetic-test");
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  const MAPPED = "NEED-BODY-SYNTHETIC";
+  try {
+    assert.equal(await shared.run((root) => casePartitionedCases(partitions).create(root, MAPPED, "officer-case-001")), "created");
+    await serve(shared, {}, async (call, base) => {
+      for (const path of ["/measurement/effort", "/measurement/observed-effort", "/review-applications",
+        "/review-applications/coverage", "/evidence-delivery/requests"]) {
+        const refused = await call(path, { data: { case_reference: MAPPED, minutes: "5" } });
+        assert.equal(refused.status, 409, path);
+        assert.deepEqual(await refused.json(), { status: "case-partition-not-routed", case_reference: MAPPED });
+      }
+      const post = (body, type) => fetch(`${base}/review-applications`, {
+        method: "POST", redirect: "manual", body,
+        headers: { authorization: "Bearer officer-case-001", "content-type": type },
+      });
+      assert.equal((await post(JSON.stringify({ application: { case: MAPPED } }), "application/json")).status, 409);
+      const escaped = `{"case":"${MAPPED.replace(/-/g, "\\u002d").replace("N", "\\u004E")}"}`;
+      assert.equal(JSON.parse(escaped).case, MAPPED);
+      assert.equal((await post(escaped, "application/json; charset=utf-8")).status, 409);
+      const malformed = await post(`{"case":"${MAPPED.slice(0, 4)}\\u00`, "application/json");
+      assert.equal(malformed.status, 400);
+      assert.equal((await malformed.json()).status, "case-partition-body-unparseable");
+      assert.equal((await post("case_reference=%E0%A4%A", "application/x-www-form-urlencoded")).status, 400);
+      const multipart = new FormData();
+      multipart.set("case_reference", MAPPED);
+      assert.equal((await fetch(`${base}/evidence-delivery/requests`, {
+        method: "POST", redirect: "manual", body: multipart, headers: { authorization: "Bearer officer-case-001" },
+      })).status, 409);
+      // An unmapped case still reaches its handler with the body intact.
+      const created = await createCase(call, undefined, "NEED-UNMAPPED-SYNTHETIC", "BODY-REPLAYED-NEED");
+      assert.ok(created.status < 400, `case creation failed with ${created.status}`);
+      assert.equal(await shared.run((root) => root.prepare("SELECT need FROM cases WHERE reference = ?")
+        .get("NEED-UNMAPPED-SYNTHETIC")?.need), "BODY-REPLAYED-NEED");
+    });
+  } finally { await shared.close(); }
+});
+
+test("once partitions are required, shared accepts only partition stubs and the officer server refuses shared case creation", async () => {
+  const ledger = createMemoryCaseLedger();
+  const partitions = partitionsOf(ledger);
+  await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace, "synthetic-test");
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  try {
+    assert.equal(await shared.run((db) => casePartitionsRequired(db)), false);
+    assert.equal((await shared.commit((db) => requireCasePartitions(db, "synthetic-operator"))).output, true);
+    assert.equal((await shared.commit((db) => requireCasePartitions(db, "synthetic-operator"))).output, false);
+    assert.equal(await shared.run((db) => casePartitionsRequired(db)), true);
+    await assert.rejects(shared.commit((db) => db.prepare("INSERT INTO cases VALUES (?, 'unpartitioned', 'x', 1, ?)")
+      .run("NEED-SHARED-SYNTHETIC", new Date().toISOString())), /case-partition-required/);
+    await serve(shared, {}, async (call) => {
+      const refused = await createCase(call, undefined, "NEED-SHARED-SYNTHETIC");
+      assert.equal(refused.status, 409);
+    });
+    assert.equal(await shared.run((root) => casePartitionedCases(partitions).create(root, "NEED-OWN-SYNTHETIC", "officer-case-001")), "created");
+    // The requirement survives a restore from the ledger.
+    await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+      assert.equal(casePartitionsRequired(db), true);
+      assert.throws(() => db.prepare("INSERT INTO cases VALUES ('NEED-X-SYNTHETIC', 'n', 'x', 1, 'now')").run(), /case-partition-required/);
+    });
+  } finally { await shared.close(); }
+});
+
+test("a released case's shared authorization rows are deleted and every key that encrypted them is shredded", async () => {
+  const ledger = createMemoryCaseLedger();
+  const partitions = partitionsOf(ledger);
+  const SHREDDED = "NEED-SHRED-SYNTHETIC";
+  await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace, "synthetic-test");
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  try {
+    const cases = casePartitionedCases(partitions);
+    assert.equal(await shared.run((root) => cases.create(root, SHREDDED, "officer-case-001")), "created");
+    await shared.run((root) => {
+      root.prepare("INSERT INTO access_assignments VALUES ('officer-shred', 'org-shred', ?, 'read', 'active', 'synthetic')").run(SHREDDED);
+      root.prepare("INSERT INTO negotiation_case_access VALUES (?, 'officer-shred', 'buyer')").run(SHREDDED);
+    });
+    // Rewriting a row adds another key for the same row; every version's key must go.
+    await shared.run((root) => root.prepare("UPDATE access_assignments SET status = 'revoked' WHERE case_id = ?").run(SHREDDED));
+    await shared.run((root) => root.prepare("INSERT INTO access_assignments VALUES ('officer-kept', 'org-kept', 'KEPT-CASE', 'read', 'active', 'synthetic')").run());
+    const now = new Date().toISOString();
+    const dueBefore = await ledger.expiredKeys(now);
+
+    await assert.rejects(shredCaseAuthorization(shared, partitions, SHREDDED), /released/);
+    assert.equal(await shared.run((root) => cases.release(root, SHREDDED)), true);
+    const shredded = await shredCaseAuthorization(shared, partitions, SHREDDED);
+    assert.deepEqual(shredded.tables.sort(), ["access_assignments", "negotiation_case_access"]);
+    assert.equal(shredded.rows_deleted, 2);
+    // Two live rows, each with its insert, update (one) and deletion keys.
+    assert.equal(shredded.keys_requested, 5);
+    await shared.run((root) => {
+      assert.equal(root.prepare("SELECT count(*) AS n FROM access_assignments WHERE case_id = ?").get(SHREDDED).n, 0);
+      assert.equal(root.prepare("SELECT count(*) AS n FROM negotiation_case_access WHERE case_reference = ?").get(SHREDDED).n, 0);
+      assert.equal(root.prepare("SELECT count(*) AS n FROM access_assignments WHERE case_id = 'KEPT-CASE'").get().n, 1);
+    });
+    // Requested shreds are due for the retention job, which alone may delete keys.
+    assert.equal(await ledger.expiredKeys(now), dueBefore + 5);
+    assert.equal(await ledger.retain(now), dueBefore + 5);
+    assert.equal(await ledger.expiredKeys(now), 0);
+
+    // Re-running is idempotent and finds no keys left; the kept case's rows still read.
+    const again = await shredCaseAuthorization(shared, partitions, SHREDDED);
+    assert.equal(again.rows_deleted, 0);
+    assert.equal(again.keys_requested, 0);
+    await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+      assert.equal(db.prepare("SELECT count(*) AS n FROM access_assignments WHERE case_id = 'KEPT-CASE'").get().n, 1);
+      assert.equal(casePartitionOf(db, SHREDDED).status, "released");
     });
   } finally { await shared.close(); }
 });

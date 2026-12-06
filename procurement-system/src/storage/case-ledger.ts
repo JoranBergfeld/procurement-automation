@@ -12,6 +12,11 @@ export interface CaseLedgerBackend {
   read(caseId: string): Promise<{ read: LedgerRead; keys: CaseDataKey[] }>;
   append(caseId: string, change: LedgerChange, keys: CaseDataKey[], expectedKeys?: string[]): Promise<{ committedAt: string }>;
   retain(now: string): Promise<number>;
+  /**
+   * Marks for the retention job every key this partition holds for these ledger row ids; returns how many it holds.
+   * The runtime only requests; deletion stays with the retention identity.
+   */
+  requestShred?(caseId: string, rowIds: string[]): Promise<number>;
   /** Keys due at `now` that this copy still holds; zero once retention has reached it. */
   expiredKeys?(now: string): Promise<number>;
   close(): Promise<void>;
@@ -126,6 +131,7 @@ export function openCaseLedgerWorkspace(repository: LedgerRepository, initialize
 export function createMemoryCaseLedger() {
   const cases = new Map<string, ReturnType<typeof createMemoryLedgerRepository>>();
   const keys = new Map<string, CaseDataKey>();
+  const shreds = new Set<string>();
   let pending: Promise<unknown> = Promise.resolve();
   const atomic = <T>(work: () => T | Promise<T>) => {
     const result = pending.then(work);
@@ -156,7 +162,7 @@ export function createMemoryCaseLedger() {
       if (!Number.isFinite(Date.parse(now))) throw new Error("Invalid retention clock");
       let removed = 0;
       for (const [id, key] of keys) {
-        if (due(key.expiresAt, now)) {
+        if (due(key.expiresAt, now) || shreds.has(id)) {
           key.secret.fill(0);
           keys.delete(id);
           removed++;
@@ -164,13 +170,21 @@ export function createMemoryCaseLedger() {
       }
       return removed;
     }),
-    expiredKeys: (now) => atomic(() => [...keys.values()].filter((key) => due(key.expiresAt, now)).length),
+    expiredKeys: (now) => atomic(() => [...keys.values()].filter((key) => due(key.expiresAt, now) || shreds.has(key.id)).length),
+    requestShred: (caseId, rowIds) => atomic(() => {
+      validateCaseId(caseId);
+      const wanted = new Set(rowIds);
+      const held = [...keys.values()].filter((key) => key.caseId === caseId && wanted.has(key.rowId));
+      for (const key of held) shreds.add(key.id);
+      return held.length;
+    }),
     async close() {},
   };
   return {
     forCase: (caseId: string, retention?: CaseRetention) => caseLedgerRepository(backend, caseId, retention),
     retain: backend.retain,
     expiredKeys: backend.expiredKeys!,
+    shred: backend.requestShred!,
     /** A geo-secondary stand-in that only sees key deletions once it catches up. */
     replica() {
       let copy = [...keys.values()].map((key) => key.expiresAt);

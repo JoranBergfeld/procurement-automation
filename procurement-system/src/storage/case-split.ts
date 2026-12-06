@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { casePartitionId, registerCasePartition } from "./case-partition-map.ts";
+import { CASE_PARTITION_STUB, casePartitionId, registerCasePartition } from "./case-partition-map.ts";
 
 // Authorisation and membership tables stay in the shared workspace by design: sign-in, assignment and grant
 // eligibility read them across cases. Their rows for a split case are reported, not moved.
@@ -7,7 +7,12 @@ export const SHARED_AUTHORIZATION_TABLES = new Set([
   "auth_case_owners", "auth_case_assignments", "access_assignments", "access_case_resources", "access_events",
   "negotiation_case_access", "offer_supplier_memberships",
 ]);
-const NEVER_MOVED = new Set(["case_partition_map", "synthetic_seed_migrations", "tender_workspaces"]);
+const NEVER_MOVED = new Set(["case_partition_map", "case_authorization_shred", "synthetic_seed_migrations", "tender_workspaces"]);
+/**
+ * Case-independent reference data that case rows name by text rather than foreign key. It holds no case content, so
+ * every partition gets a snapshot copy; it is never moved out of shared.
+ */
+export const CASE_REFERENCE_DATA_TABLES = ["system_limit_policies"];
 const KEY_COLUMNS = ["case_reference", "case_id", "tender_id"];
 
 export type CaseSplit = {
@@ -58,7 +63,8 @@ export function planCaseSplit(db: DatabaseSync, reference: string): CaseSplit {
   const root = ids(db.prepare("SELECT rowid AS id FROM cases WHERE reference = ?").all(reference));
   if (root.length !== 1) throw new Error(`Case ${reference} is not in the source workspace`);
   selected.set("cases", new Set(root));
-  const movable = tableNames(db).filter((table) => table !== "cases" && !SHARED_AUTHORIZATION_TABLES.has(table) && !NEVER_MOVED.has(table));
+  const movable = tableNames(db).filter((table) => table !== "cases" && !SHARED_AUTHORIZATION_TABLES.has(table) &&
+    !NEVER_MOVED.has(table) && !CASE_REFERENCE_DATA_TABLES.includes(table));
   for (const table of movable) {
     const keys = columns(db, table).map((column) => column.name).filter((name) => KEY_COLUMNS.includes(name));
     if (!keys.length) continue;
@@ -103,8 +109,76 @@ export function copyCaseSplit(partition: DatabaseSync, split: CaseSplit, source 
     partition.prepare(`INSERT INTO main.${quote(table)} (${shared}) SELECT ${shared} FROM ${source}.${quote(table)}
       WHERE rowid IN (SELECT value FROM json_each(?))`).run(JSON.stringify(rows));
   }
+  copyCaseReferenceData(partition, source);
   assertForeignKeys(partition, "case partition");
   partition.exec("PRAGMA foreign_keys = ON");
+}
+
+/** The case-independent reference rows a new partition starts with, read from shared. */
+export function caseReferenceDataOf(db: DatabaseSync): Record<string, Record<string, unknown>[]> {
+  const present = new Set(tableNames(db));
+  return Object.fromEntries(CASE_REFERENCE_DATA_TABLES.filter((table) => present.has(table))
+    .map((table) => [table, db.prepare(`SELECT * FROM ${quote(table)}`).all().map((row) => ({ ...row }))]));
+}
+
+export function insertCaseReferenceData(db: DatabaseSync, data: Record<string, Record<string, unknown>[]>): void {
+  for (const [table, rows] of Object.entries(data)) {
+    const target = new Set(columns(db, table).map((column) => column.name));
+    for (const row of rows) {
+      const names = Object.keys(row).filter((name) => target.has(name));
+      db.prepare(`INSERT OR IGNORE INTO ${quote(table)} (${names.map(quote).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`)
+        .run(...names.map((name) => row[name] as string | number | null));
+    }
+  }
+}
+
+/** Snapshots the case-independent reference tables from the attached schema `source` into `partition`. */
+export function copyCaseReferenceData(partition: DatabaseSync, source = "source"): void {
+  const present = new Set(tableNames(partition, source));
+  for (const table of CASE_REFERENCE_DATA_TABLES) {
+    if (!present.has(table)) continue;
+    const target = new Set(columns(partition, table).map((column) => column.name));
+    const shared = columns(partition, table, source).map((column) => column.name).filter((name) => target.has(name)).map(quote).join(", ");
+    partition.exec(`INSERT OR IGNORE INTO main.${quote(table)} (${shared}) SELECT ${shared} FROM ${source}.${quote(table)}`);
+  }
+}
+
+/** The columns that name a case in a shared authorisation table. */
+export function authorizationCaseColumns(db: DatabaseSync, table: string): string[] {
+  return columns(db, table).map((column) => column.name).filter((name) => KEY_COLUMNS.includes(name));
+}
+
+/**
+ * Storage-level guard, inert until the map has rows: once a case is mapped (active or released), shared refuses to
+ * insert or update its rows in any case-keyed table, or to give its `cases` stub content again, whoever writes them
+ * (handlers, journal recovery, adapters). Shared authorisation tables stay writable. With `case_partition_policy` set,
+ * shared also refuses any `cases` row that is not a partition stub. Replay drops and recreates triggers, so restoring
+ * the ledger is unaffected. Call after every table is created.
+ */
+export function installCasePartitionGuards(db: DatabaseSync): void {
+  const mapped = (column: string) => `${column} IN (SELECT case_reference FROM case_partition_map)`;
+  const stub = `'${CASE_PARTITION_STUB}'`;
+  db.exec(`CREATE TRIGGER IF NOT EXISTS case_partition_guard_cases_insert BEFORE INSERT ON cases
+    WHEN NEW.need IS NOT ${stub} AND ${mapped("NEW.reference")}
+    BEGIN SELECT RAISE(ABORT, 'case-partition-not-routed'); END;
+    CREATE TRIGGER IF NOT EXISTS case_partition_guard_cases_update BEFORE UPDATE ON cases
+    WHEN NEW.need IS NOT ${stub} AND (${mapped("OLD.reference")} OR ${mapped("NEW.reference")})
+    BEGIN SELECT RAISE(ABORT, 'case-partition-not-routed'); END;
+    CREATE TRIGGER IF NOT EXISTS case_partition_guard_cases_required BEFORE INSERT ON cases
+    WHEN NEW.need IS NOT ${stub} AND EXISTS (SELECT 1 FROM case_partition_policy)
+    BEGIN SELECT RAISE(ABORT, 'case-partition-required'); END;`);
+  for (const table of tableNames(db)) {
+    if (table === "cases" || SHARED_AUTHORIZATION_TABLES.has(table) || NEVER_MOVED.has(table) ||
+      CASE_REFERENCE_DATA_TABLES.includes(table) || table === "case_partition_policy") continue;
+    for (const column of columns(db, table).map((item) => item.name).filter((name) => KEY_COLUMNS.includes(name))) {
+      for (const event of ["INSERT", "UPDATE"]) {
+        const name = quote(`case_partition_guard_${table}_${column}_${event.toLowerCase()}`);
+        db.exec(`CREATE TRIGGER IF NOT EXISTS ${name} BEFORE ${event} ON ${quote(table)}
+          WHEN ${mapped(`NEW.${quote(column)}`)}${event === "UPDATE" ? ` OR ${mapped(`OLD.${quote(column)}`)}` : ""}
+          BEGIN SELECT RAISE(ABORT, 'case-partition-not-routed'); END`);
+      }
+    }
+  }
 }
 
 /** Tables (outside the moved rows) whose text still mentions the reference. */
@@ -132,7 +206,7 @@ export function removeCaseSplit(shared: DatabaseSync, split: CaseSplit, actor: s
   const all = tableNames(shared);
   const authorization_tables = tablesMentioning(shared, reference, all.filter((table) => SHARED_AUTHORIZATION_TABLES.has(table)));
   const unassigned_tables = tablesMentioning(shared, reference,
-    all.filter((table) => !SHARED_AUTHORIZATION_TABLES.has(table) && !NEVER_MOVED.has(table)));
+    all.filter((table) => !SHARED_AUTHORIZATION_TABLES.has(table) && !NEVER_MOVED.has(table) && !CASE_REFERENCE_DATA_TABLES.includes(table)));
   registerCasePartition(shared, reference, actor, { authorization_tables, unassigned_tables });
   assertForeignKeys(shared, "shared");
   shared.exec("PRAGMA foreign_keys = ON");
