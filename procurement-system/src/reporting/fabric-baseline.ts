@@ -115,23 +115,39 @@ export const baselineOwnerGates = [
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 export const comparisonRoundtripCheck = "fabric-external_baseline_comparisons-roundtrip";
 
+type ComparisonRowClass = "compared" | "baseline_missing" | "system_missing" | "both_missing" | "invalid";
+
+// Puts each row in exactly one class. A baseline value counts only with its version and admitted-comparator counts;
+// a row at another version, or with a baseline value lacking those counts, is invalid rather than silently dropped.
+function classifyComparisonRow(row: Record<string, unknown>): ComparisonRowClass {
+  if (row.calculation_version !== baselineCalculationVersion) return "invalid";
+  const system = finite(row.system_value);
+  if (!finite(row.baseline_value)) return system ? "baseline_missing" : "both_missing";
+  const admitted = finite(row.baseline_observed) && row.baseline_observed > 0 &&
+    finite(row.verified_comparators) && row.verified_comparators > 0;
+  if (!admitted) return "invalid";
+  return system ? "compared" : "system_missing";
+}
+
 // Classifies every published comparison row per KPI so a missing system or baseline value is counted, never hidden.
 // A row counts as compared only when a system value sits beside a baseline value drawn from at least one admitted comparator.
 export function summariseBaselineComparisonRows(rows: Record<string, unknown>[]) {
   const supplied = rows.filter((row) => row.dataset !== "NO-SYSTEM-DATA" && typeof row.case_id === "string" && !!row.case_id);
   const metrics = baselineMetrics.map((metric) => {
-    const items = supplied.filter((row) => row.metric === metric);
-    const compared = items.filter((row) => row.calculation_version === baselineCalculationVersion && finite(row.system_value) &&
-      finite(row.baseline_value) && finite(row.baseline_observed) && row.baseline_observed > 0 &&
-      finite(row.verified_comparators) && row.verified_comparators > 0).length;
-    const baselineMissing = items.filter((row) => finite(row.system_value) && !finite(row.baseline_value)).length;
-    const systemMissing = items.filter((row) => !finite(row.system_value) && finite(row.baseline_value)).length;
-    const bothMissing = items.filter((row) => !finite(row.system_value) && !finite(row.baseline_value)).length;
-    return { metric, rows: items.length, compared, baseline_missing: baselineMissing, system_missing: systemMissing,
-      both_missing: bothMissing, coverage: items.length ? compared / items.length : null };
+    const classes = supplied.filter((row) => row.metric === metric).map(classifyComparisonRow);
+    const count = (name: ComparisonRowClass) => classes.filter((item) => item === name).length;
+    const compared = count("compared");
+    return { metric, rows: classes.length, compared, baseline_missing: count("baseline_missing"),
+      system_missing: count("system_missing"), both_missing: count("both_missing"), invalid: count("invalid"),
+      coverage: classes.length ? compared / classes.length : null };
   });
-  return { rows: rows.length, system_rows: supplied.length, compared: metrics.reduce((sum, item) => sum + item.compared, 0), metrics };
+  const unknownMetric = supplied.filter((row) => !(baselineMetrics as readonly unknown[]).includes(row.metric)).length;
+  const sum = (key: "compared" | "invalid") => metrics.reduce((total, item) => total + item[key], 0);
+  return { rows: rows.length, system_rows: supplied.length, compared: sum("compared"), invalid: sum("invalid"),
+    unknown_metric: unknownMetric, metrics };
 }
+
+const nonEmptyId = (value: unknown) => typeof value === "string" && value.trim().length > 0;
 
 // Checks whether the evidence written by `fabric-kpis.mjs apply` shows the live report comparing a reviewed baseline with
 // system KPIs. Comparison checks use the comparison rows read back from Fabric, not counts from the source snapshot.
@@ -143,7 +159,7 @@ export function assessBaselineReportEvidence(evidence: ReportEvidence) {
   const rows = Array.isArray(raw) && raw.every((row) => !!row && typeof row === "object") ? raw as Record<string, unknown>[] : null;
   const comparison = rows ? summariseBaselineComparisonRows(rows) : null;
   const checks = [
-    { id: "live-report", passed: typeof evidence.workspace?.id === "string" && typeof evidence.report?.id === "string",
+    { id: "live-report", passed: nonEmptyId(evidence.workspace?.id) && nonEmptyId(evidence.report?.id),
       detail: "Fabric workspace and report identifiers are recorded" },
     { id: "external-source-published", passed: evidence.synthetic === false && !!evidence.external_baseline,
       detail: "an external source snapshot was published, not only the unconfigured placeholder" },
@@ -153,8 +169,11 @@ export function assessBaselineReportEvidence(evidence: ReportEvidence) {
       detail: "the comparison rows in the evidence are the ones read back from Fabric and reconciled" },
     { id: "system-cases", passed: !!comparison && comparison.system_rows > 0,
       detail: "the published comparison contains supplied system cases, not only the no-system-data placeholder" },
-    { id: "per-kpi-accounting", passed: !!comparison && comparison.metrics.every((item) => item.rows > 0),
-      detail: "every KPI has comparison rows, with compared and missing values counted explicitly" },
+    { id: "per-kpi-accounting", passed: !!comparison && comparison.invalid === 0 && comparison.unknown_metric === 0 &&
+        comparison.metrics.every((item) => item.rows > 0 &&
+          item.compared + item.baseline_missing + item.system_missing + item.both_missing === item.rows) &&
+        comparison.metrics.reduce((total, item) => total + item.rows, 0) === comparison.system_rows,
+      detail: "every KPI has comparison rows and each row is compared or explicitly missing; none is invalid or unclassified" },
     { id: "matched-comparison", passed: !!comparison && comparison.compared > 0,
       detail: "at least one system KPI value is shown beside a baseline value from a matched, admitted comparator" },
     { id: "coverage-visual", passed: visual(baselineVisualTitles.coverage)?.passed === true,

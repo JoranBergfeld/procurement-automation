@@ -161,7 +161,7 @@ test("report evidence passes only when reconciled rows put a system KPI beside a
   const bids = ok.comparison.metrics.find((item) => item.metric === "bids");
   assert.equal(bids.compared, 1);
   assert.ok(ok.comparison.metrics.every((item) =>
-    item.rows === item.compared + item.baseline_missing + item.system_missing + item.both_missing));
+    item.rows === item.compared + item.baseline_missing + item.system_missing + item.both_missing + item.invalid && item.invalid === 0));
   assert.ok(ok.comparison.metrics.find((item) => item.metric === "sme-bids").baseline_missing > 0);
   assert.ok(ok.ownerGates.some((gate) => /#192/.test(gate)) && ok.ownerGates.some((gate) => /agreed cohort review method/.test(gate)));
 
@@ -171,6 +171,28 @@ test("report evidence passes only when reconciled rows put a system KPI beside a
   assert.deepEqual(failed({ ...passing, external_baseline: { ...passing.external_baseline,
     comparison_rows: passing.external_baseline.comparison_rows.slice(1) } }), ["comparison-rows-reconciled"]);
   assert.equal(assessBaselineReportEvidence({}).evidencePassed, false);
+  for (const ids of [{ workspace: { id: "" } }, { report: { id: "  " } }, { workspace: null }])
+    assert.deepEqual(failed({ ...passing, ...ids }), ["live-report"]);
+});
+
+test("a finite pair without a valid version or admitted-comparator counts is invalid and fails accounting beside a valid pair", async () => {
+  const passing = await evidenceFor([snapshot.records[0], reviewedRecord()], campaignCases());
+  const rows = passing.external_baseline.comparison_rows;
+  const target = rows.findIndex((row) => row.metric === "sme-bids" && Number.isFinite(row.system_value) && row.baseline_value === null);
+  assert.ok(target >= 0);
+  const pair = { ...rows[target], baseline_value: 2, baseline_observed: 1, verified_comparators: 1 };
+  for (const change of [{ verified_comparators: null }, { verified_comparators: 0 }, { baseline_observed: null },
+    { baseline_observed: 0 }, { calculation_version: "external-baseline-v1" }]) {
+    const mixed = rows.map((row, index) => index === target ? { ...pair, ...change } : row);
+    const evidence = { ...passing, external_baseline: { ...passing.external_baseline, comparison_rows: mixed } };
+    const result = assessBaselineReportEvidence(evidence);
+    assert.deepEqual(failed(evidence), ["per-kpi-accounting"], JSON.stringify(change));
+    assert.equal(result.comparison.metrics.find((item) => item.metric === "bids").compared, 1);
+    assert.equal(result.comparison.metrics.find((item) => item.metric === "sme-bids").invalid, 1);
+  }
+  const unknown = rows.map((row, index) => index === target ? { ...row, metric: "unknown-kpi" } : row);
+  assert.deepEqual(failed({ ...passing, external_baseline: { ...passing.external_baseline, comparison_rows: unknown } }),
+    ["per-kpi-accounting"]);
 });
 
 test("report evidence fails without system data, a matched reviewed comparator, an agreed method or a baseline measurement", async () => {

@@ -67,12 +67,15 @@ still reported.
 `scripts/check-external-baseline-evidence.mjs`) checks an exporter evidence
 file mechanically for the report criterion:
 
-- the workspace and report are live and non-synthetic;
+- the workspace and report are live and non-synthetic, with non-empty
+  identifiers;
 - external records are published and reconciled at the current calculation
   version;
 - the published comparison rows were read back and reconciled;
-- system cases exist and every KPI is accounted for, with rows lacking a
-  baseline, a system value or both counted explicitly;
+- system cases exist and every KPI is accounted for: each row is compared,
+  missing a baseline, missing a system value or missing both. A row at another
+  version, with an unknown KPI, or with a baseline value lacking positive
+  observed and admitted-comparator counts is invalid and fails the check;
 - at least one row pairs a system value with a reviewed baseline value;
 - both baseline visuals and the stored definition match;
 - a rendered export exists.
