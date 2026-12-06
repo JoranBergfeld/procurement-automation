@@ -28,6 +28,7 @@ Implementers reported four expectations they could not meet and must not change.
 | AWARD-001 and REVIEW-002 expect specific record identifiers | **Kept; officer-assigned references are fair under conditions.** | The identifiers are names: the checks would be as strict with any other unique name and test binding between records. |
 | DEPLOY-002 judged against a real failover drill | **Kept; judged only on a controlled-clock exercise.** | The contract prescribes a controlled clock, identities, a missed recovery time and an unknown recovery point. A real drill has real values and is separate measured evidence. |
 | GEO-001/002 fixture offers renamed by the observer | **Kept; the rename is not accepted.** | Fixture names are seeded or given by the acting supplier. Renaming another contract's fixture records per contract is translation by the observer. |
+| REV-001/002 pass in the local simulation on a simulated confirmation receipt | **Kept; judged there under a label.** | Unlike SUBMIT (explicitly simulated) and GEO (explicitly actual), the REV fixtures do not say which. Their subject is the revision lifecycle and the acknowledgement rule, which is the same product logic in both. Declaring them not judged locally would leave the timeout and late-confirmation cases unjudged anywhere they can be controlled. The oracle attaches the label; the projection does not branch on the simulation flag. |
 
 Amended hashes, each approved by the coordinating agent under delegation and each superseding a version the owner approved:
 

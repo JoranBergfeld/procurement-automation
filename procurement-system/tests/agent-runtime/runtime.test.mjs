@@ -171,13 +171,20 @@ test("an action outside the agent's permitted set is held even if the model prop
   assert.ok(result.policy[0].escalationId);
 });
 
-test("negotiation actions stay disabled until legal clearance (#56), even when permitted", async () => {
+test("negotiation never passes on an agent's permission alone: unsupported actions and unverified cases are held and escalated", async () => {
   const db = setup();
-  const negotiator = { ...draftAgent, permittedActions: ["apply-negotiation-envelope", "propose-negotiation-round"],
-    proposeActions: () => [{ action: "propose-negotiation-round", summary: "negotiate", payload: {} }, { action: "apply-negotiation-envelope", summary: "envelope", payload: {}, valueEur: 10 }] };
+  const position = { term: "delivery-adjustment-units", value: 105, caseVersion: "CASE-001" };
+  const negotiator = { ...draftAgent, permittedActions: ["apply-negotiation-envelope", "propose-negotiation-position"],
+    proposeActions: () => [
+      { action: "apply-negotiation-envelope", summary: "envelope", payload: {}, valueEur: 10 },
+      { action: "propose-negotiation-position", summary: "no structured position", payload: position },
+      { action: "propose-negotiation-position", summary: "position", payload: {}, negotiation: position },
+    ] };
   const result = await runAgent(negotiator, { need: "x" }, context(db, fakeInference({ quantity: 1, rationale: "x" })));
   assert.equal(result.status, "held");
-  assert.deepEqual(result.policy.map((p) => p.reason), ["negotiation-disabled-pending-legal-clearance", "negotiation-disabled-pending-legal-clearance"]);
+  assert.deepEqual(result.policy.map((p) => p.reason),
+    ["unsupported-negotiation-action", "unsupported-negotiation-action", "unverified negotiation permission"]);
+  assert.equal(result.policy.every((p) => p.escalationId), true);
 });
 
 test("a proposed value commitment is held when no published case limits cover it or it exceeds them", async () => {

@@ -69,17 +69,10 @@ test("a scripted tender runs from need to simulated signature and its evidence i
     assert.equal(unit.mode, "scripted");
     const image = new DatabaseSync(join(directory, ...unit.image.split("/")), { readOnly: true });
     try {
-      // The manifest says what the product did with the declared effort, and the exported image agrees: a build
-      // without an effort store is reported as such instead of failing or inventing a report.
-      const stored = image.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'effort_reports'").get().n === 1
-        ? image.prepare("SELECT subject FROM effort_reports WHERE case_reference = ? ORDER BY subject").all(unit.case).map((row) => row.subject) : null;
-      if (stored) {
-        assert.deepEqual(stored, ["buyer", "org-amber-pine"]);
-        assert.deepEqual(unit.effort, { buyer: "reported-as-stubbed-estimate", "org-amber-pine": "reported-as-stubbed-estimate" });
-      } else {
-        assert.match(unit.effort.buyer, /^not-reported \(HTTP \d+\)$/);
-        assert.match(unit.effort["org-amber-pine"], /^not-reported \(HTTP \d+\)$/);
-      }
+      // The officer and the supplier's representative declare labelled estimates, and the exported image holds them.
+      assert.deepEqual(unit.effort, { buyer: "reported-as-stubbed-estimate", "org-amber-pine": "reported-as-stubbed-estimate" });
+      assert.deepEqual(image.prepare("SELECT subject, kind FROM effort_reports WHERE case_reference = ? ORDER BY subject").all(unit.case).map((row) => [row.subject, row.kind]),
+        [["buyer", "stubbed-estimate"], ["org-amber-pine", "stubbed-estimate"]]);
       assert.equal(image.prepare("SELECT COUNT(*) AS n FROM award_signatures").get().n, 1);
       assert.equal(image.prepare("SELECT COUNT(*) AS n FROM cases WHERE reference = ?").get(unit.case).n, 1);
     } finally { image.close(); }

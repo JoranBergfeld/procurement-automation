@@ -80,3 +80,11 @@ Supporting record for [#83](https://github.com/JoranBergfeld/procurement-automat
 - **Assumption:** Using the validation day as the dispatch date and a deadline 45 days later, in UTC, is acceptable because the platform does not submit the notice anywhere and does not show these dates to suppliers.
 - **Impact if false:** A notice published days after validation would carry dates that were not revalidated.
 - **Validation owner:** Repository owner. **Trigger:** when deadlines become officer-editable or the notice is sent to a register.
+
+## 11. Two successive drafts of one case stand for the two notices of NOTICE-002
+
+- **Status:** Planning assumption.
+- **Assumption:** The contract's "separate synthetic unpublished draft" may be a later draft of the same case's notice rather than a notice of another case.
+- **Evidence:** The scripted journey already merged for NOTICE-002 does the same. **Inference:** that the contract author accepts this reading.
+- **Impact if false:** The unauthorised-approval observations are valid, but the supplier observation covers one case's notice list rather than two separate notices.
+- **Validation owner:** Repository owner. **Trigger:** review of the campaign evidence for NOTICE-002.

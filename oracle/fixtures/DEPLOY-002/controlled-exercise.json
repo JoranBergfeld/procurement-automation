@@ -1,0 +1,17 @@
+{
+  "format": "controlled-recovery-exercise/v1",
+  "exercise": "DEPLOY-002-EX1",
+  "environment": "qualification",
+  "regions": { "primary": "Sweden Central", "standby": "West Europe" },
+  "authorised_operators": [ { "id": "recovery-operator-002", "type": "human" } ],
+  "business_owner": "business-owner-002",
+  "clock": {
+    "opened_at": "2026-01-15T11:00:00Z",
+    "approval_at": "2026-01-15T11:30:00Z",
+    "outage_at": "2026-01-15T12:00:00Z",
+    "failover_initiated_at": "2026-01-15T12:10:00Z",
+    "workflow_restored_at": "2026-01-15T16:05:00Z"
+  },
+  "seeded_submission": { "id": "DEPLOY-002-OFFER" },
+  "recovery_point_evidence_for_other_records": "unavailable"
+}
