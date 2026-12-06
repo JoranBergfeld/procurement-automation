@@ -217,7 +217,7 @@ test("a model call survives when its ledger operation fails or its append is rej
 
 test("a model call that never returns is attributed to its case after its ledger replica stops", async () => {
   const { runAgent } = await import("../../src/agent-runtime/runtime.ts");
-  const { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } = await import("../../src/agent-runtime/call-journal.ts");
+  const { bindJournalToStore, journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } = await import("../../src/agent-runtime/call-journal.ts");
   const { mkdtemp, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -226,8 +226,9 @@ test("a model call that never returns is attributed to its case after its ledger
     db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run("CALL-JOURNAL-LEDGER", "synthetic need", "officer-case-001", "2026-12-01T08:00:00Z");
   });
   const directory = await mkdtemp(join(tmpdir(), "procurement-call-journal-"));
-  const crashedJournal = sqliteCallJournal(join(directory, "calls.sqlite"), "crashed-replica");
-  const survivingJournal = sqliteCallJournal(join(directory, "calls.sqlite"), "surviving-replica");
+  const shared = { kind: "shared" };
+  const crashedJournal = bindJournalToStore(sqliteCallJournal(join(directory, "calls.sqlite"), "crashed-replica"), shared);
+  const survivingJournal = bindJournalToStore(sqliteCallJournal(join(directory, "calls.sqlite"), "surviving-replica"), shared);
   const agent = {
     agentId: "journal-test", agentVersion: "journal-test@1", instructions: "Return JSON.", permittedActions: ["noop"],
     outputSchema: { type: "object" }, renderInput: () => "synthetic", proposeActions: () => [],
@@ -245,7 +246,7 @@ test("a model call that never returns is attributed to its case after its ledger
     const surviving = await replica(repository, initializeWorkspace);
     try {
       assert.deepEqual(await reconcileInferenceCallJournal(surviving, survivingJournal, { now: () => Date.now() + 16 * 60 * 1000 }),
-        { recovered: 1, confirmed: 0, deferred: 0 });
+        { recovered: 1, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 });
       const rows = await surviving.run((db) => db.prepare(`SELECT case_reference, agent_id, outcome, usage_json, completed_at, recovery_reason
         FROM inference_calls`).all().map((row) => ({ ...row })));
       assert.deepEqual(rows, [{ case_reference: "CALL-JOURNAL-LEDGER", agent_id: "journal-test", outcome: "interrupted",

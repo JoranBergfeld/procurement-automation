@@ -129,4 +129,14 @@ export const bootstrapGrants = `
       DENY UPDATE, DELETE ON OBJECT::procurement.case_key_shred TO procurement_runtime;
       GRANT SELECT ON OBJECT::procurement.case_key_shred (key_id) TO procurement_retention;
       GRANT SELECT ON OBJECT::procurement.case_data_key (key_id) TO procurement_retention;
-    END;`;
+    END;
+    IF OBJECT_ID('procurement.inference_call_key') IS NOT NULL
+    BEGIN
+      -- The runtime erases keys but may not extend or clear an expiry; retention erases due keys without reading them.
+      DENY UPDATE ON OBJECT::procurement.inference_call_key (call_id, created_at, expires_at) TO procurement_runtime;
+      GRANT SELECT ON OBJECT::procurement.inference_call_key (call_id, expires_at, erased_at) TO procurement_retention;
+      GRANT UPDATE ON OBJECT::procurement.inference_call_key (secret, case_reference, erased_at) TO procurement_retention;
+    END;
+    -- A case fence is append-only for the runtime, beside its permanence trigger.
+    IF OBJECT_ID('procurement.inference_call_case_fence') IS NOT NULL
+      DENY UPDATE, DELETE ON OBJECT::procurement.inference_call_case_fence TO procurement_runtime;`;

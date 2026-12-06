@@ -20,7 +20,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Review-application register](review-application-register.md) - conditional coverage, evidence matching, outcome denominator and campaign case-mapping assumptions.
 - [Agents-off comparison](agents-off-comparison.md) - randomisation lawfulness and feasibility assumed without legal review; workflow links as an interim case binding, contamination controls and comparability remain unverified.
 - [Regional health model](regional-health-model.md) - conditional thresholds, flow dependencies, probe thresholds, read-only flow probes, undeployed components and interim human routing require validation.
-- [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture and call attribution, call-journal reconciliation and migration ordering, billing tags and complete cohorts require validation.
+- [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture and call attribution, call-journal reconciliation, key erasure and migration ordering, billing tags and complete cohorts require validation.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - conditional and unverified; billing allocation, subscription-wide anomaly email, resource-group cost-query scope, cost latency and collector deployment need validation.
 - [Personal-data release](personal-data-release.md) - conditional assumptions in lieu of legal/DPIA review, not approval; partial synthetic audit controls and real-data technical gaps.
 - [Case-scoped authorization](case-scoped-authorization.md) - conditional organisation, supplier authority, approval-duty and deprovisioning assumptions require validation.
@@ -49,7 +49,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Regional recovery exercise](regional-recovery-exercise.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)
 - [Qualification report: protected oracle results](qualification-protected-results.md)
-- [Procurement records and retention](records-and-retention.md) - conditional #202 synthetic expiry interpretation pending ratification; declared backup window and disabled long-term retention assumed; authority schedule, holds, key custody and backup erasure remain unapproved.
+- [Procurement records and retention](records-and-retention.md) - conditional #202 synthetic expiry interpretation pending ratification; declared backup window and disabled long-term retention assumed; legacy plaintext journal entries assumed synthetic-only; real cases assumed to require partitions (journal case RLS is an open gap, #239); geo-secondary erasure confirmation assumes commit-ordered replication and observable read-only role; authority schedule, holds, key custody and backup erasure remain unapproved.
 - [X-Road service scope and registration](xroad-service.md)
 - [X-Road A2A transport](xroad-a2a-transport.md) - conditional Security Server, intermediary failure, hosting, supplier trust and evidence assumptions; local stand-in only, unsigned fixtures isolated.
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)

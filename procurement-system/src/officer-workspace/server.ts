@@ -51,7 +51,9 @@ import { workspaceReportingEvidence } from "../reporting/campaign.ts";
 import { handleLegacyReporting } from "../campaign/fixtures/legacy-reporting.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { inferenceCallPreservation } from "../agent-runtime/runtime.ts";
-import { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } from "../agent-runtime/call-journal.ts";
+import {
+  bindJournalToStore, journaledInference, reconcileInferenceCallJournal, sqliteCallJournal, syntheticJournalKeyExpiry,
+} from "../agent-runtime/call-journal.ts";
 import {
   TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, hasTenderWorkspacePermission, imageTenderWorkspaces, type TenderWorkspaceProvider,
 } from "../storage/tender-workspaces.ts";
@@ -990,15 +992,25 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     void store.run((database) => { applyObservedEffortRetention(database); })
       .catch(() => console.error(JSON.stringify({ event: "observed-effort.retention.failed" })));
   }, 60 * 60 * 1000).unref();
+  const journalKeyExpiry = syntheticJournalKeyExpiry(process.env);
   const inferenceCallJournal = storageMode !== "sqlite"
-    ? (await import("../storage/azure-sql-call-journal.ts")).sqlCallJournal(await (await import("../storage/azure-sql.ts")).connectSql(process.env))
-    : sqliteCallJournal(process.env.CASE_DB === ":memory:" ? ":memory:" : `${process.env.CASE_DB ?? "cases.sqlite"}.calls.sqlite`);
+    ? (await import("../storage/azure-sql-call-journal.ts")).sqlCallJournal(
+      await (await import("../storage/azure-sql.ts")).connectSql(process.env), undefined, journalKeyExpiry)
+    : sqliteCallJournal(process.env.CASE_DB === ":memory:" ? ":memory:" : `${process.env.CASE_DB ?? "cases.sqlite"}.calls.sqlite`,
+      undefined, journalKeyExpiry);
+  // Recovery routes each call by its sealed owning store, never by case reference. Without a case ledger every call runs
+  // in the shared store, so its journal is bound there; case-ledger calls stay unlocated, and unrecovered, until the
+  // workspace-routing context supplies their store.
   const reconcileCalls = () => reconcileInferenceCallJournal(store, inferenceCallJournal)
+    .then(({ unrouted }) => {
+      if (unrouted) console.error(JSON.stringify({ event: "inference.journal.reconcile_unrouted", calls: unrouted }));
+    })
     .catch(() => console.error(JSON.stringify({ event: "inference.journal.reconcile_failed" })));
   await reconcileCalls();
   const callReconciliation = setInterval(() => { void reconcileCalls(); }, 5 * 60 * 1000);
   callReconciliation.unref();
-  const inference = journaledInference(createInferenceClientFromEnv(), inferenceCallJournal);
+  const inference = journaledInference(createInferenceClientFromEnv(),
+    caseLedger ? inferenceCallJournal : bindJournalToStore(inferenceCallJournal, { kind: "shared" }));
   const server = createOfficerServer(store, inference, { tenderWorkspaces: caseLedger?.tenderWorkspaces });
   const xroadConfigPath = process.env.XROAD_ADAPTER_CONFIG;
   const xroadServer = xroadConfigPath
