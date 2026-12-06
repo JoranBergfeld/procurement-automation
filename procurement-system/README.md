@@ -1758,8 +1758,7 @@ node scripts/recovery-exercise.mjs --sql-failover --execute `
   --exercise <exercise id> --operator <who runs it> --operator-type <human|agent> `
   --authorised-operators <the same operator id> `
   --business-owner <who approved it> --approved-at <ISO time of that approval> `
-  --log recovery-exercise.jsonl --evidence recovery-evidence.json `
-  --observations recovery-oracle-observations.json
+  --log recovery-exercise.jsonl --evidence recovery-evidence.json
 ```
 
 Without `--execute` it prints the plan and changes nothing. `--no-failback`
