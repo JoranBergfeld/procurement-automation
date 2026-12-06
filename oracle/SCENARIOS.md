@@ -73,6 +73,7 @@ amendment needs a new exact-hash approval. Outcomes of the 2026-12-05 reviews:
 | SUBMIT-001, SUBMIT-002 | **Kept.** They judge the labelled confirmation stub and are judged only where that stub exists. Elsewhere they are `not-judged`, never counted; see [evidence conventions](README.md#evidence-conventions). |
 | TRANS-002 | **Kept.** The as-of instant in the integrity projections is a seeded fixture constant. It must be observed in each supplier's actual view as preserved before the disclosure case. A read that passes the expected instant as a request parameter is not evidence for it; where no pre-disclosure observation exists the check is inconclusive. |
 | NOTICE-001, NOTICE-002 | **Kept.** Their described-state expectations may be observed through a state projection that meets the conditions in the [evidence conventions](README.md#evidence-conventions). |
+| MATCH-002 | **Kept; judged on declared control runs.** Its checks ask how the comparison classifies controlled pairs. Each check reads the comparison of one control pair; the comparison is the oracle's own, so the verdict is labelled a self-check of the harness. Not judged where controls are not produced. |
 | LIMIT-002, ESC-001 | **Kept.** One uniform reporting rule for `blocking_scope` satisfies both; see [evidence conventions](README.md#evidence-conventions). |
 ## Procurement journey
 

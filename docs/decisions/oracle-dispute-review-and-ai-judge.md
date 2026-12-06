@@ -68,6 +68,15 @@ The weakness is recorded, not solved: projections are written by scenario author
 
 MATCH-001's two pair-level checks are observed on the oracle side, clause by clause, from the two preserved campaign run records and observation files. A record that omits a precondition or a measurement fails the check. Other pair-level checks stay inconclusive.
 
+### 6. MATCH-002 is judged on declared control runs (added 2026-12-06)
+
+MATCH-002 has no check about a single run; its five checks ask how the comparison export classifies controlled pairs, and its fixture calls for "controlled synthetic run records exercised separately". The decisions:
+
+- **What the controls are.** An incompatible pair is composed by the oracle from two ordinary preserved runs of different contracts. A pair with a required observation unavailable, a pair with an incomplete journey and a pair with an infrastructure failure are declared control runs of the MATCH-001 journey, produced by the campaign through its ordinary pipeline.
+- **Who may author them.** Scenario authors write control journeys; they are journeys and carry no expectation. The mapping from control to check is oracle code under custody. The oracle uses a control only when its preserved runs really show the declared condition.
+- **More than one scenario per contract.** Only as declared controls. Two ordinary scenarios bound to one contract in a campaign make that contract not judged.
+- **A controlled runner fault.** It must be a real failed call injected by the campaign runner and declared in the run record (`fault`, `injected_by: "campaign-runner"`). An infrastructure failure without that declaration is not accepted as the control.
+- **What the verdict means.** The comparison under test is the oracle's own `compare_runs`. A MATCH-002 pass says the harness classified four controlled pairs as the contract requires. It is a self-check, labelled as such, and is not judged where controls are not produced.
 ## Consequences
 
 - DEPLOY-001 can pass its subject check in a real deployment and will fail its topology check until West Europe is available or the owner changes the region decision.

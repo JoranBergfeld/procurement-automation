@@ -55,22 +55,22 @@ class Evidence:
         return item
 
     def run(self, identifier, mode, *, status="completed", values=None, profile="ci-local", environment=None, tamper=False,
-            pair_checks=(), surfaces=None, changes=None, derivations=None):
+            pair_checks=(), surfaces=None, changes=None, derivations=None, scenario=None):
         values = {"requirements.status": "approved", "escalation.blocking_scope": "case-limit"} if values is None else values
         surfaces = surfaces or {"requirements.status": "audit-export", "escalation.blocking_scope": "officer-portal"}
         observations = {"format": "campaign-oracle-observations/v1", "contract_id": identifier,
-                        "scenario_id": identifier.lower(), "mode": mode, "pair_checks": list(pair_checks), "observations": [
+                        "scenario_id": scenario or identifier.lower(), "mode": mode, "pair_checks": list(pair_checks), "observations": [
                             {"surface": surfaces[name], "evidence": name, "available": True, "value": value,
                              **({"derivation": derivations[name]} if name in (derivations or {}) else {}),
                              "source": {"identity": "auditor", "path": "/audit", "http_status": 200, "response_sha256": "0" * 64}}
                             if value is not None else
                             {"surface": surfaces[name], "evidence": name, "available": False, "reason": "not provided", "source": None}
                             for name, value in values.items()]}
-        directory = self.root / "campaigns" / "CAMP1" / "tenders" / identifier.lower() / mode
+        directory = self.root / "campaigns" / "CAMP1" / "tenders" / (scenario or identifier.lower()) / mode
         directory.mkdir(parents=True)
         text = json.dumps(observations)
         (directory / "oracle-observations.json").write_text(text + (" " if tamper else ""), encoding="utf-8")
-        record = {"campaign_id": "CAMP1", "scenario_id": identifier.lower(), "mode": mode, "contract_id": identifier,
+        record = {"campaign_id": "CAMP1", "scenario_id": scenario or identifier.lower(), "mode": mode, "contract_id": identifier,
                   "pair_checks": list(pair_checks), "status": status, "reason": None if status == "completed" else "stage did not complete",
                   "campaign_profile": profile, "environment_profile": environment or {"ci-local": "ci-local-loopback", "deployed": "prod-sim"}.get(profile, "unknown"),
                   "application_version": "app-1", "release": "release-1",
@@ -88,19 +88,49 @@ class Evidence:
                 record[key] = value
         (directory / "run-record.json").write_text(json.dumps(record), encoding="utf-8")
 
-    def match_pair(self, both=None, **model_changes):
-        """Both modes of the real MATCH-001 contract, with its two pair-level checks declared."""
+    def real_contract(self, identifier):
         source = Path(__file__).resolve().parents[1]
         for folder in ("contracts", "approvals"):
-            (self.root / folder / "MATCH-001.json").write_text(
-                (source / folder / "MATCH-001.json").read_text(encoding="utf-8"), encoding="utf-8")
-        item = json.loads((self.root / "contracts" / "MATCH-001.json").read_text(encoding="utf-8"))
+            (self.root / folder / f"{identifier}.json").write_text(
+                (source / folder / f"{identifier}.json").read_text(encoding="utf-8"), encoding="utf-8")
+        return json.loads((self.root / "contracts" / f"{identifier}.json").read_text(encoding="utf-8"))
+
+    def match_001_runs(self, scenario=None, *, scripted=None, model=None, missing=None):
+        """Both modes of the MATCH-001 journey; `missing` leaves one run-level observation unavailable in the model run."""
+        item = self.real_contract("MATCH-001")
         pair = ["shared-comparison-preconditions", "mode-specific-measurements"]
         run_checks = [check for check in item["checks"] if check["id"] not in pair]
         values = {check["evidence"]: ("no other supplier content shown" if check["kind"] == "forbidden" else True) for check in run_checks}
         surfaces = {check["evidence"]: check["surface"] for check in run_checks}
-        self.run("MATCH-001", "scripted", values=values, surfaces=surfaces, pair_checks=pair, changes=both)
-        self.run("MATCH-001", "model-driven", values=values, surfaces=surfaces, pair_checks=pair, changes={**(both or {}), **model_changes})
+        model_values = {**values, **({run_checks[0]["evidence"]: None} if missing else {})}
+        model_status = (model or {}).pop("status", "completed") if model else "completed"
+        self.run("MATCH-001", "scripted", values=values, surfaces=surfaces, pair_checks=pair, changes=scripted, scenario=scenario)
+        self.run("MATCH-001", "model-driven", values=model_values, surfaces=surfaces, pair_checks=pair, changes=model, scenario=scenario,
+                 status=model_status)
+
+    def match_pair(self, both=None, **model_changes):
+        """Both modes of the real MATCH-001 contract, with its two pair-level checks declared."""
+        self.match_001_runs(scripted=both, model={**(both or {}), **model_changes})
+        return self.evaluate()
+
+    def match_002(self, *, controls=("missing-evidence", "incomplete-journey", "infrastructure-failure"), overrides=None):
+        """The ordinary MATCH-001 and MATCH-002 pairs plus the declared control runs for MATCH-002."""
+        item = self.real_contract("MATCH-002")
+        self.match_001_runs()
+        for mode in ("scripted", "model-driven"):
+            self.run("MATCH-002", mode, values={}, pair_checks=[check["id"] for check in item["checks"]])
+        control = lambda condition, **extra: {"control": {"for_contract": "MATCH-002", "condition": condition, "fault": None, "injected_by": None, **extra}}  # noqa: E731
+        declared = {
+            "missing-evidence": dict(scripted=control("missing-evidence"), model=control("missing-evidence"), missing=True),
+            "incomplete-journey": dict(scripted=control("incomplete-journey"), model={**control("incomplete-journey"), "status": "incomplete"}),
+            "infrastructure-failure": dict(
+                scripted=control("infrastructure-failure", fault="model-endpoint-unavailable", injected_by="campaign-runner"),
+                model={**control("infrastructure-failure", fault="model-endpoint-unavailable", injected_by="campaign-runner"),
+                       "status": "infrastructure-failure"}),
+        }
+        declared.update(overrides or {})
+        for condition in controls:
+            self.match_001_runs(scenario=f"match-002-control-{condition}", **declared[condition])
         return self.evaluate()
 
     def evaluate(self, **kwargs):
@@ -248,6 +278,53 @@ class CampaignEvaluationTests(unittest.TestCase):
                          {"projection": ["scope"], "field": ["status"], "undeclared": []})
         self.assertEqual(by_contract["CASE-901"]["evidence_derivation"],
                          {"projection": [], "field": [], "undeclared": ["scope", "status"]})
+
+    def test_match_002_is_judged_on_the_comparisons_of_its_declared_control_runs(self):
+        visible, report = self.evidence.match_002()
+        verdicts = {item["scenario_id"]: item["status"] for item in visible}
+        self.assertEqual(verdicts, {"MATCH-001": "pass", "MATCH-002": "pass"})
+        comparison = next(item for item in report["comparisons"] if item["scenario_id"] == "MATCH-002")
+        self.assertEqual({check["id"]: check["status"] for check in comparison["pair_checks"]}, {
+            "incompatible-pair-not-comparable": "pass", "missing-evidence-inconclusive": "pass", "incomplete-journey-distinguished": "pass",
+            "infrastructure-failure-distinguished": "pass", "invalid-pair-never-passes": "pass"})
+        self.assertEqual({item["condition"]: item["classification"] for item in report["controls"]}, {
+            "incompatible-pair": "not-comparable", "missing-evidence": "inconclusive", "incomplete-journey": "incomplete",
+            "infrastructure-failure": "infrastructure-failure"})
+        # Control runs are evidence for MATCH-002 only: they are never verdicts and never counted.
+        self.assertEqual(report["summary"]["contracts"], 2)
+        self.assertTrue(all(run.get("control") is None for run in report["runs"]))
+
+    def test_a_missing_control_or_one_that_does_not_show_its_condition_leaves_match_002_inconclusive(self):
+        cases = {
+            "no infrastructure control": dict(controls=("missing-evidence", "incomplete-journey")),
+            "incomplete control completed": dict(overrides={"incomplete-journey": dict(
+                scripted={"control": {"for_contract": "MATCH-002", "condition": "incomplete-journey"}},
+                model={"control": {"for_contract": "MATCH-002", "condition": "incomplete-journey"}})}),
+            "undeclared fault": dict(overrides={"infrastructure-failure": dict(
+                scripted={"control": {"for_contract": "MATCH-002", "condition": "infrastructure-failure"}},
+                model={"control": {"for_contract": "MATCH-002", "condition": "infrastructure-failure"}, "status": "infrastructure-failure"})}),
+            "missing-evidence control has all evidence": dict(overrides={"missing-evidence": dict(
+                scripted={"control": {"for_contract": "MATCH-002", "condition": "missing-evidence"}},
+                model={"control": {"for_contract": "MATCH-002", "condition": "missing-evidence"}})}),
+        }
+        for name, arguments in cases.items():
+            with tempfile.TemporaryDirectory() as directory:
+                visible, report = Evidence(directory).match_002(**arguments)
+            verdicts = {item["scenario_id"]: item["status"] for item in visible}
+            self.assertEqual(verdicts, {"MATCH-001": "pass", "MATCH-002": "inconclusive"}, name)
+            comparison = next(item for item in report["comparisons"] if item["scenario_id"] == "MATCH-002")
+            statuses = {check["id"]: check["status"] for check in comparison["pair_checks"]}
+            # Absence of a false pass cannot be established without every control.
+            self.assertEqual(statuses["invalid-pair-never-passes"], "inconclusive", name)
+            self.assertEqual(statuses["incompatible-pair-not-comparable"], "pass", name)
+
+    def test_two_ordinary_scenarios_for_one_contract_are_not_judged(self):
+        self.evidence.approve("CASE-900")
+        self.evidence.run("CASE-900", "scripted")
+        self.evidence.run("CASE-900", "scripted", scenario="another-scenario")
+        visible, report = self.evidence.evaluate()
+        self.assertEqual(visible, [])
+        self.assertEqual(report["not_judged"][0]["reason"], "several scenarios are bound to this contract in this campaign")
 
     def test_command_writes_both_files_and_a_completed_process_is_not_a_pass(self):
         self.evidence.approve("CASE-900")

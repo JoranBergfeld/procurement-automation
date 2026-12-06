@@ -173,11 +173,81 @@ PAIR_OBSERVERS = {
     ("MATCH-001", "mode-specific-measurements"): _mode_specific_measurements,
 }
 
+# Checks that ask how the comparison classifies controlled pairs (MATCH-002). Each check reads the comparison of one
+# control; ``None`` means the check needs every control. A control is a pair of preserved runs and never a verdict.
+CONTROL_CHECKS = {
+    "MATCH-002": {
+        "incompatible-pair-not-comparable": "incompatible-pair",
+        "missing-evidence-inconclusive": "missing-evidence",
+        "incomplete-journey-distinguished": "incomplete-journey",
+        "infrastructure-failure-distinguished": "infrastructure-failure",
+        "invalid-pair-never-passes": None,
+    },
+}
+# Controls the oracle composes itself from two ordinary preserved runs: here, runs of two different contracts.
+COMPOSED_CONTROLS = {"MATCH-002": {"incompatible-pair": {"scripted": "MATCH-001", "model-driven": "MATCH-002"}}}
 
-def _pair_observer(contract, sources, details):
+
+def _control_shows_its_condition(condition, runs, sources):
+    """Whether the preserved runs really exhibit the condition the control is declared for; never reads an expectation."""
+    statuses = [run["campaign_run_status"] for run in runs.values()]
+    if condition == "incompatible-pair":
+        return all(status == "completed" for status in statuses), "both composed runs must have completed"
+    if condition == "missing-evidence":
+        unavailable = any(not item["available"] for run in runs.values() for item in run["independent_evidence"] if item["scope"] == "run")
+        failed = any(run["outcome_status"] == "fail" for run in runs.values())
+        return all(status == "completed" for status in statuses) and unavailable and not failed, \
+            "both runs must complete with a required observation unavailable and no failed check"
+    if condition == "incomplete-journey":
+        return "incomplete" in statuses and "infrastructure-failure" not in statuses, "a run must be recorded as incomplete"
+    if condition == "infrastructure-failure":
+        declared = [(source["record"].get("control") or {}) for mode, source in sources.items()
+                    if runs[mode]["campaign_run_status"] == "infrastructure-failure"]
+        return bool(declared) and all(_text(item.get("fault")) and item.get("injected_by") == "campaign-runner" for item in declared), \
+            "a run must fail for a fault the campaign runner declares it injected"
+    return False, "unknown control condition"
+
+
+def _control_entry(for_contract, condition, origin, replays, contract):
+    """Compare one control pair and record how the comparison classified it."""
+    entry = {"for_contract": for_contract, "condition": condition, "source": origin, "available": False, "reason": None,
+             "classification": None, "comparable_pass": None, "runs": {}, "references": []}
+    if set(replays) != set(MODES):
+        entry["reason"] = "the control needs one scripted and one model-driven run"
+        return entry
+    runs = {mode: result for mode, (result, _) in replays.items()}
+    sources = {mode: source for mode, (_, source) in replays.items()}
+    entry["runs"] = {mode: {"scenario": run["campaign_scenario_id"], "contract": run["scenario_id"], "campaign_run_status": run["campaign_run_status"],
+                            "outcome_status": run["outcome_status"]} for mode, run in runs.items()}
+    entry["references"] = [sources[mode]["reference"] for mode in MODES]
+    shown, requirement = _control_shows_its_condition(condition, runs, sources)
+    if not shown:
+        entry["reason"] = f"the control runs do not show the declared condition: {requirement}"
+        return entry
+    observer = _pair_observer(contract, sources, {}, {}) if contract else None
+    comparison = compare_runs(runs["scripted"], runs["model-driven"], observe_pair=observer)
+    entry.update(available=True, classification=comparison["status"], comparable_pass=comparison["status"] == "pass",
+                 differences=comparison["differences"])
+    return entry
+
+
+def _pair_observer(contract, sources, details, controls):
     def observe_pair(surface, evidence, pair):
         check = next((item for item in contract["checks"] if item["surface"] == surface and item["evidence"] == evidence), None)
-        derive = PAIR_OBSERVERS.get((contract["id"], check["id"])) if check else None
+        if check is None:
+            return None
+        control_checks = CONTROL_CHECKS.get(contract["id"], {})
+        if check["id"] in control_checks:
+            condition = control_checks[check["id"]]
+            wanted = [condition] if condition else sorted({name for name in control_checks.values() if name})
+            entries = [controls.get(name) for name in wanted]
+            if any(entry is None or not entry["available"] for entry in entries):
+                details[check["id"]] = {"controls": wanted, "observed": False}
+                return None
+            value = entries[0]["classification"] if condition else any(entry["comparable_pass"] for entry in entries)
+            details[check["id"]] = {"controls": wanted, "observed": True, "classifications": {entry["condition"]: entry["classification"] for entry in entries}}
+            return {"value": value, "pair": pair, "reference": "; ".join(reference for entry in entries for reference in entry["references"])}
+        derive = PAIR_OBSERVERS.get((contract["id"], check["id"]))
         if derive is None:
             return None
         clauses = {name: bool(value) for name, value in derive(contract, sources, pair).items()}
@@ -215,7 +285,7 @@ def evaluate_campaign(evidence_dir, campaign_id, *, contracts_dir, approvals_dir
     """Return ``(visible_results, report)`` for one campaign's preserved evidence."""
     contracts = load_approved_contracts(contracts_dir, approvals_dir)
     tenders = Path(evidence_dir) / "campaigns" / campaign_id / "tenders"
-    grouped, not_judged, profile_of, label_of = {}, {}, {}, {}
+    grouped, scenarios_of, control_runs, not_judged, profile_of, label_of = {}, {}, {}, {}, {}, {}
     for directory in sorted(path for path in tenders.glob("*/*") if (path / "run-record.json").exists()):
         try:
             record = json.loads((directory / "run-record.json").read_text(encoding="utf-8"))
@@ -227,6 +297,12 @@ def evaluate_campaign(evidence_dir, campaign_id, *, contracts_dir, approvals_dir
             continue
         declared = (profiles.get("campaign_profiles") or {}).get(profile) or {}
         profile_class = declared.get(environment, declared.get("*"))
+        control = record.get("control")
+        if isinstance(control, dict) and control.get("for_contract"):
+            # A declared control run is evidence for another contract's checks. It is never a verdict of its own.
+            if contract_id in contracts and profile_class is not None:
+                control_runs.setdefault((control["for_contract"], control.get("condition")), {})[mode] = (directory, contract_id)
+            continue
         if contract_id not in contracts:
             reason = "contract is unknown or has no approval for its exact current hash"
         elif profile_class is None:
@@ -240,18 +316,44 @@ def evaluate_campaign(evidence_dir, campaign_id, *, contracts_dir, approvals_dir
         profile_of[directory] = profile
         # A contract may be judged in a profile under a stated caveat; the caveat travels with every verdict.
         label_of[contract_id] = ((profiles.get("profiles") or {}).get(profile_class) or {}).get("labels", {}).get(contract_id)
+        scenarios_of.setdefault(contract_id, set()).add(record.get("scenario_id"))
         grouped.setdefault(contract_id, {})[mode] = directory
+    # One ordinary scenario per contract: with several, nothing says which run is the contract's journey.
+    for contract_id in [name for name, scenarios in scenarios_of.items() if len(scenarios) > 1]:
+        directory = next(iter(grouped.pop(contract_id).values()))
+        record = json.loads((directory / "run-record.json").read_text(encoding="utf-8"))
+        not_judged[(contract_id, "ambiguous")] = {
+            "contract_id": contract_id, "campaign_profile": record.get("campaign_profile"), "environment_profile": record.get("environment_profile"),
+            "reason": "several scenarios are bound to this contract in this campaign"}
+
+    replays = {contract_id: {mode: _replay(grouped[contract_id][mode], *contracts[contract_id], judge, models_under_test)
+                             for mode in MODES if mode in grouped[contract_id]} for contract_id in sorted(grouped)}
+
+    # Controls: pairs of preserved runs whose comparison is evidence for a control-reading contract.
+    controls = {}
+    for for_contract, composed in COMPOSED_CONTROLS.items():
+        if for_contract not in replays:
+            continue
+        for condition, pairing in composed.items():
+            pair = {mode: replays[source][mode] for mode, source in pairing.items() if mode in replays.get(source, {})}
+            controls.setdefault(for_contract, {})[condition] = _control_entry(for_contract, condition, "composed-from-ordinary-runs", pair, None)
+    for (for_contract, condition), found in sorted(control_runs.items(), key=lambda item: (item[0][0], str(item[0][1]))):
+        if for_contract not in replays or condition not in {name for name in CONTROL_CHECKS.get(for_contract, {}).values() if name}:
+            continue
+        pair = {mode: _replay(directory, *contracts[contract_id], judge, models_under_test) for mode, (directory, contract_id) in found.items()}
+        contract_ids = {contract_id for _, contract_id in found.values()}
+        contract = contracts[contract_ids.pop()][0] if len(contract_ids) == 1 else None
+        controls.setdefault(for_contract, {})[condition] = _control_entry(for_contract, condition, "declared-control-runs", pair, contract)
 
     visible, runs, comparisons = [], [], []
-    for contract_id in sorted(grouped):
-        contract, approval = contracts[contract_id]
-        replays = {mode: _replay(grouped[contract_id][mode], contract, approval, judge, models_under_test)
-                   for mode in MODES if mode in grouped[contract_id]}
-        replayed = {mode: result for mode, (result, _) in replays.items()}
+    for contract_id in sorted(replays):
+        contract = contracts[contract_id][0]
+        replayed = {mode: result for mode, (result, _) in replays[contract_id].items()}
         comparison = None
         if len(replayed) == 2:
             details = {}
-            observer = _pair_observer(contract, {mode: source for mode, (_, source) in replays.items()}, details)
+            observer = _pair_observer(contract, {mode: source for mode, (_, source) in replays[contract_id].items()}, details,
+                                      controls.get(contract_id, {}))
             comparison = {"scenario_id": contract_id,
                           **compare_runs(replayed["scripted"], replayed["model-driven"], observe_pair=observer),
                           "pair_observation": details}
@@ -273,11 +375,11 @@ def evaluate_campaign(evidence_dir, campaign_id, *, contracts_dir, approvals_dir
                "not_judged": len({key[0] for key in not_judged}),
                "judged_with_label": sum(1 for item in visible if item["profile_label"])}
     report = {"campaign": campaign_id, "summary": summary, "results": visible, "runs": runs, "comparisons": comparisons,
+              "controls": [entry for for_contract in sorted(controls) for entry in controls[for_contract].values()],
               "not_judged": sorted(not_judged.values(), key=lambda item: (item["contract_id"], item["reason"])),
               "qualitative_label": QUALITATIVE_LABEL,
-              "note": "One verdict per contract. Not-judged contracts are never counted. Advisory; not a qualification decision."}
+              "note": "One verdict per contract. Not-judged contracts and control runs are never counted. Advisory; not a qualification decision."}
     return visible, report
-
 
 def main(argv=None):
     root = Path(__file__).resolve().parent
