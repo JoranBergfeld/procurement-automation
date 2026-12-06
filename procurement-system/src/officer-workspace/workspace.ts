@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { authorization, recordOfferView, supplierIdentity } from "./access.ts";
 import { completeOfferAction, offerConfirmationPolicy, recordOfferAction } from "./offers.ts";
 import { recordResponseSme, supplierSme } from "./product-data.ts";
+import { effortPrompt, effortSubmissionScript, observedEffortTracking } from "./effort.ts";
 
 // The portal's secondary-confirmation boundary is a local simulator only; it never receives a real geo-secondary
 // receipt. SYNTHETIC_SECONDARY_CONFIRMATION=late or missing simulates a confirmation that misses the timeout.
@@ -45,6 +46,8 @@ const words = {
     smeResponse: "Kinnita VKE staatus selle pakkumuse jaoks", smeChoose: "Vali staatus",
     smeYes: "Jah", smeNo: "Ei", smeUnknown: "Teadmata", smeSave: "Salvesta VKE deklaratsioon",
     smeInvalid: "Vali kehtiv VKE staatus.", smeConflict: "Selle toimingu VKE kinnitus on juba salvestatud.",
+    effortTitle: "Pakkuja tööaja eneseraport", effortQuestion: "Kui palju aega kulus selle vastuse ettevalmistamiseks?",
+    effortHours: "Tunnid", effortSubmit: "Salvesta eneseraport", effortSaved: "Aitäh. Eneseraport salvestati.", effortFailed: "Eneseraportit ei salvestatud.",
     reviews: "Vaidlustuste register",
   },
   en: {
@@ -75,6 +78,8 @@ const words = {
     smeResponse: "Reconfirm SME status for this offer", smeChoose: "Choose a status",
     smeYes: "Yes", smeNo: "No", smeUnknown: "Unknown", smeSave: "Save SME declaration",
     smeInvalid: "Choose a valid SME status.", smeConflict: "SME confirmation for this action has already been recorded.",
+    effortTitle: "Supplier effort self-report", effortQuestion: "How much time did you spend preparing this response?",
+    effortHours: "Hours", effortSubmit: "Save self-report", effortSaved: "Thank you. The self-report was saved.", effortFailed: "The self-report was not saved.",
     reviews: "Review-application register",
   },
 } as const;
@@ -111,13 +116,18 @@ function redirect(res: ServerResponse, path: string): void {
 }
 
 // `back` is where the language selector returns to. A refused POST has no page of its own, so its caller names one.
-export function page(req: IncomingMessage, res: ServerResponse, status: number, title: string, content: string, role: "officer" | "supplier" | "visitor", back?: string): void {
+type EffortTracking = { caseReference: string; activity: string; responseReference?: string };
+export function page(req: IncomingMessage, res: ServerResponse, status: number, title: string, content: string,
+  role: "officer" | "supplier" | "visitor", back?: string, tracking?: EffortTracking): void {
   const lang = locale(req), t = words[lang];
   const path = back ?? (req.method === "GET" ? new URL(req.url ?? "/", "http://localhost").pathname : "/workspace");
   // Someone who has not entered in a role is offered only the way back to the start, never a page that would refuse them.
   const start = `<a href="/workspace">${t.welcome}</a>`;
   const nav = role === "officer" ? `<a href="/workspace/officer">${t.cases}</a>${start}`
     : role === "supplier" ? `<a href="/workspace/supplier">${t.supplier}</a>${start}` : start;
+  const effortTracking = tracking ? observedEffortTracking(tracking.caseReference, tracking.activity,
+    tracking.responseReference, lang) : "";
+  const promptScript = tracking && content.includes("data-effort-prompt") ? effortSubmissionScript : "";
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
     ...(OUTCOME.test(req.headers.cookie ?? "") ? { "set-cookie": "workspace_outcome=; SameSite=Strict; Path=/; Max-Age=0" } : {}) });
   res.end(`<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -134,7 +144,8 @@ export function page(req: IncomingMessage, res: ServerResponse, status: number, 
     <nav aria-label="${t.nav}">${nav}</nav><form class="language" method="post" action="/workspace/language" aria-label="${t.languageLabel}">
     <input type="hidden" name="return" value="${escape(path)}">
     <button name="language" value="et" lang="et"${lang === "et" ? ' aria-current="true"' : ""}>Eesti</button>
-    <button name="language" value="en" lang="en"${lang === "en" ? ' aria-current="true"' : ""}>English</button></form></div></header><main id="main" tabindex="-1"><h1>${escape(title)}</h1>${content}</main></body></html>`);
+    <button name="language" value="en" lang="en"${lang === "en" ? ' aria-current="true"' : ""}>English</button></form></div></header><main id="main" tabindex="-1"><h1>${escape(title)}</h1>${content}</main>
+    ${effortTracking}${promptScript}</body></html>`);
 }
 
 /** `reason` says why a requirements action was refused with a conflict, so the page can name that one reason. */
@@ -219,7 +230,8 @@ export async function handleWorkspace(
       <p role="status"${focusOutcome(req, "saved", "approved")}>${t.status}: ${approved ? t.approved : t.draft}</p>
       ${permissions.edit ? `<form method="post" action="/cases/${reference}/edit">${hidden}<label>${t.correct} <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label><button>${t.save}</button></form>` : ""}
       ${permissions.approve && !approved ? `<form method="post" action="/cases/${reference}/approve">${hidden}<button>${t.approve}</button></form>` : ""}</section>
-      ${user === "officer-case-001" ? `<p><a href="/review-applications/page?case=${encodeURIComponent(reference)}">${t.reviews}</a></p>` : ""}`, "officer"); return true;
+      ${user === "officer-case-001" ? `<p><a href="/review-applications/page?case=${encodeURIComponent(reference)}">${t.reviews}</a></p>` : ""}`,
+    "officer", undefined, { caseReference: reference, activity: "case-review" }); return true;
   }
   const supplier = /^\/workspace\/supplier(?:\/(SYN-LIMIT-00[12])\/([A-Za-z0-9-]+)(\/sign|\/submit)?)?$/.exec(url.pathname);
   if (supplier) {
@@ -301,6 +313,13 @@ export async function handleWorkspace(
         <label>${t.smeResponse}<select name="sme_status" required><option value="">${t.smeChoose}</option>
         <option value="yes">${t.smeYes}</option><option value="no">${t.smeNo}</option><option value="unknown">${t.smeUnknown}</option></select></label>
         <button>${t.submit}</button></form>` : "";
+      const effortComplete = db.prepare("SELECT 1 FROM effort_completeness WHERE case_reference = ? AND subject = ?")
+        .get(caseId, person.organisation);
+      const effortSurvey = shown?.status === "accepted" && !effortComplete
+        ? effortPrompt(caseId, person.organisation, "response-submission", {
+          title: t.effortTitle, question: t.effortQuestion, hours: t.effortHours, submit: t.effortSubmit,
+          saved: t.effortSaved, failed: t.effortFailed,
+        }) : "";
       page(req, res, 200, t.offer, `<p><a href="/workspace/supplier">${t.back}</a></p><section class="card">
         <p>${t.cases}: ${escape(caseId)}</p><p>${t.version}: ${escape(version)}</p><p>${t.status}: ${offer.status === "draft" ? t.draft : offer.status === "accepted" ? t.accepted : escape(offer.status)}</p>
         <p>${t.content}: ${escape(offer.content)}</p><p>${t.amount}: ${escape(offer.amount_eur)} EUR</p><p><strong>${t.disclaimer}</strong></p>
@@ -309,7 +328,8 @@ export async function handleWorkspace(
         ${shown ? `<p role="status"${url.searchParams.has("action") ? FOCUSED : ""}>${t.submission}: ${outcome(shown)} — ${escape(shown.action_id)}</p>` : ""}
         ${attempts.length > 1 ? `<ul>${attempts.filter((a) => a !== shown).map((a) => `<li>${outcome(a)} — ${escape(a.action_id)}</li>`).join("")}</ul>` : ""}
         ${offer.status === "draft" && !signed && mayAct ? `<form method="post" action="${path}/sign"><input type="hidden" name="version" value="${escape(version)}"><input type="hidden" name="content_hash" value="${hash(offer)}"><button>${t.sign}</button></form>` : ""}
-        ${submitForm}</section>`, "supplier"); return true;
+        ${submitForm}</section>${effortSurvey}`, "supplier", path,
+      { caseReference: caseId, activity: "response-preparation", responseReference: version }); return true;
     }
   }
   page(req, res, 404, t.missing, "", "officer"); return true;

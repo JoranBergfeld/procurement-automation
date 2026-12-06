@@ -120,20 +120,21 @@ test("the supplier portal records an organisation declaration and reconfirms it 
     assert.match(signed, /Reconfirm SME status for this offer/);
     assert.match(signed, /name="sme_status" required/);
     const submitted = await p.press(signed, "Submit offer", supplier, "en", (values) => {
-      values.set("sme_status", "no"); return values;
+      values.set("sme_status", "unknown"); return values;
     });
     assert.equal(submitted.status, 303);
     assert.match(submitted.html, /Accepted/);
+    assert.match(submitted.html, /Supplier effort self-report/);
     const actionId = new URL(submitted.location, "http://example.test").searchParams.get("action");
     const evidence = await (await p.request(`/supplier/cases/SYN-LIMIT-001/sme?action_id=${actionId}`, supplier)).json();
-    assert.deepEqual([evidence.status, evidence.actionId, evidence.provenance.method], ["no", actionId, "response-reconfirmation"]);
+    assert.deepEqual([evidence.status, evidence.actionId, evidence.provenance.method], ["unknown", actionId, "response-reconfirmation"]);
     assert.equal((await (await p.request("/supplier/organisation/sme", supplier)).json()).status, "yes");
 
     const changedReplay = await p.press(signed, "Submit offer", supplier, "en", (values) => {
       values.set("sme_status", "yes"); return values;
     });
     assert.equal(changedReplay.status, 409);
-    assert.equal((await (await p.request(`/supplier/cases/SYN-LIMIT-001/sme?action_id=${actionId}`, supplier)).json()).status, "no");
+    assert.equal((await (await p.request(`/supplier/cases/SYN-LIMIT-001/sme?action_id=${actionId}`, supplier)).json()).status, "unknown");
   } finally {
     await p.stop();
   }

@@ -1,6 +1,6 @@
 # Campaign measurement and reporting
 
-**Status:** Implemented for synthetic campaign exports and run on both deployed campaigns in prod-sim on 2026-12-06. The final one (`C261206034708`, build `2de008c`) is current: 12 tender runs measured, none excluded, one flagged as incomplete, and the SQL recompute agrees. The first (`C261206004139`) is kept for reference.
+**Status:** Implemented for synthetic campaign exports and run on both deployed campaigns in prod-sim on 2026-12-06. The final one (`C261206034708`, build `2de008c`) is current: 12 tender runs measured, none excluded, one flagged as incomplete, and the SQL recompute agrees. The first (`C261206004139`) is kept for reference. The #147 observed-effort amendment below is implemented synthetically and remains pending owner ratification and legal review.
 
 ## Decision
 
@@ -36,6 +36,12 @@ The six reporting contracts (KPI-001, KPI-002, OUTCOME-001, OUTCOME-002, VALUE-0
     - Fields that appear only in some states are shape rules taken from the contracts' views. `tests/end-to-end/contract-views.test.mjs` shows another state for each projection and shape rule.
     - Several checks observe product constants (`compliance_assessment`, `roi`, `payback`, `npv`, the "not cash" flags). They show the product makes no such claim and cannot fail unless the product changes.
 
+15. **Draft amendment for #147: observed active time is an independent signal.** Preserve explicit buyer and supplier self-reports under the #54 measurement decision; add workspace active time alongside them, never in place of them. The synthetic workspace records bounded intervals only while the page is visible, focused and recently active, by user, case and activity; supplier records also carry the response version. Campaign outputs show observed-time totals and coverage separately from self-reports. The existing campaign supplier denominator remains at supplier-response granularity, so observed supplier coverage is mapped to that population and the response-version detail remains visible.
+
+This amendment is a delegated implementation proposal pending owner ratification, not a settled measurement policy. It does not determine a lawful basis, retention period, employee-monitoring classification or approved notice. The synthetic interface warns that real-user monitoring requires owner and legal approval; this warning is not a privacy notice or legal basis. The workspace has no real case-close transition, so the buyer prompt currently follows the latest simulated award signature, which is not a legally effective signature or proof of case closure. Do not treat either behavior as approved for real users. See [observed-effort monitoring assumptions](../assumptions/observed-effort-monitoring.md).
+
+**Default-off safeguard:** Observed-effort capture is disabled unless the server is explicitly configured with `OBSERVED_EFFORT_ENABLED=true`, including in test, qualification and prod-sim. With the flag absent or set to any other value, workspace pages omit the tracker and the ingestion endpoint refuses observations. The flag is for authorised synthetic exercises only; it is not legal approval, does not verify users are synthetic, and does not erase existing observations. Self-reports remain available. This delegated safeguard awaits owner ratification.
+
 ## Context
 
 The existing reports used closed fictional fixtures and stated that a future adapter must establish provenance and completeness before using product data. The tender campaign runs varied synthetic tenders in the deployed prod-sim environment, each in its own workspace. Its stages reuse the product's fixed fixture tenders, so one run combines a need case, an offer tender and the seeded review tender.
@@ -57,6 +63,8 @@ The existing reports used closed fictional fixtures and stated that a future ada
 - The figures come from one campaign, the final deployed one. A run declared incomplete keeps its declared effort and its started response in the KPI figures; whether declared effort should be dropped for a run that did no work is open. Owner: unknown.
 - Why one run per mode ended without a signed award (the revision and withdrawal tender when scripted, the late-offer tender when model-driven). Owner: campaign session.
 - Contract acceptance for KPI-001/002, OUTCOME-001/002 and VALUE-001/002 needs journeys run in the deployed environment with real models and independently protected evidence. The local runs used a stand-in for the model-driven actor.
+- The #147 amendment, the real-user privacy notice, lawful basis, monitoring classification and retention require owner/legal review before real-user collection. Owner: repository owner and a legal/privacy reviewer to be identified; trigger: before any real-user deployment.
+- The simulated award signature is only the available prompt point in this product, not an accepted definition of real case close. Owner: unknown; trigger: before adapting the prompt for real users.
 - See the [campaign measurement assumptions](../assumptions/campaign-measurement.md).
 
 ## Sources

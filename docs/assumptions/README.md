@@ -31,6 +31,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Public-data no-agent baseline](public-data-no-agent-baseline.md) - conditional matching bands, quarter and post-reform publication proxy; comparability remains unverified.
 - [Successor platform sequencing](successor-platform-sequencing.md) - conditional sequencing premises; real-use approval and benefits remain unverified.
 - [Campaign measurement](campaign-measurement.md)
+- [Observed-effort monitoring](observed-effort-monitoring.md) - capture defaults off; synthetic active time is a limited signal and real-user use remains unapproved.
 - [Fabric KPI reporting](fabric-kpi-reporting.md)
 - [eForms notice validation](eforms-notice-validation.md)
 - [Foundry inference](foundry-inference.md) - conditional data boundary, served model and separate deployment quota assumptions.

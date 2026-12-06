@@ -14,7 +14,7 @@ Campaign labels previously supplied workflow, buyer context, competitiveness and
 
 ## Consequences and outstanding work
 
-The adapter records accepted responses available at the report cutoff, including delayed acceptance, and the latest accepted response available for each bidder. Case creation snapshots are not updated by later changes. Agent, guardrail, audit and incident summaries still describe full exported images, not historical snapshots at an earlier `asOf`.
+The adapter records accepted responses available at the report cutoff, including delayed acceptance, and the latest accepted response available for each bidder. Observed-effort coverage uses the same case and response cutoff. Case creation snapshots are not updated by later changes. Agent, guardrail, audit and incident summaries still describe full exported images, not historical snapshots at an earlier `asOf`.
 
 The existing campaign composes a need case, an offer tender and a separate seeded review tender; its awards do not evaluate the same offers as its submission stage. The supplier-agent journey does not automatically reconfirm SME status, and its representative may lack `submit-offer` authority. Those submissions remain unknown until an authorised representative confirms them. Earlier campaign exports lack the new product fields; existing published figures are historical and cannot be relabelled as product-backed without new evidence.
 

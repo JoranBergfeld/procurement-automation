@@ -60,7 +60,7 @@ test("SME participation uses the latest accepted response at the report cutoff, 
       'SYN-MUNICIPAL-001', 'local-authority', 1, ?, ?)`, reference, JSON.stringify(provenance), "2026-12-01T08:00:00.000Z");
     for (const at of timestamps.slice(0, 3)) w.submission(tender, "org-amber-pine", at, "accepted");
     w.submission(tender, "org-silver-birch", timestamps[3], "accepted");
-    for (const [index, status] of ["yes", "no"].entries()) w.sql(`INSERT INTO response_sme_confirmations VALUES
+    for (const [index, status] of ["yes", "no", "unknown"].entries()) w.sql(`INSERT INTO response_sme_confirmations VALUES
       (?, 'org-amber-pine', ?, ?, 'supplier-self-declaration', 'response-reconfirmation', 'supplier-amber-pine', ?)`,
     tender, `${tender}-org-amber-pine-${timestamps[index]}`, status, timestamps[index]);
     w.sql("INSERT INTO offer_confirmations VALUES (?, '{}', ?)",
@@ -84,6 +84,8 @@ test("SME participation uses the latest accepted response at the report cutoff, 
   assert.deepEqual([outcome("2026-12-01T12:30:00.000Z").sme.yes, outcome("2026-12-01T12:30:00.000Z").sme.no,
     outcome("2026-12-01T12:30:00.000Z").sme.unknown, outcome("2026-12-01T12:30:00.000Z").sme.participationFraction],
   [0, 0, 1, "unknown"]);
+  assert.equal(campaignOutcomes(campaign, "2026-12-01T12:30:00.000Z")
+    .provenance.units[0].smeByBidder["org-amber-pine"].provenance.method, "response-reconfirmation");
   const audit = campaignOutcomes(campaign, "2026-12-01T11:50:00.000Z").provenance.units[0];
   assert.deepEqual(audit.bidders, ["org-amber-pine"]);
   assert.equal(audit.smeByBidder["org-amber-pine"].actionId, `${tender}-org-amber-pine-${timestamps[1]}`);
