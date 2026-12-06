@@ -21,21 +21,33 @@ The delegated implementation order is published tenders first, then below-simple
 
 ## Transformation Objective
 
-Create a framework in which a government buying agent publishes structured requirements, supplier agents respond and clarify, agents negotiate within rule-bounded envelopes, and the evaluation agent produces a legally compliant award recommendation for the human procurement officer.
+Create a framework in which agents propose structured requirements,
+clarifications, negotiation positions within rule-bounded envelopes and
+offer assessments. Authorised people approve the applicable actions and make
+the procurement and award decisions.
 
 ## Agentic Architecture Brief
 
-| Agent | Owns end-to-end | Autonomy level |
+The synthetic pilot and proposed production targets use the
+[project's autonomy decision](decisions/agent-autonomy.md). Production targets
+are pending owner ratification, legal review and qualification; they do not
+authorise real procurements.
+
+| Agent | Current scope | Pilot and proposed production target |
 |---|---|---|
-| Requirement Structuring Agent | Turns need into eForms-compliant machine-readable specification | L3 — acts, officer approves |
-| Buyer Negotiation Agent | Runs clarification and negotiation within statutory rules | L3 — acts within envelope |
-| Supplier Agent SDK | Reference agent SMEs can adopt to respond and negotiate | external |
-| Evaluation Agent | Scores offers against published criteria with full traceability | L2 — recommend |
-| Audit & Transparency Agent | Publishes negotiation logs and award rationale | L4 — autonomous |
+| Requirement Structuring Agent | Proposes requirements and a locally validated notice draft | L2; an officer accepts the proposal before drafts are applied, then separately approves requirements and publication |
+| Buyer Negotiation Agent | Proposes a reviewed clarification or an in-envelope negotiation position | L2; an officer approves the exact proposal before distribution |
+| Supplier Agent SDK | External clients and a reference supplier agent | Reference agent: L3 for scoped questions, L2 for offer submission; external clients are not classified by the government platform |
+| Evaluation Agent | Proposes offer assessments and comparison rationale | L2; an officer decides eligibility, scores and award |
+| Audit & Transparency Agent | Proposes a cited internal summary | L2; an authorised person approves internal publication; no autonomous external publication |
 
-**Orchestration:** Protocol-based A2A interaction (MCP/A2A) over X-Road with signed messages; statutory rules encoded as a negotiation envelope that neither agent may exceed; officer signs the award.
+**Orchestration:** The target is protocol-based A2A interaction over X-Road with signed messages; the current local stub and reference SDK are not that target ([#144](https://github.com/JoranBergfeld/procurement-automation/issues/144)). Negotiation is constrained by the recorded policy and case envelope; an officer signs the award.
 
-**Governance, safety and evaluation:** Equal treatment and transparency principles enforced by protocol; complete logs available to bidders and courts; EU AI Act rules for public-sector AI; open-source supplier SDK.
+**Governance, safety and evaluation:** Suppliers receive only their authorised
+records, subject to applicable disclosure duties. Authorised staff supply
+evidence to review bodies and courts; they are not given tenant access.
+The internal agent summary does not establish log completeness or integrity.
+AI Act classification and applicable duties require review.
 
 ## Expected Outcomes
 
@@ -43,7 +55,7 @@ The hypothesis is that agent assistance can reduce buyer effort and, for publish
 
 ## Why Now (2026–2028)
 
-The Interoperable Europe Act (in force since April 2024) mandates interoperability assessments and supports regulatory sandboxes; Estonia's X-Road and eForms already make procurement machine-readable, so agent-to-agent negotiation can be piloted now.
+The Interoperable Europe Act (in force since April 2024) mandates interoperability assessments and supports regulatory sandboxes. Estonia's X-Road and eForms provide a basis for a future pilot, subject to verified interoperability, qualification and lawful deployment.
 
 ## Business Case
 

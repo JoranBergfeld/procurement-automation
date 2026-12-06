@@ -7,12 +7,12 @@ import { proposeRequirements } from "../../src/officer-workspace/requirements.ts
 import { qualificationAttemptFromRun } from "../../src/agent-runtime/runtime.ts";
 import { readFile } from "node:fs/promises";
 
-test("live Foundry L3 inference proposes synthetic drafts without any approval or publication", {
+test("live Foundry L2 inference proposes synthetic drafts without any approval or publication", {
   skip: process.env.FOUNDRY_LIVE_TEST !== "1",
 }, async (t) => {
   const db = new DatabaseSync(":memory:");
   initializeWorkspace(db);
-  const reference = "L3-LIVE-SYNTHETIC";
+  const reference = "L2-LIVE-SYNTHETIC";
   db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run(reference,
     "A fictional buyer needs 12 standard notebooks for ordinary office use. Prepare a draft for human review.",
     "officer-case-001", new Date().toISOString());

@@ -90,7 +90,10 @@ test("the buyer agent drafts an in-envelope position, and only the officer's app
   assert.equal((await agent({ ...approval, output_hash: "stale" })).status, 409);
   assert.equal((await agent({ ...approval, message_hash: "0".repeat(64) })).status, 409);
   assert.equal((await agent(approval, "supplier-amber-pine")).status, 403);
+  assert.equal((await agent(approval, "agent:buyer-negotiation")).status, 403);
+  assert.deepEqual((await audit()).positions, []);
   assert.deepEqual(await supplierMessages("supplier-amber-pine"), []);
+  assert.deepEqual(await supplierMessages("supplier-silver-birch"), []);
 
   assert.equal((await agent(approval)).status, 200);
   assert.equal((await agent({ operation: "apply", run_id: run.runId })).status, 200);
