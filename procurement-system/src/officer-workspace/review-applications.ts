@@ -140,19 +140,24 @@ export function disputeSummary(cases: string[], snapshot: ReturnType<typeof revi
   };
 }
 
-export async function handleReviewApplications(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string): Promise<boolean> {
+export async function handleReviewApplications(
+  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
+  mayEditCase?: (reference: string) => boolean,
+): Promise<boolean> {
   if (url.pathname !== "/review-applications" && !url.pathname.startsWith("/review-applications/")) return false;
-  // This is a synthetic-only assignment, not a real case authorization model.
-  if (user !== "officer-case-001") { json(res, 403, { status: "denied" }); return true; }
+  if (!mayEditCase && user !== "officer-case-001") { json(res, 403, { status: "denied" }); return true; }
+  const allowed = mayEditCase ?? (() => true);
   const match = /^\/review-applications\/([0-9a-f-]{36})$/.exec(url.pathname);
   if (req.method === "GET" && url.pathname === "/review-applications/page") {
     const reference = url.searchParams.get("case") ?? "";
+    if (!allowed(reference)) { json(res, 403, { status: "denied" }); return true; }
     if (!db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) { json(res, 404, { status: "unknown-case" }); return true; }
     registerPage(db, req, res, reference);
     return true;
   }
   if (req.method === "GET" && url.pathname === "/review-applications") {
     const reference = url.searchParams.get("case") ?? "";
+    if (!allowed(reference)) { json(res, 403, { status: "denied" }); return true; }
     if (!db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) { json(res, 404, { status: "unknown-case" }); return true; }
     const snapshot = reviewRegisterSnapshot(db, [reference], new Date().toISOString());
     const show = ({ evidence_request_ids_json, ...row }: Application) =>
@@ -166,6 +171,7 @@ export async function handleReviewApplications(db: DatabaseSync, req: IncomingMe
   if (req.method !== "POST") { json(res, 405, { status: "method-not-allowed" }); return true; }
   const values = await form(req);
   const reference = values.get("case")?.trim() ?? "";
+  if (!allowed(reference)) { json(res, 403, { status: "denied" }); return true; }
   if (!db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) { json(res, 404, { status: "unknown-case" }); return true; }
   const now = new Date().toISOString();
   if (url.pathname === "/review-applications/coverage") {

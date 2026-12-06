@@ -8,6 +8,14 @@ import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { deliveryRuleContext } from "../../src/campaign/fixtures/negotiation.ts";
+import { negotiationRules } from "../../src/officer-workspace/negotiation-rules.ts";
+import { canonical } from "../../src/officer-workspace/evidence-delivery.ts";
+import { createOfficerServer } from "../../src/officer-workspace/server.ts";
+import { resolveAuthConfig } from "../../src/identity/config.ts";
+import { initializeWorkspace } from "../../src/storage/initialize.ts";
+import { openLocalWorkspace } from "../../src/storage/workspace.ts";
+import { fakeProductInference } from "../campaign/support.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const tenant = "24eab5ed-cc38-4964-b9d4-e6c478353360";
@@ -105,6 +113,28 @@ async function start(extraEnv) {
       child.kill();
       await new Promise((r) => (child.exitCode === null ? child.on("exit", r) : r()));
       await rm(directory, { recursive: true, force: true });
+    },
+  };
+}
+
+async function startWithInference() {
+  const store = await openLocalWorkspace(":memory:", initializeWorkspace);
+  const inference = fakeProductInference();
+  const server = createOfficerServer(store, inference, { auth: resolveAuthConfig(entraEnv(), false) });
+  server.listen(0, "127.0.0.1");
+  await new Promise((resolveListen) => server.once("listening", resolveListen));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  return {
+    inference, store,
+    get: (path, headers = {}) => fetch(base + path, { redirect: "manual", headers }),
+    post: (path, body, headers = {}) => fetch(base + path, {
+      method: "POST", redirect: "manual", body: new URLSearchParams(body).toString(),
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: publicBaseUrl, ...headers },
+    }),
+    async stop() {
+      server.closeAllConnections();
+      await new Promise((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()));
+      await store.close();
     },
   };
 }
@@ -782,6 +812,913 @@ test("reviewers and staff can read assigned cases but cannot edit or approve the
   }
 });
 
+test("case limits use Entra roles, supplier membership and current assignments", async () => {
+  const server = await start(entraEnv());
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    for (const [subject, role, organisation] of [
+      [oid.officer, "Procurement.Officer", "org-north"],
+      [oid.auditor, "Procurement.Auditor", "org-north"],
+      [oid.supplier, "Supplier.Representative", "org-amber-pine"],
+    ]) {
+      assert.equal((await server.post("/admin/accounts", { oid: subject, role, organisation }, asAdmin)).status, 303);
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "grant",
+      }, asAdmin)).status, 303);
+    }
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    const auditor = await signIn(server, oid.auditor, ["Procurement.Auditor"]);
+    const supplier = await signIn(server, oid.supplier, ["Supplier.Representative"]);
+    const asOfficer = { cookie: officer.session };
+    const asAuditor = { cookie: auditor.session };
+    const asSupplier = { cookie: supplier.session };
+    const officerRoutes = [
+      ["GET", "/limits/{case}", undefined, 200],
+      ["GET", "/cases/{case}/limits", undefined, 200],
+      ["POST", "/limits/{case}/publish", {
+        policy_version: "policy-limits-v3", maximum_total_value_eur: "85000", maximum_negotiation_adjustment_eur: "12000",
+      }, 201],
+      ["POST", "/limits/{case}/actions", {
+        action: "record-value-commitment", value_eur: "80000", case_limits_version: "case-limits-v1",
+      }, 200],
+      ["POST", "/limits/{case}/amendments", {
+        policy_version: "policy-limits-v3", maximum_total_value_eur: "80000", maximum_negotiation_adjustment_eur: "10000",
+        case_limits_version: "case-limits-v1", reason: "Synthetic narrowing",
+      }, 201],
+    ];
+    const request = (reference, [method, pattern, body], headers) => {
+      const path = pattern.replaceAll("{case}", reference);
+      return method === "GET" ? server.get(path, headers) : server.post(path, body, headers);
+    };
+    for (const route of officerRoutes) {
+      assert.equal((await request("SYN-LIMIT-002", route, asOfficer)).status, 403, route[1]);
+      assert.equal((await request("SYN-LIMIT-001", route, asOfficer)).status, route[3], route[1]);
+    }
+    const auditRoute = ["GET", "/audit/cases/{case}"];
+    assert.equal((await request("SYN-LIMIT-001", auditRoute, asAuditor)).status, 200);
+    assert.equal((await request("SYN-LIMIT-002", auditRoute, asAuditor)).status, 403);
+    const supplierRoutes = [["GET", "/supplier/cases/{case}"], ["GET", "/supplier/limits/{case}"]];
+    for (const route of supplierRoutes) {
+      const response = await request("SYN-LIMIT-001", route, asSupplier);
+      assert.equal(response.status, 200, route[1]);
+      assert.doesNotMatch(await response.text(), /maximum_negotiation_adjustment|10000/);
+      assert.equal((await request("SYN-LIMIT-002", route, asSupplier)).status, 403, route[1]);
+    }
+    for (const subject of [oid.officer, oid.auditor, oid.supplier]) {
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "revoke",
+      }, asAdmin)).status, 303);
+    }
+    for (const route of officerRoutes) assert.equal((await request("SYN-LIMIT-001", route, asOfficer)).status, 403, route[1]);
+    assert.equal((await request("SYN-LIMIT-001", auditRoute, asAuditor)).status, 403);
+    for (const route of supplierRoutes) assert.equal((await request("SYN-LIMIT-001", route, asSupplier)).status, 403, route[1]);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("clarification routes preserve case and supplier scope through Entra grants and revocation", async () => {
+  const server = await start(entraEnv());
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    for (const [subject, role, organisation] of [
+      [oid.officer, "Procurement.Officer", "org-north"],
+      [oid.auditor, "Procurement.Auditor", "org-north"],
+      [oid.supplier, "Supplier.Representative", "org-amber-pine"],
+    ]) {
+      assert.equal((await server.post("/admin/accounts", { oid: subject, role, organisation }, asAdmin)).status, 303);
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "grant",
+      }, asAdmin)).status, 303);
+    }
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    const auditor = await signIn(server, oid.auditor, ["Procurement.Auditor"]);
+    const supplier = await signIn(server, oid.supplier, ["Supplier.Representative"]);
+    const asOfficer = { cookie: officer.session };
+    const asAuditor = { cookie: auditor.session };
+    const asSupplier = { cookie: supplier.session };
+    assert.equal((await server.post("/limits/SYN-LIMIT-001/publish", {
+      policy_version: "policy-limits-v3", maximum_total_value_eur: "85000", maximum_negotiation_adjustment_eur: "12000",
+    }, asOfficer)).status, 201);
+    const supplierRoutes = [
+      ["GET", "/supplier/cases/{case}/questions"],
+      ["GET", "/supplier/cases/{case}/clarifications"],
+      ["POST", "/supplier/cases/{case}/questions"],
+    ];
+    const officerRoutes = [
+      ["GET", "/cases/{case}/clarifications"],
+      ["GET", "/cases/{case}/clarification-agent"],
+      ["POST", "/cases/{case}/clarification-agent"],
+      ["POST", "/cases/{case}/clarification-clearances"],
+      ["POST", "/cases/{case}/clarifications"],
+    ];
+    const auditRoute = ["GET", "/audit/clarifications/{case}"];
+    const request = (reference, [method, pattern], headers, body = {}) => {
+      const path = pattern.replaceAll("{case}", reference);
+      return method === "GET" ? server.get(path, headers) : server.post(path, body, headers);
+    };
+    for (const route of supplierRoutes) assert.equal((await request("SYN-LIMIT-002", route, asSupplier)).status, 403, route[1]);
+    for (const route of officerRoutes) assert.equal((await request("SYN-LIMIT-002", route, asOfficer)).status, 403, route[1]);
+    assert.equal((await request("SYN-LIMIT-002", auditRoute, asAuditor)).status, 403);
+    const questionResponse = await request("SYN-LIMIT-001", supplierRoutes[2], asSupplier, { text: "Private delivery question" });
+    assert.equal(questionResponse.status, 201);
+    const { question_id } = await questionResponse.json();
+    assert.equal((await request("SYN-LIMIT-001", supplierRoutes[0], asSupplier)).status, 200);
+    assert.equal((await request("SYN-LIMIT-001", officerRoutes[0], asOfficer)).status, 200);
+    assert.equal((await request("SYN-LIMIT-001", officerRoutes[1], asOfficer)).status, 200);
+    assert.equal((await request("SYN-LIMIT-001", officerRoutes[2], asOfficer)).status, 400);
+    const review = { question_id, clarification: "Delivery in ten days", case_limits_version: "case-limits-v1" };
+    assert.equal((await request("SYN-LIMIT-001", officerRoutes[3], asOfficer, { ...review, confirm_review: "yes" })).status, 201);
+    assert.equal((await request("SYN-LIMIT-001", officerRoutes[4], asOfficer, review)).status, 201);
+    const disclosed = await request("SYN-LIMIT-001", supplierRoutes[1], asSupplier);
+    assert.equal(disclosed.status, 200);
+    assert.match(await disclosed.text(), /Delivery in ten days/);
+    const audit = await request("SYN-LIMIT-001", auditRoute, asAuditor);
+    assert.equal(audit.status, 200);
+    assert.match((await audit.json()).clearances[0].approved_by, /^person-/);
+    for (const subject of [oid.officer, oid.auditor, oid.supplier]) {
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "revoke",
+      }, asAdmin)).status, 303);
+    }
+    for (const route of supplierRoutes) assert.equal((await request("SYN-LIMIT-001", route, asSupplier)).status, 403, route[1]);
+    for (const route of officerRoutes) assert.equal((await request("SYN-LIMIT-001", route, asOfficer)).status, 403, route[1]);
+    assert.equal((await request("SYN-LIMIT-001", auditRoute, asAuditor)).status, 403);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("escalation decisions and reviewer queues remain within assigned cases", async () => {
+  const server = await startWithInference();
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    for (const [subject, role] of [
+      [oid.officer, "Procurement.Officer"], [oid.stranger, "Procurement.Reviewer"], [oid.auditor, "Procurement.Auditor"],
+    ]) {
+      assert.equal((await server.post("/admin/accounts", { oid: subject, role, organisation: "org-north" }, asAdmin)).status, 303);
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-ESC-001", action: "grant",
+      }, asAdmin)).status, 303);
+    }
+    assert.equal((await server.post(`/admin/accounts/${oid.officer}/case-assignments`, {
+      case: "SYN-ESC-002", action: "grant",
+    }, asAdmin)).status, 303);
+    assert.equal((await server.post(`/admin/accounts/${oid.stranger}/case-assignments`, {
+      case: "SYN-LIMIT-001", action: "grant",
+    }, asAdmin)).status, 303);
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    const reviewer = await signIn(server, oid.stranger, ["Procurement.Reviewer"]);
+    const auditor = await signIn(server, oid.auditor, ["Procurement.Auditor"]);
+    const asOfficer = { cookie: officer.session };
+    const asReviewer = { cookie: reviewer.session };
+    const asAuditor = { cookie: auditor.session };
+    assert.equal((await server.get("/officer/cases/SYN-LIMIT-001/limits-review", asReviewer)).status, 200);
+    assert.equal((await server.get("/officer/cases/SYN-LIMIT-002/limits-review", asReviewer)).status, 403);
+    assert.equal((await server.post("/cases/SYN-ESC-001/escalations", {
+      reason: "Synthetic eligibility uncertainty", kind: "mandatory-eligibility",
+    }, asOfficer)).status, 303);
+    assert.equal((await server.post("/cases/SYN-ESC-002/escalations", {
+      reason: "Other case secret", kind: "manual",
+    }, asOfficer)).status, 303);
+    const queue = await server.get("/escalations", asReviewer);
+    assert.equal(queue.status, 200);
+    const queueText = await queue.text();
+    assert.match(queueText, /SYN-ESC-001-ESCALATION/);
+    assert.match(queueText, /href="\/cases\/SYN-ESC-001"/);
+    assert.doesNotMatch(queueText, /SYN-ESC-002|Other case secret/);
+    assert.equal((await server.get("/cases/SYN-ESC-001", asReviewer)).status, 200);
+    assert.equal((await server.post("/cases/SYN-ESC-001/edit", { quantity: "3" }, asReviewer)).status, 403);
+    assert.equal((await server.post("/cases/SYN-ESC-001/steps/eligibility-review/complete", {}, asOfficer)).status, 409);
+    assert.equal((await server.post("/cases/SYN-ESC-001/steps/administrative-check/complete", {}, asOfficer)).status, 303);
+    assert.equal((await server.post("/escalations/SYN-ESC-002-ESCALATION/review", {}, asReviewer)).status, 403);
+    const action = "/escalations/SYN-ESC-001-ESCALATION";
+    assert.equal((await server.post(`${action}/review`, {}, asReviewer)).status, 303);
+    assert.equal((await server.post(`${action}/awaiting-information`, {}, asReviewer)).status, 303);
+    assert.equal((await server.post(`${action}/review`, {}, asReviewer)).status, 303);
+    assert.equal((await server.post(`${action}/decision`, {
+      outcome: "proceed", rationale: "Cannot waive this guardrail",
+    }, asReviewer)).status, 409);
+    assert.equal((await server.post(`${action}/decision`, {
+      outcome: "transfer", rationale: "Need a senior reviewer", target_role: "senior-procurement-reviewer",
+    }, asReviewer)).status, 403);
+    assert.equal((await server.post(`${action}/decision`, {
+      outcome: "return", rationale: "Provide the missing evidence", named_recipient: "case officer",
+      specified_action: "Request the evidence",
+    }, asReviewer)).status, 303);
+    const evidence = await server.get("/audit/cases/SYN-ESC-001", asAuditor);
+    assert.equal(evidence.status, 200);
+    const decision = (await evidence.json()).escalations[0].decision_record;
+    assert.equal(decision.actor_role, "procurement-reviewer");
+    assert.equal(decision.authority_current_and_sufficient, true);
+    assert.equal(decision.typed_outcome, "return");
+    assert.equal((await server.post("/cases/SYN-ESC-001/escalations", {
+      reason: "Synthetic follow-up", kind: "manual",
+    }, asOfficer)).status, 303);
+    const followUp = "/escalations/SYN-ESC-001-ESC-2";
+    assert.equal((await server.post(`${followUp}/review`, {}, asReviewer)).status, 303);
+    assert.equal((await server.post(`${followUp}/decision`, {
+      outcome: "proceed", rationale: "The synthetic issue is resolved",
+    }, asReviewer)).status, 303);
+    assert.equal((await server.post(`/admin/accounts/${oid.stranger}/case-assignments`, {
+      case: "SYN-LIMIT-001", action: "revoke",
+    }, asAdmin)).status, 303);
+    assert.equal((await server.get("/officer/cases/SYN-LIMIT-001/limits-review", asReviewer)).status, 403);
+    for (const subject of [oid.officer, oid.stranger, oid.auditor]) {
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-ESC-001", action: "revoke",
+      }, asAdmin)).status, 303);
+    }
+    assert.equal((await server.get("/cases/SYN-ESC-001", asReviewer)).status, 403);
+    assert.doesNotMatch(await (await server.get("/escalations", asReviewer)).text(), /SYN-ESC-001/);
+    assert.equal((await server.post(`${action}/review`, {}, asReviewer)).status, 403);
+    assert.equal((await server.post("/cases/SYN-ESC-001/escalations", {
+      reason: "After revoke", kind: "manual",
+    }, asOfficer)).status, 403);
+    assert.equal((await server.get("/audit/cases/SYN-ESC-001", asAuditor)).status, 403);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("assigned Entra officers can approve and apply evaluation advice", async () => {
+  const server = await startWithInference();
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    assert.equal((await server.post("/admin/accounts", {
+      oid: oid.officer, role: "Procurement.Officer", organisation: "org-north",
+    }, asAdmin)).status, 303);
+    assert.equal((await server.post(`/admin/accounts/${oid.officer}/case-assignments`, {
+      case: "SYN-REVIEW-001", action: "grant",
+    }, asAdmin)).status, 303);
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    const asOfficer = { cookie: officer.session };
+    const review = "/officer/cases/SYN-REVIEW-001/reviews";
+    const award = "/officer/cases/SYN-REVIEW-001/award";
+    assert.equal((await server.post(`${review}/open`, {}, asOfficer)).status, 201);
+    const proposal = await server.post(`${review}/agent`, {
+      supplier_organisation: "org-amber-pine", offer_version: "offer-A-v2",
+    }, asOfficer);
+    assert.equal(proposal.status, 201);
+    const reviewRun = await proposal.json();
+    assert.equal((await server.get(`${review}/agent/${reviewRun.runId}`, asOfficer)).status, 200);
+    assert.equal((await server.post(`${review}/agent/${reviewRun.runId}/decision`, {
+      decision: "approved", output_hash: reviewRun.record.outputHash,
+    }, asOfficer)).status, 201);
+    assert.equal((await server.post(`${review}/agent/${reviewRun.runId}/apply`, {}, asOfficer)).status, 201);
+    const second = await server.post(`${review}/start`, {
+      supplier_organisation: "org-silver-birch", offer_version: "offer-B-v1",
+    }, asOfficer);
+    assert.equal(second.status, 201);
+    const { review_id: secondReview } = await second.json();
+    assert.equal((await server.post(`${review}/${secondReview}/complete`, { status: "completed" }, asOfficer)).status, 201);
+    for (const [organisation, version, evidence, score, reviewId] of [
+      ["org-amber-pine", "offer-A-v2", "evidence-A-v2", "4", reviewRun.review_id],
+      ["org-silver-birch", "offer-B-v1", "evidence-B-v1", "3", secondReview],
+    ]) {
+      assert.equal((await server.post(`${award}/assessment`, {
+        supplier_organisation: organisation, offer_version: version, review_id: reviewId,
+        eligibility: "eligible", evidence_refs: evidence, score, rationale: "Synthetic evidence reviewed",
+      }, asOfficer)).status, 201);
+    }
+    const comparison = await server.post(`${award}/comparison`, {}, asOfficer);
+    assert.equal(comparison.status, 201);
+    const { comparison_id } = await comparison.json();
+    const advice = await server.post(`${award}/agent`, { comparison_id }, asOfficer);
+    assert.equal(advice.status, 201);
+    const awardRun = await advice.json();
+    assert.equal((await server.get(`${award}/agent/${awardRun.runId}`, asOfficer)).status, 200);
+    assert.equal((await server.post(`${award}/agent/${awardRun.runId}/decision`, {
+      decision: "approved", output_hash: awardRun.record.outputHash,
+    }, asOfficer)).status, 201);
+    assert.equal((await server.post(`${award}/agent/${awardRun.runId}/apply`, {}, asOfficer)).status, 201);
+    assert.equal(server.inference.calls.length, 2);
+    assert.equal((await server.post(`/admin/accounts/${oid.officer}/case-assignments`, {
+      case: "SYN-REVIEW-001", action: "revoke",
+    }, asAdmin)).status, 303);
+    for (const route of [`${review}/agent/${reviewRun.runId}`, `${award}/agent/${awardRun.runId}`]) {
+      assert.equal((await server.get(route, asOfficer)).status, 403);
+      assert.equal((await server.post(`${route}/decision`, { decision: "approved", output_hash: "stale" }, asOfficer)).status, 403);
+      assert.equal((await server.post(`${route}/apply`, {}, asOfficer)).status, 403);
+    }
+  } finally {
+    await server.stop();
+  }
+});
+
+test("review and award actions use assigned Entra officers and preserve their decision evidence", async () => {
+  const server = await start(entraEnv());
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    for (const [subject, role] of [
+      [oid.officer, "Procurement.Officer"], [oid.auditor, "Procurement.Auditor"], [oid.stranger, "Procurement.Staff"],
+    ]) {
+      assert.equal((await server.post("/admin/accounts", { oid: subject, role, organisation: "org-north" }, asAdmin)).status, 303);
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-REVIEW-001", action: "grant",
+      }, asAdmin)).status, 303);
+    }
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    const auditor = await signIn(server, oid.auditor, ["Procurement.Auditor"]);
+    const staff = await signIn(server, oid.stranger, ["Procurement.Staff"]);
+    const asOfficer = { cookie: officer.session };
+    const asAuditor = { cookie: auditor.session };
+    const asStaff = { cookie: staff.session };
+    const review = "/officer/cases/SYN-REVIEW-001/reviews";
+    const award = "/officer/cases/SYN-REVIEW-001/award";
+    const cross = "/officer/cases/SYNTH-TENDER-R1";
+    assert.equal((await server.get(`${review}/window`, asOfficer)).status, 200);
+    assert.equal((await server.post(`${cross}/reviews/open`, {}, asOfficer)).status, 403);
+    assert.equal((await server.post(`${review}/open`, {}, asStaff)).status, 403);
+    assert.equal((await server.post(`${review}/open`, {}, asOfficer)).status, 201);
+    assert.equal((await server.get(review, asStaff)).status, 200);
+    assert.equal((await server.get("/audit/reviews/SYN-REVIEW-001", asAuditor)).status, 200);
+    assert.equal((await server.get("/audit/reviews/SYNTH-TENDER-R1", asAuditor)).status, 403);
+    const reviewed = [];
+    for (const [organisation, version] of [["org-amber-pine", "offer-A-v2"], ["org-silver-birch", "offer-B-v1"]]) {
+      const start = await server.post(`${review}/start`, { supplier_organisation: organisation, offer_version: version }, asOfficer);
+      assert.equal(start.status, 201);
+      const { review_id } = await start.json();
+      assert.equal((await server.post(`${review}/${review_id}/complete`, { status: "completed" }, asOfficer)).status, 201);
+      reviewed.push(review_id);
+    }
+    for (const [index, [organisation, version, evidence, score]] of [
+      ["org-amber-pine", "offer-A-v2", "evidence-A-v2", "4"],
+      ["org-silver-birch", "offer-B-v1", "evidence-B-v1", "3"],
+    ].entries()) {
+      const response = await server.post(`${award}/assessment`, {
+        supplier_organisation: organisation, offer_version: version, review_id: reviewed[index],
+        eligibility: "eligible", evidence_refs: evidence, score, rationale: "Synthetic evidence reviewed",
+      }, asOfficer);
+      assert.equal(response.status, 201);
+    }
+    const comparison = await server.post(`${award}/comparison`, {}, asOfficer);
+    assert.equal(comparison.status, 201);
+    const { comparison_id } = await comparison.json();
+    assert.equal((await server.post(`${award}/inspect`, { comparison_id }, asOfficer)).status, 201);
+    const decision = await server.post(`${award}/decision`, {
+      comparison_id, supplier_organisation: "org-amber-pine", reason: "Higher score",
+    }, asOfficer);
+    assert.equal(decision.status, 201);
+    const { award_id } = await decision.json();
+    assert.equal((await server.post(`${award}/sign`, { award_id }, asOfficer)).status, 201);
+    assert.equal((await server.get("/audit/awards/SYNTH-TENDER-R1", asAuditor)).status, 403);
+    assert.equal((await server.post(`/admin/accounts/${oid.officer}/case-assignments`, {
+      case: "SYN-REVIEW-001", action: "revoke",
+    }, asAdmin)).status, 303);
+    assert.equal((await server.get(review, asOfficer)).status, 403);
+    assert.equal((await server.get(award, asOfficer)).status, 403);
+    assert.equal((await server.post(`${award}/sign`, { award_id }, asOfficer)).status, 403);
+    const audit = await server.get("/audit/awards/SYN-REVIEW-001", asAuditor);
+    assert.equal(audit.status, 200);
+    const recorded = (await audit.json()).awards.find((item) => item.award_id === award_id);
+    assert.match(recorded.decided_by, /^person-[0-9a-f-]{36}$/);
+    assert.equal(recorded.decider_role, "authorised-procurement-officer");
+    for (const subject of [oid.auditor, oid.stranger]) {
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-REVIEW-001", action: "revoke",
+      }, asAdmin)).status, 303);
+    }
+    assert.equal((await server.get("/audit/reviews/SYN-REVIEW-001", asAuditor)).status, 403);
+    assert.equal((await server.get("/audit/awards/SYN-REVIEW-001", asAuditor)).status, 403);
+    assert.equal((await server.get(review, asStaff)).status, 403);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("offer observation routes enforce case roles and supplier scope", async () => {
+  const server = await start(entraEnv());
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    for (const [subject, role, organisation] of [
+      [oid.officer, "Procurement.Officer", "org-north"],
+      [oid.auditor, "Procurement.Auditor", "org-north"],
+      [oid.supplier, "Supplier.Representative", "org-amber-pine"],
+    ]) {
+      assert.equal((await server.post("/admin/accounts", { oid: subject, role, organisation }, asAdmin)).status, 303);
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "grant",
+      }, asAdmin)).status, 303);
+    }
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    const auditor = await signIn(server, oid.auditor, ["Procurement.Auditor"]);
+    const supplier = await signIn(server, oid.supplier, ["Supplier.Representative"]);
+    const asOfficer = { cookie: officer.session };
+    const asAuditor = { cookie: auditor.session };
+    const asSupplier = { cookie: supplier.session };
+    const officerRoutes = [
+      "/officer/cases/{case}/offer-readiness",
+      "/officer/cases/{case}/deadline-snapshot",
+      "/officer/cases/{case}/offer-register",
+    ];
+    const auditRoutes = [
+      "/audit/offers/{case}", "/audit/offer-history/{case}", "/audit/access/cases/{case}",
+      "/gateway/audit/cases/{case}", "/audit/a2a/{case}", "/officer/cases/{case}/deadline-snapshot",
+    ];
+    const supplierRoutes = ["/supplier/cases/{case}/offer-history"];
+    const request = (reference, pattern, headers) => server.get(pattern.replaceAll("{case}", reference), headers);
+    for (const [routes, headers] of [[officerRoutes, asOfficer], [auditRoutes, asAuditor], [supplierRoutes, asSupplier]]) {
+      for (const route of routes) {
+        assert.equal((await request("SYN-LIMIT-001", route, headers)).status, 200, route);
+        assert.equal((await request("SYN-LIMIT-002", route, headers)).status, 403, route);
+      }
+    }
+    const history = await (await request("SYN-LIMIT-001", supplierRoutes[0], asSupplier)).text();
+    assert.match(history, /org-amber-pine/);
+    assert.doesNotMatch(history, /org-silver-birch|SYNTHETIC-CONFIDENTIAL-OFFER-B/);
+    const list = await (await server.get("/supplier/tenders/offers", asSupplier)).text();
+    assert.match(list, /SYN-LIMIT-001/);
+    assert.doesNotMatch(list, /SYN-LIMIT-002/);
+    for (const subject of [oid.officer, oid.auditor, oid.supplier]) {
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "revoke",
+      }, asAdmin)).status, 303);
+    }
+    for (const [routes, headers] of [[officerRoutes, asOfficer], [auditRoutes, asAuditor], [supplierRoutes, asSupplier]]) {
+      for (const route of routes) assert.equal((await request("SYN-LIMIT-001", route, headers)).status, 403, route);
+    }
+    const revokedList = await (await server.get("/supplier/tenders/offers", asSupplier)).text();
+    assert.doesNotMatch(revokedList, /SYN-LIMIT-001|SYN-LIMIT-002/);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("negotiation routes enforce current case roles for officers, auditors and suppliers", async () => {
+  const server = await start(entraEnv());
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    for (const [subject, role, organisation] of [
+      [oid.officer, "Procurement.Officer", "org-north"],
+      [oid.auditor, "Procurement.Auditor", "org-north"],
+      [oid.supplier, "Supplier.Representative", "org-amber-pine"],
+    ]) {
+      assert.equal((await server.post("/admin/accounts", { oid: subject, role, organisation }, asAdmin)).status, 303);
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "grant",
+      }, asAdmin)).status, 303);
+    }
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    const auditor = await signIn(server, oid.auditor, ["Procurement.Auditor"]);
+    const supplier = await signIn(server, oid.supplier, ["Supplier.Representative"]);
+    const asOfficer = { cookie: officer.session };
+    const asAuditor = { cookie: auditor.session };
+    const asSupplier = { cookie: supplier.session };
+    const term = "delivery-adjustment-units";
+    const officerRoutes = [
+      ["GET", "/cases/{case}/negotiation", undefined, 200],
+      ["GET", "/negotiation/{case}", undefined, 200],
+      ["GET", "/cases/{case}/negotiation-agent", undefined, 200],
+      ["POST", "/cases/{case}/negotiation-agent", {}, 400],
+      ["POST", "/negotiation/{case}/procedure", {
+        procedure_type: "simple-procedure", documents_published: "yes", documents_reference: "SYN-DOCUMENTS",
+        negotiation_conditions: "Negotiation covers the delivery adjustment for eligible suppliers.",
+        rule_context: JSON.stringify(deliveryRuleContext),
+      }, 201],
+      ["POST", "/negotiation/{case}/context", {}, 400],
+      ["POST", "/negotiation/{case}/envelope", {
+        policy_version: negotiationRules.version, case_version: "CASE-001", term,
+        baseline: "100", minimum: "100", maximum: "110",
+      }, 201],
+      ["POST", "/negotiation/{case}/positions", { term, value: "105", case_version: "CASE-001" }, 201],
+      ["POST", "/negotiation/{case}/close", {}, 200],
+    ];
+    const supplierRoutes = [
+      ["GET", "/supplier/cases/{case}/negotiation"],
+      ["GET", "/supplier/cases/{case}/correspondence"],
+    ];
+    const auditRoutes = [
+      ["GET", "/audit/negotiation/{case}"],
+      ["GET", "/audit/correspondence/{case}/org-amber-pine"],
+    ];
+    const request = (reference, [method, pattern, body], headers) => {
+      const path = pattern.replaceAll("{case}", reference);
+      return method === "GET" ? server.get(path, headers) : server.post(path, body, headers);
+    };
+    for (const route of officerRoutes) {
+      assert.equal((await request("SYN-LIMIT-002", route, asOfficer)).status, 403, route[1]);
+      assert.equal((await request("SYN-LIMIT-001", route, asOfficer)).status, route[3], route[1]);
+    }
+    for (const route of supplierRoutes) {
+      assert.equal((await request("SYN-LIMIT-002", route, asSupplier)).status, 403, route[1]);
+      const response = await request("SYN-LIMIT-001", route, asSupplier);
+      assert.equal(response.status, 200, route[1]);
+      const body = await response.text();
+      assert.match(body, /105 units/);
+      assert.doesNotMatch(body, /maximum|org-silver-birch/);
+    }
+    for (const route of auditRoutes) {
+      assert.equal((await request("SYN-LIMIT-002", route, asAuditor)).status, 403, route[1]);
+      const response = await request("SYN-LIMIT-001", route, asAuditor);
+      assert.equal(response.status, 200, route[1]);
+      if (route[1].startsWith("/audit/negotiation")) assert.match((await response.json()).positions[0].actor, /^person-/);
+    }
+    for (const subject of [oid.officer, oid.auditor, oid.supplier]) {
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "revoke",
+      }, asAdmin)).status, 303);
+    }
+    for (const route of officerRoutes) assert.equal((await request("SYN-LIMIT-001", route, asOfficer)).status, 403, route[1]);
+    for (const route of supplierRoutes) assert.equal((await request("SYN-LIMIT-001", route, asSupplier)).status, 403, route[1]);
+    for (const route of auditRoutes) assert.equal((await request("SYN-LIMIT-001", route, asAuditor)).status, 403, route[1]);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("assigned officers can use case audit-agent routes until their case grant is revoked", async () => {
+  const server = await start({ ...entraEnv(), HARNESS_PORT: "0" });
+  try {
+    const harness = `http://127.0.0.1:${server.started.harness_port}`;
+    for (const reference of ["AGENT-A-SYNTHETIC", "AGENT-B-SYNTHETIC"]) {
+      assert.equal((await fetch(`${harness}/cases`, {
+        method: "POST", redirect: "manual",
+        headers: { cookie: "mock_session=officer-case-001", "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ reference, need: reference, quantity: "1" }),
+      })).status, 303);
+    }
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    assert.equal((await server.post("/admin/accounts", {
+      oid: oid.officer, role: "Procurement.Officer", organisation: "org-north",
+    }, asAdmin)).status, 303);
+    const assignment = `/admin/accounts/${oid.officer}/case-assignments`;
+    assert.equal((await server.post(assignment, { case: "AGENT-A-SYNTHETIC", action: "grant" }, asAdmin)).status, 303);
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    const asOfficer = { cookie: officer.session };
+    const routes = [
+      ["GET", "", 200],
+      ["POST", "/MISSING/decision", 404],
+      ["POST", "/MISSING/publish", 404],
+    ];
+    const request = (reference, [method, suffix]) => method === "GET"
+      ? server.get(`/cases/${reference}/audit-agent${suffix}`, asOfficer)
+      : server.post(`/cases/${reference}/audit-agent${suffix}`, {}, asOfficer);
+    for (const route of routes) {
+      assert.equal((await request("AGENT-A-SYNTHETIC", route)).status, route[2], route[1]);
+      assert.equal((await request("AGENT-B-SYNTHETIC", route)).status, 403, route[1]);
+    }
+    assert.equal((await server.post(assignment, { case: "AGENT-A-SYNTHETIC", action: "revoke" }, asAdmin)).status, 303);
+    for (const route of routes) assert.equal((await request("AGENT-A-SYNTHETIC", route)).status, 403, route[1]);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("evidence delivery preserves case scope and separates assembly, release and audit", async () => {
+  const server = await startWithInference();
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    for (const [subject, role, organisation] of [
+      [oid.officer, "Procurement.Officer", "org-north"],
+      [oid.stranger, "Procurement.Reviewer", "org-north"],
+      [oid.auditor, "Procurement.Auditor", "org-north"],
+      [oid.supplier, "Supplier.Representative", "org-amber-pine"],
+    ]) {
+      assert.equal((await server.post("/admin/accounts", { oid: subject, role, organisation }, asAdmin)).status, 303);
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-REVIEW-001", action: "grant",
+      }, asAdmin)).status, 303);
+    }
+    const officerAssignment = `/admin/accounts/${oid.officer}/case-assignments`;
+    assert.equal((await server.post(officerAssignment, { case: "SYNTH-TENDER-R1", action: "grant" }, asAdmin)).status, 303);
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    const reviewer = await signIn(server, oid.stranger, ["Procurement.Reviewer"]);
+    const auditor = await signIn(server, oid.auditor, ["Procurement.Auditor"]);
+    const supplier = await signIn(server, oid.supplier, ["Supplier.Representative"]);
+    const asOfficer = { cookie: officer.session };
+    const asReviewer = { cookie: reviewer.session };
+    const asAuditor = { cookie: auditor.session };
+    const asSupplier = { cookie: supplier.session };
+    const otherReview = "/officer/cases/SYNTH-TENDER-R1/reviews";
+    assert.equal((await server.post(`${otherReview}/open`, {}, asOfficer)).status, 201);
+    const started = await server.post(`${otherReview}/start`, {
+      supplier_organisation: "org-amber-pine", offer_version: "SYNTH-OFFER-A-v2",
+    }, asOfficer);
+    assert.equal(started.status, 201);
+    const otherReviewId = (await started.json()).review_id;
+    assert.equal((await server.post(`${otherReview}/${otherReviewId}/complete`, { status: "completed" }, asOfficer)).status, 201);
+    assert.equal((await server.post("/officer/cases/SYNTH-TENDER-R1/award/assessment", {
+      supplier_organisation: "org-amber-pine", offer_version: "SYNTH-OFFER-A-v2", review_id: otherReviewId,
+      eligibility: "eligible", evidence_refs: "SYNTH-EVIDENCE-A-v2-01", score: "4", rationale: "OTHER-CASE-PRIVATE-MARKER",
+    }, asOfficer)).status, 201);
+    const register = (reference) => ({
+      case: reference, applicant: "org-amber-pine", kind: "written-response", received_on: "2026-01-02",
+      review_reference: `REVIEW-${reference}`, contested_decision: "Synthetic decision",
+    });
+    const other = await server.post("/evidence-delivery/requests", register("SYNTH-TENDER-R1"), asOfficer);
+    assert.equal(other.status, 201);
+    const otherId = (await other.json()).request_id;
+    assert.equal((await server.post(officerAssignment, { case: "SYNTH-TENDER-R1", action: "revoke" }, asAdmin)).status, 303);
+
+    const created = await server.post("/evidence-delivery/requests", register("SYN-REVIEW-001"), asOfficer);
+    assert.equal(created.status, 201);
+    const requestId = (await created.json()).request_id;
+    const requestPath = `/evidence-delivery/requests/${requestId}`;
+    assert.equal((await server.get(requestPath, asOfficer)).status, 200);
+    assert.equal((await server.post("/evidence-delivery/requests", register("SYNTH-TENDER-R1"), asOfficer)).status, 403);
+    assert.equal((await server.get(`/evidence-delivery/requests/${otherId}`, asOfficer)).status, 403);
+    assert.equal((await server.get(`/evidence-delivery/requests/${otherId}/audit`, asAuditor)).status, 403);
+    const listing = await server.get("/evidence-delivery/requests", asOfficer);
+    assert.deepEqual((await listing.json()).requests.map((item) => item.request_id), [requestId]);
+    assert.equal((await server.get(requestPath, asSupplier)).status, 403);
+    assert.equal((await server.post(`${requestPath}/packages`, {}, asReviewer)).status, 403);
+    const oldPackage = await server.post(`${requestPath}/packages`, {}, asOfficer);
+    assert.equal(oldPackage.status, 201);
+    const oldId = (await oldPackage.json()).package_id;
+    await server.store.run((db) => {
+      const pack = db.prepare("SELECT * FROM evidence_delivery_packages WHERE package_id = ?").get(oldId);
+      const assessment = db.prepare("SELECT * FROM award_assessments WHERE tender_id = ?").get("SYNTH-TENDER-R1");
+      const items = [...JSON.parse(pack.items_json), {
+        item_id: `award_assessments:${assessment.assessment_id}`, source: "award_assessments",
+        supplier_scope: assessment.supplier_org, confidentiality: "supplier-confidential", record: assessment,
+      }].sort((a, b) => a.item_id.localeCompare(b.item_id));
+      const hash = (value) => createHash("sha256").update(canonical(value)).digest("hex");
+      const manifest = JSON.parse(pack.manifest_json);
+      manifest.items = items.map(({ record, ...item }) => ({ ...item, sha256: hash(record) }));
+      manifest.renditions["review-body"].sha256 = hash(items);
+      manifest.renditions.party.sha256 = hash(items.filter((item) =>
+        item.supplier_scope === null || item.supplier_scope === "org-amber-pine"));
+      db.prepare(`UPDATE evidence_delivery_packages SET manifest_json = ?, manifest_hash = ?, items_json = ?, status = 'released'
+        WHERE package_id = ?`).run(JSON.stringify(manifest), hash(manifest), JSON.stringify(items), oldId);
+      db.prepare("UPDATE evidence_delivery_requests SET released_package_id = ? WHERE request_id = ?").run(oldId, requestId);
+    });
+    const legacy = await server.get(`/evidence-delivery/packages/${oldId}/export?rendition=party`, asOfficer);
+    assert.equal(legacy.status, 409, "a previously released cross-case package must not be exported");
+    assert.doesNotMatch(await legacy.text(), /OTHER-CASE-PRIVATE-MARKER/);
+    const assembled = await server.post(`${requestPath}/packages`, {}, asOfficer);
+    assert.equal(assembled.status, 201);
+    const packageData = await assembled.json();
+    assert.doesNotMatch(JSON.stringify(packageData.manifest), /OTHER-CASE-PRIVATE-MARKER/);
+    const packagePath = `/evidence-delivery/packages/${packageData.package_id}`;
+    const approval = { decision: "approved", manifest_hash: packageData.manifest_hash, note: "Synthetic release" };
+    assert.equal((await server.post(`${packagePath}/decision`, approval, asOfficer)).status, 403);
+    assert.equal((await server.post(`${packagePath}/decision`, approval, asReviewer)).status, 200);
+    const exported = await server.get(`${packagePath}/export?rendition=party`, asOfficer);
+    assert.equal(exported.status, 200);
+    assert.doesNotMatch(await exported.text(), /OTHER-CASE-PRIVATE-MARKER|org-silver-birch/);
+    assert.equal((await server.get(`${packagePath}/export?rendition=review-body`, asReviewer)).status, 200);
+    assert.equal((await server.post(`${requestPath}/delivery`, {
+      delivered_on: "2026-01-03", channel_reference: "SYNTHETIC-CHANNEL",
+    }, asOfficer)).status, 201);
+    assert.equal((await server.get(`${requestPath}/audit`, asOfficer)).status, 403);
+    const audit = await server.get(`${requestPath}/audit`, asAuditor);
+    assert.equal(audit.status, 200);
+    assert.equal((await audit.json()).chain_verified, true);
+    for (const subject of [oid.officer, oid.stranger, oid.auditor]) {
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-REVIEW-001", action: "revoke",
+      }, asAdmin)).status, 303);
+    }
+    assert.equal((await server.get(requestPath, asOfficer)).status, 403);
+    assert.equal((await server.post(`${requestPath}/packages`, {}, asOfficer)).status, 403);
+    assert.equal((await server.post(`${requestPath}/delivery`, {
+      delivered_on: "2026-01-03", channel_reference: "SYNTHETIC-CHANNEL",
+    }, asOfficer)).status, 403);
+    assert.equal((await server.post(`${packagePath}/decision`, approval, asReviewer)).status, 403);
+    assert.equal((await server.get(`${packagePath}/export?rendition=review-body`, asReviewer)).status, 403);
+    assert.equal((await server.get(`${requestPath}/audit`, asAuditor)).status, 403);
+    assert.equal((await server.get(`${packagePath}/export?rendition=party`, asOfficer)).status, 403);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("supplier records and transparency traces require current case and organisation access", async () => {
+  const server = await startWithInference();
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    for (const [subject, role, organisation] of [
+      [oid.supplier, "Supplier.Representative", "org-amber-pine"],
+      [oid.auditor, "Procurement.Auditor", "org-north"],
+      [oid.officer, "Procurement.Officer", "org-north"],
+    ]) {
+      assert.equal((await server.post("/admin/accounts", { oid: subject, role, organisation }, asAdmin)).status, 303);
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "grant",
+      }, asAdmin)).status, 303);
+    }
+    const supplier = await signIn(server, oid.supplier, ["Supplier.Representative"]);
+    const auditor = await signIn(server, oid.auditor, ["Procurement.Auditor"]);
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    const asSupplier = { cookie: supplier.session };
+    const asAuditor = { cookie: auditor.session };
+    const record = (reference, suffix) => `/supplier/cases/${reference}/${suffix}`;
+    for (const suffix of ["record", "record/download", "timeline"]) {
+      const response = await server.get(record("SYN-LIMIT-001", suffix), asSupplier);
+      assert.equal(response.status, 200, suffix);
+      const body = await response.text();
+      assert.match(body, /SYN-LIMIT-001\/org-amber-pine/);
+      assert.doesNotMatch(body, /org-silver-birch/);
+      assert.equal((await server.get(record("SYN-LIMIT-002", suffix), asSupplier)).status, 403, suffix);
+    }
+    assert.equal((await server.get(`${record("SYN-LIMIT-001", "record")}?supplier=org-silver-birch`, asSupplier)).status, 403);
+    const trace = "/audit/transparency/SYN-LIMIT-001/trace";
+    const audited = await server.get(trace, asAuditor);
+    assert.equal(audited.status, 200);
+    assert.equal((await audited.json()).case, "SYN-LIMIT-001");
+    assert.equal((await server.get("/audit/transparency/SYN-LIMIT-002/trace", asAuditor)).status, 403);
+    assert.equal((await server.get(trace, { cookie: officer.session })).status, 403);
+    for (const subject of [oid.supplier, oid.auditor]) {
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "revoke",
+      }, asAdmin)).status, 303);
+    }
+    for (const suffix of ["record", "record/download", "timeline"]) {
+      assert.equal((await server.get(record("SYN-LIMIT-001", suffix), asSupplier)).status, 403, suffix);
+    }
+    assert.equal((await server.get(trace, asAuditor)).status, 403);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("effort reports and opt-in observations respect case and supplier scope", async () => {
+  const server = await start({ ...entraEnv(), OBSERVED_EFFORT_ENABLED: "true" });
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    for (const [subject, role, organisation] of [
+      [oid.officer, "Procurement.Officer", "org-north"],
+      [oid.supplier, "Supplier.Representative", "org-amber-pine"],
+    ]) {
+      assert.equal((await server.post("/admin/accounts", { oid: subject, role, organisation }, asAdmin)).status, 303);
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "grant",
+      }, asAdmin)).status, 303);
+    }
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    const supplier = await signIn(server, oid.supplier, ["Supplier.Representative"]);
+    const asOfficer = { cookie: officer.session };
+    const asSupplier = { cookie: supplier.session };
+    const report = (reference, subject) => ({
+      case: reference, subject, hours: "1.5", kind: "measured", activity: "synthetic review",
+    });
+    const observation = (reference, supplierSide = false) => ({
+      case: reference, event_id: supplierSide ? "22222222-2222-4222-8222-222222222222" : "11111111-1111-4111-8111-111111111111",
+      activity: supplierSide ? "response-preparation" : "case-review", active_seconds: "30",
+      ...(supplierSide ? { response_reference: "synthetic-response" } : {}),
+    });
+    assert.equal((await server.post("/measurement/effort", report("SYN-LIMIT-001", "buyer"), asOfficer)).status, 201);
+    assert.equal((await server.post("/measurement/effort", report("SYN-LIMIT-001", "org-amber-pine"), asSupplier)).status, 201);
+    assert.equal((await server.post("/measurement/effort", report("SYN-LIMIT-001", "org-silver-birch"), asSupplier)).status, 403);
+    assert.equal((await server.post("/measurement/effort", report("SYN-LIMIT-002", "buyer"), asOfficer)).status, 403);
+    assert.equal((await server.post("/measurement/effort", report("SYN-LIMIT-002", "org-amber-pine"), asSupplier)).status, 403);
+    assert.equal((await server.post("/measurement/observed-effort", observation("SYN-LIMIT-001"), asOfficer)).status, 201);
+    assert.equal((await server.post("/measurement/observed-effort", observation("SYN-LIMIT-001", true), asSupplier)).status, 201);
+    assert.equal((await server.post("/measurement/observed-effort", observation("SYN-LIMIT-002"), asOfficer)).status, 403);
+    assert.equal((await server.post("/measurement/observed-effort", observation("SYN-LIMIT-002", true), asSupplier)).status, 403);
+    const read = await server.get("/measurement/effort?case=SYN-LIMIT-001", asOfficer);
+    assert.equal(read.status, 200);
+    assert.equal((await read.json()).reports.length, 2);
+    assert.equal((await server.get("/measurement/effort?case=SYN-LIMIT-002", asOfficer)).status, 403);
+    assert.equal((await server.get("/measurement/effort?case=SYN-LIMIT-001", asSupplier)).status, 403);
+    for (const subject of [oid.officer, oid.supplier]) {
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "revoke",
+      }, asAdmin)).status, 303);
+    }
+    assert.equal((await server.get("/measurement/effort?case=SYN-LIMIT-001", asOfficer)).status, 403);
+    assert.equal((await server.post("/measurement/effort", report("SYN-LIMIT-001", "buyer"), asOfficer)).status, 403);
+    assert.equal((await server.post("/measurement/effort", report("SYN-LIMIT-001", "org-amber-pine"), asSupplier)).status, 403);
+    assert.equal((await server.post("/measurement/observed-effort", observation("SYN-LIMIT-001"), asOfficer)).status, 403);
+    assert.equal((await server.post("/measurement/observed-effort", observation("SYN-LIMIT-001", true), asSupplier)).status, 403);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("supplier SME confirmations require current case and organisation authority", async () => {
+  const server = await startWithInference();
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    assert.equal((await server.post("/admin/accounts", {
+      oid: oid.supplier, role: "Supplier.Representative", organisation: "org-amber-pine",
+    }, asAdmin)).status, 303);
+    const assignment = `/admin/accounts/${oid.supplier}/case-assignments`;
+    assert.equal((await server.post(assignment, { case: "SYN-LIMIT-001", action: "grant" }, asAdmin)).status, 303);
+    const supplier = await signIn(server, oid.supplier, ["Supplier.Representative"]);
+    const headers = { cookie: supplier.session };
+    const path = (reference) => `/supplier/cases/${reference}/sme`;
+    const fields = { action_id: "synthetic-response-123", status: "yes", organisation: "org-silver-birch" };
+    const confirmed = await server.post(path("SYN-LIMIT-001"), fields, headers);
+    assert.equal(confirmed.status, 201);
+    assert.equal((await confirmed.json()).organisation, "org-amber-pine");
+    assert.equal((await server.post(path("SYN-LIMIT-001"), fields, asAdmin)).status, 403);
+    const read = await server.get(`${path("SYN-LIMIT-001")}?action_id=${fields.action_id}`, headers);
+    assert.equal(read.status, 200);
+    assert.equal((await read.json()).organisation, "org-amber-pine");
+    assert.equal((await server.get(`${path("SYN-LIMIT-001")}?action_id=${fields.action_id}`, asAdmin)).status, 403);
+    assert.equal((await server.post(path("SYN-LIMIT-002"), fields, headers)).status, 403);
+    assert.equal((await server.get(`${path("SYN-LIMIT-002")}?action_id=${fields.action_id}`, headers)).status, 403);
+    const usedAction = await server.post(path("SYN-LIMIT-001"), { action_id: "fixture-offer-A-v2", status: "yes" }, headers);
+    assert.equal(usedAction.status, 409);
+    assert.doesNotMatch(await usedAction.text(), /SYN-REVIEW-001|org-amber-pine|offer-A-v2/);
+    assert.equal((await server.post(assignment, { case: "SYN-LIMIT-001", action: "revoke" }, asAdmin)).status, 303);
+    assert.equal((await server.post(path("SYN-LIMIT-001"), { ...fields, action_id: "synthetic-response-456" }, headers)).status, 403);
+    assert.equal((await server.get(`${path("SYN-LIMIT-001")}?action_id=${fields.action_id}`, headers)).status, 403);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("measurement context is limited to current assigned buyer roles", async () => {
+  const server = await startWithInference();
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    for (const [subject, role] of [[oid.officer, "Procurement.Officer"], [oid.stranger, "Procurement.Reviewer"],
+      [oid.auditor, "Procurement.Auditor"]]) {
+      assert.equal((await server.post("/admin/accounts", { oid: subject, role, organisation: "org-north" }, asAdmin)).status, 303);
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "grant",
+      }, asAdmin)).status, 303);
+    }
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    const reviewer = await signIn(server, oid.stranger, ["Procurement.Reviewer"]);
+    const auditor = await signIn(server, oid.auditor, ["Procurement.Auditor"]);
+    const path = (reference) => `/measurement/cases/${reference}/context`;
+    for (const identity of [officer, reviewer]) {
+      const headers = { cookie: identity.session };
+      const response = await server.get(path("SYN-LIMIT-001"), headers);
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).case, "SYN-LIMIT-001");
+      assert.equal((await server.get(path("SYN-LIMIT-002"), headers)).status, 403);
+    }
+    assert.equal((await server.get(path("SYN-LIMIT-001"), { cookie: auditor.session })).status, 403);
+    for (const subject of [oid.officer, oid.stranger]) {
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "revoke",
+      }, asAdmin)).status, 303);
+    }
+    assert.equal((await server.get(path("SYN-LIMIT-001"), { cookie: officer.session })).status, 403);
+    assert.equal((await server.get(path("SYN-LIMIT-001"), { cookie: reviewer.session })).status, 403);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("review-application register uses the officer's current case assignments", async () => {
+  const server = await startWithInference();
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    for (const [subject, role] of [[oid.officer, "Procurement.Officer"], [oid.stranger, "Procurement.Reviewer"]]) {
+      assert.equal((await server.post("/admin/accounts", { oid: subject, role, organisation: "org-north" }, asAdmin)).status, 303);
+      assert.equal((await server.post(`/admin/accounts/${subject}/case-assignments`, {
+        case: "SYN-LIMIT-001", action: "grant",
+      }, asAdmin)).status, 303);
+    }
+    const assignment = `/admin/accounts/${oid.officer}/case-assignments`;
+    assert.equal((await server.post(assignment, { case: "SYN-LIMIT-002", action: "grant" }, asAdmin)).status, 303);
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    const reviewer = await signIn(server, oid.stranger, ["Procurement.Reviewer"]);
+    const asOfficer = { cookie: officer.session };
+    const asReviewer = { cookie: reviewer.session };
+    const application = (reference) => ({
+      case: reference, review_reference: `REVIEW-${reference}`, filed_on: "2026-01-02",
+      applicant_role: "supplier", decision: "Synthetic decision", status: "pending", outcome: "pending",
+    });
+    const otherCase = await server.post("/review-applications", application("SYN-LIMIT-002"), asOfficer);
+    assert.equal(otherCase.status, 201);
+    const otherId = (await otherCase.json()).id;
+    assert.equal((await server.post(assignment, { case: "SYN-LIMIT-002", action: "revoke" }, asAdmin)).status, 303);
+
+    assert.equal((await server.get("/review-applications?case=SYN-LIMIT-001", asOfficer)).status, 200);
+    assert.equal((await server.get("/review-applications/page?case=SYN-LIMIT-001", asOfficer)).status, 200);
+    assert.equal((await server.post("/review-applications", application("SYN-LIMIT-001"), asOfficer)).status, 201);
+    assert.equal((await server.post("/review-applications/coverage", {
+      case: "SYN-LIMIT-001", challengeable: "yes", complete: "yes",
+    }, asOfficer)).status, 200);
+    assert.equal((await server.get("/review-applications?case=SYN-LIMIT-002", asOfficer)).status, 403);
+    assert.equal((await server.post("/review-applications", application("SYN-LIMIT-002"), asOfficer)).status, 403);
+    assert.equal((await server.post(`/review-applications/${otherId}`, application("SYN-LIMIT-001"), asOfficer)).status, 404);
+    assert.equal((await server.get("/review-applications?case=SYN-LIMIT-001", asReviewer)).status, 403);
+    assert.equal((await server.post("/review-applications", application("SYN-LIMIT-001"), asReviewer)).status, 403);
+
+    assert.equal((await server.post(assignment, { case: "SYN-LIMIT-001", action: "revoke" }, asAdmin)).status, 303);
+    assert.equal((await server.get("/review-applications?case=SYN-LIMIT-001", asOfficer)).status, 403);
+    assert.equal((await server.get("/review-applications/page?case=SYN-LIMIT-001", asOfficer)).status, 403);
+    assert.equal((await server.post("/review-applications", application("SYN-LIMIT-001"), asOfficer)).status, 403);
+    assert.equal((await server.post("/review-applications/coverage", {
+      case: "SYN-LIMIT-001", challengeable: "yes", complete: "no",
+    }, asOfficer)).status, 403);
+  } finally {
+    await server.stop();
+  }
+});
+
 test("fixture-only and unmigrated case routes fail closed for Entra accounts", async () => {
   const server = await start(entraEnv());
   try {
@@ -796,24 +1733,11 @@ test("fixture-only and unmigrated case routes fail closed for Entra accounts", a
     const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
     const headers = { cookie: officer.session };
     const routes = [
-      ["GET", "/limits/{case}"], ["GET", "/cases/{case}/limits"],
-      ["POST", "/limits/{case}/publish"], ["POST", "/limits/{case}/amendments"], ["POST", "/limits/{case}/actions"],
-      ["GET", "/officer/cases/{case}/limits-review"], ["GET", "/cases/{case}/clarifications"],
-      ["GET", "/cases/{case}/clarification-agent"], ["GET", "/cases/{case}/negotiation"],
-      ["GET", "/cases/{case}/negotiation-agent"], ["GET", "/negotiation/{case}"],
-      ["POST", "/negotiation/{case}/envelope"], ["POST", "/cases/{case}/escalations"],
-      ["POST", "/cases/{case}/steps/eligibility-review/complete"], ["GET", "/escalations"],
-      ["POST", "/escalations/{case}-ESC-1/decision"], ["GET", "/cases/{case}/audit-agent"],
-      ["GET", "/officer/cases/{case}/deadline-snapshot"], ["GET", "/officer/cases/{case}/offer-register"],
-      ["GET", "/officer/cases/{case}/award"], ["POST", "/officer/cases/{case}/award/sign"],
-      ["GET", "/audit/cases/{case}"], ["GET", "/audit/offers/{case}"], ["GET", "/audit/negotiation/{case}"],
-      ["GET", "/audit/clarifications/{case}"], ["GET", "/audit/a2a/{case}"],
+      ["GET", "/officer/cases/{case}/limits-review"], ["GET", "/escalations"],
+      ["POST", "/escalations/{case}-ESC-1/decision"],
+      ["GET", "/audit/cases/{case}"], ["GET", "/audit/offers/{case}"],
+      ["GET", "/audit/a2a/{case}"],
       ["GET", "/audit/transparency/{case}"], ["GET", "/audit/offer-history/{case}"],
-      ["GET", "/measurement/cases/{case}/context"], ["GET", "/measurement/effort?case={case}"],
-      ["POST", "/measurement/effort"], ["POST", "/measurement/observed-effort"],
-      ["GET", "/review-applications?case={case}"], ["GET", "/review-applications/page?case={case}"],
-      ["POST", "/review-applications"], ["POST", "/review-applications/coverage"],
-      ["GET", "/evidence-delivery/requests?case={case}"], ["POST", "/evidence-delivery/requests"],
       ["GET", "/supplier/cases/{case}/offers"], ["GET", "/supplier/cases/{case}/timeline"],
       ["GET", "/cases/{case}/future-workflow"], ["GET", "/reporting/outcomes"],
     ];

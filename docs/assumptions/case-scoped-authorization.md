@@ -50,14 +50,35 @@ They are not approvals or verified real-world controls.
   workflow. This is not a determination that the same authority or separation
   of duties is lawful or sufficient for real procurement.
 - **Evidence:** Existing synthetic officer permissions permit both actions;
-  reviewer and staff roles are read-only. The Entra tests exercise these
-  application permissions, not legal authority.
+  reviewer and staff roles cannot edit or approve the procurement itself. The
+  Entra tests exercise these application permissions, not legal authority.
 - **Inference:** Real workflows may require independent approvers, additional
   restrictions or other roles; those requirements have not been established.
 - **Impact if false:** The synthetic role model could be unsuitable or unsafe
   if carried forward unchanged.
 - **Validation owner:** Procurement policy and legal owners, unknown.
   **Trigger:** Before approving a real-use role and approval model.
+
+## Reviewer exceptions
+
+- **Status:** Conditional; pending owner ratification and legal review.
+- **Assumption (assumed in lieu of legal review — not approval):** An assigned
+  reviewer may decide a human escalation or approve or reject release of an
+  evidence package assembled by a different assigned officer in the synthetic
+  workflow. This does not establish legal authority or adequate separation of
+  duties for a real procurement.
+- **Evidence:** The Entra routes check the reviewer's current case assignment,
+  and evidence release rejects the assembler's application principal as
+  approver. Tests exercise those checks; they do not establish that distinct
+  principals are distinct people or establish an authority's delegation.
+- **Inference:** Distinct assigned principals may represent distinct people,
+  but duplicate or shared identities are not checked. A real authority may
+  require a different decision-maker, independent legal review or additional
+  approval.
+- **Impact if false:** The synthetic role mapping could let someone decide or
+  release material without the necessary authority.
+- **Validation owner:** Procurement policy, records and legal owners, unknown.
+  **Trigger:** Before real-use approval or expanding reviewer powers.
 
 Separately, the current disable/re-enable behavior assumes administrators know
 that disabling suspends access and revokes sessions but does not revoke case

@@ -3,6 +3,7 @@ import { offerReadiness, recordOfferReplay } from "./supplier-observations.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { activeAssignment, authorization, gatewayMember, recordOfferView, supplierIdentity, xroadAuthorization } from "./access.ts";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
 import { deferUntilSecondaryConfirmation, releaseAfterSecondaryConfirmation, type ConfirmationHold } from "../storage/http.ts";
 import { durableSqlStorage, type SecondaryConfirmation } from "../storage/workspace.ts";
 
@@ -107,6 +108,12 @@ export const GEO_AUDITOR = "auditor-geo-001";
 function offerPermission(
   db: DatabaseSync, user: string, caseId: string, action: "audit-offers" | "view-deadline-snapshot" | "view-offer-readiness",
 ): boolean {
+  const officer = assignedEntraCaseRole(db, user, caseId, "Procurement.Officer");
+  if (officer !== undefined) {
+    const auditor = assignedEntraCaseRole(db, user, caseId, "Procurement.Auditor");
+    return action === "audit-offers" ? auditor === true
+      : action === "view-offer-readiness" ? officer : officer || auditor === true;
+  }
   const kind = supplierIdentity(db, user)?.kind;
   return (action === "audit-offers" ? kind === "auditor" : action === "view-offer-readiness"
     ? kind === "officer" : kind === "officer" || kind === "auditor") && activeAssignment(db, user, caseId, action);

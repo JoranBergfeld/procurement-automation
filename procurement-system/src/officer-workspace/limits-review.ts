@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
 
 // Procurement reviewers decide the escalations that a blocked limit change or consequential action raises. This is
 // their read-only officer-portal view of a case's limits against the system policy and of what was blocked. It
@@ -15,8 +16,9 @@ export function handleLimitsReview(db: DatabaseSync, req: IncomingMessage, res: 
     res.end(JSON.stringify(body));
     return true;
   };
-  if (req.method !== "GET" || !reviewers.has(user)) return send(403, { status: "denied" });
   const reference = route[1];
+  const assigned = assignedEntraCaseRole(db, user, reference, "Procurement.Reviewer");
+  if (req.method !== "GET" || !(assigned ?? reviewers.has(user))) return send(403, { status: "denied" });
   const version = db.prepare("SELECT * FROM case_limit_versions WHERE case_reference = ? ORDER BY version_number DESC LIMIT 1")
     .get(reference) as Row | undefined;
   const policy = version && db.prepare("SELECT * FROM system_limit_policies WHERE policy_version = ?").get(version.policy_version) as Row | undefined;

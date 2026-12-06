@@ -18,6 +18,21 @@ const assignments: Record<string, { role: "assembler" | "approver" | "auditor"; 
 };
 export const evidenceDeliveryIdentities = Object.keys(assignments);
 
+function evidenceAssignment(db: DatabaseSync, user: string): { role: "assembler" | "approver" | "auditor"; cases: string[] } | undefined {
+  const person = db.prepare("SELECT role FROM auth_principals WHERE principal = ?").get(user);
+  if (!person) return assignments[user];
+  const role = person.role === "Procurement.Officer" ? "assembler"
+    : person.role === "Procurement.Reviewer" ? "approver"
+    : person.role === "Procurement.Auditor" ? "auditor" : undefined;
+  if (!role) return undefined;
+  const cases = db.prepare(`SELECT c.case_reference FROM auth_case_assignments c
+    JOIN auth_principals p ON p.principal = c.principal AND p.role = c.role
+    JOIN auth_accounts a ON a.principal = p.principal AND a.role = p.role
+    WHERE c.principal = ? AND c.status = 'active' AND a.status = 'active'`).all(user)
+    .map((row) => String(row.case_reference));
+  return { role, cases };
+}
+
 // Working-day terms read from the Public Procurement Act (RHS); see docs/research/review-evidence-delivery.md.
 const terms: Record<string, { workingDays: number; basis: string }> = {
   "written-response": { workingDays: 3, basis: "RHS § 194(5)" },
@@ -26,7 +41,7 @@ const terms: Record<string, { workingDays: number; basis: string }> = {
 };
 
 // Authoritative workspace records only. Analytics, KPI projections and model-written summaries are never read.
-const sources: { table: string; where: string; key: string[]; scope: (row: Row, db: DatabaseSync, applicant: string) => string | null; awardCaseOnly?: boolean }[] = [
+const sources: { table: string; where: string; key: string[]; scope: (row: Row, db: DatabaseSync, applicant: string) => string | null }[] = [
   { table: "review_procedures", where: "tender_id = ?", key: ["tender_id"], scope: () => null },
   { table: "award_rubrics", where: "tender_id = ?", key: ["tender_id"], scope: () => null },
   { table: "offer_tenders", where: "tender_id = ?", key: ["tender_id"], scope: () => null },
@@ -44,12 +59,11 @@ const sources: { table: string; where: string; key: string[]; scope: (row: Row, 
     scope: (row, db, applicant) => db.prepare("SELECT 1 FROM clarification_recipients WHERE clarification_id = ? AND organisation = ?")
       .get(row.id, applicant) ? null : sharedScope,
   },
-  // The award tables hold one synthetic case and carry no tender column.
-  { table: "award_assessments", where: "? = 'SYN-REVIEW-001'", key: ["assessment_id"], scope: (row) => row.supplier_org, awardCaseOnly: true },
-  { table: "award_comparisons", where: "? = 'SYN-REVIEW-001'", key: ["comparison_id"], scope: () => sharedScope, awardCaseOnly: true },
-  { table: "award_decisions", where: "? = 'SYN-REVIEW-001'", key: ["award_id"], scope: (row) => row.supplier_org, awardCaseOnly: true },
+  { table: "award_assessments", where: "tender_id = ?", key: ["assessment_id"], scope: (row) => row.supplier_org },
+  { table: "award_comparisons", where: "tender_id = ?", key: ["comparison_id"], scope: () => sharedScope },
+  { table: "award_decisions", where: "tender_id = ?", key: ["award_id"], scope: (row) => row.supplier_org },
   {
-    table: "award_signatures", where: "? = 'SYN-REVIEW-001'", key: ["award_id"], awardCaseOnly: true,
+    table: "award_signatures", where: "award_id IN (SELECT award_id FROM award_decisions WHERE tender_id = ?)", key: ["award_id"],
     scope: (row, db) => (db.prepare("SELECT supplier_org FROM award_decisions WHERE award_id = ?").get(row.award_id) as Row | undefined)?.supplier_org ?? sharedScope,
   },
 ];
@@ -198,7 +212,7 @@ function requestView(db: DatabaseSync, request: Row, asOf: string): Row {
 
 export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string): Promise<boolean> {
   if (url.pathname !== "/evidence-delivery/requests" && !url.pathname.startsWith("/evidence-delivery/")) return false;
-  const assignment = assignments[user];
+  const assignment = evidenceAssignment(db, user);
   const requestRoute = /^\/evidence-delivery\/requests\/([0-9a-f-]{36})(?:\/(packages|delivery|audit))?$/.exec(url.pathname);
   const packageRoute = /^\/evidence-delivery\/packages\/([0-9a-f-]{36})\/(decision|export)$/.exec(url.pathname);
   const pack = packageRoute ? db.prepare("SELECT * FROM evidence_delivery_packages WHERE package_id = ?").get(packageRoute[1]) as Row | undefined : undefined;
@@ -218,8 +232,11 @@ export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMess
     if (req.method === "GET") {
       const asOf = url.searchParams.get("as_of") ?? today;
       if (!isDate(asOf)) { json(res, 400, { status: "invalid-as-of" }); return true; }
+      const requestedCase = url.searchParams.get("case");
+      if (requestedCase && !assignment.cases.includes(requestedCase)) return deny("no-case-assignment");
       const rows = db.prepare("SELECT * FROM evidence_delivery_requests ORDER BY registered_at, request_id").all() as Row[];
-      json(res, 200, { ...external, requests: rows.filter((row) => assignment.cases.includes(row.case_id)).map((row) => requestView(db, row, asOf)) });
+      json(res, 200, { ...external, requests: rows.filter((row) => assignment.cases.includes(row.case_id) &&
+        (!requestedCase || row.case_id === requestedCase)).map((row) => requestView(db, row, asOf)) });
       return true;
     }
     if (req.method !== "POST") { json(res, 405, { status: "method-not-allowed" }); return true; }
@@ -339,6 +356,16 @@ export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMess
   // The stored content must still match its manifest, and the manifest must still match the authoritative records.
   const intact = sha256(canonical(manifest)) === pack.manifest_hash &&
     canonical(manifest.items.map((item: Row) => [item.item_id, item.sha256])) === itemHashes(items);
+  const caseBound = items.every((item) => {
+    if (["award_assessments", "award_comparisons", "award_decisions"].includes(item.source)) {
+      return item.record.tender_id === request.case_id;
+    }
+    if (item.source === "award_signatures") {
+      return !!db.prepare("SELECT 1 FROM award_decisions WHERE award_id = ? AND tender_id = ?")
+        .get(item.record.award_id, request.case_id);
+    }
+    return true;
+  });
   const current = itemHashes(collect(db, request.case_id, request.applicant_org)) === itemHashes(items);
 
   if (packageRoute[2] === "decision") {
@@ -355,6 +382,7 @@ export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMess
     if (pack.status !== "awaiting-release-approval") return refuse("package-not-awaiting-approval");
     if (values.get("manifest_hash") !== pack.manifest_hash) return refuse("manifest-hash-mismatch");
     if (!intact) return refuse("package-integrity-failed");
+    if (!caseBound) return refuse("package-crosses-case-boundary");
     if (decision === "approved" && !current) {
       db.prepare("UPDATE evidence_delivery_packages SET status = 'stale' WHERE package_id = ?").run(pack.package_id);
       return refuse("stale-package");
@@ -374,8 +402,8 @@ export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMess
   if (assignment.role === "auditor") return deny("role-cannot-export");
   const rendition = url.searchParams.get("rendition");
   if (rendition !== "party" && rendition !== "review-body") { json(res, 400, { status: "unknown-rendition" }); return true; }
-  if (pack.status !== "released" || request.released_package_id !== pack.package_id || !intact) {
-    const reason = !intact ? "package-integrity-failed" : "package-not-released";
+  if (pack.status !== "released" || request.released_package_id !== pack.package_id || !intact || !caseBound) {
+    const reason = !intact ? "package-integrity-failed" : !caseBound ? "package-crosses-case-boundary" : "package-not-released";
     record(db, request.request_id, user, "export-refused", { rendition, reason }, pack.package_id, pack.manifest_hash);
     json(res, 409, { status: reason });
     return true;

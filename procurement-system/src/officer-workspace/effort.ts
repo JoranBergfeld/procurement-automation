@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
 import { authorization, supplierIdentity } from "./access.ts";
 import { kpiFixtureCases, type DeclaredEffort } from "./kpis.ts";
 
@@ -188,13 +189,15 @@ export async function handleEffort(
 ): Promise<boolean> {
   const person = supplierIdentity(db, user);
   const officer = roles.officer || person?.kind === "officer";
+  const caseOfficer = (reference: string) =>
+    assignedEntraCaseRole(db, user, reference, "Procurement.Officer") ?? officer;
   if (url.pathname === "/measurement/observed-effort") {
     if (!observedEffortEnabled()) { json(res, 403, { status: "observed-effort-disabled" }); return true; }
     if (req.method !== "POST") { json(res, 405, { status: "method-not-allowed" }); return true; }
     const values = await form(req);
     const reference = values.get("case") ?? "", activity = values.get("activity") ?? "";
     const eventId = values.get("event_id") ?? "", seconds = Number(values.get("active_seconds"));
-    const subject = person?.kind === "representative" ? person.organisation : officer ? "buyer" : "";
+    const subject = person?.kind === "representative" ? person.organisation : caseOfficer(reference) ? "buyer" : "";
     const responseReference = values.get("response_reference") || null;
     const supplierAllowed = person?.kind === "representative" &&
       authorization(db, user, reference, "view-case") === "allowed";
@@ -229,8 +232,8 @@ export async function handleEffort(
   }
   if (url.pathname !== "/measurement/effort") return false;
   if (req.method === "GET") {
-    if (!officer && !roles.reader) { json(res, 403, { status: "denied" }); return true; }
     const reference = url.searchParams.get("case") ?? "";
+    if (!caseOfficer(reference) && !roles.reader) { json(res, 403, { status: "denied" }); return true; }
     const rows = db.prepare(`SELECT r.*, EXISTS (SELECT 1 FROM effort_reports s WHERE s.supersedes = r.id) AS replaced
       FROM effort_reports r WHERE r.case_reference = ? ORDER BY r.rowid`).all(reference);
     const observed = db.prepare(`SELECT case_reference, subject, actor, activity, response_reference, active_seconds, recorded_at
@@ -252,7 +255,9 @@ export async function handleEffort(
   const hours = Number(values.get("hours")), kind = values.get("kind") ?? "", activity = values.get("activity")?.trim() ?? "";
   const supersedes = values.get("supersedes") || null;
   // Only the human side that did the work may declare it: officers for the buyer, representatives for their own organisation.
-  const allowed = subject === "buyer" ? officer : person?.kind === "representative" && person.organisation === subject;
+  const supplierAssignment = assignedEntraCaseRole(db, user, reference, "Supplier.Representative");
+  const allowed = subject === "buyer" ? caseOfficer(reference) : person?.kind === "representative" && person.organisation === subject &&
+    (supplierAssignment === undefined || (supplierAssignment && authorization(db, user, reference, "view-case") === "allowed"));
   if (!allowed) { json(res, 403, { status: "denied" }); return true; }
   if (values.get("hours") === null || values.get("hours")!.trim() === "" || !Number.isFinite(hours) || hours < 0 ||
     !["measured", "stubbed-estimate"].includes(kind) || !activity) {

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { activeAssignment, supplierIdentity } from "./access.ts";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
 
 export type ReviewTender = {
   id: string;
@@ -32,6 +33,17 @@ export function reviewTenderGroup(db: DatabaseSync, group: string): ReviewTender
 }
 
 export function reviewPermission(db: DatabaseSync, user: string, tender: ReviewTender, action: ReviewPermission): boolean {
+  const officer = assignedEntraCaseRole(db, user, tender.id, "Procurement.Officer");
+  if (officer !== undefined) {
+    if (action === "audit-reviews" || action === "audit-award") {
+      return assignedEntraCaseRole(db, user, tender.id, "Procurement.Auditor") === true;
+    }
+    if (action === "view-reviews") {
+      return officer || assignedEntraCaseRole(db, user, tender.id, "Procurement.Staff") === true ||
+        assignedEntraCaseRole(db, user, tender.id, "Procurement.Reviewer") === true;
+    }
+    return officer;
+  }
   const kind = supplierIdentity(db, user)?.kind;
   const isAuditor = action === "audit-reviews" || action === "audit-award";
   const isManager = action === "manage-reviews" || action === "manage-award";

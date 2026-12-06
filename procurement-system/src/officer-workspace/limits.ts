@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { activeAssignment, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
+import { activeAssignment, authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
 import { raisePolicyEscalation } from "./escalation.ts";
 import {
   blockNegotiation, checkNegotiation, checkNegotiationPermission, NEGOTIATION_POSITION_ACTION, type NegotiationRequest,
@@ -25,6 +26,12 @@ function casePolicyVersion(db: DatabaseSync, reference: string): string | undefi
 function permitted(
   db: DatabaseSync, reference: string, subject: string, action: "manage-limits" | "audit-limits" | "view-limits",
 ): boolean {
+  const role = action === "manage-limits" ? "Procurement.Officer"
+    : action === "audit-limits" ? "Procurement.Auditor" : "Supplier.Representative";
+  const assigned = assignedEntraCaseRole(db, subject, reference, role);
+  if (assigned !== undefined) {
+    return assigned && (action !== "view-limits" || authorization(db, subject, reference, "view-case") === "allowed");
+  }
   const kind = supplierIdentity(db, subject)?.kind;
   const expected = action === "manage-limits" ? "officer" : action === "audit-limits" ? "auditor" : "representative";
   return kind === expected && activeAssignment(db, subject, reference, action);

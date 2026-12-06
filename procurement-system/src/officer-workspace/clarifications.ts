@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { isAgentActor } from "../agent-runtime/runtime.ts";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
 import { authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
 import { raisePolicyEscalation } from "./escalation.ts";
 
@@ -28,6 +29,8 @@ function hasClarificationAssignment(db: DatabaseSync, caseId: string, user: stri
 
 export function canManageClarifications(db: DatabaseSync, caseId: string, user: string): boolean {
   if (isAgentActor(user)) return false;
+  const assigned = assignedEntraCaseRole(db, user, caseId, "Procurement.Officer");
+  if (assigned !== undefined) return assigned;
   const person = supplierIdentity(db, user);
   if (person?.kind !== "officer") return false;
   return hasClarificationAssignment(db, caseId, user, "clarify-case", person.organisation);
@@ -35,6 +38,8 @@ export function canManageClarifications(db: DatabaseSync, caseId: string, user: 
 
 function canAuditClarifications(db: DatabaseSync, caseId: string, user: string): boolean {
   if (isAgentActor(user)) return false;
+  const assigned = assignedEntraCaseRole(db, user, caseId, "Procurement.Auditor");
+  if (assigned !== undefined) return assigned;
   const person = supplierIdentity(db, user);
   if (!person || !["officer", "auditor"].includes(person.kind)) return false;
   return hasClarificationAssignment(db, caseId, user, "audit-clarifications", person.organisation);

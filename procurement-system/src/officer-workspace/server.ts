@@ -26,6 +26,7 @@ import { handleNegotiation, negotiationCaseReferences } from "./negotiation.ts";
 import { handleBuyerNegotiation } from "./buyer-negotiation.ts";
 import { handleReviews } from "./reviews.ts";
 import { handleAward } from "./award.ts";
+import { reviewTenderGroup } from "./review-tenders.ts";
 import { handleTransparency } from "./transparency.ts";
 import { handleAuditAgent } from "./audit-agent.ts";
 import { evidenceDeliveryIdentities, handleEvidenceDelivery } from "./evidence-delivery.ts";
@@ -193,21 +194,158 @@ function humanRouteAllowed(db: DatabaseSync, req: IncomingMessage, url: URL, ses
   const permissions = humanPermissions(session);
   if (req.method === "GET" && ["/cases", "/workspace/officer"].includes(url.pathname)) return permissions.view;
   if (req.method === "GET" && url.pathname === "/audit/cases") return session.role === "Procurement.Auditor";
+  if (req.method === "GET" && url.pathname === "/escalations") return session.role === "Procurement.Reviewer";
   if (req.method === "POST" && url.pathname === "/cases") return permissions.create;
   if (req.method === "POST" && url.pathname === "/workspace/language") return true;
   if (req.method === "GET" && url.pathname === "/workspace/supplier") return session.role === "Supplier.Representative";
+  if (req.method === "GET" && url.pathname === "/supplier/tenders/offers") return session.role === "Supplier.Representative";
   const supplier = /^\/workspace\/supplier\/([A-Z0-9-]+)\/[A-Za-z0-9-]+(?:\/(sign|submit))?$/.exec(url.pathname);
   if (supplier && ((req.method === "GET" && !supplier[2]) || (req.method === "POST" && !!supplier[2]))) {
     return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplier[1]);
   }
-  const offers = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
-  if (offers && ["GET", "POST"].includes(req.method ?? "")) {
-    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, offers[1]);
+  const supplierCaseAction = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/(?:offers|sme)$/.exec(url.pathname);
+  if (supplierCaseAction && ["GET", "POST"].includes(req.method ?? "")) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplierCaseAction[1]);
+  }
+  const supplierOfferHistory = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/offer-history$/.exec(url.pathname);
+  if (req.method === "GET" && supplierOfferHistory) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplierOfferHistory[1]);
+  }
+  const supplierRecord = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/(?:record(?:\/download)?|timeline)$/.exec(url.pathname);
+  if (req.method === "GET" && supplierRecord) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplierRecord[1]);
+  }
+  const supplierLimits = /^\/supplier\/(?:cases|limits)\/([A-Za-z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && supplierLimits) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplierLimits[1]);
+  }
+  const supplierClarification = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/(questions|clarifications)$/.exec(url.pathname);
+  if (supplierClarification && (req.method === "GET" || (req.method === "POST" && supplierClarification[2] === "questions"))) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplierClarification[1]);
+  }
+  const supplierNegotiation = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/(?:negotiation|correspondence)$/.exec(url.pathname);
+  if (req.method === "GET" && supplierNegotiation) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplierNegotiation[1]);
+  }
+  const limitState = /^\/limits\/([A-Za-z0-9-]+)(?:\/(publish|amendments|actions))?$/.exec(url.pathname);
+  if (limitState && ((req.method === "GET" && !limitState[2]) || (req.method === "POST" && !!limitState[2]))) {
+    return permissions.edit && hasCaseAssignment(db, session, limitState[1]);
+  }
+  const limitPage = /^\/cases\/([A-Za-z0-9-]+)\/limits$/.exec(url.pathname);
+  if (req.method === "GET" && limitPage) return permissions.edit && hasCaseAssignment(db, session, limitPage[1]);
+  const limitsReview = /^\/officer\/cases\/([A-Za-z0-9-]+)\/limits-review$/.exec(url.pathname);
+  if (req.method === "GET" && limitsReview) {
+    return session.role === "Procurement.Reviewer" && hasCaseAssignment(db, session, limitsReview[1]);
+  }
+  const measurementContext = /^\/measurement\/cases\/([A-Z0-9-]+)\/context$/.exec(url.pathname);
+  if (req.method === "GET" && measurementContext) return permissions.view && hasCaseAssignment(db, session, measurementContext[1]);
+  if (req.method === "GET" && url.pathname === "/measurement/effort") {
+    return permissions.edit && hasCaseAssignment(db, session, url.searchParams.get("case") ?? "");
+  }
+  if (req.method === "POST" && ["/measurement/effort", "/measurement/observed-effort"].includes(url.pathname)) {
+    return permissions.edit || session.role === "Supplier.Representative";
+  }
+  const applicationRead = ["/review-applications", "/review-applications/page"].includes(url.pathname);
+  if (req.method === "GET" && applicationRead) {
+    return permissions.edit && hasCaseAssignment(db, session, url.searchParams.get("case") ?? "");
+  }
+  const applicationWrite = /^\/review-applications(?:\/(?:coverage|[0-9a-f-]{36}))?$/.test(url.pathname);
+  if (req.method === "POST" && applicationWrite) return permissions.edit;
+  if (url.pathname === "/evidence-delivery/requests") {
+    if (req.method === "POST") return permissions.edit;
+    if (req.method === "GET") {
+      const eligible = permissions.edit || session.role === "Procurement.Reviewer" || session.role === "Procurement.Auditor";
+      const reference = url.searchParams.get("case");
+      return eligible && (!reference || hasCaseAssignment(db, session, reference));
+    }
+  }
+  const evidenceRequest = /^\/evidence-delivery\/requests\/([0-9a-f-]{36})(?:\/(packages|delivery|audit))?$/.exec(url.pathname);
+  const evidencePackage = /^\/evidence-delivery\/packages\/([0-9a-f-]{36})\/(decision|export)$/.exec(url.pathname);
+  if (evidenceRequest || evidencePackage) {
+    const row = evidenceRequest
+      ? db.prepare("SELECT case_id FROM evidence_delivery_requests WHERE request_id = ?").get(evidenceRequest[1])
+      : db.prepare(`SELECT r.case_id FROM evidence_delivery_packages p JOIN evidence_delivery_requests r
+          ON r.request_id = p.request_id WHERE p.package_id = ?`).get(evidencePackage![1]);
+    if (!row || !hasCaseAssignment(db, session, String(row.case_id))) return false;
+    if (evidenceRequest) {
+      if (!evidenceRequest[2] && req.method === "GET") {
+        return permissions.edit || session.role === "Procurement.Reviewer" || session.role === "Procurement.Auditor";
+      }
+      if (evidenceRequest[2] === "audit") return req.method === "GET" && session.role === "Procurement.Auditor";
+      return req.method === "POST" && permissions.edit;
+    }
+    return evidencePackage![2] === "decision" ? req.method === "POST" && session.role === "Procurement.Reviewer"
+      : req.method === "GET" && (permissions.edit || session.role === "Procurement.Reviewer");
+  }
+  const escalationRaise = /^\/cases\/([A-Z0-9-]+)\/(?:escalations|steps\/[a-z-]+\/complete)$/.exec(url.pathname);
+  if (req.method === "POST" && escalationRaise) return permissions.edit && hasCaseAssignment(db, session, escalationRaise[1]);
+  const escalationAction = /^\/escalations\/([A-Z0-9-]+-(?:ESC-[0-9]+|ESCALATION))\/(?:review|awaiting-information|decision)$/.exec(url.pathname);
+  if (req.method === "POST" && escalationAction) {
+    const escalation = db.prepare("SELECT case_reference FROM escalations WHERE id = ?").get(escalationAction[1]);
+    return session.role === "Procurement.Reviewer" && !!escalation &&
+      hasCaseAssignment(db, session, String(escalation.case_reference));
   }
   const detail = /^\/(?:cases|workspace\/officer)\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && detail) return permissions.view && hasCaseAssignment(db, session, detail[1]);
   const audit = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && audit) return session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, audit[1]);
+  const auditOffers = /^\/(?:audit\/(?:offers|offer-history|a2a)\/|audit\/access\/cases\/|gateway\/audit\/cases\/)([A-Za-z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && auditOffers) {
+    return session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, auditOffers[1]);
+  }
+  const auditTransparency = /^\/audit\/transparency\/([A-Za-z0-9-]+)\/trace$/.exec(url.pathname);
+  if (req.method === "GET" && auditTransparency) {
+    return session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, auditTransparency[1]);
+  }
+  const auditReview = /^\/audit\/(?:reviews|awards)\/([A-Za-z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && auditReview) {
+    return session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, auditReview[1]);
+  }
+  const auditAwardGroup = /^\/audit\/award-cases\/([A-Z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && auditAwardGroup) {
+    const tenders = reviewTenderGroup(db, auditAwardGroup[1]);
+    return session.role === "Procurement.Auditor" && tenders.length > 0 &&
+      tenders.every((tender) => hasCaseAssignment(db, session, tender.id));
+  }
+  const review = /^\/officer\/cases\/([A-Za-z0-9-]+)\/reviews(?:\/(window|open|start|manual|agent(?:\/[0-9a-f-]+(?:\/(?:decision|apply|qualification))?)?|[A-Za-z0-9-]+\/complete))?$/.exec(url.pathname);
+  if (review && (req.method === "GET" || req.method === "POST")) {
+    const permitted = req.method === "GET" && !review[2] ? permissions.view : permissions.edit;
+    return permitted && hasCaseAssignment(db, session, review[1]);
+  }
+  const award = /^\/officer\/cases\/([A-Za-z0-9-]+)\/award(?:\/(?:portal|assessment|comparison|inspect|decision|sign|agent(?:\/[0-9a-f-]+(?:\/(?:decision|apply|qualification))?)?))?$/.exec(url.pathname);
+  if (award && (req.method === "GET" || req.method === "POST")) {
+    return permissions.edit && hasCaseAssignment(db, session, award[1]);
+  }
+  const offerObservation = /^\/officer\/cases\/([A-Za-z0-9-]+)\/(offer-readiness|deadline-snapshot|offer-register)$/.exec(url.pathname);
+  if (req.method === "GET" && offerObservation) {
+    const permitted = permissions.edit || (offerObservation[2] === "deadline-snapshot" && session.role === "Procurement.Auditor");
+    return permitted && hasCaseAssignment(db, session, offerObservation[1]);
+  }
+  const auditClarification = /^\/audit\/clarifications\/([A-Za-z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && auditClarification) {
+    return session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, auditClarification[1]);
+  }
+  const auditNegotiation = /^\/audit\/(?:negotiation\/([A-Za-z0-9-]+)|correspondence\/([A-Za-z0-9-]+)\/[a-z0-9-]{1,80})$/.exec(url.pathname);
+  if (req.method === "GET" && auditNegotiation) {
+    return session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, auditNegotiation[1] ?? auditNegotiation[2]);
+  }
+  const clarification = /^\/cases\/([A-Za-z0-9-]+)\/(clarifications|clarification-clearances|clarification-agent)$/.exec(url.pathname);
+  if (clarification && (req.method === "POST" || (req.method === "GET" && clarification[2] !== "clarification-clearances"))) {
+    return permissions.edit && hasCaseAssignment(db, session, clarification[1]);
+  }
+  const negotiationPage = /^\/cases\/([A-Za-z0-9-]+)\/(negotiation|negotiation-agent)$/.exec(url.pathname);
+  if (negotiationPage && (req.method === "GET" || (req.method === "POST" && negotiationPage[2] === "negotiation-agent"))) {
+    return permissions.edit && hasCaseAssignment(db, session, negotiationPage[1]);
+  }
+  const negotiation = /^\/negotiation\/([A-Za-z0-9-]+)(?:\/(procedure|context|envelope|positions|close))?$/.exec(url.pathname);
+  if (negotiation && ((req.method === "GET" && !negotiation[2]) || (req.method === "POST" && !!negotiation[2]))) {
+    return permissions.edit && hasCaseAssignment(db, session, negotiation[1]);
+  }
+  const auditAgent = /^\/cases\/([A-Za-z0-9-]+)\/audit-agent(?:\/[A-Za-z0-9-]+\/(?:decision|publish))?$/.exec(url.pathname);
+  if (auditAgent && (req.method === "GET" || req.method === "POST")) {
+    const permitted = req.method === "GET" ? permissions.view || session.role === "Procurement.Auditor" : permissions.approve;
+    return permitted && hasCaseAssignment(db, session, auditAgent[1]);
+  }
   const requirements = /^\/cases\/([A-Z0-9-]+)\/requirements-agent(?:\/(propose|approve|reject|apply))?$/.exec(url.pathname);
   if (requirements && ((req.method === "GET" && !requirements[2] && permissions.view) ||
     (req.method === "POST" && !!requirements[2] && permissions.edit))) {
@@ -425,19 +563,34 @@ async function handle(
   }
   if (await handleWorkspace(db, req, res, url, user ?? "", permissions, mayView, !session)) return;
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
-  if (await handleReviewApplications(db, req, res, url, user)) return;
-  if (handleA2AXRoadAudit(db, req, res, url, (caseId) => identities[user]?.audit === caseId)) return;
+  if (await handleReviewApplications(db, req, res, url, user, session
+    ? (reference) => permissions?.edit === true && hasCaseAssignment(db, session, reference)
+    : undefined)) return;
+  if (handleA2AXRoadAudit(db, req, res, url, (caseId) => session
+    ? session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, caseId)
+    : identities[user]?.audit === caseId)) return;
   if (await handleEvidenceDelivery(db, req, res, url, user)) return;
-  if (await handleAuditAgent(db, req, res, url, user, (identity, reference) => ({
-    read: !!identities[identity] && (identities[identity].audit === reference || mayView(identity, reference)),
-    approve: !!identities[identity]?.approve && mayView(identity, reference),
-  }), inference)) return;
+  if (await handleAuditAgent(db, req, res, url, user, (identity, reference) => {
+    if (session) {
+      const assigned = identity === session.principal && hasCaseAssignment(db, session, reference);
+      return {
+        read: assigned && (permissions?.view === true || session.role === "Procurement.Auditor"),
+        approve: assigned && permissions?.approve === true,
+      };
+    }
+    return {
+      read: !!identities[identity] && (identities[identity].audit === reference || mayView(identity, reference)),
+      approve: !!identities[identity]?.approve && mayView(identity, reference),
+    };
+  }, inference)) return;
   if (handleGatewayLog(db, req, res, url, user)) return;
   if (handleLimitsReview(db, req, res, url, user)) return;
   if (await handleEffort(db, req, res, url, user, { officer: !!identities[user]?.edit,
     reader: ["programme-owner", "assurance-owner"].includes(user) })) return;
   if (await handleProductData(db, req, res, url, user, { buyerOfficer: !!identities[user]?.create,
-    reader: ["programme-owner", "assurance-owner"].includes(user) }, businessRegister)) return;
+    reader: ["programme-owner", "assurance-owner"].includes(user) }, businessRegister, session
+    ? (reference) => permissions?.view === true && hasCaseAssignment(db, session, reference)
+    : undefined)) return;
   if (await handleLimits(db, req, res, url, user)) return;
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleTransparency(db, req, res, url, user)) return;
@@ -538,7 +691,7 @@ async function handle(
       <label>Competition <select name="competition_method"><option value="unknown">Derive if known</option>
       <option value="competitive">Competitive</option><option value="direct">Direct</option></select></label>
       <button>Create case</button></form>` : ""}
-      ${["reviewer-esc-001", "reviewer-esc-002", "senior-reviewer-esc-001"].includes(user)
+      ${session?.role === "Procurement.Reviewer" || ["reviewer-esc-001", "reviewer-esc-002", "senior-reviewer-esc-001"].includes(user)
         ? '<p><a href="/escalations">Shared reviewer queue</a></p>' : ""}`));
   }
   if (req.method === "POST" && url.pathname === "/cases") {

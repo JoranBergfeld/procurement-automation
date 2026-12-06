@@ -8,7 +8,7 @@ The earlier campaign reports could not distinguish no disputes from missing reco
 
 For the synthetic implementation, officer entry is an interim source, **not a decision that it is the authoritative external register**. No VAKO integration is implemented or assumed available. Before real use the owner and relevant authority must decide whether VAKO or another external source is authoritative, establish lawful access, identifiers, reconciliation, corrections, update frequency, failure handling and coverage, and approve any integration. Until then, a completeness declaration is a staff attestation, not proof of completeness.
 
-The register stores the applicant's role, not their identity. It is accessible only to the existing synthetic `officer-case-001` assignment. Suppliers and reporting readers cannot retrieve register entries; reporting outputs contain aggregates only. Review references and decision descriptions must contain only synthetic data. This does not implement real case-scoped authorization or settle lawful disclosure under [#42](https://github.com/JoranBergfeld/procurement-automation/issues/42).
+The register stores the applicant's role, not their identity. The synthetic harness retains its `officer-case-001` assignment; on the Entra listener, a currently assigned officer may access entries for that case only. Suppliers and reporting readers cannot retrieve register entries; reporting outputs contain aggregates only. Review references and decision descriptions must contain only synthetic data. This partial case authorization does not establish a real-use boundary or settle lawful disclosure under [#42](https://github.com/JoranBergfeld/procurement-automation/issues/42).
 
 Application revisions and coverage declarations are append-only events with actor and time. Changes invalidate a previous completeness declaration; an application also invalidates a prior non-challengeable classification. A case with an application cannot be declared non-challengeable. The event store shares the workspace database and is not independently tamper-evident. Corrections append a new version; no deletion interface is offered.
 
@@ -22,7 +22,7 @@ Application revisions and coverage declarations are append-only events with acto
 
 ## Open validation
 
-Owner ratification; case-scoped identity and authorization; legal and records review; source authority and integration; coverage and challengeability rules; the `other` outcome treatment; and production-grade persistence, concurrency, integrity and end-to-end operation remain open. No external source, independent audit, real data or deployed operation has been verified.
+Owner ratification; complete case-scoped authorization and isolation; legal and records review; source authority and integration; coverage and challengeability rules; the `other` outcome treatment; and production-grade persistence, concurrency, integrity and end-to-end operation remain open. No external source, independent audit, real data or deployed operation has been verified.
 
 ## Sources
 

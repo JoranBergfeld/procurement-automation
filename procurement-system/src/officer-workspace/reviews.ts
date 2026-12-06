@@ -170,7 +170,6 @@ export async function handleReviews(
   if (!route) return false;
   const { tender, prefix, audit } = route;
   const caseId = tender.id;
-  const officer = tender.officer;
   // Read-only viewers see the review state; only the tender's officer acts and only its auditors read the export.
   const viewer = !audit && req.method === "GET" && url.pathname === prefix && reviewPermission(db, user, tender, "view-reviews");
   if (audit ? !reviewPermission(db, user, tender, "audit-reviews")
@@ -233,7 +232,7 @@ export async function handleReviews(
   if (agentRoute?.[2] === "decision") {
     const decision = values.get("decision");
     if (decision !== "approved" && decision !== "rejected") { json(res, 409, { status: "invalid-decision" }); return true; }
-    const result = decideProposal(db, { runId: agentRoute[1], decidedBy: user, authorised: user === officer,
+    const result = decideProposal(db, { runId: agentRoute[1], decidedBy: user, authorised: reviewPermission(db, user, tender, "manage-reviews"),
       decision, outputHash: values.get("output_hash"), note: values.get("note") ?? undefined });
     if (result.status === "recorded" && decision === "rejected") {
       db.prepare("UPDATE offer_reviews SET status = 'failed', completed_at = ?, completed_by = ? WHERE review_id = ?")
@@ -277,7 +276,7 @@ export async function handleReviews(
       publishedRubric: tender.rubricText,
       offerContent: offer.content, amountEur: offer.amount_eur,
       evidence: evidence.map((e) => ({ evidenceId: e.evidence_id, content: e.content_snapshot })),
-    }, { db, caseReference: caseId, requestedBy: user, requesterAuthorised: user === officer, inference });
+    }, { db, caseReference: caseId, requestedBy: user, requesterAuthorised: reviewPermission(db, user, tender, "manage-reviews"), inference });
     db.prepare("UPDATE offer_reviews SET agent_run_id = ?, status = ?, completed_at = ? WHERE review_id = ?")
       .run(result.runId, result.status === "proposed" ? "pending" : "failed",
         result.status === "proposed" ? null : new Date().toISOString(), id);

@@ -139,7 +139,8 @@ export function initAward(db: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS award_decisions (
       id INTEGER PRIMARY KEY, award_id TEXT UNIQUE NOT NULL, comparison_id TEXT NOT NULL,
       supplier_org TEXT NOT NULL, reason TEXT NOT NULL, officer TEXT NOT NULL,
-      prior_award_id TEXT, correction_reason TEXT, created_at TEXT NOT NULL
+      prior_award_id TEXT, correction_reason TEXT, created_at TEXT NOT NULL,
+      authorized_at_action INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS award_signatures (
       award_id TEXT PRIMARY KEY, officer TEXT NOT NULL, signed_at TEXT NOT NULL
@@ -158,6 +159,9 @@ export function initAward(db: DatabaseSync): void {
   }
   if (!(db.prepare("PRAGMA table_info(award_assessments)").all() as Row[]).some((column) => column.name === "correction_reason")) {
     db.exec("ALTER TABLE award_assessments ADD COLUMN correction_reason TEXT");
+  }
+  if (!(db.prepare("PRAGMA table_info(award_decisions)").all() as Row[]).some((column) => column.name === "authorized_at_action")) {
+    db.exec("ALTER TABLE award_decisions ADD COLUMN authorized_at_action INTEGER NOT NULL DEFAULT 0");
   }
 }
 
@@ -257,7 +261,6 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
   if (!route) return false;
   const { tender, prefix, audit } = route;
   const caseId = tender.id;
-  const officer = tender.officer;
   if (audit ? !reviewPermission(db, user, tender, "audit-award") : !reviewPermission(db, user, tender, "manage-award")) {
     json(res, 403, { status: "denied" }); return true;
   }
@@ -299,7 +302,7 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
   if (agentRoute?.[2] === "decision") {
     const decision = values.get("decision");
     if (decision !== "approved" && decision !== "rejected") { json(res, 409, { status: "invalid-decision" }); return true; }
-    const result = decideProposal(db, { runId: agentRoute[1], decidedBy: user, authorised: user === officer,
+    const result = decideProposal(db, { runId: agentRoute[1], decidedBy: user, authorised: reviewPermission(db, user, tender, "manage-award"),
       decision, outputHash: values.get("output_hash"), note: values.get("note") ?? undefined });
     json(res, result.status === "recorded" ? 201 : 409, result); return true;
   }
@@ -332,7 +335,7 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
       })),
     };
     const result = await runAgent(evaluationComparisonAgent, input,
-      { db, caseReference: caseId, requestedBy: user, requesterAuthorised: user === officer, inference });
+      { db, caseReference: caseId, requestedBy: user, requesterAuthorised: reviewPermission(db, user, tender, "manage-award"), inference });
     db.prepare("INSERT INTO award_comparison_advice (run_id, comparison_id, tender_id) VALUES (?, ?, ?)")
       .run(result.runId, comparison.comparison_id, caseId);
     json(res, result.status === "proposed" ? 201 : 409, result); return true;
@@ -434,9 +437,9 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
     const id = reference(db, values.get("award_reference"), "award_decisions", "award_id");
     if (!id) { json(res, 409, { status: "award-reference-invalid-or-already-used" }); return true; }
     db.prepare(`INSERT INTO award_decisions (award_id, comparison_id, supplier_org, reason, officer,
-      prior_award_id, correction_reason, created_at, tender_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      prior_award_id, correction_reason, created_at, tender_id, authorized_at_action) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, comparison.comparison_id, supplier, reason, user, signed?.award_id ?? null,
-        signed ? correction : null, now, caseId);
+        signed ? correction : null, now, caseId, 1);
     json(res, 201, { award_id: id, comparison_id: comparison.comparison_id, decided_by: user }); return true;
   }
   if (url.pathname === `${prefix}/sign`) {
@@ -488,7 +491,6 @@ function recommendationState(db: DatabaseSync, tender: ReviewTender): Row {
 // The officer's working view carries the records; the audit exports add the derived state an auditor reads.
 function awardState(db: DatabaseSync, tender: ReviewTender, audit = true): Row {
   const caseId = tender.id;
-  const role = (identity: string) => identity === tender.officer ? "authorised-procurement-officer" : "not-an-authorised-officer";
   const assessments = (db.prepare("SELECT * FROM award_assessments WHERE tender_id = ? ORDER BY id").all(caseId) as Row[])
     .map((r) => ({ assessment_id: r.assessment_id, supplier_organisation: r.supplier_org,
       offer_version: r.offer_version, review_id: r.review_id, eligibility: r.eligibility, score: r.score,
@@ -504,7 +506,9 @@ function awardState(db: DatabaseSync, tender: ReviewTender, audit = true): Row {
   const awards = (db.prepare(`SELECT d.*, s.officer AS signer, s.signed_at FROM award_decisions d
     LEFT JOIN award_signatures s ON s.award_id = d.award_id WHERE d.tender_id = ? ORDER BY d.id`).all(caseId) as Row[])
     .map((r) => ({ award_id: r.award_id, comparison_id: r.comparison_id, supplier_organisation: r.supplier_org,
-      reason: r.reason, decided_by: r.officer, decider_role: role(r.officer), decision_status: "recorded",
+      reason: r.reason, decided_by: r.officer,
+      decider_role: r.authorized_at_action || r.officer === tender.officer
+        ? "authorised-procurement-officer" : "not-an-authorised-officer", decision_status: "recorded",
       // The decision route requires the deciding officer's own recorded inspection of this comparison.
       comparison_inspected_by_decider: inspections.some((item) => item.comparison_id === r.comparison_id && item.officer === r.officer && item.inspected_at <= r.created_at),
       prior_award_id: r.prior_award_id, correction_reason: r.correction_reason,

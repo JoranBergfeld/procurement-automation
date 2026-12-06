@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { durableSqlStorage } from "../storage/workspace.ts";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
 import { activeAssignment, authorization, supplierIdentity } from "./access.ts";
 
 // Read-only views of supplier-side activity for identities that never act: what the gateway decided, what the access
@@ -66,11 +67,15 @@ export function initSupplierObservations(db: DatabaseSync): void {
 function permitted(
   db: DatabaseSync, subject: string, scope: string,
   action: "audit-gateway-reads" | "audit-supplier-access" | "audit-offer-history" | "view-offer-register",
+  fixtureScope = scope,
 ): boolean {
+  const assigned = assignedEntraCaseRole(db, subject, scope,
+    action === "view-offer-register" ? "Procurement.Officer" : "Procurement.Auditor");
+  if (assigned !== undefined) return assigned;
   const kind = supplierIdentity(db, subject)?.kind;
   const kinds = action === "audit-gateway-reads" ? ["gateway-auditor"]
     : action === "view-offer-register" ? ["officer", "offer-register-reader"] : ["auditor"];
-  return !!kind && kinds.includes(kind) && activeAssignment(db, subject, scope, action);
+  return !!kind && kinds.includes(kind) && activeAssignment(db, subject, fixtureScope, action);
 }
 
 /** Called by the gateway for every tender read it decides, allowed or denied, before it answers. */
@@ -179,7 +184,7 @@ export async function handleSupplierObservations(
   const [, tenderAudit, tenderAuditId, auditTender, registerTender, supplierTender] = route;
 
   if (tenderAudit === "gateway/audit") {
-    if (!permitted(db, user, "*", "audit-gateway-reads")) { json(res, 403, { status: "denied" }); return true; }
+    if (!permitted(db, user, tenderAuditId, "audit-gateway-reads", "*")) { json(res, 403, { status: "denied" }); return true; }
     const reads = db.prepare(`SELECT id AS sequence, operation, agent_id, supplier_id, member_id, via_xroad_stub, tender_id, permission, outcome,
       reason, response_content, response_sha256, created_at FROM gateway_read_decisions WHERE tender_id = ? ORDER BY id`).all(tenderAuditId) as Row[];
     json(res, 200, {
@@ -192,7 +197,7 @@ export async function handleSupplierObservations(
     return true;
   }
   if (tenderAudit === "audit/access") {
-    if (!permitted(db, user, "*", "audit-supplier-access")) { json(res, 403, { status: "denied" }); return true; }
+    if (!permitted(db, user, tenderAuditId, "audit-supplier-access", "*")) { json(res, 403, { status: "denied" }); return true; }
     json(res, 200, {
       case_id: tenderAuditId, source: "access-audit", synthetic_only: true,
       events: db.prepare(`SELECT e.id AS sequence, e.actor, p.kind AS actor_kind, e.organisation, e.subject, e.case_id, e.action, e.event,

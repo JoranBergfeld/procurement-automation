@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
 import { escalationAuditEvidence, raisePolicyEscalation } from "./escalation.ts";
 import {
   evaluateNegotiation, evaluatePosition, minimumTenderDate, negotiationRules, validateEnvelope,
@@ -61,7 +62,10 @@ export function negotiationCaseReferences(db: DatabaseSync, user: string): strin
 }
 
 export function negotiationOfficerAllowed(db: DatabaseSync, user: string | undefined, reference: string): boolean {
-  if (!user || supplierIdentity(db, user)?.kind === "agent") return false;
+  if (!user) return false;
+  const assigned = assignedEntraCaseRole(db, user, reference, "Procurement.Officer");
+  if (assigned !== undefined) return assigned;
+  if (supplierIdentity(db, user)?.kind === "agent") return false;
   return !!db.prepare(`SELECT 1 FROM cases c WHERE c.reference = ? AND
     (c.creator = ? AND c.authorized_at_action = 1 OR EXISTS
     (SELECT 1 FROM negotiation_case_access a WHERE a.case_reference = c.reference AND a.identity = ? AND a.role = 'officer'))`)
@@ -69,6 +73,8 @@ export function negotiationOfficerAllowed(db: DatabaseSync, user: string | undef
 }
 
 function negotiationAuditorAllowed(db: DatabaseSync, user: string, reference: string): boolean {
+  const assigned = assignedEntraCaseRole(db, user, reference, "Procurement.Auditor");
+  if (assigned !== undefined) return assigned;
   return !!db.prepare("SELECT 1 FROM negotiation_case_access WHERE case_reference = ? AND identity = ? AND role = 'auditor'")
     .get(reference, user);
 }

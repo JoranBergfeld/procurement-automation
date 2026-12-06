@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
 import { authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
 
 type Row = Record<string, any>;
@@ -236,7 +237,8 @@ export async function handleTransparency(db: DatabaseSync, req: IncomingMessage,
   }
   const exported = /^\/audit\/transparency\/([A-Za-z0-9-]+)\/trace$/.exec(url.pathname);
   if (exported) {
-    if (!auditors[user]?.includes(exported[1])) json(res, 403, { status: "denied" });
+    const assigned = assignedEntraCaseRole(db, user, exported[1], "Procurement.Auditor");
+    if (!(assigned ?? auditors[user]?.includes(exported[1]))) json(res, 403, { status: "denied" });
     else if (req.method !== "GET") json(res, 405, { status: "method-not-allowed" });
     else json(res, 200, trace(db, exported[1], user));
     return true;

@@ -195,6 +195,7 @@ export async function handleProductData(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
   roles: { buyerOfficer: boolean; reader: boolean },
   register: BusinessRegisterAdapter = unavailableBusinessRegister,
+  mayReadCase?: (reference: string) => boolean,
 ): Promise<boolean> {
   const checkRegister = url.pathname === "/supplier/organisation/sme/register-check";
   const responsePath = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/sme$/.exec(url.pathname);
@@ -202,7 +203,7 @@ export async function handleProductData(
   const casePath = /^\/measurement\/cases\/([A-Z0-9-]+)\/context$/.exec(url.pathname);
   if (url.pathname !== "/supplier/organisation/sme" && !checkRegister && !responsePath && !buyerPath && !casePath) return false;
   if (casePath) {
-    if (!roles.buyerOfficer && !roles.reader) json(res, 403, { status: "denied" });
+    if (!(mayReadCase ? mayReadCase(casePath[1]) : roles.buyerOfficer || roles.reader)) json(res, 403, { status: "denied" });
     else if (req.method !== "GET") json(res, 405, { status: "method-not-allowed" });
     else {
       const context = readCaseProductContext(db, casePath[1]);

@@ -27,21 +27,29 @@ real-world ownership model.
 
 An officer can create a synthetic case, which records the officer's
 organisation as its owner, but the creator must receive an explicit grant
-before opening it. Officers can edit and approve assigned cases; staff and
-reviewers can read assigned cases but cannot edit or approve them. Auditors can
-read the implemented case evidence only for assigned cases. An assigned supplier
-representative may view, simulate signing and submit offers only for its own
+before opening it. Officers can edit and approve assigned cases; staff can read
+assigned cases. Reviewers can read assigned cases and, as narrow exceptions,
+review and decide human escalations and approve or reject evidence-package
+release. They cannot edit or approve the underlying procurement or transfer an
+escalation to a senior reviewer. Evidence release requires a different
+application principal from the assembler; whether the principals represent
+different people is not independently verified. Auditors can read the
+implemented case evidence only for assigned cases. An assigned supplier
+representative may view, simulate signing,
+submit offers and confirm response-specific SME status only for its own
 organisation and a tender in which it is a member. One supplier case grant
 currently covers these actions; separate view and submission grants are not
 implemented for Entra accounts.
 
 Grant and revoke events are recorded with actor, case and role. A revocation
 blocks subsequent requests, including when a previously issued session is
-still active. Disabling an account revokes its sessions but leaves its case
-grants intact; re-enabling it restores any grants that were not separately
-revoked. Administrators can revoke a grant while the account is disabled.
-Already committed offer actions may still complete their existing confirmation
-workflow; revocation is not a cancellation of committed work.
+still active. A request that passed authorization before a concurrent
+revocation may still finish; no transaction fence joins the authorization
+check to all subsequent case writes. Disabling an account revokes its sessions
+but leaves its case grants intact; re-enabling it restores any grants that were
+not separately revoked. Administrators can revoke a grant while the account is
+disabled. Already committed offer actions may still complete their existing
+confirmation workflow; revocation is not a cancellation of committed work.
 
 ## Legacy-binding migration
 
@@ -62,20 +70,36 @@ demonstrations, not a substitute for real tenant isolation.
 
 ## Implemented boundary and remaining work
 
-The Entra listener is deny-by-default. Its scoped routes currently cover the
-case and officer workspaces, requirements and notice actions, the case evidence
-page, and the supplier offer routes described above. Many fixture-specific
-workflows, including escalations, clarifications, negotiation, award, review
-applications, evidence delivery, most audit views and reporting, are denied
-rather than migrated. The synthetic harness retains those workflows.
+The Entra listener is deny-by-default. Scoped routes cover the case and officer
+workspaces; requirements, notice and limits actions; clarifications,
+negotiation, reviews and award; human escalations; case-scoped review
+applications and evidence delivery; supplier observations and offer actions;
+measurement context and effort; and selected case audit views. Lists and
+indirect request, package and escalation identifiers are restricted to current
+case assignments. Unsupported fixture-specific workflows and unfiltered global
+reporting remain denied on the Entra listener. The synthetic harness retains
+its fixture workflows.
+
+Evidence packages collect award records only for the requested case. Export
+refuses previously released packages containing award records from another
+case, rather than altering a released package or relying solely on its
+manifest. This is not a claim that packages contain every required record or
+that their integrity is independently verified.
+
+Offer action identifiers are globally unique in the shared workspace. An
+assigned supplier who supplies an identifier already used in another case can
+observe an identifier-conflict response, although not the other offer's
+contents. The response-specific SME confirmation uses the same global
+collision rule so it cannot accept an identifier that submission would reject.
+This metadata side channel remains a real-use isolation gap.
 
 Local end-to-end tests exercise generated principals, legacy disablement,
 cross-case denial, role limits, supplier membership, administration,
-revocation and restart persistence. The negative route matrix demonstrates
-fail-closed behavior for representative unsupported routes; it is not
-authorized-use and revocation coverage for every case route. No live Entra
-account, deployed authorization test or production security assessment has
-been performed. [#203](https://github.com/JoranBergfeld/procurement-automation/issues/203)
+revocation and restart persistence, including authorized use and revocation
+across newly scoped workflow families. They do not yet demonstrate authorized
+use, wrong-role denial, cross-case denial and revocation for every case route.
+No live Entra account, deployed authorization test or production security
+assessment has been performed. [#203](https://github.com/JoranBergfeld/procurement-automation/issues/203)
 remains open until its route-wide acceptance criteria are met.
 
 The shared SQLite, checkpoint and workspace-ledger stores used by the Entra
@@ -83,8 +107,12 @@ HTTP listener do not provide the per-record retention, ledger encryption or
 row-level and replica-cache isolation required by
 [#202](https://github.com/JoranBergfeld/procurement-automation/issues/202).
 Its separate opt-in case-ledger API implements synthetic encryption, scoped SQL
-access and key expiry, but is not connected to Entra routing; migration,
-backup/key custody and live qualification remain open. See the
+access and key expiry, but does not yet isolate individual Entra cases. The
+existing tender partitions include unrelated synthetic seed data and cannot be
+used as a case boundary. Safe Entra integration needs an authoritative shared
+case map, case-scoped migration and seeds, and handlers that can use shared
+authorization without omitting relevant records. Migration, backup/key custody
+and live qualification remain open. See the
 [ledger retention decision](ledger-retention-and-isolation.md).
 Real-data mode and production startup remain refused under the
 [personal-data release gate](personal-data-release-gate.md); completing this
