@@ -5,6 +5,8 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const caseId = "SYN-REVIEW-001";
@@ -13,9 +15,9 @@ const approver = "review-release-approver";
 const auditor = "review-evidence-auditor";
 const applicant = "org-amber-pine";
 
-async function workspace(run) {
+async function workspace(run, database = ":memory:") {
   const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
-    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:" },
+    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: database },
     stdio: ["ignore", "pipe", "inherit"],
   });
   try {
@@ -27,12 +29,12 @@ async function workspace(run) {
   }
 }
 
-async function request(base, path, identity, data) {
+async function request(base, path, identity, data, extraHeaders = {}) {
   const login = await fetch(`${base}/login?identity=${identity}`, { redirect: "manual" });
   const cookie = login.headers.get("set-cookie")?.split(";")[0];
   return fetch(base + path, {
     method: data ? "POST" : "GET",
-    headers: { ...(cookie ? { cookie } : {}), ...(data ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
+    headers: { ...(cookie ? { cookie } : {}), ...(data ? { "content-type": "application/x-www-form-urlencoded" } : {}), ...extraHeaders },
     body: data ? new URLSearchParams(data) : undefined, redirect: "manual",
   });
 }
@@ -167,6 +169,75 @@ test("a package is assembled from authoritative records with a verifiable manife
     assert.equal(party.withheld.policy, "synthetic-review-disclosure-v1");
     assert.doesNotMatch(JSON.stringify(party.withheld), /\d+ (record|item|supplier)/);
   });
+});
+
+test("evidence packages exclude another case's offer evidence when action IDs coincide", async () => {
+  await workspace(async (base) => {
+    assert.equal((await request(base, "/limits/SYN-LIMIT-001/publish", "officer-case-001", {
+      policy_version: "policy-limits-v3", maximum_total_value_eur: "85000", maximum_negotiation_adjustment_eur: "12000",
+    })).status, 201);
+    assert.equal((await request(base, "/access/grants", "admin-amber-pine", {
+      subject: "supplier-amber-pine", organisation: "org-amber-pine", case: "SYN-LIMIT-001", action: "submit-offer",
+    })).status, 303);
+    const submission = await request(base, "/supplier/cases/SYN-LIMIT-001/offers", "supplier-amber-pine", {
+      action_id: "fixture-offer-A-v2", offer_version: "offer-A-v1", signed_version: "offer-A-v1", amount_eur: "50000",
+      evidence_ids: "evidence-A-v1-spec,evidence-A-v1-price", confidential_content: "SYNTHETIC-CONFIDENTIAL-OFFER-A-7f31c4",
+    }, { "x-synthetic-secondary-confirmation": "positive" });
+    assert.equal(submission.status, 201);
+
+    const { body: registered } = await register(base);
+    const { body: assembled } = await assemble(base, registered.request_id);
+    const approval = await request(base, `/evidence-delivery/packages/${assembled.package_id}/decision`, approver, {
+      decision: "approved", manifest_hash: assembled.manifest_hash,
+    });
+    assert.equal(approval.status, 200);
+    const exported = await (await request(base, `/evidence-delivery/packages/${assembled.package_id}/export?rendition=review-body`, officer)).json();
+    const evidence = exported.items.filter((item) => item.source === "offer_submission_evidence");
+    assert.ok(evidence.length > 0);
+    assert.ok(evidence.every((item) => item.record.tender_id === caseId));
+    assert.doesNotMatch(JSON.stringify(evidence), /evidence-A-v1-price|Synthetic A price evidence/);
+  });
+});
+
+test("legacy released packages export only while their case-less evidence can be bound to the case", async () => {
+  const database = `legacy-evidence-package-${process.pid}.sqlite`;
+  let packageId;
+  try {
+    await workspace(async (base) => {
+      const { body: registered } = await register(base);
+      const { body: assembled } = await assemble(base, registered.request_id);
+      packageId = assembled.package_id;
+      assert.equal((await request(base, `/evidence-delivery/packages/${packageId}/decision`, approver, {
+        decision: "approved", manifest_hash: assembled.manifest_hash,
+      })).status, 200);
+    }, database);
+    const db = new DatabaseSync(resolve(root, database));
+    const pack = db.prepare("SELECT * FROM evidence_delivery_packages WHERE package_id = ?").get(packageId);
+    const items = JSON.parse(pack.items_json);
+    for (const item of items.filter((entry) => entry.source === "offer_submission_evidence")) delete item.record.tender_id;
+    const manifest = JSON.parse(pack.manifest_json);
+    manifest.items = items.map(({ record, ...item }) => ({ ...item, sha256: sha256(canonical(record)) }));
+    manifest.renditions["review-body"].sha256 = sha256(canonical(items));
+    manifest.renditions.party.sha256 = sha256(canonical(items.filter((item) =>
+      item.supplier_scope === null || item.supplier_scope === applicant)));
+    db.prepare("UPDATE evidence_delivery_packages SET items_json = ?, manifest_json = ?, manifest_hash = ? WHERE package_id = ?")
+      .run(JSON.stringify(items), JSON.stringify(manifest), sha256(canonical(manifest)), packageId);
+    db.close();
+    await workspace(async (base) => {
+      assert.equal((await request(base, `/evidence-delivery/packages/${packageId}/export?rendition=review-body`, officer)).status, 200);
+    }, database);
+    const changed = new DatabaseSync(resolve(root, database));
+    changed.prepare("DELETE FROM offer_submission_evidence WHERE tender_id = ? AND action_id = ?")
+      .run(caseId, "fixture-offer-A-v2");
+    changed.close();
+    await workspace(async (base) => {
+      const result = await request(base, `/evidence-delivery/packages/${packageId}/export?rendition=review-body`, officer);
+      assert.equal(result.status, 409);
+      assert.equal((await result.json()).status, "package-crosses-case-boundary");
+    }, database);
+  } finally {
+    for (const suffix of ["", "-shm", "-wal"]) rmSync(resolve(root, database + suffix), { force: true });
+  }
 });
 
 test("release needs a second authorised human and the exact manifest; changed records make the package stale", async () => {

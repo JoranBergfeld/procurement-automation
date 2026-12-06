@@ -12,22 +12,33 @@ process.env.OFFER_CONFIRMATION_RESOLUTION_GRACE_MS = "100";
 
 const { regionalDatastore } = await import("../support/regional-datastore.mjs");
 const { openCheckpointWorkspace } = await import("../../src/storage/checkpoint.ts");
+const { createMemoryCaseLedger, openCaseLedgerWorkspace } = await import("../../src/storage/case-ledger.ts");
+const { snapshotChange } = await import("../../src/storage/ledger-store.ts");
 const { initializeWorkspace } = await import("../../src/storage/initialize.ts");
 const { createOfficerServer } = await import("../../src/officer-workspace/server.ts");
 
 const caseId = "SYN-LIMIT-002";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function environment(run, { mode = "geo-secondary", timeoutMs = 5000, hasSecondary = true } = {}) {
+async function environment(run, { mode = "geo-secondary", timeoutMs = 5000, hasSecondary = true, caseLedger = false } = {}) {
   if (mode) process.env.OFFER_CONFIRMATION_MODE = mode; else delete process.env.OFFER_CONFIRMATION_MODE;
   process.env.OFFER_CONFIRMATION_TIMEOUT_MS = String(timeoutMs);
   const directory = await mkdtemp(join(tmpdir(), "procurement-geo-"));
   const path = join(directory, "seed.sqlite");
   const db = new DatabaseSync(path);
   initializeWorkspace(db);
+  let datastore, store;
+  if (caseLedger) {
+    const repository = createMemoryCaseLedger().forCase("shared-synthetic");
+    await repository.append(snapshotChange(db, "confirmation-test-seed"));
+    store = await openCaseLedgerWorkspace(repository, initializeWorkspace);
+    datastore = { resumeReplication() {} };
+  }
   db.close();
-  const datastore = regionalDatastore(await readFile(path), { hasSecondary });
-  const store = await openCheckpointWorkspace(datastore.repository, initializeWorkspace);
+  if (!caseLedger) {
+    datastore = regionalDatastore(await readFile(path), { hasSecondary });
+    store = await openCheckpointWorkspace(datastore.repository, initializeWorkspace);
+  }
   const server = createOfficerServer(store, undefined, { syntheticHarness: true });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -118,6 +129,46 @@ test("a revision is acknowledged only after the geo-secondary holds its committe
     assert.ok(recorded.confirmation.secondary_version >= recorded.confirmation.checkpoint_version,
       "the receipt names the committed checkpoint version the secondary held");
     assert.equal(recorded.protected_evidence.integrity, "verified");
+  });
+});
+
+test("geo-confirmation resolves matching action IDs independently in different cases", async () => {
+  await environment(async ({ base, datastore }) => {
+    const firstCase = "SYN-LIMIT-001";
+    assert.equal((await request(base, `/limits/${firstCase}/publish`, "officer-case-001", {
+      policy_version: "policy-limits-v3", maximum_total_value_eur: "85000", maximum_negotiation_adjustment_eur: "12000",
+    })).status, 201);
+    assert.equal((await request(base, "/access/grants", "admin-amber-pine", {
+      subject: "agent-amber-pine-01", organisation: "org-amber-pine", case: firstCase, action: "submit-offer",
+    })).status, 303);
+    await session(base, "auditor-limit-001");
+    const actionId = "GEO-SHARED-1";
+    const firstOffer = {
+      action_id: actionId, offer_version: "offer-A-v1", signed_version: "offer-A-v1", amount_eur: "50000",
+      evidence_ids: "evidence-A-v1-spec,evidence-A-v1-price", confidential_content: "SYNTHETIC-CONFIDENTIAL-OFFER-A-7f31c4",
+    };
+    datastore.holdReplication();
+    const first = request(base, `/gateway/v1/cases/${firstCase}/offers`, "agent-amber-pine-01", firstOffer);
+    const second = submit(base, actionId);
+    await sleep(250);
+    const beforeFirst = await (await request(base, `/audit/offers/${firstCase}`, "auditor-limit-001")).json();
+    const beforeSecond = await audit(base);
+    assert.equal(beforeFirst.submissions.find((entry) => entry.action_id === actionId)?.status, "pending-confirmation");
+    assert.equal(beforeSecond.submissions.find((entry) => entry.action_id === actionId)?.status, "pending-confirmation");
+    datastore.resumeReplication();
+    for (const response of await Promise.all([first, second])) {
+      assert.equal(response.status, 201);
+      assert.equal((await response.json()).status, "accepted");
+    }
+    for (const [tender, auditor, evidence] of [
+      [firstCase, "auditor-limit-001", ["evidence-A-v1-price", "evidence-A-v1-spec"]],
+      [caseId, "auditor-limit-002", ["evidence-C-v2-price", "evidence-C-v2-spec"]],
+    ]) {
+      const state = await (await request(base, `/audit/offers/${tender}`, auditor)).json();
+      const action = state.submissions.find((entry) => entry.action_id === actionId);
+      assert.equal(action.confirmation.confirmed, true);
+      assert.deepEqual(action.protected_evidence.items.map((item) => item.evidence_id), evidence);
+    }
   });
 });
 
@@ -221,6 +272,30 @@ test("neither a simulation header nor a datastore without a secondary receipt ca
     assert.equal(body.secondary_confirmation, "missing");
     assert.equal(body.acknowledged, false);
   }, { mode: null });
+});
+
+test("case-ledger storage never treats a synthetic confirmation as durable evidence", async () => {
+  const previous = process.env.WORKSPACE_STORAGE;
+  process.env.WORKSPACE_STORAGE = "azure-sql-case-ledger";
+  try {
+    for (const mode of [null, "geo-secondary"]) {
+      await environment(async ({ base }) => {
+        const response = await submit(base, `CASE-LEDGER-${mode ?? "unset"}`, {
+          "x-synthetic-secondary-confirmation": "positive",
+        });
+        const body = await response.json();
+        assert.equal(body.status, "retryable-failure");
+        assert.equal(body.acknowledged, false);
+        assert.equal(body.accepted, false);
+        assert.equal(await currentOffer(base), "offer-C-v1");
+        if (mode === "geo-secondary") {
+          assert.equal((await attempt(base, "CASE-LEDGER-geo-secondary")).confirmation.failure, "geo-secondary-confirmation-unavailable");
+        }
+      }, { mode, caseLedger: true });
+    }
+  } finally {
+    process.env.WORKSPACE_STORAGE = previous;
+  }
 });
 
 test("a declared single-region environment acknowledges on the primary commit and says no secondary confirmed it", async () => {

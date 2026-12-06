@@ -47,6 +47,74 @@ test("campaign and baseline reports use case and response records, not contradic
   assert.equal(baseline.metrics["sme-participation"].value, 1);
 });
 
+test("campaign reporting ignores confirmations and evidence from another case with the same action ID", () => {
+  const directory = mkdtempSync(join(tmpdir(), "campaign-case-action-"));
+  const reference = "REPORT-CASE-SYNTHETIC", tender = "SYN-LIMIT-001";
+  const submittedAt = "2026-12-01T10:00:00.000Z", cutoff = "2026-12-01T10:30:00.000Z";
+  const actionId = `${tender}-org-amber-pine-${submittedAt}`;
+  const image = workspaceImage(directory, "case-action.sqlite", (w) => {
+    w.needCase(reference, "2026-12-01T08:00:00.000Z");
+    w.caseContext(reference, "2026-12-01T08:00:00.000Z",
+      { procedure: "open-procedure", buyerType: "local-authority", competitive: true });
+    w.publish(reference, "2026-12-01T09:00:00.000Z");
+    w.submission(tender, "org-amber-pine", submittedAt, "accepted");
+    w.award("2026-12-01T10:05:00.000Z", "2026-12-01T10:10:00.000Z");
+    w.sql(`INSERT INTO offer_submissions
+      SELECT action_id, 'SYN-LIMIT-002', supplier_org, actor_id, offer_version, signed_version, amount_eur, payload,
+        evidence_ids_json, request_hash, status, accepted, signature_mode, secondary_confirmation,
+        confirmation_within_timeout, acknowledged, reason, created_at, case_limits_version, case_policy_version, action_kind
+      FROM offer_submissions WHERE tender_id = ? AND action_id = ?`, tender, actionId);
+    w.sql(`INSERT INTO offer_confirmations (action_id, confirmation_json, resolved_at, tender_id)
+      VALUES (?, '{}', '2026-12-01T12:00:00.000Z', 'SYN-LIMIT-002')`, actionId);
+    w.sql(`INSERT INTO offer_submission_evidence (action_id, evidence_id, content_snapshot, content_sha256, tender_id)
+      VALUES (?, 'foreign', 'other case', 'invalid-hash', 'SYN-LIMIT-002')`, actionId);
+  });
+  const manifestPath = join(directory, "manifest.json");
+  writeFileSync(manifestPath, JSON.stringify({ campaign: "CASE-ACTION", synthetic: true, exportedAt: cutoff,
+    units: [{ case: reference, workspace: "case-action", mode: "scripted", ...image,
+      fixtures: { needCase: reference, limitsTender: tender, reviewTender: tender } }] }));
+  const campaign = loadCampaign(manifestPath);
+  assert.equal(campaign.units[0].smeSubmissions[0].acceptedAt, submittedAt);
+  assert.equal(campaign.units[0].audit.status, "complete");
+  assert.equal(campaign.units[0].audit.mismatched, 0);
+  assert.equal(recomputeCampaignKpis(manifestPath, cutoff).scripted["open-procedure"].supplier.submitted, 1);
+});
+
+test("campaign reporting reads historical offer evidence and confirmations without case columns", () => {
+  const directory = mkdtempSync(join(tmpdir(), "campaign-legacy-actions-"));
+  const reference = "REPORT-LEGACY-SYNTHETIC", tender = "SYN-LIMIT-001";
+  const submittedAt = "2026-12-01T10:00:00.000Z", resolvedAt = "2026-12-01T11:00:00.000Z";
+  const actionId = `${tender}-org-amber-pine-${submittedAt}`;
+  const image = workspaceImage(directory, "legacy.sqlite", (w) => {
+    w.needCase(reference, "2026-12-01T08:00:00.000Z");
+    w.caseContext(reference, "2026-12-01T08:00:00.000Z",
+      { procedure: "open-procedure", buyerType: "local-authority", competitive: true });
+    w.publish(reference, "2026-12-01T09:00:00.000Z");
+    w.submission(tender, "org-amber-pine", submittedAt, "accepted");
+    w.award("2026-12-01T10:05:00.000Z", "2026-12-01T10:10:00.000Z");
+    w.sql(`INSERT INTO offer_confirmations (action_id, confirmation_json, resolved_at, tender_id) VALUES (?, '{}', ?, ?)`,
+      actionId, resolvedAt, tender);
+    w.sql("PRAGMA foreign_keys = OFF");
+    w.sql("CREATE TABLE legacy_evidence (action_id TEXT, evidence_id TEXT, content_snapshot TEXT, content_sha256 TEXT)");
+    w.sql("INSERT INTO legacy_evidence SELECT action_id, evidence_id, content_snapshot, content_sha256 FROM offer_submission_evidence");
+    w.sql("DROP TABLE offer_submission_evidence");
+    w.sql("ALTER TABLE legacy_evidence RENAME TO offer_submission_evidence");
+    w.sql("CREATE TABLE legacy_confirmations (action_id TEXT, confirmation_json TEXT, resolved_at TEXT)");
+    w.sql("INSERT INTO legacy_confirmations SELECT action_id, confirmation_json, resolved_at FROM offer_confirmations");
+    w.sql("DROP TABLE offer_confirmations");
+    w.sql("ALTER TABLE legacy_confirmations RENAME TO offer_confirmations");
+  });
+  const manifestPath = join(directory, "manifest.json");
+  writeFileSync(manifestPath, JSON.stringify({ campaign: "LEGACY", synthetic: true, exportedAt: resolvedAt,
+    units: [{ case: reference, workspace: "legacy", mode: "scripted", ...image,
+      fixtures: { needCase: reference, limitsTender: tender, reviewTender: tender } }] }));
+  const campaign = loadCampaign(manifestPath);
+  assert.equal(campaign.units[0].smeSubmissions[0].acceptedAt, resolvedAt);
+  assert.equal(campaign.units[0].audit.status, "complete");
+  assert.equal(recomputeCampaignKpis(manifestPath, "2026-12-01T10:30:00.000Z").scripted["open-procedure"].supplier.submitted, 0);
+  assert.equal(recomputeCampaignKpis(manifestPath, "2026-12-01T11:30:00.000Z").scripted["open-procedure"].supplier.submitted, 1);
+});
+
 test("SME participation uses the latest accepted response at the report cutoff, not a later response", () => {
   const directory = mkdtempSync(join(tmpdir(), "campaign-sme-cutoff-"));
   const reference = "CUTOFF-001-SYNTHETIC", tender = "SYN-LIMIT-001";
@@ -63,8 +131,8 @@ test("SME participation uses the latest accepted response at the report cutoff, 
     for (const [index, status] of ["yes", "no", "unknown"].entries()) w.sql(`INSERT INTO response_sme_confirmations VALUES
       (?, 'org-amber-pine', ?, ?, 'supplier-self-declaration', 'response-reconfirmation', 'supplier-amber-pine', ?)`,
     tender, `${tender}-org-amber-pine-${timestamps[index]}`, status, timestamps[index]);
-    w.sql("INSERT INTO offer_confirmations VALUES (?, '{}', ?)",
-      `${tender}-org-amber-pine-${timestamps[1]}`, "2026-12-01T11:45:00.000Z");
+    w.sql("INSERT INTO offer_confirmations (action_id, confirmation_json, resolved_at, tender_id) VALUES (?, '{}', ?, ?)",
+      `${tender}-org-amber-pine-${timestamps[1]}`, "2026-12-01T11:45:00.000Z", tender);
   });
   const manifestPath = join(directory, "manifest.json");
   writeFileSync(manifestPath, JSON.stringify({ campaign: "CUTOFF", synthetic: true, exportedAt: "2026-12-01T12:30:00.000Z",

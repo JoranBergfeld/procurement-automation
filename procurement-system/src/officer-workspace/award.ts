@@ -178,7 +178,7 @@ function selectedInputs(db: DatabaseSync, caseId: string): Row {
       WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND current = 1 AND status = 'accepted'`)
       .get(caseId, supplier.supplier_organisation, supplier.offer_version) as Row;
     const evidence = selected ? db.prepare(`SELECT e.evidence_id, e.content_snapshot, e.content_sha256
-      FROM offer_submission_evidence e JOIN offer_submissions s ON s.action_id = e.action_id
+      FROM offer_submission_evidence e JOIN offer_submissions s ON s.tender_id = e.tender_id AND s.action_id = e.action_id
       WHERE s.tender_id = ? AND s.supplier_org = ? AND s.offer_version = ? AND s.accepted = 1
       AND s.action_kind = 'submit' AND s.action_id = (SELECT action_id FROM offer_submissions
         WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND accepted = 1 AND action_kind = 'submit'

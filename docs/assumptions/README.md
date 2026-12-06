@@ -22,7 +22,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture and call attribution, call-journal reconciliation and migration ordering, billing tags and complete cohorts require validation.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - conditional and unverified; billing allocation, subscription-wide anomaly email, resource-group cost-query scope, cost latency and collector deployment need validation.
 - [Personal-data release](personal-data-release.md) - conditional assumptions in lieu of legal/DPIA review, not approval; partial synthetic audit controls and real-data technical gaps.
-- [Case-scoped authorization](case-scoped-authorization.md) - conditional organisation, supplier authority, officer duties, reviewer exceptions and deprovisioning assumptions require validation.
+- [Case-scoped authorization](case-scoped-authorization.md) - conditional organisation, supplier authority, case-qualified offer identifiers, officer duties, reviewer exceptions and deprovisioning assumptions require validation.
 - [Entra sign-in](entra-sign-in.md)
 - [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; Sandbox Entra ingestion validated in all three environments; post-deployment heartbeat grace and drill representativeness added; thresholds and noise await owner acceptance.
 - [Regional monitoring](regional-monitoring.md) - conditional; standby failover, shared routing and per-region costs await validation.

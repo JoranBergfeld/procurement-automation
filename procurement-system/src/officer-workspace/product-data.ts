@@ -91,7 +91,7 @@ export function recordResponseSme(
   if (!/^[A-Za-z0-9][A-Za-z0-9-]{2,100}$/.test(actionId) || !["yes", "no", "unknown"].includes(status)) return "invalid";
   const prior = responseSme(db, tender, organisation, actionId);
   if (prior) return prior.status === status && prior.provenance.actor === actor ? "same" : "conflict";
-  if (db.prepare("SELECT 1 FROM offer_submissions WHERE action_id = ?").get(actionId)) return "conflict";
+  if (db.prepare("SELECT 1 FROM offer_submissions WHERE tender_id = ? AND action_id = ?").get(tender, actionId)) return "conflict";
   db.prepare(`INSERT INTO response_sme_confirmations
     (tender_id, organisation, action_id, status, source, method, actor, recorded_at)
     VALUES (?, ?, ?, ?, 'supplier-self-declaration', 'response-reconfirmation', ?, ?)`)

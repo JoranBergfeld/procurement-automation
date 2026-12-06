@@ -135,6 +135,38 @@ test("new selected review invalidates inspected comparison and unsigned award", 
   });
 });
 
+test("another case's evidence cannot change an award comparison when action IDs coincide", async () => {
+  const database = `award-case-action-${process.pid}.sqlite`;
+  try {
+    let comparisonId;
+    await workspace(async (request) => {
+      await request(`${review}/open`, {});
+      const a = await complete(request, "org-amber-pine", "offer-A-v2");
+      const b = await complete(request, "org-silver-birch", "offer-B-v1");
+      await assess(request, "org-amber-pine", "offer-A-v2", a, "eligible", "4", "evidence-A-v2");
+      await assess(request, "org-silver-birch", "offer-B-v1", b, "eligible", "3", "evidence-B-v1");
+      comparisonId = (await (await request(`${award}/comparison`, {})).json()).comparison_id;
+    }, database);
+    const db = new DatabaseSync(resolve(root, database));
+    db.exec(`INSERT INTO offer_submissions
+      SELECT action_id, 'SYN-LIMIT-001', supplier_org, actor_id, offer_version, signed_version, amount_eur, payload,
+        evidence_ids_json, request_hash, status, accepted, signature_mode, secondary_confirmation,
+        confirmation_within_timeout, acknowledged, reason, created_at, case_limits_version, case_policy_version, action_kind
+      FROM offer_submissions WHERE tender_id = 'SYN-REVIEW-001' AND action_id = 'fixture-offer-A-v2';
+      INSERT INTO offer_submission_evidence
+        SELECT action_id, 'foreign-evidence', content_snapshot, content_sha256, 'SYN-LIMIT-001'
+        FROM offer_submission_evidence WHERE tender_id = 'SYN-REVIEW-001' AND action_id = 'fixture-offer-A-v2';`);
+    db.close();
+    await workspace(async (request) => {
+      const state = await (await request(award)).json();
+      assert.equal(state.comparisons.find((entry) => entry.comparison_id === comparisonId).current, true);
+      assert.equal((await request(`${award}/inspect`, { comparison_id: comparisonId })).status, 201);
+    }, database);
+  } finally {
+    for (const suffix of ["", "-shm", "-wal"]) rmSync(resolve(root, database + suffix), { force: true });
+  }
+});
+
 test("an uncertain advisory flag can be corrected to unresolved but cannot exclude a supplier", async () => {
     await workspace(async (request) => {
       await request(`${review}/open`, {});

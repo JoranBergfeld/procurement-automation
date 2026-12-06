@@ -103,7 +103,8 @@ type Detail = "audit" | "supplier" | "register" | "gateway";
 function offerHistory(db: DatabaseSync, tender: string, organisation: string, detail: Detail): { current_offer: CurrentOffer; history: Row[] } {
   const events = db.prepare("SELECT * FROM offer_events WHERE tender_id = ? AND supplier_org = ? ORDER BY id").all(tender, organisation) as Row[];
   const actions = new Map((db.prepare(`SELECT s.*, c.confirmation_json, c.resolved_at FROM offer_submissions s
-    LEFT JOIN offer_confirmations c ON c.action_id = s.action_id WHERE s.tender_id = ? AND s.supplier_org = ?`).all(tender, organisation) as Row[])
+    LEFT JOIN offer_confirmations c ON c.tender_id = s.tender_id AND c.action_id = s.action_id
+    WHERE s.tender_id = ? AND s.supplier_org = ?`).all(tender, organisation) as Row[])
     .map((row) => [String(row.action_id), row]));
   const kinds = new Map((db.prepare("SELECT identity, kind FROM access_people").all() as Row[]).map((row) => [String(row.identity), String(row.kind)]));
   let current: CurrentOffer = { state: "no-current-offer" };

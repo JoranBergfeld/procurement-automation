@@ -71,7 +71,7 @@ function evidenceFor(db: DatabaseSync, caseId: string, supplier: string, version
     submission.payload !== offer.content || submission.amount_eur !== offer.amount_eur) return null;
   const refs = JSON.parse(String(submission.evidence_ids_json)) as string[];
   const rows = db.prepare(`SELECT evidence_id, content_snapshot, content_sha256 FROM offer_submission_evidence
-    WHERE action_id = ? ORDER BY evidence_id`).all(submission.action_id) as Row[];
+    WHERE tender_id = ? AND action_id = ? ORDER BY evidence_id`).all(caseId, submission.action_id) as Row[];
   return refs.length > 0 && rows.length === refs.length &&
     rows.every((r, i) => r.evidence_id === refs[i] &&
       r.content_sha256 === createHash("sha256").update(String(r.content_snapshot)).digest("hex")) ? rows : null;

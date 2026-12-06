@@ -1104,6 +1104,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   await initializeTelemetry();
   const storageMode = process.env.WORKSPACE_STORAGE ?? "sqlite";
   if (!["sqlite", ...DURABLE_SQL_STORAGE].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
+  if (storageMode === "azure-sql-case-ledger") throw new Error("Case-ledger HTTP integration is not available");
   const harness = harnessPort();
   const store = storageMode === "azure-sql-checkpoint"
     ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env), initializeWorkspace,

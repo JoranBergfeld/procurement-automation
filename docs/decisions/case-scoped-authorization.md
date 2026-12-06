@@ -86,12 +86,22 @@ case, rather than altering a released package or relying solely on its
 manifest. This is not a claim that packages contain every required record or
 that their integrity is independently verified.
 
-Offer action identifiers are globally unique in the shared workspace. An
-assigned supplier who supplies an identifier already used in another case can
-observe an identifier-conflict response, although not the other offer's
-contents. The response-specific SME confirmation uses the same global
-collision rule so it cannot accept an identifier that submission would reject.
-This metadata side channel remains a real-use isolation gap.
+Offer actions are identified by `(case, action_id)`, not by a global action
+ID. The same ID in another case is treated as fresh; reuse within a case still
+replays the original outcome or reports a conflict for a different payload.
+SME confirmations, protected evidence, geo-confirmation callbacks, history,
+review and award views use the same case-qualified identity. This removes the
+identified cross-case action-ID conflict signal without disclosing whether
+another case used an ID. The decision is made under delegation and awaits
+owner ratification; its interoperability assumption is recorded separately.
+
+Existing offer actions and their evidence and confirmation receipts migrate
+to composite keys on workspace initialization. Orphaned evidence or an
+unrecognized schema stops migration rather than discarding records. A
+schema-changing workspace-ledger commit carries a full live-row snapshot so a
+primary-key rebuild can be replicated. Released historical evidence packages
+are not rewritten: evidence without a case key can be exported only while its
+action, evidence ID, content and hash can be matched to the requested case.
 
 Local end-to-end tests exercise generated principals, legacy disablement,
 cross-case denial, role limits, supplier membership, administration,

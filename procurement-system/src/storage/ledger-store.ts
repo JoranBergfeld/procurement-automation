@@ -333,10 +333,14 @@ export async function openLedgerWorkspace(
     const session = local.createSession();
     let output: T;
     let changeset: Uint8Array | undefined;
+    let schemaAfter: string | undefined;
     let failure: { error: unknown } | undefined;
     try {
       output = await operation(local);
-      changeset = session.changeset();
+      schemaAfter = schemaOf(local);
+      // Rebuilt tables can change their primary keys, which SQLite sessions cannot encode as a changeset.
+      // A schema-bearing ledger change already carries a complete snapshot of the live rows instead.
+      if (schemaAfter === schemaBefore) changeset = session.changeset();
       await repository.validateRead?.();
     } catch (error) {
       try { changeset = session.changeset(); } catch { changeset = undefined; }
@@ -350,17 +354,19 @@ export async function openLedgerWorkspace(
       await preserve(copy, "operation-failed");
       throw failure.error;
     }
-    const schemaAfter = schemaOf(local);
+    if (schemaAfter === undefined) throw new Error("Workspace schema was not captured");
+    const schemaChanged = schemaAfter !== schemaBefore;
     const sequencesAfter = sequencesOf(local);
     const touched = new Map<string, { table: string; key: string }>();
-    for (const row of changedRows(changeset!)) {
-      const key = keyOf(row.key);
-      touched.set(rowIdOf(row.table, key), { table: row.table, key });
+    if (!schemaChanged) {
+      for (const row of changedRows(changeset!)) {
+        const key = keyOf(row.key);
+        touched.set(rowIdOf(row.table, key), { table: row.table, key });
+      }
     }
-    if (touched.size === 0 && schemaAfter === schemaBefore && sequencesAfter === sequencesBefore) {
+    if (touched.size === 0 && !schemaChanged && sequencesAfter === sequencesBefore) {
       return { output: output!, commit: { version: head!.sequence, sha256: head!.sha256, committedAt: head!.committedAt } };
     }
-    const schemaChanged = schemaAfter !== schemaBefore;
     if (schemaChanged) cache = new Map();
     let committed: { committedAt: string; sha256?: string } | void;
     let change: LedgerChange;

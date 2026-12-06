@@ -42,6 +42,23 @@ They are not approvals or verified real-world controls.
   authority; individual owners unknown. **Trigger:** Before real supplier
   onboarding or expanding the permitted offer actions.
 
+## Case-qualified offer identifiers
+
+- **Status:** Conditional; pending owner ratification.
+- **Assumption:** Supplier and downstream integrations can identify an offer
+  action using both its case and externally supplied action ID; global
+  uniqueness is not required for interoperability or reconciliation.
+- **Evidence:** The synthetic application stores and resolves the pair, and
+  exercises same-case replay and different-case reuse. Existing action IDs
+  are preserved by migration; this does not verify external clients.
+- **Inference:** A future integration that relies on an action ID alone may
+  need a contract change or additional case context.
+- **Impact if false:** Receipts, evidence or retries could be attributed to
+  the wrong case outside this application.
+- **Validation owner:** Supplier integration and procurement product owners,
+  unknown. **Trigger:** Before real supplier onboarding or external
+  reconciliation against these identifiers.
+
 ## Approval duties and deprovisioning
 
 - **Status:** Conditional; pending owner ratification and legal review.

@@ -48,9 +48,10 @@ const sources: { table: string; where: string; key: string[]; scope: (row: Row, 
   { table: "offer_versions", where: "tender_id = ?", key: ["supplier_org", "offer_version"], scope: (row) => row.supplier_org },
   { table: "offer_submissions", where: "tender_id = ?", key: ["action_id"], scope: (row) => row.supplier_org },
   {
-    table: "offer_submission_evidence", where: "action_id IN (SELECT action_id FROM offer_submissions WHERE tender_id = ?)",
+    table: "offer_submission_evidence", where: "tender_id = ?",
     key: ["action_id", "evidence_id"],
-    scope: (row, db) => (db.prepare("SELECT supplier_org FROM offer_submissions WHERE action_id = ?").get(row.action_id) as Row).supplier_org,
+    scope: (row, db) => (db.prepare("SELECT supplier_org FROM offer_submissions WHERE tender_id = ? AND action_id = ?")
+      .get(row.tender_id, row.action_id) as Row).supplier_org,
   },
   { table: "offer_reviews", where: "tender_id = ?", key: ["review_id"], scope: (row) => row.supplier_org },
   { table: "supplier_questions", where: "case_reference = ?", key: ["id"], scope: (row) => row.organisation },
@@ -357,6 +358,13 @@ export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMess
   const intact = sha256(canonical(manifest)) === pack.manifest_hash &&
     canonical(manifest.items.map((item: Row) => [item.item_id, item.sha256])) === itemHashes(items);
   const caseBound = items.every((item) => {
+    if (item.source === "offer_submissions") return item.record.tender_id === request.case_id;
+    if (item.source === "offer_submission_evidence") {
+      if (item.record.tender_id !== undefined) return item.record.tender_id === request.case_id;
+      return !!db.prepare(`SELECT 1 FROM offer_submission_evidence
+        WHERE tender_id = ? AND action_id = ? AND evidence_id = ? AND content_snapshot = ? AND content_sha256 = ?`)
+        .get(request.case_id, item.record.action_id, item.record.evidence_id, item.record.content_snapshot, item.record.content_sha256);
+    }
     if (["award_assessments", "award_comparisons", "award_decisions"].includes(item.source)) {
       return item.record.tender_id === request.case_id;
     }
