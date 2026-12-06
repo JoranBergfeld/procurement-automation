@@ -1414,10 +1414,19 @@ What is deployed (`infrastructure/main.bicep`, Azure Verified Modules plus expli
 Executable paths (dry run unless `--execute`; every Azure call names `--subscription`):
 
 - `npm run deploy:promote -- --image <registry>/<repo>@sha256:<digest> --agent-version <v> [--execute --subscription <id>]`
-  verifies provenance and SPDX attestations, provisions each environment in
-  order, runs SQL bootstrap, migration and permission-probe jobs before the
-  private journey job, and appends `promotion-ledger.jsonl`. It
-  stops at the first failure.
+  verifies provenance and SPDX attestations, then provisions each environment
+  in order in two phases. The `datastore` phase (`azd provision` with
+  `PROCUREMENT_DEPLOYMENT_PHASE=datastore`, Bicep `deploymentPhase`) creates or
+  updates network, SQL, Container Apps environment, vault and the SQL jobs for
+  the new digest, but no application revision or journey job. SQL bootstrap and
+  migration (with its replication wait where a geo-secondary exists) then run.
+  Only after both succeed does the `application` phase create the revision and
+  journey job for the same digest, followed by the permission probes and the
+  private journey. Each phase writes its own `provision` ledger row with
+  `details.phase` and the `release_image` azd reports; a mismatching image, a
+  failed or timed-out bootstrap or migration stops the stage before any new
+  revision exists. It appends `promotion-ledger.jsonl` and stops at the first
+  failure. The dry run prints the same plan.
 - `npm run deploy:collect -- --subscription <id>` reads ARM state read-only and
   the ledger and prints DEPLOY-001 selectors. Unobserved values stay `null`.
   `--ledger <file>` may be repeated; files are read in the given order (earlier
@@ -1438,15 +1447,22 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 - The durable adapter below is a bounded checkpoint prototype, not a native
   relational port. SQL permission/migration selectors remain `null` without
   successful, matching-identity SQL probes for every environment.
-- Provisioning currently creates the application revision before running its
-  migration job. The journey is gated on successful migration, but
-  `replication_wait_completed_before_deploy` must not be reported true for that
-  revision. A staged expand/migrate/deploy rollout is not implemented. The
-  collector reports true only when, per environment, the active release's own
-  successful `schema-migration` step (which also states "nothing new" for a
-  release adding no migration) precedes that release's first revision, and
-  every applied migration, whichever release applied it, confirmed replication
-  before that revision.
+- Each stage now migrates before it creates the application revision (see
+  `deploy:promote` above); this has not yet run live, including the first
+  provision of an empty environment. The collector reports
+  `replication_wait_completed_before_deploy` true only when, per environment,
+  the active release's own successful `schema-migration` ledger step precedes
+  its first revision and names a migrate-job execution that ran the active
+  image, ended before that revision and logged a `schema-migration` statement
+  from the same image. Those statements' `applied` versions must equal exactly
+  the migrations the database attributes to the active image (empty for a
+  release adding no migration). Where a geo-secondary exists, each statement
+  must report a completed `geo-secondary` wait confirmed before the revision,
+  and every applied migration, whichever release applied it, must have
+  confirmed replication before it. A single-region environment (`test`) has no
+  secondary: its statement must say `single-region` with no wait required, and
+  its ledger rows stay unconfirmed. Executions from before this change logged
+  no statement, so the selector stays false until a new promotion.
 - `deployment.identity.isolation`, `deployment.migration.evidence` and
   `deployment.datastore` are all-or-nothing: one environment without a current
   SQL probe from each identity makes all three `null`. A read-only collection
@@ -1534,7 +1550,8 @@ this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
   runtime or migration identity.
 - `migrate`: the migration identity executes the additive SQL migration once
   under a serializable ledger lock, verifies all applied version/checksum
-  records and refuses a read-only database. It has `CREATE TABLE` and `ALTER`
+  records, refuses a read-only database and logs a `schema-migration`
+  statement of what it applied (see below). It has `CREATE TABLE` and `ALTER`
   only within the `procurement` schema, plus DML on the migration ledger.
   Checkpoint DML is explicitly denied to it. The runtime has only
   `SELECT`/`UPDATE` on the checkpoint, no schema DDL, and no ledger DML.
@@ -1560,7 +1577,12 @@ this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
 
 When a secondary exists, `migrate` calls
 [`sys.sp_wait_for_database_copy_sync`](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-wait-for-database-copy-sync-transact-sql)
-after the schema transaction, and records the completed wait. That is a
+after the schema transaction, and stamps the completed wait on unconfirmed
+ledger rows. Every successful run logs one `{"source":"schema-migration",...}`
+statement: its image, `applied` versions, completion time and `replication`
+(`geo-secondary` with server and confirmation time, or `single-region`). The
+collector reads it from Log Analytics (30 days) per migrate-job execution,
+matched by the execution's replica name. That is a
 **schema** fence, not an offer receipt. Offer actions have their own fence,
 described next. Runtime initialization supplies missing workspace tables in checkpoints
 seeded by earlier synthetic releases, using the same initializer as local
@@ -1844,8 +1866,9 @@ SBOM, and signs the SBOM. Both attestations are stored in GitHub and ACR.
 same `registry/repository@sha256:...` output and the source commit as agent
 version. Each environment uses its own OIDC identity and calls the existing
 `npm run deploy:promote` with `--execute` for that single stage; it verifies both
-attestations and writes the ledger before provisioning, then waits for the
-private journey. A failed stage blocks later stages. Concurrency serializes
+attestations and writes the ledger before provisioning, provisions the
+datastore phase, runs bootstrap and migration, provisions the application
+phase, then waits for the private journey. A failed stage blocks later stages. Concurrency serializes
 releases without cancelling an active deployment.
 
 All action references are full commit SHAs. GitHub token rights are

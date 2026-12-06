@@ -1,5 +1,5 @@
 import { PROMOTION_ORDER, type PromotionRecord } from "./promotion.ts";
-import { migrations } from "../storage/migrations.ts";
+import { migrations, type MigrationStatement } from "../storage/migrations.ts";
 import { MAX_CHECKPOINT_BYTES } from "../storage/checkpoint.ts";
 
 export type SqlProbe = {
@@ -18,7 +18,15 @@ export type SqlProbe = {
     secondary_version?: number | null; elapsed_ms?: number; timeout_ms?: number; failure?: string | null;
   } | null;
 };
-export type ObservedDatastore = { runtime?: SqlProbe; migration?: SqlProbe; error?: string };
+export type MigrationRun = {
+  execution: string; image: string; started_at: string; ended_at: string;
+  statement: MigrationStatement | null;
+};
+export type ObservedDatastore = {
+  runtime?: SqlProbe; migration?: SqlProbe; error?: string;
+  // The migrate job's successful executions with the statement each logged; collected apart from the probes.
+  migration_runs?: MigrationRun[]; migration_runs_error?: string;
+};
 
 export type ObservedRevision = { name: string; image: string; created: string; active: boolean };
 export type ObservedRegion = {
@@ -179,21 +187,42 @@ export function deriveDeploymentEvidence(snapshot: DeploymentSnapshot) {
     primary_only: true,
     migration_identity_used: environments.every(([, env]) =>
       env.datastore!.migration!.migrations!.filter((r) => r.version > 0).every((r) => r.applied_by === env.datastore!.migration!.permissions.database_user)),
-    // The active release must record its own successful migration step before it was deployed; its observed
-    // migration set equals the release's, so a release needing nothing new says so. Every applied migration,
-    // whichever release applied it, must have confirmed replication before the active release was deployed.
+    // The active release must record its own successful migration step before it was deployed, and the execution
+    // that step names must have logged, from the active image, which migrations it applied and how it waited for
+    // replication. Together those runs must account for exactly the migrations the database attributes to the
+    // active image, so a release needing nothing new says so. Where a geo-secondary exists, every applied
+    // migration, whichever release applied it, must have confirmed replication before the active release was
+    // deployed; a single-region environment has no secondary, and its statement must say no wait was required.
     replication_wait_completed_before_deploy: environments.every(([name, env]) => {
       const active = distinct(revisions.filter((rev) => rev.environment === name && rev.active).map((rev) => digestOf(rev.image)));
       if (active.length !== 1 || active[0] === undefined) return false;
       const first = firstDeployment(name, active[0]);
       if (first === undefined) return false;
       const deployedAt = Date.parse(first);
-      const step = snapshot.ledger.some((r) => r.environment === name && r.step === "schema-migration" &&
-        r.outcome === "Succeeded" && digestOf(r.image) === active[0] && Date.parse(r.at) < deployedAt);
-      return step && env.datastore!.migration!.migrations!.every((r) =>
-        r.replication_confirmed_at !== null && Number.isFinite(Date.parse(r.replication_confirmed_at)) &&
-        Date.parse(r.applied_at) <= Date.parse(r.replication_confirmed_at) &&
-        Date.parse(r.replication_confirmed_at) < deployedAt);
+      const before = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) && Date.parse(value) < deployedAt;
+      const records = env.datastore!.migration!.migrations!;
+      const geo = env.regions.length > 1 || env.regions.some((region) => (region.runtime_env.AZURE_SQL_GEO_PARTNERS ?? "") !== "");
+      const executions = snapshot.ledger.filter((r) => r.environment === name && r.step === "schema-migration" &&
+        r.outcome === "Succeeded" && digestOf(r.image) === active[0] && before(r.at)).map((r) => r.details?.execution);
+      const runs = (env.datastore!.migration_runs ?? []).filter((run) => executions.includes(run.execution));
+      if (runs.length === 0 || !runs.every((run) => {
+        const statement = run.statement;
+        if (!statement || statement.source !== "schema-migration" || digestOf(run.image) !== active[0] ||
+            digestOf(statement.image) !== active[0] || !before(run.ended_at) || !before(statement.completed_at) ||
+            !Array.isArray(statement.applied) || statement.primary_only !== true || statement.additive !== true) return false;
+        if (!statement.applied.every((version) => records.some((r) => r.version === version &&
+          Date.parse(r.applied_at) <= Date.parse(statement.completed_at)))) return false;
+        return geo
+          ? statement.replication?.mode === "geo-secondary" && statement.replication_wait_required === true &&
+            statement.replication_wait_completed === true && before(statement.replication.confirmed_at)
+          : statement.replication?.mode === "single-region" && statement.replication_wait_required === false;
+      })) return false;
+      const accounted = new Set(runs.flatMap((run) => run.statement!.applied));
+      const attributed = new Set(records.filter((r) => r.version > 0 && digestOf(r.image) === active[0]).map((r) => r.version));
+      if (accounted.size !== attributed.size || ![...accounted].every((version) => attributed.has(version))) return false;
+      return !geo || records.every((r) =>
+        r.replication_confirmed_at !== null && before(r.replication_confirmed_at) &&
+        Date.parse(r.applied_at) <= Date.parse(r.replication_confirmed_at));
     }),
   } : null;
 
