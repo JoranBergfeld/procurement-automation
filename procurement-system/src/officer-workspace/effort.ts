@@ -52,7 +52,7 @@ export function effortPrompt(
 }
 
 export const effortSubmissionScript = `<script>
-document.querySelectorAll("form[data-effort-prompt]").forEach((form) => form.addEventListener("submit", async (event) => {
+document.querySelectorAll("[data-effort-prompt] form").forEach((form) => form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const status = form.closest("[data-effort-prompt]").querySelector("[data-effort-status]");
   try {
