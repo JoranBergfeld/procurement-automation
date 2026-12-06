@@ -1,6 +1,6 @@
 # Requirements and notice validation
 
-**Status:** Synthetic-only. Implemented: model-driven Requirement Structuring proposals, versioned requirements with human approval, one synthetic notice draft per case, local eForms validation with the pinned SDK (subtype 16 only), three hand-encoded Estonian checks and the platform publication gate. Not implemented: submission to the Estonian register or TED, other notice subtypes, the Estonian field matrix, formal amendments after publication. Engine and rule choices are delegated implementation decisions pending owner ratification; nothing here is legally reviewed.
+**Status:** synthetic mode only; [real mode](../../README.md#operating-modes) is under construction and refused at startup. Implemented: model-driven Requirement Structuring proposals, versioned requirements with human approval, one synthetic notice draft per case, local eForms validation with the pinned SDK (subtype 16 only), three hand-encoded Estonian checks and the platform publication gate. Not implemented: submission to the Estonian register or TED, other notice subtypes, the Estonian field matrix, formal amendments after publication. Engine and rule choices are delegated implementation decisions pending owner ratification; nothing here is legally reviewed.
 
 ## Why this domain
 

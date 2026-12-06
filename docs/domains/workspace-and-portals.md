@@ -1,6 +1,6 @@
 # Officer workspace and supplier portal
 
-**Status:** Synthetic-only. A single server-rendered Node.js application serves the officer workspace, a supplier portal and many older role pages from one listener. Real-data mode and `NODE_ENV=production` are refused at startup. The bilingual Estonian/English review centre (`/workspace`) is implemented for two officer journeys and two supplier journeys. The planned separate public-HTTPS supplier portal, the Veera/e-Gov component library, the steering console and the full bilingual coverage are not implemented yet.
+**Status:** synthetic mode only; [real mode](../../README.md#operating-modes) is under construction. A single server-rendered Node.js application serves the officer workspace, a supplier portal and many older role pages from one listener. Real-data mode and `NODE_ENV=production` are refused at startup. The bilingual Estonian/English review centre (`/workspace`) is implemented for two officer journeys and two supplier journeys. The planned separate public-HTTPS supplier portal, the Veera/e-Gov component library, the steering console and the full bilingual coverage are not implemented yet.
 
 ## Why this domain
 

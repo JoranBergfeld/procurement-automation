@@ -37,4 +37,18 @@
 - **Impact if false:** Promotion fails or alerts never evaluate; the collection alert is the guard.
 - **Validation owner:** workload owner. **Trigger:** first enabled promotion; run the job manually and check the rules with live data.
 
+## Unverified: declaring the Failure Anomalies rule does not race its auto-creation
+
+- **Assumption:** On a fresh environment, Application Insights may create its `Failure Anomalies - <component>` rule while the template writes the same rule. Both are idempotent writes to one name, so the template's write prevails. Our declaration adopts the existing rule.
+- **Evidence:** The read-only what-if against test on 2026-12-07 resolved the rule to the existing `Failure Anomalies - ai-procurement-tst-zycb3j` ID. A fresh-environment deployment has not been tested.
+- **Impact if false:** A first deployment could fail or keep the shared Smart Detection action group until the next promotion.
+- **Validation owner:** workload owner. **Trigger:** next fresh environment, or the first promotion after merge; check the rule's tags and action group.
+
+## Inference: empty subnet NSGs come from landing-zone automation
+
+- **Assumption:** The untagged, empty `*-nsg-*` network security groups in the environment resource groups are created outside our templates, probably by landing-zone automation.
+- **Evidence:** They are absent from our Bicep, have no subnet or rule attachments and record no creator in `systemData`. No matching subscription-scope policy assignment was found; management-group policy was not inspected.
+- **Impact if false:** If our deployment produced them, they could be removed or tagged in the templates instead of by policy.
+- **Validation owner:** platform owner. **Trigger:** owner decision on a tag-inheritance policy.
+
 Sources: [#156](https://github.com/JoranBergfeld/procurement-automation/issues/156), [#192](https://github.com/JoranBergfeld/procurement-automation/issues/192), [cost decision](../decisions/cost-tags-and-alerts.md), [Azure tag support](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/tag-support), [Cost Management query API](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage).

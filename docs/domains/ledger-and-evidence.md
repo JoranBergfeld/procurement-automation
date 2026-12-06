@@ -1,6 +1,6 @@
 # Ledger and evidence storage
 
-Synthetic-only: checkpoint storage is implemented; SQL Ledger replication and case-scoped retention are opt-in implementations, not a qualified real-data cutover.
+Synthetic mode only; [real mode](../../README.md#operating-modes) is under construction and refused at startup. Checkpoint storage is implemented; SQL Ledger replication and case-scoped retention are opt-in implementations, not a qualified real-data cutover.
 
 ## Why this domain
 

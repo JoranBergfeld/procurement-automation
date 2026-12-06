@@ -6,6 +6,7 @@ import { checkAgentAction } from "../officer-workspace/limits.ts";
 import { agentLabel, observeOperation, setOperationStatus, signal } from "../monitoring/telemetry.ts";
 import { agentsOff } from "../officer-workspace/agent-assignment.ts";
 import type { DiscardPreservation, DiscardReason } from "../storage/workspace.ts";
+import type { JournaledCall } from "./call-journal.ts";
 
 export type JsonSchema = Record<string, unknown>;
 
@@ -115,12 +116,13 @@ export function initAgentRuntime(db: DatabaseSync): void {
       target TEXT NOT NULL, paused_by TEXT NOT NULL, reason TEXT NOT NULL, paused_at TEXT NOT NULL
     );
     -- One row per provider call, written as soon as the call returns or fails. It has no case foreign key so it
-    -- can be carried into a later checkpoint even when the operation that made the call is discarded.
+    -- can be carried into a later checkpoint even when the operation that made the call is discarded. An
+    -- 'interrupted' call was journaled before its request but its process stopped before any outcome was known.
     CREATE TABLE IF NOT EXISTS inference_calls (
       call_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, case_reference TEXT NOT NULL, agent_id TEXT NOT NULL,
       agent_version TEXT NOT NULL, model_json TEXT NOT NULL, served_model TEXT,
-      outcome TEXT NOT NULL CHECK (outcome IN ('answered', 'failed')), usage_json TEXT,
-      started_at TEXT NOT NULL, completed_at TEXT NOT NULL, recovered_at TEXT, recovery_reason TEXT
+      outcome TEXT NOT NULL CHECK (outcome IN ('answered', 'failed', 'interrupted')), usage_json TEXT,
+      started_at TEXT NOT NULL, completed_at TEXT, recovered_at TEXT, recovery_reason TEXT
     );
   `);
 }
@@ -130,9 +132,21 @@ export type InferenceCallRecord = {
   servedModel: string | null; outcome: "answered" | "failed"; usage: TokenUsage | null; startedAt: string; completedAt: string;
 };
 
+const CALL_COLUMNS = `call_id, run_id, case_reference, agent_id, agent_version, model_json, served_model, outcome, usage_json,
+  started_at, completed_at, recovered_at, recovery_reason`;
+const CALL_UPDATE = `run_id = excluded.run_id, case_reference = excluded.case_reference, agent_id = excluded.agent_id,
+  agent_version = excluded.agent_version, model_json = excluded.model_json, served_model = excluded.served_model,
+  outcome = excluded.outcome, usage_json = excluded.usage_json, started_at = excluded.started_at,
+  completed_at = excluded.completed_at, recovered_at = excluded.recovered_at, recovery_reason = excluded.recovery_reason`;
+// A recovered copy only replaces a call whose outcome was unknown; it never overwrites a known outcome.
+const writeRecovered = (db: DatabaseSync) => db.prepare(`INSERT INTO inference_calls (${CALL_COLUMNS})
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT (call_id) DO UPDATE SET ${CALL_UPDATE} WHERE inference_calls.outcome = 'interrupted' AND excluded.outcome <> 'interrupted'`);
+
+// The operation's own record is authoritative and replaces any copy recovered from the journal meanwhile.
 export function recordInferenceCall(db: DatabaseSync, call: InferenceCallRecord): void {
-  db.prepare(`INSERT INTO inference_calls (call_id, run_id, case_reference, agent_id, agent_version, model_json, served_model,
-    outcome, usage_json, started_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+  db.prepare(`INSERT INTO inference_calls (${CALL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+    ON CONFLICT (call_id) DO UPDATE SET ${CALL_UPDATE}`).run(
     call.callId, call.runId, call.caseReference, call.agentId, call.agentVersion, JSON.stringify(call.model), call.servedModel,
     call.outcome, call.usage ? JSON.stringify(call.usage) : null, call.startedAt, call.completedAt);
 }
@@ -141,20 +155,24 @@ export function recordInferenceCall(db: DatabaseSync, call: InferenceCallRecord)
 export function recoverInferenceCalls(discarded: DatabaseSync, target: DatabaseSync, reason: DiscardReason): number {
   const source = discarded.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'inference_calls'").get();
   if (!source) return 0;
-  const known = target.prepare("SELECT 1 FROM inference_calls WHERE call_id = ?");
-  const insert = target.prepare(`INSERT INTO inference_calls (call_id, run_id, case_reference, agent_id, agent_version, model_json,
-    served_model, outcome, usage_json, started_at, completed_at, recovered_at, recovery_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const insert = writeRecovered(target);
   const now = new Date().toISOString();
   let copied = 0;
   for (const row of discarded.prepare("SELECT * FROM inference_calls ORDER BY started_at, call_id").all()) {
-    if (known.get(row.call_id as string)) continue;
-    insert.run(row.call_id as string, row.run_id as string, row.case_reference as string, row.agent_id as string,
+    copied += Number(insert.run(row.call_id as string, row.run_id as string, row.case_reference as string, row.agent_id as string,
       row.agent_version as string, row.model_json as string, row.served_model as string | null, row.outcome as string,
-      row.usage_json as string | null, row.started_at as string, row.completed_at as string,
-      (row.recovered_at as string | null) ?? now, (row.recovery_reason as string | null) ?? reason);
-    copied++;
+      row.usage_json as string | null, row.started_at as string, row.completed_at as string | null,
+      (row.recovered_at as string | null) ?? now, (row.recovery_reason as string | null) ?? reason).changes);
   }
   return copied;
+}
+
+// Writes a journaled call that no committed operation recorded. Returns whether the workspace changed.
+export function recoverJournaledCall(db: DatabaseSync, call: JournaledCall): boolean {
+  return Number(writeRecovered(db).run(call.callId, call.runId, call.caseReference, call.agentId, call.agentVersion,
+    JSON.stringify(call.model), call.outcome?.servedModel ?? null, call.outcome?.outcome ?? "interrupted",
+    call.outcome?.usage ? JSON.stringify(call.outcome.usage) : null, call.startedAt, call.outcome?.completedAt ?? null,
+    new Date().toISOString(), "process-interrupted").changes) > 0;
 }
 
 // Passed to the checkpoint store so a discarded operation never discards the record of a billable model call.
@@ -274,26 +292,44 @@ async function executeAgent<Input, Output>(
       definition.agentVersion, JSON.stringify(context.inference.binding), new Date().toISOString(), context.requestedBy);
   }
 
-  const call = (outcome: "answered" | "failed", servedModel: string | null, usage: TokenUsage | null, startedAt: string) =>
-    recordInferenceCall(context.db, {
-      callId: randomUUID(), runId, caseReference: context.caseReference, agentId: definition.agentId,
-      agentVersion: definition.agentVersion, model: context.inference.binding, servedModel, outcome, usage,
-      startedAt, completedAt: new Date().toISOString(),
-    });
-  let reply: InferenceResult;
+  const callId = randomUUID();
   const callStarted = new Date().toISOString();
+  const journal = context.inference.callJournal;
+  if (journal) {
+    try {
+      await journal.begin({ callId, runId, caseReference: context.caseReference, agentId: definition.agentId,
+        agentVersion: definition.agentVersion, model: context.inference.binding, startedAt: callStarted });
+    } catch {
+      // No billable call is made unless it can be attributed to its case after a crash.
+      console.error(JSON.stringify({ event: "inference.journal.begin_failed", "agent.id": agentLabel(definition.agentId) }));
+      const problems = ["inference call journal unavailable; the model was not called"];
+      return { status: "failed", runId, reason: "model-unavailable", problems, record: finish("failed", "model-unavailable", { problems }) };
+    }
+  }
+  const call = async (outcome: "answered" | "failed", servedModel: string | null, usage: TokenUsage | null) => {
+    const completedAt = new Date().toISOString();
+    recordInferenceCall(context.db, {
+      callId, runId, caseReference: context.caseReference, agentId: definition.agentId,
+      agentVersion: definition.agentVersion, model: context.inference.binding, servedModel, outcome, usage,
+      startedAt: callStarted, completedAt,
+    });
+    // Best effort: without it a crash before commit still attributes the call, with its usage unknown.
+    await journal?.settle(callId, { outcome, servedModel, usage, completedAt }).catch(() =>
+      console.error(JSON.stringify({ event: "inference.journal.settle_failed", "agent.id": agentLabel(definition.agentId) })));
+  };
+  let reply: InferenceResult;
   try {
     reply = await context.inference.complete({
       messages, responseSchema: { name: definition.agentId, schema: definition.outputSchema }, timeoutMs: context.timeoutMs,
     });
-    call("answered", reply.servedModel, reply.usage, callStarted);
   } catch (error) {
     const problems = [`inference failed: ${(error as Error).name}: ${(error as Error).message}`];
     const observation = error instanceof InferenceUnavailable ? { usage: error.usage, servedModel: error.servedModel } : {};
-    call("failed", observation.servedModel ?? null, observation.usage ?? null, callStarted);
+    await call("failed", observation.servedModel ?? null, observation.usage ?? null);
     return { status: "failed", runId, reason: "model-unavailable", problems,
       record: finish("failed", "model-unavailable", { problems, ...observation }) };
   }
+  await call("answered", reply.servedModel, reply.usage);
 
   let output: Output;
   try {
