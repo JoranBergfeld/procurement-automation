@@ -111,4 +111,6 @@ EXEC(N'CREATE SECURITY POLICY procurement.call_journal_entry_isolation
   ADD FILTER PREDICATE procurement_security.call_entry_access(call_id) ON procurement.inference_call_journal,
   ADD BLOCK PREDICATE procurement_security.call_entry_access(call_id) ON procurement.inference_call_journal AFTER INSERT
   WITH (STATE = ON, SCHEMABINDING = OFF);');
-GRANT SELECT ON OBJECT::procurement_security.call_entry_access TO procurement_runtime;`;
+-- A database without the runtime user (bootstrap creates it) gets the grant from bootstrap's grants instead.
+IF DATABASE_PRINCIPAL_ID('procurement_runtime') IS NOT NULL
+  EXEC(N'GRANT SELECT ON OBJECT::procurement_security.call_entry_access TO procurement_runtime');`;
