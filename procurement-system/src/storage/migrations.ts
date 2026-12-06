@@ -3,7 +3,7 @@ import sql from "mssql";
 import { bootstrapSchema } from "./bootstrap.ts";
 import { rollbackSqlTransaction } from "./transaction.ts";
 import { caseKeyShredSchema, caseLedgerSchema } from "./case-ledger-schema.ts";
-import { callJournalKeySchema, callJournalSchema } from "./call-journal-schema.ts";
+import { callJournalIsolationSchema, callJournalKeySchema, callJournalSchema } from "./call-journal-schema.ts";
 
 // Ledger tables in the existing database: an append-only change log hash-chained by the application, and the current
 // rows, whose every update and delete SQL Ledger keeps in a history table and covers with its own database digests.
@@ -33,6 +33,8 @@ const changes = [
   { version: 5, sql: caseKeyShredSchema },
   // Additive: per-call keys that seal new journal entries, erased once the call is reconciled or its case released.
   { version: 6, sql: callJournalKeySchema },
+  // Additive: case row-level security for journal entries and keys, and each key's store binding.
+  { version: 7, sql: callJournalIsolationSchema },
 ];
 export const migrations = changes.map((migration) => ({
   ...migration, checksum: createHash("sha256").update(migration.sql).digest("hex"),

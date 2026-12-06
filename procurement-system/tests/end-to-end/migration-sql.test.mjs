@@ -12,7 +12,7 @@ import { caseFenceDigest } from "../../src/agent-runtime/call-journal.ts";
 // Bootstrap's Entra users (WITH SID, TYPE = E) cannot exist on a local server, so the same grants are applied to a
 // SQL-login migration user and a loginless runtime user; the migration then runs as that login alone.
 const configured = Boolean(process.env.LEDGER_SQL_TEST_SERVER && process.env.LEDGER_SQL_TEST_PASSWORD);
-test("the migration identity applies v3-v6 over an existing v2 database with only bootstrap's grants", {
+test("the migration identity applies v3-v7 over an existing v2 database with only bootstrap's grants", {
   skip: !configured && "no SQL test server configured",
 }, async () => {
   const name = `migration_${Date.now()}`;
@@ -47,7 +47,7 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
           VALUES (@version, @checksum, USER_NAME(), SYSUTCDATETIME(), 'earlier')`);
     }
 
-    assert.deepEqual((await migrateDatabase(migration, "image")).applied, [3, 4, 5, 6]);
+    assert.deepEqual((await migrateDatabase(migration, "image")).applied, [3, 4, 5, 6, 7]);
     assert.deepEqual((await migrateDatabase(migration, "image")).applied, []);
     const policy = await admin.request().query(`SELECT is_enabled, is_schema_bound FROM sys.security_policies
       WHERE object_id = OBJECT_ID('procurement.case_isolation')`);
@@ -84,21 +84,30 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
     const callId = "3f0c8a52-7e43-4b1d-9a2e-5c6d7e8f9a01";
     await journal.begin({ callId, runId: "run", caseReference: "SQL-SEALED-CASE-4410", agentId: "a", agentVersion: "a@1",
       model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" }, startedAt: new Date().toISOString() });
-    await journal.settle(callId, { outcome: "answered", servedModel: "served", usage: { inputTokens: 1, outputTokens: 2 }, completedAt: new Date().toISOString() });
-    const [open] = await journal.open(10);
+    await journal.settle({ callId, caseReference: "SQL-SEALED-CASE-4410" }, { outcome: "answered", servedModel: "served", usage: { inputTokens: 1, outputTokens: 2 }, completedAt: new Date().toISOString() });
+    const [open] = await journal.open("SQL-SEALED-CASE-4410", 10);
     assert.equal(open.caseReference, "SQL-SEALED-CASE-4410");
     assert.equal(open.outcome.servedModel, "served");
-    const stored = await admin.request().query("SELECT entry_json FROM procurement.inference_call_journal");
+    // Case isolation hides journal keys and entries even from the database owner; inspection lifts it for one batch.
+    const unfiltered = (text) => admin.request().query(`ALTER SECURITY POLICY procurement.call_journal_case_isolation WITH (STATE = OFF);
+      ALTER SECURITY POLICY procurement.call_journal_entry_isolation WITH (STATE = OFF);
+      BEGIN TRY ${text}; END TRY BEGIN CATCH
+        ALTER SECURITY POLICY procurement.call_journal_case_isolation WITH (STATE = ON);
+        ALTER SECURITY POLICY procurement.call_journal_entry_isolation WITH (STATE = ON); THROW; END CATCH;
+      ALTER SECURITY POLICY procurement.call_journal_case_isolation WITH (STATE = ON);
+      ALTER SECURITY POLICY procurement.call_journal_entry_isolation WITH (STATE = ON);`);
+    const stored = await unfiltered("SELECT entry_json FROM procurement.inference_call_journal");
+    assert.ok(stored.recordset.length >= 2, "started and outcome entries are stored");
     assert.ok(stored.recordset.every((row) => !row.entry_json.includes("SQL-SEALED-CASE-4410")), "no plaintext case reference");
-    await journal.reconciled([callId]);
-    assert.deepEqual(await journal.open(10), []);
-    const key = await admin.request().query("SELECT secret, erased_at FROM procurement.inference_call_key");
+    await journal.reconciled("SQL-SEALED-CASE-4410", [callId]);
+    assert.deepEqual(await journal.open("SQL-SEALED-CASE-4410", 10), []);
+    const key = await unfiltered("SELECT secret, erased_at FROM procurement.inference_call_key");
     assert.equal(key.recordset[0].secret, null);
     assert.ok(key.recordset[0].erased_at);
-    await assert.rejects(journal.settle(callId, { outcome: "failed", servedModel: null, usage: null, completedAt: new Date().toISOString() }), /erased/);
+    await assert.rejects(journal.settle({ callId, caseReference: "SQL-SEALED-CASE-4410" }, { outcome: "failed", servedModel: null, usage: null, completedAt: new Date().toISOString() }), /erased/);
 
     // Erasure is final, even for an identity that may update the key table.
-    await assert.rejects(admin.request().query(`UPDATE procurement.inference_call_key
+    await assert.rejects(unfiltered(`UPDATE procurement.inference_call_key
       SET secret = CRYPT_GEN_RANDOM(32), case_reference = N'SQL-SEALED-CASE-4410', erased_at = NULL`), /cannot be restored/);
     // The runtime erases keys but cannot move an expiry.
     await assert.rejects(admin.request().batch(`EXECUTE AS USER = 'procurement_runtime';
@@ -127,7 +136,7 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
     assert.equal(await sqlExpiredJournalKeyCount(retention, due), 0);
     assert.equal(await journal.eraseCase("SQL-SHREDDED-CASE"), 1);
     assert.equal(await sqlErasedJournalKeyCount(retention), 5);
-    const left = await admin.request().query("SELECT COUNT(*) AS n FROM procurement.inference_call_key WHERE secret IS NOT NULL OR case_reference IS NOT NULL");
+    const left = await unfiltered("SELECT COUNT(*) AS n FROM procurement.inference_call_key WHERE secret IS NOT NULL OR case_reference IS NOT NULL");
     assert.equal(left.recordset[0].n, 0, "no secret or case reference survives erasure");
     await assert.rejects(retention.request().query("SELECT case_reference FROM procurement.inference_call_key"), /SELECT permission was denied/);
     await assert.rejects(retention.request().query("SELECT secret FROM procurement.inference_call_key"), /SELECT permission was denied/);
@@ -160,7 +169,7 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
     assert.equal(await settled(beginB), false, "the begin waits for the in-flight erasure");
     await inFlightErase.commit();
     await assert.rejects(beginB, /shredded/, "the begin that reads the committed fence is refused");
-    const raced = await admin.request().query(`SELECT
+    const raced = await unfiltered(`SELECT
       (SELECT COUNT(*) FROM procurement.inference_call_key WHERE case_reference IN (N'SQL-RACE-CASE-A', N'SQL-RACE-CASE-B')) AS readable,
       (SELECT COUNT(*) FROM procurement.inference_call_journal WHERE call_id = '00000000-0000-4000-8000-00000000000b') AS entries`);
     assert.deepEqual({ ...raced.recordset[0] }, { readable: 0, entries: 0 });
@@ -200,6 +209,58 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
       model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" }, startedAt: past }), /shredded/);
     const unbound = await single.request().query("SELECT CONVERT(nvarchar(256), SESSION_CONTEXT(N'journal_case_reference')) AS bound");
     assert.equal(unbound.recordset[0].bound, null, "journal operations unbind the case, even after a refusal");
+
+    // v7: journal entries and keys are isolated by case for the runtime principal, as the fence is.
+    const isolation = await admin.request().query(`SELECT name, is_enabled, is_schema_bound FROM sys.security_policies
+      WHERE name IN ('call_journal_case_isolation', 'call_journal_entry_isolation') ORDER BY name`);
+    // The entry policy's predicate reads the key table, so it is checked per query rather than schema-bound.
+    assert.deepEqual(isolation.recordset.map((row) => ({ ...row })), [
+      { name: "call_journal_case_isolation", is_enabled: true, is_schema_bound: true },
+      { name: "call_journal_entry_isolation", is_enabled: true, is_schema_bound: false },
+    ]);
+    await assert.rejects(migration.request().query("SELECT secret FROM procurement.inference_call_key"), /SELECT permission was denied/, "the migration identity never reads key secrets");
+    const MINE = "SQL-ISOLATED-CASE-X", THEIRS = "SQL-ISOLATED-CASE-Y";
+    const isolatedCall = "00000000-0000-4000-8000-0000000000e1";
+    const isolatedJournal = sqlCallJournal(single, "sql-test");
+    await isolatedJournal.begin({ callId: isolatedCall, runId: "run", caseReference: MINE, agentId: "a", agentVersion: "a@1",
+      store: { kind: "shared" },
+      model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" }, startedAt: past });
+    const asRuntime = (bound, statement) => single.request().batch(`BEGIN TRY ${bound ? bindCase(bound) : ""} ${statement};
+        EXEC sys.sp_set_session_context @key=N'journal_case_reference', @value=NULL;
+      END TRY BEGIN CATCH EXEC sys.sp_set_session_context @key=N'journal_case_reference', @value=NULL; THROW; END CATCH`);
+    const seen = async (bound) => {
+      const result = await asRuntime(bound, `SELECT
+        (SELECT COUNT(*) FROM procurement.inference_call_key WHERE call_id = '${isolatedCall}') AS keys,
+        (SELECT COUNT(*) FROM procurement.inference_call_journal WHERE call_id = '${isolatedCall}') AS entries`);
+      return { ...result.recordset[0] };
+    };
+    assert.deepEqual(await seen(MINE), { keys: 1, entries: 1 }, "the bound case sees its own key and entry");
+    assert.deepEqual(await seen(THEIRS), { keys: 0, entries: 0 }, "another case sees neither");
+    assert.deepEqual(await seen(null), { keys: 0, entries: 0 }, "an unbound runtime sees neither");
+    const located = await isolatedJournal.open(MINE, 10);
+    assert.deepEqual(located.map((call) => [call.callId, call.store]), [[isolatedCall, { kind: "shared" }]], "the store binding authenticates");
+    assert.deepEqual(await isolatedJournal.open(THEIRS, 10), []);
+    await assert.rejects(isolatedJournal.settle({ callId: isolatedCall, caseReference: THEIRS },
+      { outcome: "answered", servedModel: "s", usage: null, completedAt: new Date().toISOString() }), /erased/);
+    await isolatedJournal.reconciled(THEIRS, [isolatedCall]);
+    assert.deepEqual((await isolatedJournal.open(MINE, 10)).map((call) => call.callId), [isolatedCall], "another case cannot close it");
+    // Writes are bound too: a runtime bound to another case cannot add a key or an entry for this case's call.
+    await assert.rejects(asRuntime(THEIRS, `INSERT INTO procurement.inference_call_key (call_id, secret, case_reference)
+      VALUES ('00000000-0000-4000-8000-0000000000e2', CRYPT_GEN_RANDOM(32), N'${MINE}')`), /block predicate/);
+    await assert.rejects(asRuntime(null, `INSERT INTO procurement.inference_call_key (call_id, secret, case_reference)
+      VALUES ('00000000-0000-4000-8000-0000000000e3', CRYPT_GEN_RANDOM(32), N'${MINE}')`), /block predicate/);
+    await assert.rejects(asRuntime(THEIRS, `INSERT INTO procurement.inference_call_journal (call_id, event, entry_json)
+      VALUES ('${isolatedCall}', 'answered', N'{}')`), /block predicate/);
+    await assert.rejects(asRuntime(THEIRS, `UPDATE procurement.inference_call_key SET ${"secret = NULL, case_reference = NULL, erased_at = SYSUTCDATETIME()"}
+      WHERE call_id = '${isolatedCall}'; IF @@ROWCOUNT = 0 THROW 50000, 'no row erased', 1`), /no row erased/, "nor erase its key");
+    // A live key's case and store binding are fixed, even for the case it belongs to.
+    await assert.rejects(asRuntime(MINE, `UPDATE procurement.inference_call_key SET case_reference = N'${THEIRS}'
+      WHERE call_id = '${isolatedCall}'`), /block predicate/);
+    await assert.rejects(asRuntime(MINE, `UPDATE procurement.inference_call_key SET store_binding = CRYPT_GEN_RANDOM(32)
+      WHERE call_id = '${isolatedCall}'`), /cannot change its case, secret or store binding/);
+    await isolatedJournal.reconciled(MINE, [isolatedCall]);
+    assert.deepEqual(await isolatedJournal.open(MINE, 10), []);
+    assert.deepEqual(await seen(MINE), { keys: 0, entries: 0 }, "once reconciled, the call belongs to no case");
   } finally {
     for (const pool of pools) await pool.close();
     await master.request().batch(`IF DB_ID('${name}') IS NOT NULL BEGIN

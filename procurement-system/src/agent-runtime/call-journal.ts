@@ -7,7 +7,7 @@
 // expiry on the case retention schedule. The key is erased when the call is reconciled into the workspace, when its
 // case is shredded, when its case partition has been released, or by the retention job once it expires, so the
 // journal keeps no readable case data after any of those.
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { InferenceClient, ModelBinding, TokenUsage } from "./inference.ts";
 import type { WorkspaceStore } from "../storage/workspace.ts";
@@ -36,7 +36,11 @@ export type JournaledCallOutcome = {
 export type JournaledCall = JournaledCallStart & { instance: string; outcome: JournaledCallOutcome | null };
 /** A sealed call whose key was already erased: it can no longer be read or attributed, only closed. */
 export type ErasedJournaledCall = { callId: string; erased: true };
-export type OpenJournaledCall = JournaledCall | ErasedJournaledCall;
+/** A call whose key row's locator does not authenticate its sealed entry: it stays sealed and is never routed. */
+export type UnreadableJournaledCall = { callId: string; unreadable: true };
+export type OpenJournaledCall = JournaledCall | ErasedJournaledCall | UnreadableJournaledCall;
+/** Which call settles: its case binds the operation to that case's row-level security scope. */
+export type JournaledCallRef = { callId: string; caseReference: string };
 export type JournalEvent = "started" | "answered" | "failed" | "reconciled";
 
 export interface InferenceCallJournal {
@@ -44,14 +48,15 @@ export interface InferenceCallJournal {
   readonly instance: string;
   /** Must durably hold the call's key and sealed entry when it resolves; the model is not called if it rejects. */
   begin(start: JournaledCallStart): Promise<void>;
-  settle(callId: string, outcome: JournaledCallOutcome): Promise<void>;
+  settle(call: JournaledCallRef, outcome: JournaledCallOutcome): Promise<void>;
   /**
-   * Up to `limit` started calls not yet confirmed in the workspace, in call-id order after `after`. Paging with the
-   * last call id returned reaches every open call, however many earlier ones stay open.
+   * Up to `limit` of one case's started calls not yet confirmed in the workspace, in call-id order after `after`, read
+   * while bound to that case alone. Paging with the last call id returned reaches every open call of the case. A call
+   * whose key is erased, and a legacy entry with no key, belong to no case and are never returned.
    */
-  open(limit: number, after?: string): Promise<OpenJournaledCall[]>;
-  /** Erases each call's key, then closes it; a call whose key is erased is never readable again. */
-  reconciled(callIds: string[]): Promise<void>;
+  open(caseReference: string, limit: number, after?: string): Promise<OpenJournaledCall[]>;
+  /** Closes each of the case's calls, then erases its key; a call whose key is erased is never readable again. */
+  reconciled(caseReference: string, callIds: string[]): Promise<void>;
   /**
    * Fences the case permanently, then erases the keys of every unreconciled call for it, in one transaction; returns
    * how many it erased. A `begin` for the case either commits first, and its key is erased here, or waits and is then
@@ -181,18 +186,55 @@ function readEntry(json: string, key: Buffer | null, callId: string, event: Jour
   return JSON.parse(Buffer.concat([decipher.update(Buffer.from(parsed.data, "base64")), decipher.final()]).toString("utf8"));
 }
 
-// Rebuilds one call from its journal events: the started entry and, when it was settled, its outcome entry.
+const locatorKey = (store: JournalStoreLocator) => store.kind === "shared" ? "shared"
+  : store.kind === "tender-partition" ? `tender-partition:${store.workspaceId}` : `case-partition:${store.partitionId}`;
+
+/**
+ * The key row's store binding: an HMAC of the call and its owning store under the call's own key, or null for an
+ * unlocated call. It names the store without revealing it once the key is erased, so erasure need not clear it, and
+ * it cannot be substituted without the call's key.
+ */
+export function journalStoreBinding(key: Buffer, callId: string, store: JournalStoreLocator | undefined): Buffer | null {
+  if (store === undefined) return null;
+  return createHmac("sha256", key).update(`inference-call-store|${callId.toLowerCase()}|${locatorKey(store)}`).digest();
+}
+
+/** What the call's key row says about it, checked against the sealed entry before the call is trusted. */
+export type JournalKeyRow = { caseReference: string; storeBinding: Buffer | null };
+
+// Rebuilds one call from its journal events: the started entry and, when it was settled, its outcome entry. Given its
+// key row, a call is unreadable unless that row's case and store binding authenticate the sealed entry's; a row
+// without a binding (a call begun before bindings, or without a locator) leaves the call unlocated.
 export function journaledCall(
   callId: string, started: string, outcomeEvent: string | null, outcome: string | null, key: Buffer | null = null,
+  row?: JournalKeyRow,
 ): OpenJournaledCall {
-  const entry = readEntry(started, key, callId, "started") as (JournaledCallStart & { instance: string }) | undefined;
-  if (!entry) return { callId, erased: true };
-  const settled = outcomeEvent && outcome
-    ? readEntry(outcome, key, callId, outcomeEvent as JournalEvent) as Omit<JournaledCallOutcome, "outcome"> | undefined : undefined;
-  return { ...entry, outcome: settled ? { ...settled, outcome: outcomeEvent as "answered" | "failed" } : null };
+  let entry: (JournaledCallStart & { instance: string }) | undefined;
+  let settled: Omit<JournaledCallOutcome, "outcome"> | undefined;
+  try {
+    if (row && !isSealed(JSON.parse(started))) return { callId, unreadable: true };
+    entry = readEntry(started, key, callId, "started") as typeof entry;
+    if (!entry) return { callId, erased: true };
+    settled = outcomeEvent && outcome
+      ? readEntry(outcome, key, callId, outcomeEvent as JournalEvent) as typeof settled : undefined;
+  } catch (error) {
+    if (row) return { callId, unreadable: true };
+    throw error;
+  }
+  const call = { ...entry, outcome: settled ? { ...settled, outcome: outcomeEvent as "answered" | "failed" } : null };
+  if (!row) return call;
+  if (entry.caseReference !== row.caseReference || !key) return { callId, unreadable: true };
+  const { store, ...unlocated } = call;
+  if (row.storeBinding === null) return unlocated;
+  try {
+    const expected = journalStoreBinding(key, callId, journalStoreLocatorOf(store, entry.caseReference));
+    if (expected && expected.length === row.storeBinding.length && timingSafeEqual(expected, row.storeBinding)) return call;
+  } catch { /* an invalid sealed locator is unreadable, below */ }
+  return { callId, unreadable: true };
 }
 
 export const isErasedCall = (call: OpenJournaledCall): call is ErasedJournaledCall => "erased" in call;
+export const isUnreadableCall = (call: OpenJournaledCall): call is UnreadableJournaledCall => "unreadable" in call;
 
 /**
  * Validates a store locator for a call of `caseReference`. A case-partition locator must name that case's own
@@ -237,9 +279,9 @@ export function bindJournalToStore(journal: InferenceCallJournal, store: Journal
       try { journalStoreLocatorOf(bound, start.caseReference); } catch (error) { return Promise.reject(error); }
       return journal.begin({ ...start, store: bound });
     },
-    settle: (callId, outcome) => journal.settle(callId, outcome),
-    open: (limit, after) => journal.open(limit, after),
-    reconciled: (callIds) => journal.reconciled(callIds),
+    settle: (call, outcome) => journal.settle(call, outcome),
+    open: (caseReference, limit, after) => journal.open(caseReference, limit, after),
+    reconciled: (caseReference, callIds) => journal.reconciled(caseReference, callIds),
     eraseCase: (caseReference) => journal.eraseCase(caseReference),
     retainKeys: (now) => journal.retainKeys(now),
     expiredKeys: (now) => journal.expiredKeys(now),
@@ -310,11 +352,17 @@ export function sqliteCallJournal(
     CREATE TRIGGER IF NOT EXISTS inference_call_case_fence_final BEFORE DELETE ON inference_call_case_fence
       BEGIN SELECT RAISE(ABORT, 'A case fence is permanent'); END;
     CREATE TRIGGER IF NOT EXISTS inference_call_case_fence_fixed BEFORE UPDATE ON inference_call_case_fence
-      BEGIN SELECT RAISE(ABORT, 'A case fence is permanent'); END;`);
+      BEGIN SELECT RAISE(ABORT, 'A case fence is permanent'); END;
+    CREATE TRIGGER IF NOT EXISTS inference_call_key_fixed BEFORE UPDATE ON inference_call_key
+      BEGIN SELECT RAISE(ABORT, 'A journal key is fixed until it is erased'); END;`);
+  if (!(db.prepare("PRAGMA table_info(inference_call_key)").all() as { name: string }[]).some((column) => column.name === "store_binding")) {
+    db.exec("ALTER TABLE inference_call_key ADD COLUMN store_binding BLOB NULL CHECK (store_binding IS NULL OR length(store_binding) = 32)");
+  }
   const insert = db.prepare(
     "INSERT OR IGNORE INTO inference_call_journal (call_id, event, entry_json, recorded_at) VALUES (?, ?, ?, ?)");
-  const keyOf = (callId: string) => {
-    const row = db.prepare("SELECT secret FROM inference_call_key WHERE call_id = ?").get(callId) as { secret: Uint8Array } | undefined;
+  const keyOf = (callId: string, caseReference: string) => {
+    const row = db.prepare("SELECT secret FROM inference_call_key WHERE call_id = ? AND case_reference = ?")
+      .get(callId, caseReference) as { secret: Uint8Array } | undefined;
     return row ? Buffer.from(row.secret) : null;
   };
   const transaction = (work: () => void) => {
@@ -337,37 +385,43 @@ export function sqliteCallJournal(
         if (db.prepare("SELECT 1 FROM inference_call_case_fence WHERE case_digest = ?").get(caseFenceDigest(start.caseReference))) {
           throw new Error(CASE_FENCED);
         }
-        db.prepare("INSERT INTO inference_call_key (call_id, secret, case_reference, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
-          .run(callId, key, start.caseReference, now, expiresAt);
+        db.prepare(`INSERT INTO inference_call_key (call_id, secret, case_reference, created_at, expires_at, store_binding)
+          VALUES (?, ?, ?, ?, ?, ?)`).run(callId, key, start.caseReference, now, expiresAt, journalStoreBinding(key, callId, start.store));
         db.prepare("INSERT INTO inference_call_journal (call_id, event, entry_json, recorded_at) VALUES (?, 'started', ?, ?)")
           .run(callId, sealed, now);
       });
     },
-    async settle(callId, { outcome, ...rest }) {
-      const key = keyOf(journalCallId(callId));
+    async settle({ callId, caseReference }, { outcome, ...rest }) {
+      const key = keyOf(journalCallId(callId), caseReference);
       if (!key) throw new Error("The journaled call's key is erased");
       insert.run(callId, outcome, sealJournalEntry(key, callId, outcome, rest), new Date().toISOString());
     },
-    async open(limit, after = "") {
-      return db.prepare(`SELECT s.call_id, s.entry_json AS started, o.event AS outcome_event, o.entry_json AS outcome, k.secret
+    async open(caseReference, limit, after = "") {
+      return db.prepare(`SELECT s.call_id, s.entry_json AS started, o.event AS outcome_event, o.entry_json AS outcome, k.secret,
+          k.case_reference, k.store_binding
         FROM inference_call_journal s
+        JOIN inference_call_key k ON k.call_id = s.call_id AND k.case_reference = ?
         LEFT JOIN inference_call_journal o ON o.call_id = s.call_id AND o.event IN ('answered', 'failed')
-        LEFT JOIN inference_call_key k ON k.call_id = s.call_id
         WHERE s.event = 'started' AND s.call_id > ?
           AND NOT EXISTS (SELECT 1 FROM inference_call_journal r WHERE r.call_id = s.call_id AND r.event = 'reconciled')
-        ORDER BY s.call_id LIMIT ?`).all(after, limit)
+        ORDER BY s.call_id LIMIT ?`).all(caseReference, after, limit)
         .map((row) => journaledCall(row.call_id as string, row.started as string, row.outcome_event as string | null,
-          row.outcome as string | null, row.secret ? Buffer.from(row.secret as Uint8Array) : null));
+          row.outcome as string | null, Buffer.from(row.secret as Uint8Array), {
+            caseReference: row.case_reference as string,
+            storeBinding: row.store_binding ? Buffer.from(row.store_binding as Uint8Array) : null,
+          }));
     },
-    async reconciled(callIds) {
+    async reconciled(caseReference, callIds) {
       for (const callId of callIds) {
         journalCallId(callId);
         transaction(() => {
-          db.prepare("DELETE FROM inference_call_key WHERE call_id = ?").run(callId);
+          if (!keyOf(callId, caseReference)) return;
           insert.run(callId, "reconciled", "{}", new Date().toISOString());
+          db.prepare("DELETE FROM inference_call_key WHERE call_id = ?").run(callId);
         });
       }
-      erase("call_id IN (SELECT call_id FROM inference_call_journal WHERE event = 'reconciled')");
+      // Erases any key of the case a lost earlier pass left behind for an already reconciled call.
+      erase("case_reference = ? AND call_id IN (SELECT call_id FROM inference_call_journal WHERE event = 'reconciled')", caseReference);
     },
     async eraseCase(caseReference) {
       // BEGIN IMMEDIATE serialises this with every begin, here and in any other process sharing the file.
@@ -399,52 +453,67 @@ export const RECONCILE_BATCH = 500;
 export const RECONCILE_STALE_AFTER_MS = 15 * 60 * 1000;
 
 /**
- * Writes journaled calls that no committed operation recorded into the shared workspace, marked as recovered after a
- * process interruption, then erases their keys and marks them reconciled. A call this process started is reconciled as
- * soon as the store is idle, because the store serialises operations; another process's call waits until it is older
- * than `staleAfterMs`.
+ * Writes journaled calls that no committed operation recorded into `store`, marked as recovered after a process
+ * interruption, then erases their keys and marks them reconciled. A call this process started is reconciled as soon as
+ * the store is idle, because the store serialises operations; another process's call waits until it is older than
+ * `staleAfterMs`.
  *
- * Every call is routed by its sealed store locator alone (`journaledCallRoute`), never by its case reference: a tender
- * store's case reference can equal a mapped case's, so a reference cannot say which store a call ran in. A call located
- * in the shared workspace is recovered here while its case still belongs there. A call located in a case partition
- * that has been released is erased without being recorded, so the journal does not outlive the case's shredding. Any
- * other call is left open and sealed (`unrouted`) until its case is shredded or its key expires: one located in another
- * store, one whose case has moved, once case partitions are required one for an unmapped case, and every unlocated
- * call, including legacy entries written before locators. An unlocated call is never written, routed or erased here.
- * Each pass pages through every open call, so calls left open never hold back newer ones.
+ * The journal is read one case at a time, bound to that case alone, for each case the store holds: a reconciler never
+ * reads another case's calls, and a call of a case the store does not hold is never visited. `self` is the store's own
+ * locator (shared by default); `authority` is the shared workspace that holds the case partition map and tender
+ * registry, and is required for any other store. Every call is routed by its authenticated store locator against that
+ * authority (`journaledCallRoute`), never by its case reference. A call located in `self` is recovered while its case
+ * still belongs there; one located in a released case partition is erased without being recorded; any other call is
+ * left open and sealed (`unrouted`) until its case is shredded or its key expires, as is a call whose key row does
+ * not authenticate its entry. An unlocated call is never written, routed or erased here.
  */
 export async function reconcileInferenceCallJournal(
   store: WorkspaceStore, journal: InferenceCallJournal,
-  options: { staleAfterMs?: number; now?: () => number; limit?: number } = {},
+  options: {
+    staleAfterMs?: number; now?: () => number; limit?: number; self?: JournalStoreLocator; authority?: WorkspaceStore;
+  } = {},
 ): Promise<{ recovered: number; confirmed: number; deferred: number; erased: number; unrouted: number }> {
   const staleAfterMs = options.staleAfterMs ?? RECONCILE_STALE_AFTER_MS;
   const now = options.now ?? Date.now;
   const limit = options.limit ?? RECONCILE_BATCH;
+  const self = options.self ?? { kind: "shared" } as JournalStoreLocator;
+  if (self.kind !== "shared" && !options.authority) throw new Error("Reconciling a partition needs its shared authority");
+  const authority = options.authority ?? store;
   const totals = { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 };
-  let after = "";
-  for (;;) {
-    const page = await store.run(async (db) => {
-      const calls = await journal.open(limit, after);
-      const done: string[] = [];
-      let recovered = 0, deferred = 0, erased = 0, unrouted = 0;
-      for (const call of calls) {
-        if (isErasedCall(call)) { erased++; done.push(call.callId); continue; }
-        if (call.instance !== journal.instance && now() - Date.parse(call.startedAt) < staleAfterMs) { deferred++; continue; }
-        const route = journaledCallRoute(db, call, { kind: "shared" });
-        if (route.route === "erase") { erased++; done.push(call.callId); continue; }
-        if (route.route === "defer") { unrouted++; continue; }
-        if (recoverJournaledCall(db, call)) recovered++;
-        done.push(call.callId);
-      }
-      return { last: calls.at(-1)?.callId, full: calls.length >= limit, done, recovered, deferred, erased, unrouted };
-    });
-    if (page.done.length) await journal.reconciled(page.done);
-    totals.recovered += page.recovered;
-    totals.confirmed += page.done.length - page.recovered - page.erased;
-    totals.deferred += page.deferred;
-    totals.erased += page.erased;
-    totals.unrouted += page.unrouted;
-    if (!page.full || !page.last) return totals;
-    after = page.last;
+  const cases = await store.run((db) =>
+    (db.prepare("SELECT reference FROM cases ORDER BY reference").all() as { reference: string }[]).map((row) => row.reference));
+  for (const caseReference of cases) {
+    let after = "";
+    for (;;) {
+      const page = await store.run(async (db) => {
+        const calls = await journal.open(caseReference, limit, after);
+        const readable = calls.filter((call): call is JournaledCall => !isErasedCall(call) && !isUnreadableCall(call));
+        // A partition's routes are decided against the authority's current map and registry, then applied here; the
+        // map can change between the two, which the release fence and the shredder's key erasure cover.
+        const routes = self.kind === "shared" && authority === store
+          ? readable.map((call) => journaledCallRoute(db, call, self))
+          : await authority.run((root) => readable.map((call) => journaledCallRoute(root, call, self)));
+        const done: string[] = [];
+        let recovered = 0, deferred = 0, erased = 0, unrouted = calls.length - readable.length;
+        readable.forEach((call, index) => {
+          if (call.instance !== journal.instance && now() - Date.parse(call.startedAt) < staleAfterMs) { deferred++; return; }
+          const route = routes[index];
+          if (route.route === "erase") { erased++; done.push(call.callId); return; }
+          if (route.route === "defer") { unrouted++; return; }
+          if (recoverJournaledCall(db, call)) recovered++;
+          done.push(call.callId);
+        });
+        return { last: calls.at(-1)?.callId, full: calls.length >= limit, done, recovered, deferred, erased, unrouted };
+      });
+      if (page.done.length) await journal.reconciled(caseReference, page.done);
+      totals.recovered += page.recovered;
+      totals.confirmed += page.done.length - page.recovered - page.erased;
+      totals.deferred += page.deferred;
+      totals.erased += page.erased;
+      totals.unrouted += page.unrouted;
+      if (!page.full || !page.last) break;
+      after = page.last;
+    }
   }
+  return totals;
 }
