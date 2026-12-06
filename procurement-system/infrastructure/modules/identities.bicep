@@ -5,6 +5,7 @@ param environmentName string
 param location string
 param githubRepository string
 param resourceNames object
+param costCollection bool = false
 param tags object
 
 var oidcSubject = 'repo:${githubRepository}:environment:${environmentName}'
@@ -29,6 +30,12 @@ module migrationIdentity 'br/public:avm/res/managed-identity/user-assigned-ident
 module journeyIdentity 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = {
   name: 'id-journey'
   params: { name: resourceNames.journey, location: location, tags: tags }
+}
+
+// Reads this resource group's cost only; exists only while the gated cost alerts are enabled.
+module costIdentity 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = if (costCollection) {
+  name: 'id-cost'
+  params: { name: resourceNames.cost, location: location, tags: tags }
 }
 
 module deploymentIdentity 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = {
@@ -82,3 +89,6 @@ output migrationIdentityId string = migrationIdentity.outputs.resourceId
 output migrationPrincipalId string = migrationIdentity.outputs.principalId
 output migrationClientId string = migrationIdentity.outputs.clientId
 output deploymentIdentityId string = deploymentIdentity.outputs.resourceId
+output costIdentityId string = costCollection ? costIdentity!.outputs.resourceId : ''
+output costPrincipalId string = costCollection ? costIdentity!.outputs.principalId : ''
+output costClientId string = costCollection ? costIdentity!.outputs.clientId : ''
