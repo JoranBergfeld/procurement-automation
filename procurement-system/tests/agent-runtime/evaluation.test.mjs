@@ -70,7 +70,11 @@ test("L2 model assessment is isolated, advisory until human approval, and cannot
     assert.match(calls[0].messages[0].content, /"completed" only when uncertainties is an empty list/);
     let state = await (await request(review)).json();
     assert.equal(state.suppliers[0].selected_review, null);
+    assert.equal(state.reviews.find((item) => item.review_id === run.review_id).status, "pending");
     assert.equal((await (await request(award)).json()).awards.length, 0);
+    assert.equal((await request(`${review}/agent/${run.runId}/decision`, {
+      decision: "approved", output_hash: run.record.outputHash,
+    }, "agent:evaluation")).status, 403);
     const apply = await request(`${review}/agent/${run.runId}/apply`, {});
     assert.equal(apply.status, 409);
     assert.equal((await apply.json()).reason, "approval-missing");
@@ -202,9 +206,13 @@ test("L2 comparison rationales use the deterministic reference and cannot change
     assert.equal(response.status, 201);
     const run = await response.json();
     assert.equal(run.status, "proposed");
+    assert.equal(run.requiresHumanApproval, true);
     assert.doesNotMatch(calls[0].messages[1].content, /SYNTH-CONFIDENTIAL/);
     // The model is told that every compared offer needs its evidence identifiers in evidenceRefs, not only in prose.
     assert.match(calls[0].messages[0].content, /evidenceRefs/);
+    assert.equal((await request(`${award}/agent/${run.runId}/decision`, {
+      decision: "approved", output_hash: run.record.outputHash,
+    }, "agent:evaluation")).status, 403);
     assert.equal((await request(`${award}/agent/${run.runId}/apply`, {})).status, 409);
     await request(`${award}/agent/${run.runId}/decision`, { decision: "approved", output_hash: run.record.outputHash });
     assert.equal((await request(`${award}/agent/${run.runId}/apply`, {})).status, 201);

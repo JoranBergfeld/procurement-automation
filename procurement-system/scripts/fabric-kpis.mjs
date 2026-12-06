@@ -165,6 +165,7 @@ function onelakePort(ws, lakehouse, query, refresh) {
 }
 
 async function apply() {
+  if (config.baseline) throw new Error("Fabric publication of external baselines is blocked by the synthetic-only data gate (#154); no approval has been established");
   const campaign = config.campaign ? loadCampaign(resolve(config.campaign)) : null;
   if (config.contexts && !campaign) throw new Error("Comparison contexts require a campaign manifest");
   const contexts = config.contexts ? parseComparisonContexts(JSON.parse(readFileSync(resolve(config.contexts), "utf8"))) : {};

@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { parquetReadObjects } from "hyparquet";
 import { syntheticCampaign } from "./fixtures/campaign-export.mjs";
 import { loadCampaign } from "../../src/reporting/campaign.ts";
@@ -111,4 +113,13 @@ test("unconfigured sources and absent system data are visible without manufactur
   assert.ok(fabric.tables.get("external_baseline_coverage").every((row) => row.records === null && row.value === null));
   assert.ok(fabric.tables.get("external_baseline_comparisons").every((row) =>
     row.match_status === "no system data supplied" && row.matched_records === null && row.baseline_eligible === null));
+});
+
+test("the Fabric command blocks external publication before any Azure operation", () => {
+  const script = fileURLToPath(new URL("../../scripts/fabric-kpis.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [script, "apply", "--baseline=synthetic-test.json"], {
+    encoding: "utf8", env: { ...process.env, FABRIC_CAMPAIGN_MANIFEST: "", FABRIC_COMPARISON_CONTEXTS: "" },
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /blocked by the synthetic-only data gate/);
 });

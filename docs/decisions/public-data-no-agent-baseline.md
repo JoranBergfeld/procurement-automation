@@ -2,7 +2,8 @@
 
 **Status:** Partial implementation under the owner's delegation; pending owner
 ratification. The public records are candidates, not an established no-agent
-cohort. Fabric publication and owner acceptance remain open.
+cohort. Fabric publication and owner acceptance remain open; the current
+synthetic-only data gate blocks external-baseline publication.
 
 ## Decision
 
@@ -81,8 +82,12 @@ This decision does not implement their scope or approve real-user operation.
   through the authorised promotion path; the current
   [`promote-environment.yml`](../../.github/workflows/promote-environment.yml)
   promotes the application image and does not run the Fabric exporter. An
-  approved Fabric publication route is still needed. Local fake-port checks are
-  not a live Fabric result.
+  approved Fabric publication route is still needed. The
+  [synthetic-only release decision](personal-data-release-gate.md) also blocks
+  real procurement data; published aggregates are not automatically approved
+  as synthetic. The exporter refuses an external baseline until that gate is
+  resolved in code, rather than accepting an approval flag. Local fake-port
+  checks are not a live Fabric result.
 
 ## Sources
 
