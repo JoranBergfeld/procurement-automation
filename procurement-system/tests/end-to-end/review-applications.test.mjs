@@ -11,7 +11,7 @@ test("a failed coverage invalidation cannot leave an application committed", asy
   const db = new DatabaseSync(":memory:");
   initializeWorkspace(db);
   const server = createServer((req, res) => {
-    handleReviewApplications(db, req, res, new URL(req.url, "http://localhost"), "officer-case-001")
+    handleReviewApplications(db, req, res, new URL(req.url, "http://localhost"), "officer-case-001", () => true)
       .catch(() => { res.writeHead(500); res.end(); });
   });
   server.listen(0, "127.0.0.1");

@@ -1,10 +1,12 @@
 import type { AgentDefinition } from "../agent-runtime/runtime.ts";
-import { noticeDescription, validateNotice } from "../officer-workspace/notice-validation.ts";
+import type { NoticeContext } from "../eforms/notice-xml.ts";
+import { noticeContextHash, noticeDescription, validateNotice } from "../officer-workspace/notice-validation.ts";
 
 export type RequirementInput = {
   need: string;
-  // A key of the notice validation context registry; anything else is missing context.
+  caseReference: string;
   validationContext: string;
+  validationFacts?: NoticeContext;
 };
 
 export type RequirementOutput = {
@@ -39,14 +41,15 @@ export const requirementStructuringAgent: AgentDefinition<RequirementInput, Requ
       uncertainties: { type: "array", maxItems: 20, items: { type: "string", minLength: 1, maxLength: 1000 } },
     },
   },
-  renderInput: (input) => JSON.stringify(input),
+  renderInput: (input) => JSON.stringify({ need: input.need, caseReference: input.caseReference,
+    validationContext: input.validationContext, contextHash: noticeContextHash(input.validationFacts) }),
   // The proposed notice must pass the same local validation the officer route runs before it can become a proposal.
   validateOutput: async (output, input) => {
     if (!output.requirement.description.trim()) return ["Requirement description is empty."];
     const validation = await validateNotice({
-      caseReference: "PROPOSAL-SYNTHETIC", version: 0, title: output.notice.title,
+      caseReference: input.caseReference, version: 0, title: output.notice.title,
       description: noticeDescription(output.requirement.description, output.requirement.quantity),
-    }, input.validationContext);
+    }, input.validationContext, { context: input.validationFacts });
     return validation.result === "pass" ? [] : [validation.message, ...validation.failures.slice(0, 10), ...validation.missing.slice(0, 10)];
   },
   proposeActions: (output) => [

@@ -439,6 +439,17 @@ export async function applyProposal(db: DatabaseSync, request: {
   return { status: "applied", approvedBy: approval.decided_by };
 }
 
+export function qualificationScenario(values: URLSearchParams, idField: "case_id" | "scenario_id"): {
+  caseId: string; path: "scripted" | "synthetic"; contractHash: string;
+} | undefined {
+  const caseId = values.get(idField) ?? "";
+  const path = values.get("path");
+  const contractHash = values.get("contract_hash") ?? "";
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(caseId) ||
+      (path !== "scripted" && path !== "synthetic") || !/^[0-9a-f]{64}$/.test(contractHash)) return undefined;
+  return { caseId, path, contractHash };
+}
+
 // Maps a recorded run into a #92 qualification attempt. The runtime never judges correctness against the scenario
 // oracle, so outcome and qualitative stay inconclusive until an independent evaluator fills them in. A run that
 // failed closed is a deterministic failure. Cost stays null until a priced token meter exists.

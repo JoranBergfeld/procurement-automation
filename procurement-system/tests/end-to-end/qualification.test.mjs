@@ -5,6 +5,42 @@ import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { createServer } from "node:http";
+import { initQualification, handleQualification } from "../../src/officer-workspace/qualification.ts";
+
+test("qualification actions use explicit assignments and respect revocation", async () => {
+  const db = new DatabaseSync(":memory:");
+  initQualification(db);
+  const insert = db.prepare("INSERT INTO qualification_assignments VALUES (?, ?, 'active')");
+  for (const [user, action] of [["reader", "read"], ["decider", "read"], ["decider", "decide"],
+    ["administrator", "read"], ["administrator", "override"]]) insert.run(user, action);
+  const id = randomUUID();
+  db.prepare("INSERT INTO qualification_runs VALUES (?, ?, ?, ?, ?)")
+    .run(id, "author", new Date().toISOString(), "{}", "{}");
+  const server = createServer(async (req, res) => {
+    if (!await handleQualification(db, req, res, String(req.headers["x-test-user"]), req.url)) res.writeHead(404).end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}/reporting/qualification`;
+  const call = (path, user, decision) => fetch(base + path, {
+    method: decision ? "POST" : "GET",
+    headers: { "x-test-user": user, ...(decision ? { "content-type": "application/json" } : {}) },
+    body: decision ? JSON.stringify({ decision, reason: "reviewed" }) : undefined,
+  });
+  try {
+    assert.equal((await call("", "reader")).status, 200);
+    assert.equal((await call(`/${id}/decision`, "reader", "accept")).status, 403);
+    assert.equal((await call(`/${id}/decision`, "decider", "override")).status, 403);
+    assert.equal((await call(`/${id}/decision`, "decider", "accept")).status, 201);
+    assert.equal((await call(`/${id}/decision`, "administrator", "override")).status, 201);
+    db.prepare("UPDATE qualification_assignments SET status = 'revoked' WHERE identity = 'administrator'").run();
+    initQualification(db);
+    assert.equal((await call("", "administrator")).status, 403);
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    db.close();
+  }
+});
 
 test("qualification retains attempts, flags shortfalls and never treats assertions as independent evidence", async () => {
   const db = `qualification-test-${randomUUID()}.sqlite`;

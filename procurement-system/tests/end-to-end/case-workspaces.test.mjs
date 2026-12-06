@@ -190,9 +190,24 @@ test("the minimal seed creates the schema without any synthetic case, tender or 
     for (const table of [...caseKeyed(db), "access_people", "access_mock_members"]) {
       assert.equal(db.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n, 0, table);
     }
-    // The fixture versions are recorded, so a later full initialisation never back-fills unrelated cases.
-    initializeWorkspace(db);
+    // Suppression is persistent even when later callers select the synthetic profile.
+    initializeWorkspace(db, "synthetic");
     assert.equal(db.prepare("SELECT count(*) AS n FROM cases").get().n, 0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM synthetic_seed_migrations").get().n, 0);
+    db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run("PARTITION-CASE", "Partition content", "planner", "2026-01-01T00:00:00Z");
+    initializeWorkspace(db, "test");
+    assert.equal(db.prepare("SELECT need FROM cases WHERE reference = ?").get("PARTITION-CASE").need, "Partition content");
+  } finally { db.close(); }
+});
+
+test("minimal initialization cannot reclassify a seeded workspace", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeWorkspace(db, "synthetic");
+    const before = db.prepare("SELECT count(*) AS n FROM cases").get().n;
+    assert.throws(() => initializeWorkspace(db, { fixtures: false }), /requires the synthetic or test profile/);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM cases").get().n, before);
+    assert.equal(db.prepare("SELECT profile FROM workspace_data_profile").get().profile, "synthetic");
   } finally { db.close(); }
 });
 
@@ -349,6 +364,11 @@ test("a new case partition starts minimal and an existing unsplit case cannot be
       assert.equal(db.prepare("SELECT count(*) AS n FROM cases").get().n, 0);
       for (const table of caseKeyed(db)) assert.equal(db.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n, 0, table);
       assert.ok(db.prepare("SELECT count(*) AS n FROM system_limit_policies").get().n > 0);
+    });
+    await cases.store(shared, "NEED-NEW-SYNTHETIC").run((db) => {
+      initializeWorkspace(db, "synthetic");
+      assert.equal(db.prepare("SELECT count(*) AS n FROM cases").get().n, 0);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM synthetic_seed_migrations").get().n, 0);
     });
     await shared.run((root) => {
       assert.equal(root.prepare("SELECT need FROM cases WHERE reference = ?").get("NEED-NEW-SYNTHETIC").need, CASE_PARTITION_STUB);

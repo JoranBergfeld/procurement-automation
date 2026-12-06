@@ -44,6 +44,7 @@ var runtimeEnv = [
   { name: 'PORT', value: '3000' }
   { name: 'CASE_DB', value: '/tmp/cases.sqlite' }
   { name: 'WORKSPACE_STORAGE', value: 'azure-sql-checkpoint' }
+  { name: 'WORKSPACE_PROFILE', value: 'synthetic' }
   { name: 'AZURE_SQL_SERVER', value: sqlServer }
   { name: 'AZURE_SQL_DATABASE', value: sqlDatabase }
   // Supplier offer actions are acknowledged only after the geo-secondary confirms them. A single-region environment

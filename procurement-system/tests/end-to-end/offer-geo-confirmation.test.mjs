@@ -378,6 +378,26 @@ const geo = {
   audit: async (base) => (await request(base, `/audit/offers/${geoTender}`, "auditor-geo-001")).json(),
 };
 
+test("exercise schedules require an active assignment to the configured tender", async () => {
+  await environment(async ({ base, store }) => {
+    const identity = "exercise-controller-local";
+    const tender = "CASE-LOCAL-EXERCISE";
+    await store.run((db) => {
+      db.prepare("INSERT INTO workspace_mock_principals VALUES (?, 0, 0, 0, 0, 0, 1, NULL, NULL, 'active')").run(identity);
+      db.prepare("INSERT INTO offer_exercise_tenders VALUES (?)").run(tender);
+      db.prepare("INSERT INTO offer_exercise_assignments VALUES (?, ?, 'active')").run(tender, identity);
+    });
+    const schedule = (reference) => request(base, "/synthetic/offer-exercise-schedule", identity, { tender: reference, hold_ms: "1" });
+    assert.equal((await schedule(tender)).status, 201);
+    assert.equal((await schedule(geoTender)).status, 403, "an assignment to one exercise cannot control another");
+    await store.run((db) => {
+      db.prepare("UPDATE offer_exercise_assignments SET status = 'revoked' WHERE tender_id = ? AND identity = ?").run(tender, identity);
+      initializeWorkspace(db);
+    });
+    assert.equal((await schedule(tender)).status, 403, "reinitialization does not restore a revoked assignment");
+  });
+});
+
 test("an exercise schedule holds the real fence across the deadline, and the snapshot evaluated meanwhile is not final", async () => {
   await environment(async ({ base }) => {
     await geo.grant(base);

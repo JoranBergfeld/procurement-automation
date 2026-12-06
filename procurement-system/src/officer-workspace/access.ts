@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import { recordGatewayRead } from "./supplier-observations.ts";
 import { agentRestriction } from "./agent-assignment.ts";
+import { requirementVersionId } from "./requirement-versioning.ts";
 
 const mockMembers = new Map<string, string>();
 
@@ -52,6 +53,11 @@ export function initAccess(db: DatabaseSync): void {
     );
     CREATE TABLE IF NOT EXISTS access_mock_members (
       organisation TEXT PRIMARY KEY
+    );
+    CREATE TABLE IF NOT EXISTS access_audit_assignments (
+      subject TEXT NOT NULL, organisation TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
+      PRIMARY KEY (subject, organisation)
     );
     CREATE TABLE IF NOT EXISTS access_assignments (
       subject TEXT NOT NULL, organisation TEXT NOT NULL, case_id TEXT NOT NULL,
@@ -342,7 +348,7 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
       db.prepare("INSERT INTO queued_case_edits (subject, case_id, version_id, quantity, result, commit_state) VALUES (?, ?, ?, ?, 'queued', 'not-applied')").run(user, caseId, versionId, quantity);
     } else {
       const number = Number(version.number) + 1;
-      db.prepare("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?, ?)").run(`${caseId}-REQ-V${number}`, caseId, number, quantity, user, versionId, new Date().toISOString());
+      db.prepare("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?, ?)").run(requirementVersionId(db, caseId, number), caseId, number, quantity, user, versionId, new Date().toISOString());
       if (release) db.prepare("UPDATE queued_case_edits SET result = 'allowed', commit_state = 'applied' WHERE id = ?").run(Number(queued!.id));
       log(db, user, person!.organisation, user, caseId, "edit-case", "completed-case-edit", "retained");
     }

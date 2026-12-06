@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { validateNotice } from "../../src/officer-workspace/notice-validation.ts";
+import { validateNotice as validateWithContext } from "../../src/officer-workspace/notice-validation.ts";
+import { noticeContexts } from "../../src/campaign/fixtures/notice-contexts.ts";
 
 const draft = { caseReference: "CASE-001-SYNTHETIC", version: 1, title: "Synthetic notebooks", description: "Standard notebooks (quantity: 10)" };
 const assurance = /officially accepted|legally compliant|TED approved/;
+const validateNotice = (draft, context, options = {}) => validateWithContext(draft, context, { ...options, context: noticeContexts[context] });
 
 test("a complete synthetic notice passes every required local check with the pinned SDK executed", async () => {
   const validation = await validateNotice(draft, "fixture");

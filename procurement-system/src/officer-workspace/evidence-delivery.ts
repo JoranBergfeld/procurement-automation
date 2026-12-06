@@ -10,14 +10,6 @@ const disclosurePolicy = "synthetic-review-disclosure-v1";
 const manifestVersion = "evidence-manifest-v1";
 const sharedScope = "multiple-suppliers";
 
-// Mock, fixed assignments. Roles are separated: the assembler cannot release and the auditor cannot act.
-const assignments: Record<string, { role: "assembler" | "approver" | "auditor"; cases: string[] }> = {
-  "review-evidence-officer": { role: "assembler", cases: ["SYN-REVIEW-001"] },
-  "review-release-approver": { role: "approver", cases: ["SYN-REVIEW-001"] },
-  "review-evidence-auditor": { role: "auditor", cases: ["SYN-REVIEW-001"] },
-};
-export const evidenceDeliveryIdentities = Object.keys(assignments);
-
 // Working-day terms read from the Public Procurement Act (RHS); see docs/research/review-evidence-delivery.md.
 const terms: Record<string, { workingDays: number; basis: string }> = {
   "written-response": { workingDays: 3, basis: "RHS § 194(5)" },
@@ -26,7 +18,7 @@ const terms: Record<string, { workingDays: number; basis: string }> = {
 };
 
 // Authoritative workspace records only. Analytics, KPI projections and model-written summaries are never read.
-const sources: { table: string; where: string; key: string[]; scope: (row: Row, db: DatabaseSync, applicant: string) => string | null; awardCaseOnly?: boolean }[] = [
+const sources: { table: string; where: string; key: string[]; scope: (row: Row, db: DatabaseSync, applicant: string) => string | null }[] = [
   { table: "review_procedures", where: "tender_id = ?", key: ["tender_id"], scope: () => null },
   { table: "award_rubrics", where: "tender_id = ?", key: ["tender_id"], scope: () => null },
   { table: "offer_tenders", where: "tender_id = ?", key: ["tender_id"], scope: () => null },
@@ -44,12 +36,11 @@ const sources: { table: string; where: string; key: string[]; scope: (row: Row, 
     scope: (row, db, applicant) => db.prepare("SELECT 1 FROM clarification_recipients WHERE clarification_id = ? AND organisation = ?")
       .get(row.id, applicant) ? null : sharedScope,
   },
-  // The award tables hold one synthetic case and carry no tender column.
-  { table: "award_assessments", where: "? = 'SYN-REVIEW-001'", key: ["assessment_id"], scope: (row) => row.supplier_org, awardCaseOnly: true },
-  { table: "award_comparisons", where: "? = 'SYN-REVIEW-001'", key: ["comparison_id"], scope: () => sharedScope, awardCaseOnly: true },
-  { table: "award_decisions", where: "? = 'SYN-REVIEW-001'", key: ["award_id"], scope: (row) => row.supplier_org, awardCaseOnly: true },
+  { table: "award_assessments", where: "tender_id = ?", key: ["assessment_id"], scope: (row) => row.supplier_org },
+  { table: "award_comparisons", where: "tender_id = ?", key: ["comparison_id"], scope: () => sharedScope },
+  { table: "award_decisions", where: "tender_id = ?", key: ["award_id"], scope: (row) => row.supplier_org },
   {
-    table: "award_signatures", where: "? = 'SYN-REVIEW-001'", key: ["award_id"], awardCaseOnly: true,
+    table: "award_signatures", where: "award_id IN (SELECT award_id FROM award_decisions WHERE tender_id = ?)", key: ["award_id"],
     scope: (row, db) => (db.prepare("SELECT supplier_org FROM award_decisions WHERE award_id = ?").get(row.award_id) as Row | undefined)?.supplier_org ?? sharedScope,
   },
 ];
@@ -115,6 +106,12 @@ export function addWorkingDays(receivedOn: string, workingDays: number): string 
 
 export function initEvidenceDelivery(db: DatabaseSync): void {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS evidence_delivery_assignments (
+      identity TEXT NOT NULL, case_id TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('assembler', 'approver', 'auditor')),
+      status TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
+      PRIMARY KEY (identity, case_id)
+    );
     CREATE TABLE IF NOT EXISTS evidence_delivery_requests (
       request_id TEXT PRIMARY KEY, case_id TEXT NOT NULL, applicant_org TEXT NOT NULL, kind TEXT NOT NULL,
       review_reference TEXT NOT NULL, contested_decision TEXT NOT NULL, received_on TEXT NOT NULL,
@@ -198,7 +195,8 @@ function requestView(db: DatabaseSync, request: Row, asOf: string): Row {
 
 export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string): Promise<boolean> {
   if (url.pathname !== "/evidence-delivery/requests" && !url.pathname.startsWith("/evidence-delivery/")) return false;
-  const assignment = assignments[user];
+  const assignments = db.prepare("SELECT case_id, role FROM evidence_delivery_assignments WHERE identity = ? AND status = 'active'")
+    .all(user) as { case_id: string; role: "assembler" | "approver" | "auditor" }[];
   const requestRoute = /^\/evidence-delivery\/requests\/([0-9a-f-]{36})(?:\/(packages|delivery|audit))?$/.exec(url.pathname);
   const packageRoute = /^\/evidence-delivery\/packages\/([0-9a-f-]{36})\/(decision|export)$/.exec(url.pathname);
   const pack = packageRoute ? db.prepare("SELECT * FROM evidence_delivery_packages WHERE package_id = ?").get(packageRoute[1]) as Row | undefined : undefined;
@@ -209,8 +207,9 @@ export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMess
     json(res, 403, { status: "denied" });
     return true;
   };
-  if (!assignment) return deny("no-evidence-delivery-assignment");
-  if (request && !assignment.cases.includes(request.case_id)) return deny("no-case-assignment");
+  if (!assignments.length) return deny("no-evidence-delivery-assignment");
+  let assignment = request ? assignments.find((item) => item.case_id === request.case_id) : assignments[0];
+  if (request && !assignment) return deny("no-case-assignment");
   const today = new Date().toISOString().slice(0, 10);
   const external = { external_tenant_access: false };
 
@@ -219,14 +218,16 @@ export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMess
       const asOf = url.searchParams.get("as_of") ?? today;
       if (!isDate(asOf)) { json(res, 400, { status: "invalid-as-of" }); return true; }
       const rows = db.prepare("SELECT * FROM evidence_delivery_requests ORDER BY registered_at, request_id").all() as Row[];
-      json(res, 200, { ...external, requests: rows.filter((row) => assignment.cases.includes(row.case_id)).map((row) => requestView(db, row, asOf)) });
+      json(res, 200, { ...external, requests: rows.filter((row) => assignments.some((item) => item.case_id === row.case_id))
+        .map((row) => requestView(db, row, asOf)) });
       return true;
     }
     if (req.method !== "POST") { json(res, 405, { status: "method-not-allowed" }); return true; }
-    if (assignment.role !== "assembler") return deny("role-cannot-register");
     const values = await form(req);
     const caseId = values.get("case") ?? "", applicant = values.get("applicant") ?? "", kind = values.get("kind") ?? "";
-    if (!assignment.cases.includes(caseId)) return deny("no-case-assignment");
+    assignment = assignments.find((item) => item.case_id === caseId);
+    if (!assignment) return deny("no-case-assignment");
+    if (assignment.role !== "assembler") return deny("role-cannot-register");
     const receivedOn = values.get("received_on"), reference = (values.get("review_reference") ?? "").trim();
     const contested = (values.get("contested_decision") ?? "").trim();
     const term = terms[kind];
@@ -253,6 +254,7 @@ export async function handleEvidenceDelivery(db: DatabaseSync, req: IncomingMess
   }
 
   if (!request) { json(res, 404, { status: "not-found" }); return true; }
+  if (!assignment) return deny("no-case-assignment");
 
   if (requestRoute && !requestRoute[2]) {
     if (req.method !== "GET") { json(res, 405, { status: "method-not-allowed" }); return true; }

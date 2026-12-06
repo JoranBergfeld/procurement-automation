@@ -8,7 +8,7 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { adoptedSubscription } from "./environment-resources.mjs";
 import sql from "mssql";
-import { syntheticKpiEvidence } from "../src/officer-workspace/kpis.ts";
+import { fabricKpiReconciliationScopes, syntheticKpiEvidence } from "../src/campaign/fixtures/reporting.ts";
 import { buildFabricKpiDataset, fabricSchemas, publishFabricKpis, readFabricTables, reconcileFabricKpis } from "../src/reporting/fabric-kpis.ts";
 import { checkVisual, publishReconciliation, reconciliationRows, reportDefinition, semanticModelDefinition, visualChecks } from "../src/reporting/fabric-dashboard.ts";
 import { loadCampaign } from "../src/reporting/campaign.ts";
@@ -209,7 +209,8 @@ async function apply() {
       const results = [];
       for (const d of datasets.slice(0, fixtureDatasets)) {
         const contract = JSON.parse(readFileSync(resolve(root, "..", "oracle", "contracts", `${contracts[d.manifest.dataset]}.json`), "utf8"));
-        results.push(reconcileFabricKpis(contract, await readFabricTables(port, d.manifest.dataset), d.manifest));
+        results.push(reconcileFabricKpis(contract, await readFabricTables(port, d.manifest.dataset), d.manifest,
+          fabricKpiReconciliationScopes));
       }
       // Campaign data has no oracle contract: it is reconciled against its source digest and a separate SQL recompute.
       const recompute = campaign ? recomputeCampaignKpis(resolve(config.campaign), campaign.manifest.exportedAt) : {};

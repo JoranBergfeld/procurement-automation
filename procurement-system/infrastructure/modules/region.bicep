@@ -119,6 +119,8 @@ module journey 'br/public:avm/res/app/job:0.7.2' = {
         env: [
           { name: 'JOURNEY_TARGET_URL', value: jobTargetUrl }
           { name: 'EXPECTED_RELEASE_IMAGE', value: imageReference }
+          { name: 'JOURNEY_IDENTITY', value: 'officer-case-001' }
+          { name: 'JOURNEY_RECOVERY_OPERATOR', value: 'recovery-operator-002' }
           { name: 'SYNTHETIC_ACCESS_KEY', secretRef: accessKeySecret }
         ]
       }

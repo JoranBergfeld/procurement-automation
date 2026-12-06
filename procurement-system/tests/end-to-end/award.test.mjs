@@ -6,6 +6,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { initAward } from "../../src/officer-workspace/award.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const review = "/officer/cases/SYN-REVIEW-001/reviews";
@@ -36,6 +37,31 @@ async function assess(request, supplier, version, reviewId, eligibility, score, 
   return request(`${award}/assessment`, { supplier_organisation: supplier, offer_version: version,
     review_id: reviewId, eligibility, score, evidence_refs: refs, rationale });
 }
+
+test("legacy unscoped awards remain unscoped and ambiguous default-scoped records block migration", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initAward(db);
+    db.exec("ALTER TABLE award_decisions DROP COLUMN tender_id");
+    db.prepare(`INSERT INTO award_decisions
+      (award_id, comparison_id, supplier_org, reason, officer, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run("legacy-award", "legacy-comparison", "supplier", "reason", "officer", "2026-01-01T00:00:00Z");
+    initAward(db);
+    assert.equal(db.prepare("SELECT tender_id FROM award_decisions WHERE award_id = ?").get("legacy-award").tender_id, null);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM award_decisions WHERE tender_id = ?").get("CASE-OTHER").n, 0);
+  } finally { db.close(); }
+
+  const ambiguous = new DatabaseSync(":memory:");
+  try {
+    initAward(ambiguous);
+    ambiguous.exec("ALTER TABLE award_decisions DROP COLUMN tender_id; ALTER TABLE award_decisions ADD COLUMN tender_id TEXT NOT NULL DEFAULT 'legacy'");
+    ambiguous.prepare(`INSERT INTO award_decisions
+      (award_id, comparison_id, supplier_org, reason, officer, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run("uncertain-award", "comparison", "supplier", "reason", "officer", "2026-01-01T00:00:00Z");
+    assert.throws(() => initAward(ambiguous), /unverified legacy default/);
+    assert.equal(ambiguous.prepare("SELECT tender_id FROM award_decisions").get().tender_id, "legacy");
+  } finally { ambiguous.close(); }
+});
 
 test("comparison, inspection, correction and exact-version simulated signatures retain history", async () => {
   await workspace(async (request) => {

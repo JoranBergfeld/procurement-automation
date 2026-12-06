@@ -1,9 +1,9 @@
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const fixturePattern = /\b(?:(?:SYN[-_]|SYNTH[-_]|SYNTHETIC-)[A-Za-z0-9][A-Za-z0-9_-]*|CASE-00[0-9][A-Za-z0-9_-]*|(?:supplier|officer)-case-00[0-9][A-Za-z0-9_-]*|SIM-NEG-[0-9][A-Za-z0-9_-]*|(?:agent|officer|supplier|admin|auditor|reviewer|staff|org|case|tender)-(?:amber-pine|silver-birch|cedar|river|amber|silver)[A-Za-z0-9_-]*)\b/g;
+const fixturePattern = /\b(?:(?:SYN[-_]|SYNTH[-_]|SYNTHETIC-)[A-Za-z0-9][A-Za-z0-9_-]*|CASE-00[0-9][A-Za-z0-9_-]*|(?:supplier|officer)-case-00[0-9][A-Za-z0-9_-]*|SIM-NEG-[0-9][A-Za-z0-9_-]*|(?:AWARD|REVIEW|NEG|KPI|OUTCOME|VALUE|GEO|geo)-00[12]|(?:agent|officer|supplier|admin|auditor|reviewer|staff|org|case|tender)-(?:amber-pine|silver-birch|cedar|river|amber|silver)[A-Za-z0-9_-]*|(?:reviewer|auditor)-trans-[A-Za-z0-9_-]+|(?:gateway-(?:log|route)-auditor|offer-exercise-controller|auditor-geo-001|Amber Pine|Silver Birch)|(?:platform-admin|ops-(?:admin|reviewer|auditor|trace-reader|kpi-reader))-00[0-9][A-Za-z0-9_-]*|(?:KPI00[12]|VALUE-00[12]|TRANS00[12])-[A-Za-z0-9][A-Za-z0-9_-]*|(?:OPEN|CALL|PROC)-SYN-[A-Za-z0-9_-]+|case-[act](?![A-Za-z0-9_-]))\b/g;
 
 export function fixtureReferences(sourceRoot) {
   const result = {};
@@ -24,52 +24,17 @@ export function fixtureReferences(sourceRoot) {
   return result;
 }
 
-export function compareReferences(actual, baseline) {
-  const differences = [];
-  for (const path of new Set([...Object.keys(actual), ...Object.keys(baseline)])) {
-    for (const fixture of new Set([...Object.keys(actual[path] ?? {}), ...Object.keys(baseline[path] ?? {})])) {
-      const found = actual[path]?.[fixture] ?? 0;
-      const allowed = baseline[path]?.[fixture] ?? 0;
-      if (found !== allowed) differences.push({ path, fixture, found, allowed });
-    }
-  }
-  return differences;
-}
-
-export function baselineIncreases(baseline, previous) {
-  return compareReferences(baseline, previous).filter(({ found, allowed }) => found > allowed);
+export function assertFixtureBoundary(sourceRoot) {
+  const actual = fixtureReferences(sourceRoot);
+  const violations = Object.entries(actual).flatMap(([path, entries]) =>
+    Object.entries(entries).map(([fixture, count]) => `${path}: ${fixture} (${count})`));
+  if (violations.length) throw new Error(`Fixture identifiers found in product sources:\n${violations.join("\n")}`);
 }
 
 function main(args) {
-  const strict = args.includes("--strict");
-  const update = args.includes("--update-baseline");
-  const baseIndex = args.indexOf("--base-baseline");
-  const basePath = baseIndex < 0 ? undefined : args[baseIndex + 1];
-  const remainingArgs = baseIndex < 0 ? args : args.filter((_, index) => index !== baseIndex && index !== baseIndex + 1);
-  if ((baseIndex >= 0 && (!basePath || basePath.startsWith("--"))) ||
-      remainingArgs.some((arg) => !["--strict", "--update-baseline"].includes(arg)) ||
-      (update && (strict || basePath))) throw new Error("Unknown or conflicting fixture-boundary options");
-  const baselinePath = join(root, "fixture-boundary-baseline.json");
-  const actual = fixtureReferences(join(root, "src"));
-  if (update) {
-    writeFileSync(baselinePath, `${JSON.stringify(actual, null, 2)}\n`);
-    console.log("Updated fixture-boundary baseline; remaining exceptions are not acceptance evidence.");
-    return;
-  }
-  const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
-  const differences = compareReferences(actual, baseline);
-  for (const { path, fixture, found, allowed } of differences) {
-    console.error(`${path}: ${fixture}: found ${found}, baseline ${allowed}`);
-  }
-  const increases = basePath ? baselineIncreases(baseline, JSON.parse(readFileSync(basePath, "utf8"))) : [];
-  for (const { path, fixture, found, allowed } of increases) {
-    console.error(`${path}: ${fixture}: baseline increased from ${allowed} to ${found}`);
-  }
-  const remaining = Object.values(actual).reduce((sum, entries) => sum + Object.values(entries).reduce((a, b) => a + b, 0), 0);
-  if (differences.length || increases.length || (strict && remaining)) {
-    throw new Error("Fixture boundary is not satisfied. Remove new references; update the baseline only after removing existing exceptions.");
-  }
-  console.log(`Fixture boundary ratchet passed; ${remaining} legacy references remain in ${Object.keys(actual).length} files.`);
+  if (args.some((arg) => arg !== "--strict")) throw new Error("Unknown fixture-boundary option");
+  assertFixtureBoundary(join(root, "src"));
+  console.log("Fixture boundary passed: no recognized fixture identifiers in product sources.");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

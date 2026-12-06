@@ -43,12 +43,15 @@ resource runner 'Microsoft.ContainerInstance/containerGroups@2023-05-01' = {
           { name: 'AZURE_SQL_SECONDARY_SERVER', value: secondaryServer }
           { name: 'AZURE_SQL_GEO_PARTNERS', value: geoPartners }
           { name: 'WORKSPACE_STORAGE', value: 'azure-sql-checkpoint' }
+          { name: 'WORKSPACE_PROFILE', value: 'synthetic' }
           { name: 'OFFER_CONFIRMATION_MODE', value: empty(geoPartners) ? 'single-region-primary-commit' : 'geo-secondary' }
           { name: 'AZURE_CLIENT_ID', value: clientId }
           { name: 'RUNTIME_CLIENT_ID', value: runtimeClientId }
           { name: 'MIGRATION_CLIENT_ID', value: migrationClientId }
           { name: 'ALLOW_SQL_BOOTSTRAP', value: command == 'bootstrap' ? 'true' : 'false' }
           { name: 'RELEASE_IMAGE', value: image }
+          { name: 'JOURNEY_IDENTITY', value: 'officer-case-001' }
+          { name: 'JOURNEY_RECOVERY_OPERATOR', value: 'recovery-operator-002' }
           { name: 'PERSISTENCE_PROBE_REFERENCE', value: persistenceProbeReference }
         ]
       }

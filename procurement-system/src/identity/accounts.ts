@@ -5,8 +5,6 @@ import { ENTRA_ROLES, isGuid, PRIVILEGED_ROLES, type EntraConfig, type EntraRole
 import { cookieValue, safeReturnTo, TRANSACTION_COOKIE, type SignInFailure, type VerifiedSignIn } from "./oidc.ts";
 
 export const SESSION_COOKIE = "__Host-procurement_session";
-export const PLATFORM_ADMINS = ["platform-admin-001", "platform-admin-002"] as const;
-
 export type Session = { oid: string; principal: string; role: EntraRole; idHash: string };
 export type PrincipalDirectory = (db: DatabaseSync, principal: string) => { role: EntraRole; landing: string } | undefined;
 

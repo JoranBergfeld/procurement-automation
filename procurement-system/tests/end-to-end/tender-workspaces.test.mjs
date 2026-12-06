@@ -78,6 +78,31 @@ test("only the campaign operator creates workspaces, and unknown or malformed wo
   });
 });
 
+test("configured workspace permissions distinguish management from export and stay revoked", async () => {
+  const store = await openLocalWorkspace(":memory:", initializeWorkspace);
+  try {
+    await store.run((db) => {
+      const principal = db.prepare("INSERT INTO workspace_mock_principals VALUES (?, 0, 0, 0, 0, 0, 1, NULL, NULL, 'active')");
+      principal.run("workspace-manager");
+      principal.run("workspace-exporter");
+      db.prepare("INSERT INTO tender_workspace_assignments VALUES (?, 'manage', 'active')").run("workspace-manager");
+      db.prepare("INSERT INTO tender_workspace_assignments VALUES (?, 'export', 'active')").run("workspace-exporter");
+    });
+    await serve(store, async (call) => {
+      assert.equal((await call("/campaign/tender-workspaces", { identity: "workspace-manager", data: { workspace_id: A } })).status, 201);
+      const path = `/campaign/tender-workspaces/${A}/export`;
+      assert.equal((await call(path, { identity: "workspace-manager" })).status, 403);
+      assert.equal((await call(path, { identity: "workspace-exporter" })).status, 200);
+      assert.equal((await call("/campaign/tender-workspaces", { identity: "workspace-exporter", data: { workspace_id: B } })).status, 403);
+      await store.run((db) => {
+        db.prepare("UPDATE tender_workspace_assignments SET status = 'revoked' WHERE identity = ?").run("workspace-manager");
+        initializeWorkspace(db);
+      });
+      assert.equal((await call("/campaign/tender-workspaces", { identity: "workspace-manager", data: { workspace_id: B } })).status, 403);
+    });
+  } finally { await store.close(); }
+});
+
 test("the evidence collector exports a tender's SQLite image with its hash; other identities cannot", async () => {
   await local(async (call) => {
     await call("/campaign/tender-workspaces", { identity: "campaign-operator", data: { workspace_id: A } });

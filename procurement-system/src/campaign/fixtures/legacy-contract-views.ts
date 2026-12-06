@@ -1,17 +1,11 @@
-// Read-only views in the shape the approved reporting contracts name: field names and which fields appear follow
-// each contract's view; every value is computed here from the calculators' output. Nothing is taken from a
-// contract's expected values. A view that cannot be derived is left out, so its check stays inconclusive.
-//
-// Most entries rename a value the product already computes. The few places where this file itself emits a state
-// phrase or a flag are marked "Projection": each emits its phrase only on positive evidence, and any other state
-// yields a different value or nothing (oracle/README.md, "Evidence conventions"). tests/end-to-end/contract-views.test.mjs
-// shows the other states.
+// Historical synthetic campaign projections. Values are calculated from fixture evidence, not contract answers.
 import type { DatabaseSync } from "node:sqlite";
-import { declaredEffort } from "../officer-workspace/effort.ts";
-import { calculateKpis, journeyKpiEvidence, kpiJourneys, type Unit } from "../officer-workspace/kpis.ts";
-import { calculateOutcomes, syntheticOutcomes } from "../officer-workspace/outcomes.ts";
-import { calculateBusinessCase, syntheticBusinessCase } from "../officer-workspace/business-case.ts";
-import { deriveTables, populationView, sourceObservations, type Row } from "./fabric-kpis.ts";
+import { declaredEffort } from "../../officer-workspace/effort.ts";
+import { calculateKpis, type Unit } from "../../officer-workspace/kpis.ts";
+import { deriveTables, populationView, sourceObservations, type Row } from "../../reporting/fabric-kpis.ts";
+import { journeyKpiEvidence, kpiJourneys } from "./reporting.ts";
+import { calculateOutcomes, syntheticOutcomes } from "./legacy-outcomes.ts";
+import { calculateBusinessCase, syntheticBusinessCase } from "./legacy-business-case.ts";
 
 export const contractViewIds = ["KPI-001", "KPI-002", "OUTCOME-001", "OUTCOME-002", "VALUE-001", "VALUE-002"] as const;
 export type ContractViewId = typeof contractViewIds[number];

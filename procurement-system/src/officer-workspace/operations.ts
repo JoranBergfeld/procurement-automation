@@ -1,27 +1,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 
-// Each role has two fictional holders, so that one can act while the other only looks on.
-const administrators = new Set(["ops-admin-001", "ops001-pause-administrator"]);
-const reviewers = new Set(["ops-reviewer-001", "ops001-procurement-reviewer"]);
-const operators = new Set([...administrators, ...reviewers]);
-const auditScopes: Record<string, string> = {
-  "ops-auditor-001": "OPS-001",
-  "ops-auditor-002": "OPS-002",
-};
-const traceScopes: Record<string, string> = {
-  "ops-trace-reader-001": "OPS-001",
-  "ops-trace-reader-002": "OPS-002",
-};
-const kpiScopes: Record<string, string> = {
-  "ops-kpi-reader-001": "OPS-001",
-  "ops-kpi-reader-002": "OPS-002",
-};
-const supplierAssignments: Record<string, string> = {
-  "ops-supplier-ops001-work-resume": "ops001-work-resume",
-  "ops-supplier-ops001-work-cancel": "ops001-work-cancel",
-  "ops-supplier-ops002-paused-work": "ops002-paused-work",
-};
+function hasRole(db: DatabaseSync, incident: string, user: string, ...roles: string[]): boolean {
+  const assignment = db.prepare(`SELECT 1 FROM incident_role_assignments
+    WHERE incident_id = ? AND identity = ? AND role = ? AND status = 'active'`);
+  return roles.some((role) => !!assignment.get(incident, user, role));
+}
 
 function escape(value: unknown): string {
   return String(value).replace(/[&<>"']/g, (character) => ({
@@ -80,7 +64,7 @@ function gatewayDeliver(db: DatabaseSync, work: string, state: string, failed: b
   db.prepare(`INSERT INTO incident_notifications (incident_id, work_id, recipient, state, delivery_status, created_at)
     VALUES (?, ?, ?, ?, ?, ?)`).run(assignment.incident_id, work, assignment.supplier_identity, state, result, new Date().toISOString());
   recordTrace(db, assignment.incident_id, "supplier-notification", result);
-  if (failed) recordAudit(db, assignment.incident_id, work, "ops-gateway-001", "project-gateway",
+  if (failed) recordAudit(db, assignment.incident_id, work, "system:project-gateway", "project-gateway",
     "supplier-notification", "failed", null, state);
 }
 
@@ -91,7 +75,7 @@ function statusRedirect(res: ServerResponse, location: string): boolean {
 }
 
 function denial(db: DatabaseSync, res: ServerResponse, incident: string, work: string | null, user: string, action: string): boolean {
-  const role = administrators.has(user) ? "platform-administrator" : "unauthorised-operator";
+  const role = hasRole(db, incident, user, "platform-administrator") ? "platform-administrator" : "unauthorised-operator";
   recordAudit(db, incident, work, user, role, action, "denied", null, null);
   recordTrace(db, incident, action, "denied");
   return send(res, 403, page("Denied", "This mock identity is not authorised for that action."));
@@ -102,6 +86,18 @@ export function initOperations(db: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS incident_work (
       id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, supplier_identity TEXT NOT NULL,
       state TEXT NOT NULL, original_deadline TEXT NOT NULL, current_deadline TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS incident_role_assignments (
+      incident_id TEXT NOT NULL, identity TEXT NOT NULL, role TEXT NOT NULL, status TEXT NOT NULL,
+      PRIMARY KEY (incident_id, identity, role)
+    );
+    CREATE TABLE IF NOT EXISTS incident_supplier_assignments (
+      work_id TEXT NOT NULL REFERENCES incident_work(id), identity TEXT NOT NULL, status TEXT NOT NULL,
+      PRIMARY KEY (work_id, identity)
+    );
+    CREATE TABLE IF NOT EXISTS incident_pause_targets (
+      incident_id TEXT NOT NULL, work_id TEXT NOT NULL REFERENCES incident_work(id), position INTEGER NOT NULL,
+      PRIMARY KEY (incident_id, work_id)
     );
     CREATE TABLE IF NOT EXISTS incident_escalations (
       incident_id TEXT PRIMARY KEY, status TEXT NOT NULL, reason TEXT NOT NULL,
@@ -121,37 +117,27 @@ export function initOperations(db: DatabaseSync): void {
       recipient TEXT NOT NULL, state TEXT NOT NULL, delivery_status TEXT NOT NULL, created_at TEXT NOT NULL
     );
   `);
-  const insert = db.prepare(`INSERT OR IGNORE INTO incident_work
-    (id, incident_id, supplier_identity, state, original_deadline, current_deadline) VALUES (?, ?, ?, ?, ?, ?)`);
-  const deadline = "2031-04-15T12:00:00Z";
-  insert.run("ops001-work-resume", "OPS-001", "ops-supplier-ops001-work-resume", "in_progress", deadline, deadline);
-  insert.run("ops001-work-cancel", "OPS-001", "ops-supplier-ops001-work-cancel", "in_progress", deadline, deadline);
-  insert.run("ops001-work-unrelated", "OPS-001", "ops-supplier-ops001-work-resume", "in_progress", deadline, deadline);
-  insert.run("ops002-paused-work", "OPS-002", "ops-supplier-ops002-paused-work", "paused", deadline, deadline);
-  const seeded = db.prepare("SELECT 1 FROM incident_audit WHERE incident_id = 'OPS-002'").get();
-  if (!seeded) {
-    recordAudit(db, "OPS-002", "ops002-paused-work", "ops-admin-002", "platform-administrator",
-      "pause", "authorised", "Synthetic work paused before the unauthorised-resolution exercise.", null);
-  }
 }
 
 export async function handleOperations(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
 ): Promise<boolean> {
-  const incidentPage = /^\/operations\/incidents\/(OPS-00[12])$/.exec(url.pathname);
-  const escalationRecord = /^\/operations\/incidents\/(OPS-00[12])\/escalation$/.exec(url.pathname);
-  const pause = /^\/operations\/incidents\/(OPS-00[12])\/pause$/.exec(url.pathname);
-  const resolve = /^\/operations\/work\/([a-z0-9-]+)\/resolve$/.exec(url.pathname);
-  const retry = /^\/operations\/work\/([a-z0-9-]+)\/notifications\/retry$/.exec(url.pathname);
-  const supplier = /^\/supplier\/operations\/([a-z0-9-]+)$/.exec(url.pathname);
-  const gateway = /^\/gateway\/operations\/([a-z0-9-]+)$/.exec(url.pathname);
-  const audit = /^\/operations\/audit\/(OPS-00[12])$/.exec(url.pathname);
-  const traces = /^\/operations\/traces\/(OPS-00[12])$/.exec(url.pathname);
-  const kpis = /^\/operations\/kpis\/(OPS-00[12])$/.exec(url.pathname);
+  const incidentPage = /^\/operations\/incidents\/([A-Za-z0-9._-]+)$/.exec(url.pathname);
+  const escalationRecord = /^\/operations\/incidents\/([A-Za-z0-9._-]+)\/escalation$/.exec(url.pathname);
+  const pause = /^\/operations\/incidents\/([A-Za-z0-9._-]+)\/pause$/.exec(url.pathname);
+  const resolve = /^\/operations\/work\/([A-Za-z0-9._-]+)\/resolve$/.exec(url.pathname);
+  const retry = /^\/operations\/work\/([A-Za-z0-9._-]+)\/notifications\/retry$/.exec(url.pathname);
+  const supplier = /^\/supplier\/operations\/([A-Za-z0-9._-]+)$/.exec(url.pathname);
+  const gateway = /^\/gateway\/operations\/([A-Za-z0-9._-]+)$/.exec(url.pathname);
+  const audit = /^\/operations\/audit\/([A-Za-z0-9._-]+)$/.exec(url.pathname);
+  const traces = /^\/operations\/traces\/([A-Za-z0-9._-]+)$/.exec(url.pathname);
+  const kpis = /^\/operations\/kpis\/([A-Za-z0-9._-]+)$/.exec(url.pathname);
 
   if (req.method === "GET" && incidentPage) {
-    if (!operators.has(user)) return send(res, 403, page("Denied", "Restricted operator control."));
     const incident = incidentPage[1];
+    if (!hasRole(db, incident, user, "platform-administrator", "procurement-reviewer")) {
+      return send(res, 403, page("Denied", "Restricted operator control."));
+    }
     const work = db.prepare("SELECT id, state, current_deadline FROM incident_work WHERE incident_id = ? ORDER BY id").all(incident) as {
       id: string; state: string; current_deadline: string;
     }[];
@@ -163,10 +149,11 @@ export async function handleOperations(
       AND NOT EXISTS (SELECT 1 FROM incident_notifications newer
         WHERE newer.work_id = notification.work_id AND newer.id > notification.id)
       ORDER BY notification.id`).all(incident) as { work_id: string }[];
-    const adminControls = administrators.has(user) && incident === "OPS-001"
+    const hasTargets = !!db.prepare("SELECT 1 FROM incident_pause_targets WHERE incident_id = ?").get(incident);
+    const adminControls = hasRole(db, incident, user, "platform-administrator") && hasTargets
       ? `<form method="post" action="/operations/incidents/${incident}/pause">
         <label>Recorded operational reason <input name="reason" required maxlength="500"></label><button>Pause affected work and escalate</button></form>` : "";
-    const reviewerControls = reviewers.has(user) && escalation
+    const reviewerControls = hasRole(db, incident, user, "procurement-reviewer") && escalation
       ? work.filter((item) => item.state === "paused").map((item) => `<form method="post" action="/operations/work/${item.id}/resolve">
         <label>Resolution reason <input name="reason" required maxlength="500"></label>
         <button name="outcome" value="proceed">Authorise resume</button>
@@ -181,8 +168,10 @@ export async function handleOperations(
   }
 
   if (req.method === "GET" && escalationRecord) {
-    if (!operators.has(user)) return json(res, 403, { status: "denied" });
     const incident = escalationRecord[1];
+    if (!hasRole(db, incident, user, "platform-administrator", "procurement-reviewer")) {
+      return json(res, 403, { status: "denied" });
+    }
     const escalation = db.prepare("SELECT status, reason, responsible_role, blocking_scope FROM incident_escalations WHERE incident_id = ?").get(incident) as {
       status: string; reason: string; responsible_role: string; blocking_scope: string;
     } | undefined;
@@ -192,16 +181,22 @@ export async function handleOperations(
 
   if (req.method === "POST" && pause) {
     const incident = pause[1];
-    if (!administrators.has(user)) return denial(db, res, incident, null, user, "pause");
+    if (!hasRole(db, incident, user, "platform-administrator")) return denial(db, res, incident, null, user, "pause");
     const values = await form(req);
     const reason = values.get("reason")?.trim() ?? "";
-    if (incident !== "OPS-001" || reason.length < 10 || reason.length > 500) {
-      return send(res, 400, page("Invalid input", "A recorded reason and an available synthetic incident are required."));
+    if (reason.length < 10 || reason.length > 500) {
+      return send(res, 400, page("Invalid input", "A recorded operational reason is required."));
     }
     if (db.prepare("SELECT 1 FROM incident_escalations WHERE incident_id = ?").get(incident)) {
       return send(res, 409, page("Conflict", "This incident already has an escalation."));
     }
-    const scope = ["ops001-work-resume", "ops001-work-cancel"];
+    const targets = db.prepare(`SELECT target.work_id AS id, work.state FROM incident_pause_targets target
+      LEFT JOIN incident_work work ON work.id = target.work_id AND work.incident_id = target.incident_id
+      WHERE target.incident_id = ? ORDER BY target.position, target.work_id`).all(incident) as { id: string; state: string | null }[];
+    if (!targets.length || targets.some((target) => target.state !== "in_progress")) {
+      return send(res, 409, page("Conflict", "Configured affected work must be available and in progress."));
+    }
+    const scope = targets.map((target) => target.id);
     db.exec("BEGIN IMMEDIATE");
     try {
       db.prepare(`INSERT INTO incident_escalations VALUES (?, 'Open', ?, 'procurement-reviewer', ?, ?)`)
@@ -230,15 +225,18 @@ export async function handleOperations(
     const values = await form(req);
     const outcome = values.get("outcome");
     // A refused attempt is recorded as what it tried to do: resume the work or cancel it.
-    if (!reviewers.has(user)) {
+    if (!hasRole(db, work.incident_id, user, "procurement-reviewer")) {
       return denial(db, res, work.incident_id, workId, user, outcome === "proceed" ? "resume" : outcome === "stop" ? "cancel" : "resolve");
     }
     const reason = values.get("reason")?.trim() ?? "";
     if (!["proceed", "stop"].includes(String(outcome)) || reason.length < 10 || reason.length > 500) {
       return send(res, 400, page("Invalid input", "Choose an authorised outcome and provide a recorded reason."));
     }
-    const escalation = db.prepare("SELECT status FROM incident_escalations WHERE incident_id = ?").get(work.incident_id) as { status: string } | undefined;
-    if (work.state !== "paused" || !escalation || escalation.status !== "Open") {
+    const escalation = db.prepare("SELECT status, blocking_scope FROM incident_escalations WHERE incident_id = ?").get(work.incident_id) as {
+      status: string; blocking_scope: string;
+    } | undefined;
+    if (work.state !== "paused" || !escalation || escalation.status !== "Open" ||
+        !(JSON.parse(escalation.blocking_scope) as string[]).includes(workId)) {
       return send(res, 409, page("Conflict", "Only paused work under an open escalation can be resolved."));
     }
     const next = outcome === "proceed" ? "resumed" : "cancelled";
@@ -275,7 +273,7 @@ export async function handleOperations(
     const workId = retry[1];
     const work = db.prepare("SELECT incident_id FROM incident_work WHERE id = ?").get(workId) as { incident_id: string } | undefined;
     if (!work) return send(res, 404, page("Not found", "Synthetic work item not found."));
-    if (!reviewers.has(user)) return denial(db, res, work.incident_id, workId, user, "notification-retry");
+    if (!hasRole(db, work.incident_id, user, "procurement-reviewer")) return denial(db, res, work.incident_id, workId, user, "notification-retry");
     const latest = db.prepare("SELECT delivery_status FROM incident_notifications WHERE work_id = ? ORDER BY id DESC LIMIT 1").get(workId) as {
       delivery_status: string;
     } | undefined;
@@ -295,9 +293,11 @@ export async function handleOperations(
   }
 
   if (req.method === "GET" && supplier) {
-    const item = db.prepare("SELECT id, state FROM incident_work WHERE id = ? AND supplier_identity = ?")
-      .get(supplier[1], user) as { id: string; state: string } | undefined;
-    if (!supplierAssignments[user] || supplierAssignments[user] !== supplier[1] || !item) {
+    const item = db.prepare(`SELECT work.id, work.state FROM incident_work work
+      JOIN incident_supplier_assignments assignment ON assignment.work_id = work.id
+        AND assignment.identity = work.supplier_identity AND assignment.status = 'active'
+      WHERE work.id = ? AND assignment.identity = ?`).get(supplier[1], user) as { id: string; state: string } | undefined;
+    if (!item) {
       return send(res, 403, page("Denied", "No supplier assignment for this synthetic work item."));
     }
     const messages = db.prepare("SELECT state, delivery_status FROM incident_notifications WHERE work_id = ? AND recipient = ? ORDER BY id")
@@ -307,7 +307,10 @@ export async function handleOperations(
   }
 
   if (req.method === "GET" && gateway) {
-    if (user !== "ops-gateway-001") return send(res, 403, page("Denied", "Project gateway service identity required."));
+    const work = db.prepare("SELECT incident_id FROM incident_work WHERE id = ?").get(gateway[1]) as { incident_id: string } | undefined;
+    if (!work || !hasRole(db, work.incident_id, user, "project-gateway")) {
+      return send(res, 403, page("Denied", "Project gateway service identity required."));
+    }
     const messages = db.prepare("SELECT state, delivery_status, recipient FROM incident_notifications WHERE work_id = ? ORDER BY id")
       .all(gateway[1]) as { state: string; delivery_status: string; recipient: string }[];
     if (!messages.length) return send(res, 404, page("Not found", "No synthetic gateway notification exists."));
@@ -315,7 +318,7 @@ export async function handleOperations(
   }
 
   if (req.method === "GET" && audit) {
-    if (auditScopes[user] !== audit[1]) return send(res, 403, page("Denied", "No independent audit-export assignment."));
+    if (!hasRole(db, audit[1], user, "audit")) return send(res, 403, page("Denied", "No independent audit-export assignment."));
     const work = db.prepare("SELECT id, state, original_deadline, current_deadline FROM incident_work WHERE incident_id = ? ORDER BY id").all(audit[1]);
     const escalation = db.prepare("SELECT status, reason, responsible_role, blocking_scope FROM incident_escalations WHERE incident_id = ?").get(audit[1]) as {
       status: string; reason: string; responsible_role: string; blocking_scope: string;
@@ -330,14 +333,14 @@ export async function handleOperations(
   }
 
   if (req.method === "GET" && traces) {
-    if (traceScopes[user] !== traces[1]) return send(res, 403, page("Denied", "No operational-trace assignment."));
+    if (!hasRole(db, traces[1], user, "trace")) return send(res, 403, page("Denied", "No operational-trace assignment."));
     const events = db.prepare("SELECT operation, result, occurred_at FROM incident_traces WHERE incident_id = ? ORDER BY id")
       .all(traces[1]);
     return json(res, 200, { incident: traces[1], events });
   }
 
   if (req.method === "GET" && kpis) {
-    if (kpiScopes[user] !== kpis[1]) return send(res, 403, page("Denied", "No KPI-export assignment."));
+    if (!hasRole(db, kpis[1], user, "kpi")) return send(res, 403, page("Denied", "No KPI-export assignment."));
     const metrics = db.prepare(`SELECT
       SUM(CASE WHEN state = 'paused' THEN 1 ELSE 0 END) AS paused,
       SUM(CASE WHEN state = 'resumed' THEN 1 ELSE 0 END) AS resumed,

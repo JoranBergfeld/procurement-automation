@@ -1,6 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { withProduct } from "../campaign/support.mjs";
+import { initializeWorkspace } from "../../src/storage/initialize.ts";
+
+test("a newly seeded current offer starts its observation history with a baseline", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeWorkspace(db, "test");
+    const events = db.prepare(`SELECT kind, offer_version FROM offer_events
+      WHERE tender_id = ? AND supplier_org = ? ORDER BY id`).all("SYN-LIMIT-002", "org-amber-pine");
+    assert.deepEqual(events.map((event) => ({ ...event })), [{ kind: "baseline-current-version", offer_version: "offer-C-v1" }]);
+    initializeWorkspace(db, "test");
+    assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM offer_events WHERE tender_id = ? AND supplier_org = ?`)
+      .get("SYN-LIMIT-002", "org-amber-pine").n, 1);
+  } finally { db.close(); }
+});
 
 // The read-only supplier observation views: who may read them, what they withhold, and that they report what
 // happened to an offer in the order it happened.

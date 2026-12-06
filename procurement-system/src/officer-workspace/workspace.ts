@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { authorization, recordOfferView, supplierIdentity } from "./access.ts";
+import { activeAssignment, authorization, recordOfferView, supplierIdentity } from "./access.ts";
 import { completeOfferAction, offerConfirmationPolicy, recordOfferAction } from "./offers.ts";
 import { recordResponseSme, supplierSme } from "./product-data.ts";
 import { effortPrompt, effortSubmissionScript, observedEffortTracking } from "./effort.ts";
@@ -41,7 +41,7 @@ const words = {
     alreadyApproved: "See versioon on juba kinnitatud.",
     invalidQuantity: "Kogus peab olema positiivne täisarv.",
     return: "Tagasi töölauda", openCurrent: "Ava kehtiv versioon", empty: "Määratud kirjeid ei ole.", languageLabel: "Vali tööruumi keel",
-    welcome: "Vali fiktiivne kasutaja", officerLogin: "Sisene hankijana", supplierLogin: "Sisene pakkujana (Amber Pine)",
+    welcome: "Vali fiktiivne kasutaja", officerLogin: "Sisene hankijana", supplierLogin: "Sisene pakkujana",
     smeTitle: "Organisatsiooni VKE staatus", smeNote: "Organisatsiooni enda deklaratsioon, mitte registri kinnitus.",
     smeResponse: "Kinnita VKE staatus selle pakkumuse jaoks", smeChoose: "Vali staatus",
     smeYes: "Jah", smeNo: "Ei", smeUnknown: "Teadmata", smeSave: "Salvesta VKE deklaratsioon",
@@ -73,7 +73,7 @@ const words = {
     published: "The requirements are published and locked. They cannot be changed here.", alreadyApproved: "This version is already approved.",
     invalidQuantity: "Quantity must be a positive whole number.",
     return: "Back to workspace", openCurrent: "Open the current version", empty: "No assigned records.", languageLabel: "Choose workspace language",
-    welcome: "Choose a fictional user", officerLogin: "Enter as officer", supplierLogin: "Enter as supplier (Amber Pine)",
+    welcome: "Choose a fictional user", officerLogin: "Enter as officer", supplierLogin: "Enter as supplier",
     smeTitle: "Organisation SME status", smeNote: "Self-declared by the organisation; not a register determination.",
     smeResponse: "Reconfirm SME status for this offer", smeChoose: "Choose a status",
     smeYes: "Yes", smeNo: "No", smeUnknown: "Unknown", smeSave: "Save SME declaration",
@@ -192,12 +192,15 @@ export async function handleWorkspace(
     res.writeHead(303, { location: back, "set-cookie": `workspace_locale=${language}; SameSite=Strict; Path=/` }); res.end(); return true;
   }
   if (req.method === "GET" && url.pathname === "/workspace") {
-    page(req, res, 200, t.welcome, `<section class="card"><p><a href="/login?identity=officer-case-001&amp;workspace=1">${t.officerLogin}</a></p>
-      <p><a href="/login?identity=supplier-amber-pine&amp;workspace=1">${t.supplierLogin}</a></p></section>`, "visitor"); return true;
+    const entries = db.prepare("SELECT role, identity, display_name FROM workspace_entrypoints WHERE role IN ('officer', 'supplier') ORDER BY role").all() as Row[];
+    page(req, res, 200, t.welcome, `<section class="card">${entries.map((entry) =>
+      `<p><a href="/login?identity=${encodeURIComponent(entry.identity)}&amp;workspace=1">${entry.role === "officer" ? t.officerLogin : t.supplierLogin}${entry.display_name ? ` (${escape(entry.display_name)})` : ""}</a></p>`).join("")}</section>`, "visitor"); return true;
   }
-  const audit = /^\/audit\/workspace-signatures\/(SYN-LIMIT-00[12])$/.exec(url.pathname);
+  const audit = /^\/audit\/workspace-signatures\/([A-Za-z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && audit) {
-    if (user !== `auditor-limit-${audit[1].slice(-3)}`) { res.writeHead(403); res.end(); return true; }
+    if (supplierIdentity(db, user)?.kind !== "auditor" || !activeAssignment(db, user, audit[1], "audit-limits")) {
+      res.writeHead(403); res.end(); return true;
+    }
     const signatures = db.prepare("SELECT tender_id, supplier_org, offer_version, content_hash, actor, mode, created_at FROM workspace_signatures WHERE tender_id = ? ORDER BY created_at").all(audit[1]);
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
     res.end(JSON.stringify({ signatures })); return true;
@@ -230,10 +233,10 @@ export async function handleWorkspace(
       <p role="status"${focusOutcome(req, "saved", "approved")}>${t.status}: ${approved ? t.approved : t.draft}</p>
       ${permissions.edit ? `<form method="post" action="/cases/${reference}/edit">${hidden}<label>${t.correct} <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label><button>${t.save}</button></form>` : ""}
       ${permissions.approve && !approved ? `<form method="post" action="/cases/${reference}/approve">${hidden}<button>${t.approve}</button></form>` : ""}</section>
-      ${user === "officer-case-001" ? `<p><a href="/review-applications/page?case=${encodeURIComponent(reference)}">${t.reviews}</a></p>` : ""}`,
+      ${fixtureRoutesAvailable && permissions.edit ? `<p><a href="/review-applications/page?case=${encodeURIComponent(reference)}">${t.reviews}</a></p>` : ""}`,
     "officer", undefined, fixtureRoutesAvailable ? { caseReference: reference, activity: "case-review" } : undefined); return true;
   }
-  const supplier = /^\/workspace\/supplier(?:\/([A-Z0-9-]+)\/([A-Za-z0-9-]+)(\/sign|\/submit)?)?$/.exec(url.pathname);
+  const supplier = /^\/workspace\/supplier(?:\/([A-Za-z0-9-]+)\/([A-Za-z0-9-]+)(\/sign|\/submit)?)?$/.exec(url.pathname);
   if (supplier) {
     const person = supplierIdentity(db, user);
     if (person?.kind !== "representative") { page(req, res, 403, t.denied, `<p><a href="/workspace">${t.welcome}</a></p>`, "visitor"); return true; }
@@ -241,7 +244,7 @@ export async function handleWorkspace(
     const sign = step === "/sign";
     if (!caseId && req.method === "GET") {
       const rows = db.prepare("SELECT tender_id, offer_version FROM offer_versions WHERE supplier_org = ? AND status = 'draft' ORDER BY tender_id, offer_version").all(person.organisation) as Row[];
-      const links = rows.filter((row) => /^[A-Z0-9-]+$/.test(String(row.tender_id)) &&
+      const links = rows.filter((row) => /^[A-Za-z0-9-]+$/.test(String(row.tender_id)) &&
         /^[A-Za-z0-9-]+$/.test(String(row.offer_version)) && authorization(db, user, row.tender_id, "view-case") === "allowed")
         .map((row) => `<li><a href="/workspace/supplier/${escape(row.tender_id)}/${escape(row.offer_version)}">${escape(row.tender_id)} — ${escape(row.offer_version)}</a></li>`).join("");
       const currentSme = supplierSme(db, person.organisation).status;

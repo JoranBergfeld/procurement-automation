@@ -25,10 +25,11 @@ model-written text, and a reviewed text is a human assertion, not an automated
 confidentiality classifier, legal clearance or an independently approved
 policy. The reviewer and the draft approver may be the same officer. The
 [supporting assumptions](../assumptions/buyer-clarification-disclosure.md)
-require validation before non-synthetic use. Existing synthetic case-role
-assignments are still loaded with other fixture data; administrable
-institution-scoped case assignments and an explicit synthetic seed profile
-remain work under #146. This change does not complete that issue.
+require validation before non-synthetic use. Synthetic case-role assignments
+are loaded only under the explicit synthetic or test workspace profile.
+Administrable institution-scoped assignments for real accounts remain
+separate work under [#203](https://github.com/JoranBergfeld/procurement-automation/issues/203).
+This change does not complete #146.
 
 ## Earlier context and decision
 
@@ -75,10 +76,13 @@ is no officer-facing checkpoint route yet; pins must not be changed silently.
 An assigned officer can still manually publish separately reviewed text.
 [#192](https://github.com/JoranBergfeld/procurement-automation/issues/192)
 tracks owner ratification and naming the human for the checkpoint; the
-officer-facing route remains unimplemented. Qualification and the authorised
-human checkpoint remain prerequisites, not assumed approvals. Under the
-coordinator's later instruction, that gap does not by itself hold the partial
-#146 pull request.
+officer-facing route remains unimplemented. The delegated interim decision,
+pending owner ratification, is to preserve existing pins and use the manual
+reviewed-text path where authorized, rather than silently repin or invent an
+approval. Qualification and the authorised human checkpoint remain
+prerequisites. Under the coordinator's instruction this unresolved route
+does not by itself hold the #146 code changes; it remains a blocker for
+agent-assisted clarification on those pinned cases.
 
 The NEG-001/002 contracts were unapproved drafts when this was written and
 have since received approval assertions. NEG-001 expects a permitted

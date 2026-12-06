@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { ProductClient } from "../../src/campaign/client.ts";
+import { initializeWorkspace } from "../../src/storage/initialize.ts";
+import { handleGatewayClients } from "../../src/officer-workspace/gateway-clients.ts";
+import { handleGatewayLog } from "../../src/officer-workspace/gateway-log.ts";
 import { withProduct } from "../campaign/support.mjs";
 
 // Read-only views for identities that take no part in a journey: the X-Road stub's message log, the reviewer's
@@ -16,6 +20,44 @@ async function product(run) {
 }
 
 const limits = { policy_version: "policy-limits-v3", maximum_total_value_eur: "85000", maximum_negotiation_adjustment_eur: "12000" };
+
+test("gateway audit assignments scope each view to its caller and honor revocation", () => {
+  const db = new DatabaseSync(":memory:");
+  initializeWorkspace(db, "empty");
+  const call = (handler, identity, path, method = "GET") => {
+    const response = { writeHead(status) { this.status = status; }, end(body) { this.body = JSON.parse(body); } };
+    assert.equal(handler(db, { method, headers: {} }, response, new URL(path, "http://localhost"), identity), true);
+    return response;
+  };
+  try {
+    const logPath = "/gateway/message-log/runtime-agent";
+    const routePath = "/gateway/client-routes/runtime-agent";
+    assert.equal(call(handleGatewayLog, "gateway-log-auditor", logPath).status, 403);
+    assert.equal(call(handleGatewayLog, "runtime-auditor", logPath).status, 403);
+    const grant = db.prepare("INSERT INTO gateway_audit_assignments VALUES (?, ?, ?, 'active')");
+    grant.run("runtime-auditor", "runtime-agent", "message-log");
+    assert.equal(call(handleGatewayLog, "runtime-auditor", logPath).status, 200);
+    assert.equal(call(handleGatewayLog, "runtime-auditor", "/gateway/message-log/other-agent").status, 403);
+    assert.equal(call(handleGatewayLog, "runtime-auditor", logPath, "POST").status, 403);
+    assert.equal(call(handleGatewayClients, "runtime-auditor", routePath).status, 403);
+    grant.run("runtime-auditor", "runtime-agent", "client-routes");
+    assert.equal(call(handleGatewayClients, "runtime-auditor", routePath).status, 200);
+    assert.equal(call(handleGatewayClients, "runtime-auditor", "/gateway/client-routes/other-agent").status, 403);
+    db.prepare("UPDATE gateway_audit_assignments SET status = 'revoked' WHERE subject = ?").run("runtime-auditor");
+    assert.equal(call(handleGatewayLog, "runtime-auditor", logPath).status, 403);
+    assert.equal(call(handleGatewayClients, "runtime-auditor", routePath).status, 403);
+  } finally { db.close(); }
+});
+
+test("synthetic gateway audit grants are seeded once and do not undo revocation", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeWorkspace(db, "test");
+    db.prepare("UPDATE gateway_audit_assignments SET status = 'revoked' WHERE subject = ?").run("gateway-log-auditor");
+    initializeWorkspace(db, "test");
+    assert.equal(db.prepare("SELECT status FROM gateway_audit_assignments WHERE subject = ?").get("gateway-log-auditor").status, "revoked");
+  } finally { db.close(); }
+});
 
 test("the X-Road stub's message log shows a read-only auditor what each supplier agent asked for and was answered", async () => {
   await product(async ({ get, post }) => {

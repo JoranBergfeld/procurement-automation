@@ -4,7 +4,11 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { dirname, resolve } from "node:path";
+import { Readable } from "node:stream";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { initializeWorkspace } from "../../src/storage/initialize.ts";
+import { handleEvidenceDelivery } from "../../src/officer-workspace/evidence-delivery.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const caseId = "SYN-REVIEW-001";
@@ -59,6 +63,50 @@ function canonical(value) {
   return JSON.stringify(value);
 }
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+
+test("evidence packages use active case assignments and never collect another case's award records", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeWorkspace(db, "empty");
+    for (const [caseRef, supplier, suffix] of [["CASE-ACTUAL-A", "supplier-a", "a"], ["CASE-ACTUAL-B", "supplier-b", "b"]]) {
+      db.prepare("INSERT INTO offer_supplier_memberships VALUES (?, ?)").run(caseRef, supplier);
+      db.prepare(`INSERT INTO award_assessments (assessment_id, supplier_org, offer_version, review_id, eligibility, score,
+        evidence_refs, rationale, officer, created_at, review_cutoff, tender_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(`assessment-${suffix}`, supplier, "version-1", `review-${suffix}`, "eligible", 1, "[]", "assessed", "officer", "2026-01-01", 1, caseRef);
+      db.prepare(`INSERT INTO award_decisions (award_id, comparison_id, supplier_org, reason, officer, created_at, tender_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(`award-${suffix}`, `comparison-${suffix}`, supplier, "reason", "officer", "2026-01-01", caseRef);
+      db.prepare("INSERT INTO award_signatures VALUES (?, ?, ?)").run(`award-${suffix}`, "officer", "2026-01-02");
+    }
+    db.prepare("INSERT INTO evidence_delivery_assignments VALUES (?, ?, ?, ?)").run("assembler-a", "CASE-ACTUAL-A", "assembler", "active");
+    db.prepare("INSERT INTO evidence_delivery_assignments VALUES (?, ?, ?, ?)").run("auditor-b", "CASE-ACTUAL-B", "auditor", "active");
+    const call = async (user, path, values) => {
+      const req = Readable.from(values ? [new URLSearchParams(values).toString()] : []);
+      req.method = values ? "POST" : "GET";
+      const res = {
+        writeHead(status) { this.status = status; },
+        end(body) { this.body = JSON.parse(body); },
+      };
+      assert.equal(await handleEvidenceDelivery(db, req, res, new URL(path, "http://localhost"), user), true);
+      return res;
+    };
+    const registered = await call("assembler-a", "/evidence-delivery/requests", {
+      case: "CASE-ACTUAL-A", applicant: "supplier-a", kind: "written-response", received_on: "2026-12-03",
+      review_reference: "review-a", contested_decision: "award",
+    });
+    assert.equal(registered.status, 201);
+    const path = `/evidence-delivery/requests/${registered.body.request_id}`;
+    assert.equal((await call("auditor-b", path)).status, 403);
+    const assembled = await call("assembler-a", `${path}/packages`, {});
+    assert.equal(assembled.status, 201);
+    const items = assembled.body.manifest.items.map((item) => item.item_id);
+    assert.ok(items.includes("award_assessments:assessment-a"));
+    assert.ok(items.includes("award_decisions:award-a"));
+    assert.ok(items.includes("award_signatures:award-a"));
+    assert.ok(!items.some((item) => item.endsWith("-b")));
+    db.prepare("UPDATE evidence_delivery_assignments SET status = 'revoked' WHERE identity = ?").run("assembler-a");
+    assert.equal((await call("assembler-a", path)).status, 403);
+  } finally { db.close(); }
+});
 
 test("statutory response deadlines count working days and skip weekends and public holidays", async () => {
   await workspace(async (base) => {

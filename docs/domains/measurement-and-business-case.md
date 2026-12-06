@@ -97,7 +97,7 @@ flowchart TB
     camp["campaign.ts"]
     recomp["campaign-recompute.ts"]
     costs["programme-costs.ts"]
-    views["contract-views.ts"]
+    views["views.ts"]
     fk["fabric-kpis.ts"]
     fc["fabric-campaign.ts"]
     fd["fabric-dashboard.ts"]
@@ -128,7 +128,7 @@ flowchart TB
 
 The routes are `POST /measurement/effort` and `POST /measurement/observed-effort`. Hours are never derived from timestamps or agent-run durations. Observed effort is a conditional implementation. Its lawful basis and privacy notice are assumed, because no legal review has taken place ([assumption](../assumptions/observed-effort-monitoring.md); the [decision amendment is pending ratification](../decisions/campaign-measurement-and-reporting.md)). Each case's workflow and buyer context come from `case_measurement_context` ([decision, pending ratification](../decisions/product-measurement-context.md)). The workspace UI itself is covered in [workspace and portals](workspace-and-portals.md).
 
-**Calculators.** `calculateKpis`, `calculateOutcomes` and `calculateBusinessCase` are deterministic: the same evidence and cutoff always give the same result. [`contract-views.ts`](../../procurement-system/src/reporting/contract-views.ts) projects their output into the `kpi-view` and `audit-export` shapes that the oracle contracts name. It never copies a contract's expected values.
+**Calculators.** `calculateKpis`, `calculateOutcomes` and `calculateBusinessCase` are deterministic: the same evidence and cutoff always give the same result. [`views.ts`](../../procurement-system/src/reporting/views.ts) projects scoped product records into generic `kpi-view` and `audit-export` surfaces without selecting behavior by contract identifier. Missing source evidence stays unknown; the fixture boundary decision records the remaining campaign compatibility gaps.
 
 **Campaign reporting.** [`campaign.ts`](../../procurement-system/src/reporting/campaign.ts) rejects any manifest without `synthetic: true` and excludes a run whose image digest does not match. It takes each run's agent arm (`off` or `assisted`) from the recorded assignment, not from the manifest flag. [`campaign-report.mjs`](../../procurement-system/scripts/campaign-report.mjs) writes `kpis.json`, `outcomes.json`, `outcomes-audit.json`, `business-case.json`, `programme-costs.json` and a Markdown summary. It exits non-zero if the SQL recompute disagrees. Campaign orchestration is covered in [scenario oracle and campaigns](scenario-oracle-and-campaigns.md).
 

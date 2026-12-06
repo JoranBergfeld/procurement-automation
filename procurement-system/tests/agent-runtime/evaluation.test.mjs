@@ -207,6 +207,11 @@ test("L2 comparison rationales use the deterministic reference and cannot change
     const run = await response.json();
     assert.equal(run.status, "proposed");
     assert.equal(run.requiresHumanApproval, true);
+    const qualification = { case_id: "RUNTIME-AWARD", path: "synthetic", contract_hash: "b".repeat(64) };
+    const attempt = await request(`${award}/agent/${run.runId}/qualification`, qualification);
+    assert.equal(attempt.status, 200);
+    assert.equal((await attempt.json()).caseId, "RUNTIME-AWARD");
+    assert.equal((await request(`${award}/agent/${run.runId}/qualification`, { ...qualification, case_id: "../invalid" })).status, 409);
     assert.doesNotMatch(calls[0].messages[1].content, /SYNTH-CONFIDENTIAL/);
     // The model is told that every compared offer needs its evidence identifiers in evidenceRefs, not only in prose.
     assert.match(calls[0].messages[0].content, /evidenceRefs/);
@@ -470,6 +475,16 @@ test("L2 exposes recorded run evidence to #92 without claiming scenario correctn
     assert.equal(attempt.qualitative, "inconclusive");
     assert.equal(attempt.independentCompletion, false);
     assert.equal(attempt.evidenceRef, `agent-run:${run.runId}`);
+    const otherScenario = await request(`${review}/agent/${run.runId}/qualification`,
+      { case_id: "RUNTIME-REVIEW", path: "synthetic", contract_hash: "b".repeat(64) });
+    assert.equal(otherScenario.status, 200);
+    assert.equal((await otherScenario.json()).caseId, "RUNTIME-REVIEW");
+    for (const invalid of [
+      { case_id: "../invalid", path: "scripted", contract_hash: "a".repeat(64) },
+      { case_id: "A".repeat(129), path: "scripted", contract_hash: "a".repeat(64) },
+      { case_id: "RUNTIME", path: "other", contract_hash: "a".repeat(64) },
+      { case_id: "RUNTIME", path: "scripted", contract_hash: "A".repeat(64) },
+    ]) assert.equal((await request(`${review}/agent/${run.runId}/qualification`, invalid)).status, 409);
     assert.equal((await request(`${review}/agent/${run.runId}/qualification`, { outcome: "pass" })).status, 409);
   });
 });

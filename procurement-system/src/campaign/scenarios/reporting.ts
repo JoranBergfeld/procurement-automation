@@ -35,10 +35,10 @@ export const OPERATIONS: Operation[] = [
     run: async (context, args) => dataResult(await effort(context, context.actor.organisation ?? "", args)) },
   { name: "read_outcomes_report", role: "programme-owner", parameters: {},
     description: "Read the synthetic procurement outcomes and guardrails report.",
-    run: async (context) => dataResult(await context.client.call(context.actor.identity, "GET", "/reporting/outcomes")) },
+    run: async (context) => dataResult(await context.client.call(context.actor.identity, "GET", "/campaign/reporting/outcomes")) },
   { name: "read_business_case_report", role: "programme-owner", parameters: { report: "Report identifier, VALUE-001 or VALUE-002" },
     description: "Read a synthetic business-case report.",
-    run: async (context, args) => dataResult(await context.client.call(context.actor.identity, "GET", `/reporting/business-case/${encodeURIComponent(args.report)}`)) },
+    run: async (context, args) => dataResult(await context.client.call(context.actor.identity, "GET", `/campaign/reporting/business-case/${encodeURIComponent(args.report)}`)) },
 ];
 
 /** Reads named evidence out of a contract view: each evidence name maps to a path into the view's `evidence` object. */
@@ -55,10 +55,11 @@ function reader(paths: Record<string, string[]>) {
 }
 
 // `projections` names the evidence whose view emits a state phrase, flag or state-dependent fields of its own
-// (see src/reporting/contract-views.ts); every other evidence name renames values the product computes.
-function views(contract: string, surfaces: Record<"kpi-view" | "audit-export", Record<string, string[]>>, projections: string[] = []) {
+// (see the synthetic compatibility projections); every other evidence name renames calculated values.
+function views(dataset: string,
+  surfaces: Record<"kpi-view" | "audit-export", Record<string, string[]>>, projections: string[] = []) {
   return (["kpi-view", "audit-export"] as const).map((surface) => ({ surface, identity: OBSERVER,
-    path: `/reporting/contract-views/${contract}/${surface}`, evidence: Object.keys(surfaces[surface]), read: reader(surfaces[surface]),
+    path: `/campaign/reporting/contract-views/${dataset}/${surface}`, evidence: Object.keys(surfaces[surface]), read: reader(surfaces[surface]),
     derivation: Object.fromEntries(Object.keys(surfaces[surface]).map((evidence) =>
       [evidence, projections.includes(evidence) ? "projection" as const : "field" as const])) }));
 }

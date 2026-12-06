@@ -19,7 +19,7 @@ describes three separate cases that one journey must cover.
 - **A tender catalogue.** The review and award slices originally served the fixed tender catalogue; the fixture definitions
   now live in `procurement-system/src/campaign/fixtures/review-tenders.ts`. `SYN-REVIEW-001` is unchanged. Each contract has its own
   fixture tender (three for AWARD-002) with its own officer, auditors and records. Award records carry a tender
-  identifier; existing workspaces get the column with `SYN-REVIEW-001` as its value.
+  identifier. The original default attribution for older workspaces is superseded by the #146 amendment below.
 - **Fixtures are inputs, never results.** A fixture tender seeds only what a contract names as a fixture: accepted offer
   versions and their content, evidence, criteria version, organisations, identities, and for REVIEW-002 one historical
   review of a superseded version. Reviews, assessments, comparisons, awards, signatures and timestamps come only from
@@ -52,6 +52,25 @@ describes three separate cases that one journey must cover.
   written by the same author as the product change and sit outside oracle custody.
 - **A separate operation role.** Journeys on the fixture tenders use the campaign role `tender-officer`, whose
   operations name the tender, so a model-driven officer is not offered the demonstration tender's operations.
+
+## #146 amendment: legacy award scope
+
+**Status:** Decision under delegation, pending owner ratification. Existing
+award rows without an established tender are not attributed to a fixture
+tender. When the legacy table has no tender column, the migration adds a
+nullable column and leaves old rows unscoped; case views exclude them. If a
+populated table has the former default-valued tender column, initialization
+stops because those values cannot prove the original attribution. It preserves
+the rows rather than rewriting them. Empty tables with that default can be
+migrated.
+
+An authorised person must establish an evidence-backed scope and an approved
+resolution before a blocked workspace can be reopened; a product route or
+automated resolution for those records has not been implemented. This
+amendment changes the earlier default-attribution decision, not the
+independence or validity of historical award evidence. See
+[#146](https://github.com/JoranBergfeld/procurement-automation/issues/146)
+and [Fixture seed boundary](fixture-seed-boundary.md).
 
 ## Later decisions and rulings (2026-12-06)
 

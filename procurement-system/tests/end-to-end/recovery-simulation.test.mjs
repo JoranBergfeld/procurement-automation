@@ -40,6 +40,48 @@ async function local(run) {
   }
 }
 
+test("recovery exercises require configured identities and use the configured tender", async () => {
+  const store = await openLocalWorkspace(":memory:", (db) => initializeWorkspace(db, "empty"));
+  await store.run((db) => {
+    db.prepare("INSERT INTO workspace_mock_principals VALUES (?, 0, 0, 0, 0, 0, 1, NULL, NULL, 'active')").run("recovery-user");
+    db.prepare("INSERT INTO recovery_probe_assignments VALUES (?, 'operator', 'active')").run("recovery-user");
+  });
+  const server = createOfficerServer(store, undefined, { keyRequired: false, syntheticHarness: true });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const marker = () => fetch(`${base}/recovery/exercise/offers`, {
+    method: "POST", headers: { cookie: "mock_session=recovery-user", "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ action_id: "RECOVERY-NEW" }),
+  });
+  try {
+    assert.equal((await marker()).status, 503);
+    await store.run((db) => {
+      db.prepare("INSERT INTO recovery_probe_configuration VALUES ('default', ?, ?, ?)").run("CASE-RECOVERY", "org-runtime", "marker-");
+      db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run("CASE-RECOVERY", "Recovery case", "operator", "2026-01-01T00:00:00Z");
+      db.prepare("INSERT INTO offer_tenders VALUES (?, '2099-12-31T23:59:59.000Z', 1)").run("CASE-RECOVERY");
+      db.prepare("INSERT INTO offer_procedure VALUES (?, 0, 1)").run("CASE-RECOVERY");
+      db.prepare("INSERT INTO offer_supplier_memberships VALUES (?, ?)").run("CASE-RECOVERY", "org-runtime");
+      db.prepare(`INSERT INTO case_limit_versions VALUES (?, 1, 'limit-v1', 'published', 'policy',
+        'configured', '2026-01-01', '{"maximum_total_value_eur":1}', '{}', NULL, 'operator', ?)`)
+        .run("CASE-RECOVERY", "2026-01-01T00:00:00Z");
+    });
+    const response = await marker();
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result));
+    assert.equal(result.status, "retryable-failure");
+    await store.run((db) => {
+      assert.equal(db.prepare("SELECT tender_id FROM offer_submissions WHERE action_id = ?").get("RECOVERY-NEW").tender_id, "CASE-RECOVERY");
+      db.prepare("UPDATE recovery_probe_assignments SET status = 'revoked' WHERE identity = ?").run("recovery-user");
+    });
+    assert.equal((await marker()).status, 403);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await store.close();
+  }
+});
+
 test("a controlled-clock exercise is run by the product on its schedule and reports what the events show", async () => {
   await local(async ({ open, approve, failover, audit, report }) => {
     assert.equal((await open(definition(), "recovery-operator-002")).status, 403, "only the exercise controller opens an exercise");

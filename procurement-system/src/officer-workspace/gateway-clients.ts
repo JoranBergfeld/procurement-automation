@@ -1,17 +1,18 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { gatewayMember } from "./access.ts";
+import { hasGatewayAuditAssignment, initGatewayAuditAssignments } from "./gateway-audit.ts";
 
 // What each supplier-agent gateway request said about the client that made it, so a read-only view can show the
 // route a request took: which client library declared itself, whether it came through the X-Road stub (a valid
 // member token), and which interface version it addressed. The client name and version are self-declared headers;
 // the gateway records them and cannot verify which library actually made the request.
-const AUDITOR = "gateway-route-auditor";
 const VIEW = /^\/gateway\/client-routes\/([a-z0-9-]{1,80})$/;
 const CLIENT = /^([a-z0-9][a-z0-9-]{0,79})\/(\d{1,4}\.\d{1,4}\.\d{1,4})$/;
 const INTERFACE = /^v\d{1,3}$/;
 
 export function initGatewayClients(db: DatabaseSync): void {
+  initGatewayAuditAssignments(db);
   db.exec(`CREATE TABLE IF NOT EXISTS gateway_client_calls (
     id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, caller TEXT NOT NULL, member_org TEXT, method TEXT NOT NULL,
     path TEXT NOT NULL, tender TEXT, interface_version TEXT NOT NULL, declared_interface TEXT,
@@ -41,7 +42,7 @@ export function handleGatewayClients(db: DatabaseSync, req: IncomingMessage, res
     res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
     res.end(JSON.stringify(body));
   };
-  if (user !== AUDITOR) { json(403, { status: "denied" }); return true; }
+  if (!hasGatewayAuditAssignment(db, user, view[1], "client-routes")) { json(403, { status: "denied" }); return true; }
   if (req.method !== "GET") { json(405, { status: "method-not-allowed" }); return true; }
   const rows = db.prepare("SELECT * FROM gateway_client_calls WHERE caller = ? ORDER BY id").all(view[1]) as Record<string, any>[];
   json(200, {

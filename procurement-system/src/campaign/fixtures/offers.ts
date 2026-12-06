@@ -91,10 +91,14 @@ export function seedOffers(db: DatabaseSync): void {
   const version = db.prepare(`INSERT OR IGNORE INTO offer_versions
     (tender_id, supplier_org, offer_version, content, amount_eur, status, current)
     VALUES (?, ?, ?, ?, ?, ?, ?)`);
-  for (const fixture of initialVersions) version.run(
-    fixture.tender, fixture.organisation, fixture.version, fixture.content, fixture.amount, fixture.status,
-    Number(fixture.status === "accepted"),
-  );
+  const baseline = db.prepare(`UPDATE offer_events SET kind = 'baseline-current-version'
+    WHERE id = (SELECT MIN(id) FROM offer_events WHERE tender_id = ? AND supplier_org = ?)
+      AND kind = 'current-set' AND offer_version = ?`);
+  for (const fixture of initialVersions) {
+    const inserted = version.run(fixture.tender, fixture.organisation, fixture.version, fixture.content, fixture.amount, fixture.status,
+      Number(fixture.status === "accepted"));
+    if (inserted.changes && fixture.status === "accepted") baseline.run(fixture.tender, fixture.organisation, fixture.version);
+  }
   const evidence = db.prepare("INSERT OR IGNORE INTO offer_evidence VALUES (?, ?, ?, ?, ?, ?)");
   for (const [tenderId, organisation, offerVersion, evidenceId, content, available] of evidenceFixtures) {
     evidence.run(evidenceId, tenderId, organisation, offerVersion, content, available);
@@ -122,4 +126,9 @@ export function seedOfferAccess(db: DatabaseSync): void {
   assign.run("officer-case-001", "synthetic-authority", "SYN-VARIANTS-001", "view-offer-readiness");
   const exercise = db.prepare("INSERT OR IGNORE INTO offer_exercise_tenders VALUES (?)");
   for (const reference of geoTenders) exercise.run(reference);
+}
+
+export function seedOfferExerciseAssignments(db: DatabaseSync): void {
+  const assign = db.prepare("INSERT OR IGNORE INTO offer_exercise_assignments VALUES (?, ?, 'active')");
+  for (const reference of geoTenders) assign.run(reference, "offer-exercise-controller");
 }

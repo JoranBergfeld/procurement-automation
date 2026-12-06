@@ -5,6 +5,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { join, resolve, dirname } from "node:path";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -119,6 +120,26 @@ test("changed requirements invalidate a notice and publication locks its content
     assert.equal((await post(base, `${path}/notice/publish`, { version: "2" })).status, 303);
     assert.equal((await post(base, `${path}/edit`, { version: "CASE-001-REQ-V2", quantity: "3" })).status, 409);
     assert.equal((await post(base, `${path}/notice/edit`, { version: "2", title: "Changed", context: "fixture" })).status, 409);
+  });
+});
+
+test("a notice cannot be published using validation for a changed or revoked context", async () => {
+  await workspace(async (base, dir) => {
+    const path = "/cases/CASE-001-SYNTHETIC";
+    await post(base, "/cases", { reference: "CASE-001-SYNTHETIC", need: "synthetic supplies", quantity: "1" });
+    await post(base, `${path}/approve`, { version: "CASE-001-REQ-V1" });
+    await post(base, `${path}/notice/edit`, { version: "0", title: "Synthetic supplies", context: "fixture" });
+    await post(base, `${path}/notice/validate`, { version: "1" });
+    const db = new DatabaseSync(join(dir, "cases.sqlite"));
+    try {
+      const row = db.prepare("SELECT context_json FROM notice_validation_contexts WHERE id = 'fixture'").get();
+      db.prepare("UPDATE notice_validation_contexts SET context_json = ? WHERE id = 'fixture'")
+        .run(JSON.stringify({ ...JSON.parse(row.context_json), cpv: "12345678" }));
+      assert.equal((await post(base, `${path}/notice/publish`, { version: "1" })).status, 409);
+      db.prepare("UPDATE notice_validation_contexts SET context_json = ? WHERE id = 'fixture'").run(row.context_json);
+      db.prepare("UPDATE notice_validation_contexts SET status = 'revoked' WHERE id = 'fixture'").run();
+      assert.equal((await post(base, `${path}/notice/publish`, { version: "1" })).status, 409);
+    } finally { db.close(); }
   });
 });
 

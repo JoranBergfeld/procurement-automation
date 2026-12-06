@@ -8,7 +8,8 @@ export type JourneyOptions = {
   target: string;
   accessKey: string;
   expectedImage: string;
-  identity?: string;
+  identity: string;
+  recoveryIdentity: string;
   attemptTimeoutMs?: number;
   warmupSeconds?: number;
   offerTimeoutMs?: number;
@@ -17,12 +18,12 @@ export type JourneyOptions = {
   checkRelease?: boolean;
 };
 type Details = Record<string, unknown>;
-const MARKER_OPERATOR = "recovery-operator-002";
 const SHOWN = 10;
 
 export async function runJourney(options: JourneyOptions): Promise<{ status: "succeeded" | "failed"; details: Details }> {
   const { target, accessKey: key, expectedImage } = options;
-  const identity = options.identity ?? "officer-case-001";
+  const { identity, recoveryIdentity } = options;
+  if (!identity || !recoveryIdentity) throw new Error("Journey and recovery identities must be configured");
   const attemptTimeoutMs = options.attemptTimeoutMs ?? 15_000;
   // The test environment scales to zero, so the first requests can stall or get 502-504 while a replica starts.
   const warmupDeadline = Date.now() + (options.warmupSeconds ?? 180) * 1000;
@@ -50,7 +51,7 @@ export async function runJourney(options: JourneyOptions): Promise<{ status: "su
 
   // Every earlier marker this region can still read, then one new marker offer through the confirmation boundary.
   async function offerRecovery(): Promise<Details> {
-    const before = await call("/recovery/exercise/offers", {}, MARKER_OPERATOR);
+    const before = await call("/recovery/exercise/offers", {}, recoveryIdentity);
     if (before.status !== 200) return { status: "unavailable", reason: `marker list returned ${before.status}` };
     const listed = await before.json() as { confirmation_mode: string; submissions: Details[] };
     const readable = listed.submissions.map((s) => ({
@@ -67,7 +68,7 @@ export async function runJourney(options: JourneyOptions): Promise<{ status: "su
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ action_id: actionId }).toString(),
-    }, MARKER_OPERATOR, options.offerTimeoutMs ?? 90_000);
+    }, recoveryIdentity, options.offerTimeoutMs ?? 90_000);
     const body = await response.json().catch(() => ({})) as Details;
     return {
       status: body.status ?? "unknown", confirmation_mode: listed.confirmation_mode,
@@ -106,7 +107,7 @@ export async function runJourney(options: JourneyOptions): Promise<{ status: "su
   // Whether the decisions this region can read still have the supporting evidence they refer to.
   let consistency: Details;
   try {
-    const checked = await call("/recovery/exercise/evidence-consistency", {}, MARKER_OPERATOR);
+    const checked = await call("/recovery/exercise/evidence-consistency", {}, recoveryIdentity);
     const body = checked.status === 200 ? await checked.json() as Details : null;
     consistency = body ? { status: body.status, decisions_checked: body.decisions_checked, checked_at: body.checked_at,
       inconsistencies: (body.inconsistencies as unknown[]).slice(0, SHOWN), inconsistency_count: (body.inconsistencies as unknown[]).length }
@@ -131,12 +132,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exitCode = status === "succeeded" ? 0 : 1;
   };
   try {
-    if (!target || !process.env.SYNTHETIC_ACCESS_KEY || !process.env.EXPECTED_RELEASE_IMAGE) {
-      throw new Error("JOURNEY_TARGET_URL, SYNTHETIC_ACCESS_KEY and EXPECTED_RELEASE_IMAGE are required");
+    if (!target || !process.env.SYNTHETIC_ACCESS_KEY || !process.env.EXPECTED_RELEASE_IMAGE ||
+        !process.env.JOURNEY_IDENTITY || !process.env.JOURNEY_RECOVERY_OPERATOR) {
+      throw new Error("JOURNEY_TARGET_URL, SYNTHETIC_ACCESS_KEY, EXPECTED_RELEASE_IMAGE, JOURNEY_IDENTITY and JOURNEY_RECOVERY_OPERATOR are required");
     }
     const result = await runJourney({
       target, accessKey: process.env.SYNTHETIC_ACCESS_KEY, expectedImage: process.env.EXPECTED_RELEASE_IMAGE,
       identity: process.env.JOURNEY_IDENTITY,
+      recoveryIdentity: process.env.JOURNEY_RECOVERY_OPERATOR,
       attemptTimeoutMs: Number(process.env.JOURNEY_ATTEMPT_TIMEOUT_MS ?? 15_000),
       warmupSeconds: Number(process.env.JOURNEY_WARMUP_SECONDS ?? 180),
       requireOfferConfirmation: process.env.JOURNEY_REQUIRE_OFFER_CONFIRMATION === "true",

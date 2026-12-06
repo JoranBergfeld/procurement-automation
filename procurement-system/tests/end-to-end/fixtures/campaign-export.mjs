@@ -42,11 +42,11 @@ export function workspaceImage(directory, name, fill) {
         'response-reconfirmation', 'synthetic-supplier', ?)`,
       tender, organisation, `${tender}-${organisation}-${submittedAt}`, status, submittedAt);
     },
-    award(decidedAt, signedAt, { inspectedAt = decidedAt, officer = "officer-case-001" } = {}) {
-      run("INSERT INTO award_comparisons (comparison_id, input_hash, snapshot, created_by, created_at) VALUES ('C1', 'h', '{}', ?, ?)", officer, decidedAt);
-      if (inspectedAt) run("INSERT INTO award_inspections (comparison_id, officer, inspected_at) VALUES ('C1', ?, ?)", officer, inspectedAt);
-      run(`INSERT INTO award_decisions (award_id, comparison_id, supplier_org, reason, officer, created_at)
-        VALUES ('A1', 'C1', 'org-amber-pine', 'Synthetic reason', ?, ?)`, officer, decidedAt);
+    award(decidedAt, signedAt, { inspectedAt = decidedAt, officer = "officer-case-001", tender = "SYN-REVIEW-001" } = {}) {
+      run("INSERT INTO award_comparisons (comparison_id, input_hash, snapshot, created_by, created_at, tender_id) VALUES ('C1', 'h', '{}', ?, ?, ?)", officer, decidedAt, tender);
+      if (inspectedAt) run("INSERT INTO award_inspections (comparison_id, officer, inspected_at, tender_id) VALUES ('C1', ?, ?, ?)", officer, inspectedAt, tender);
+      run(`INSERT INTO award_decisions (award_id, comparison_id, supplier_org, reason, officer, created_at, tender_id)
+        VALUES ('A1', 'C1', 'org-amber-pine', 'Synthetic reason', ?, ?, ?)`, officer, decidedAt, tender);
       if (signedAt) run("INSERT INTO award_signatures (award_id, officer, signed_at) VALUES ('A1', ?, ?)", officer, signedAt);
     },
     effort(reference, subject, hours, kind, at, { supersedes = null, id = `${subject}-${at}-${hours}` } = {}) {

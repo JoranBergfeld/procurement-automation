@@ -9,14 +9,16 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 test("bilingual officer and supplier journeys preserve exact versions and authority", async () => {
   const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
-    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:" }, stdio: ["ignore", "pipe", "inherit"],
+    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:", WORKSPACE_PROFILE: "test" }, stdio: ["ignore", "pipe", "inherit"],
   });
   try {
     const [chunk] = await once(server.stdout, "data");
     const base = `http://127.0.0.1:${JSON.parse(chunk.toString()).port}`;
     async function login(identity) {
       const response = await fetch(`${base}/login?identity=${identity}`, { redirect: "manual" });
-      return response.headers.get("set-cookie").split(";")[0];
+      const cookie = response.headers.get("set-cookie");
+      assert.ok(cookie, `Login for ${identity} returned ${response.status} without a session cookie`);
+      return cookie.split(";")[0];
     }
     async function request(path, cookie, data, locale = "et") {
       return fetch(base + path, {

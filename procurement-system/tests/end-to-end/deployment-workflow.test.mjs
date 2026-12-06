@@ -6,6 +6,25 @@ import { parse } from "yaml";
 
 const workflow = (name) => parse(readFileSync(new URL(`../../../.github/workflows/${name}.yml`, import.meta.url), "utf8"));
 
+test("both deployment layouts select the synthetic workspace profile for apps and storage jobs", () => {
+  for (const file of [
+    "modules/runtime-app.bicep", "modules/storage-jobs.bicep",
+    "single-stage/modules/region.bicep", "single-stage/modules/storage-jobs.bicep",
+  ]) {
+    const source = readFileSync(new URL(`../../infrastructure/${file}`, import.meta.url), "utf8");
+    assert.match(source, /\{\s*name:\s*'WORKSPACE_PROFILE',\s*value:\s*'synthetic'\s*\}/, file);
+  }
+});
+
+test("both deployment layouts and the datastore runner configure the synthetic journey identities", () => {
+  for (const file of ["modules/region.bicep", "single-stage/modules/region.bicep", "datastore-runner.bicep"]) {
+    const source = readFileSync(new URL(`../../infrastructure/${file}`, import.meta.url), "utf8");
+    for (const name of ["JOURNEY_IDENTITY", "JOURNEY_RECOVERY_OPERATOR"]) {
+      assert.match(source, new RegExp(`\\{\\s*name:\\s*'${name}',\\s*value:\\s*'[^']+'\\s*\\}`), `${file}: ${name}`);
+    }
+  }
+});
+
 test("release builds and attests a digest before sequential environment promotion", () => {
   const release = workflow("attested-promotion");
   assert.deepEqual(Object.keys(release.on), ["workflow_dispatch"]);

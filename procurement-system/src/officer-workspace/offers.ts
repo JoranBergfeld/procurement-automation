@@ -26,10 +26,6 @@ function digest(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-// A fixed fictional controller for synthetic exercises. Its schedule applies to the next offer action on one of the
-// exercise's own tenders and can only move that tender's deadline and postpone the start of the confirmation; it
-// cannot confirm or accept anything.
-export const EXERCISE_CONTROLLER = "offer-exercise-controller";
 const MAX_EXERCISE_HOLD_MS = 120_000;
 
 export type OfferConfirmationPolicy =
@@ -101,8 +97,6 @@ function supplierEvidence(db: DatabaseSync, caseId: string, organisation: string
     submissions: attempts.map(attemptResponse),
   };
 }
-
-export const GEO_AUDITOR = "auditor-geo-001";
 
 function offerPermission(
   db: DatabaseSync, user: string, caseId: string, action: "audit-offers" | "view-deadline-snapshot" | "view-offer-readiness",
@@ -189,6 +183,10 @@ export function initOffers(db: DatabaseSync): void {
   CREATE TABLE IF NOT EXISTS offer_exercise_tenders (
     tender_id TEXT PRIMARY KEY
   );
+  CREATE TABLE IF NOT EXISTS offer_exercise_assignments (
+    tender_id TEXT NOT NULL, identity TEXT NOT NULL, status TEXT NOT NULL,
+    PRIMARY KEY (tender_id, identity)
+  );
   CREATE TABLE IF NOT EXISTS offer_snapshot_evaluations (
     id INTEGER PRIMARY KEY, tender_id TEXT NOT NULL, trigger TEXT NOT NULL, as_of TEXT NOT NULL, deadline_at TEXT,
     snapshot_final INTEGER NOT NULL, reason TEXT, pending_json TEXT NOT NULL
@@ -260,7 +258,9 @@ export async function handleOffers(
   }
   settleExpiredOfferActions(db);
   if (url.pathname === "/synthetic/offer-exercise-schedule") {
-    if (user !== EXERCISE_CONTROLLER) { json(res, 403, { status: "denied" }); return true; }
+    if (!db.prepare("SELECT 1 FROM offer_exercise_assignments WHERE identity = ? AND status = 'active'").get(user)) {
+      json(res, 403, { status: "denied" }); return true;
+    }
     if (req.method !== "POST") { json(res, 405, { status: "method-not-allowed" }); return true; }
     const values = await form(req);
     const tenderId = values.get("tender") ?? "";
@@ -270,6 +270,10 @@ export async function handleOffers(
     if (!db.prepare("SELECT 1 FROM offer_exercise_tenders WHERE tender_id = ?").get(tenderId) ||
         !bounded(hold) || !bounded(deadlineAfter) || !bounded(snapshotAfter)) {
       json(res, 400, { status: "invalid-schedule" }); return true;
+    }
+    if (!db.prepare(`SELECT 1 FROM offer_exercise_assignments
+      WHERE tender_id = ? AND identity = ? AND status = 'active'`).get(tenderId, user)) {
+      json(res, 403, { status: "denied" }); return true;
     }
     db.prepare(`INSERT INTO offer_exercise_schedule (tender_id, hold_ms, deadline_after_commit_ms, snapshot_after_commit_ms, set_by, set_at)
       VALUES (?, ?, ?, ?, ?, ?)`).run(tenderId, hold, deadlineAfter, snapshotAfter, user, new Date().toISOString());

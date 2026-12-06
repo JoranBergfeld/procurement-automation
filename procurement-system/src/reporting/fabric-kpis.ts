@@ -77,17 +77,22 @@ export function sourceObservations(dataset: string, evidence: Unit[]): Row[] {
       row.row_digest = sha256(canonical(row));
       rows.push(row);
     };
-    const record = { source: "synthetic case record" };
-    add("case-created", { instant: u.createdAt, ...record });
+    const record = { source: "recorded case evidence" };
+    add("case-created", { instant: u.createdAt, recorded_at: u.createdAt, ...record });
     add("publication-applicability", { flag: u.publicationApplicable, ...record });
-    if (u.buyerEffortCompleteAt) add("buyer-effort-complete", { instant: u.buyerEffortCompleteAt, ...record });
-    if (u.signatureCompleteAt) add("signature-complete", { instant: u.signatureCompleteAt, ...record });
+    if (u.buyerEffortCompleteAt) add("buyer-effort-complete",
+      { instant: u.buyerEffortCompleteAt, recorded_at: u.buyerEffortCompleteAt, ...record });
+    if (u.signatureCompleteAt) add("signature-complete",
+      { instant: u.signatureCompleteAt, recorded_at: u.signatureCompleteAt, ...record });
     for (const [type, events] of [["initiation", u.initiation], ["publication", u.publications], ["signature", u.signatures]] as const)
       for (const e of events) add(type, { instant: e.instant, recorded_at: e.recordedAt, source: e.source });
     for (const r of u.responses) {
-      add("response-started", { subject: r.id, instant: r.startedAt, ...record });
-      if (r.submittedAt) add("response-submitted", { subject: r.id, instant: r.submittedAt, ...record });
-      if (r.effortCompleteAt) add("response-effort-complete", { subject: r.id, instant: r.effortCompleteAt, ...record });
+      add("response-started", { subject: r.id, instant: r.startedAt, recorded_at: r.startedRecordedAt ?? r.startedAt,
+        source: r.startedSource ?? record.source });
+      if (r.submittedAt) add("response-submitted", { subject: r.id, instant: r.submittedAt,
+        recorded_at: r.submittedRecordedAt ?? r.submittedAt, source: r.submittedSource ?? record.source });
+      if (r.effortCompleteAt) add("response-effort-complete",
+        { subject: r.id, instant: r.effortCompleteAt, recorded_at: r.effortCompleteAt, ...record });
     }
     for (const e of u.effort)
       add(e.subject === "buyer" ? "buyer-effort" : "supplier-effort", { subject: e.subject, hours: e.hours,
@@ -117,8 +122,13 @@ export function evidenceFromObservations(rows: Row[]): Unit[] {
       case "initiation": u.initiation.push(instant); break;
       case "publication": u.publications.push(instant); break;
       case "signature": u.signatures.push(instant); break;
-      case "response-started": u.responses.push({ id: s(r.subject), startedAt: s(r.instant), submittedAt: null, effortCompleteAt: null }); break;
-      case "response-submitted": response().submittedAt = s(r.instant); break;
+      case "response-started": u.responses.push({ id: s(r.subject), startedAt: s(r.instant), submittedAt: null, effortCompleteAt: null,
+        startedRecordedAt: r.recorded_at ? s(r.recorded_at) : s(r.instant), startedSource: s(r.source) }); break;
+      case "response-submitted":
+        response().submittedAt = s(r.instant);
+        response().submittedRecordedAt = r.recorded_at ? s(r.recorded_at) : s(r.instant);
+        response().submittedSource = s(r.source);
+        break;
       case "response-effort-complete": response().effortCompleteAt = s(r.instant); break;
       case "buyer-effort": case "supplier-effort":
         u.effort.push({ id: s(r.observation_id).slice(`${id}:effort:`.length), subject: s(r.subject), hours: r.hours as number,
@@ -223,7 +233,7 @@ function workflowView(rows: Row[]) {
       supplier_effort_hours_per_started_response: { ...effort(supplier), started_responses: supplier.eligible,
         eligible_started_responses: supplier.eligible, submitted_count: supplier.submitted,
         unsubmitted_started_responses: supplier.unsubmitted, unsubmitted_started_count: supplier.unsubmitted,
-        status: supplier.eligible === 0 ? "not-applicable" : "applicable" },
+        status: supplier.eligible === 0 ? "unknown" : "applicable" },
       full_flow_hours: { applicable_signed_procedures: full.eligible, eligible_signed_procedures: full.eligible,
         observed_count: full.observed, unavailable_missing_initiation: full.missing_initiation,
         mean: full.mean_hours, median: full.median_hours, durations: durations(full) },
@@ -233,7 +243,8 @@ function workflowView(rows: Row[]) {
         // Missing dates: published and signed, but the recorded dates give no valid interval. See docs/decisions/fabric-kpi-reporting.md.
         excluded_missing_dates: pub.invalid_order, excluded_unknown_applicability: pub.unknown_applicability,
         excluded_not_applicable_no_publication: pub.not_applicable,
-        status: pub.eligible === 0 && (pub.not_applicable as number) > 0 ? "not-applicable" : "applicable" },
+        status: buyer.eligible !== null && (buyer.eligible as number) > 0 && pub.not_applicable === buyer.eligible
+          ? "not-applicable" : (pub.unknown_applicability as number) > 0 ? "unknown" : "applicable" },
     } as Json;
   }
   return views;
@@ -242,7 +253,8 @@ function workflowView(rows: Row[]) {
 function caseView(rows: Row[], caseId: string) {
   const scoped = rows.filter((r) => r.case_id === caseId);
   const metric = (name: string, extra?: (r: Row) => boolean) => {
-    const r = scoped.find((x) => x.metric === name && (!extra || extra(x)));
+    const matches = scoped.filter((x) => x.metric === name && (!extra || extra(x)));
+    const r = matches.length === 1 ? matches[0] : null;
     return r ? { status: r.status, hours: r.hours, instant: r.instant } : null;
   };
   return {
@@ -253,14 +265,9 @@ function caseView(rows: Row[], caseId: string) {
   };
 }
 
-type CaseView = ReturnType<typeof caseView>;
-const forbiddenScopes: Record<string, [string, (v: CaseView) => unknown]> = {
-  "kpi-001-separate-timing-metrics": ["KPI001-OPEN-A", (v) => ({ full_flow_hours: v.full_flow?.hours, publication_to_signature_hours: v.publication_to_signature?.hours })],
-  "kpi-002-missing-buyer-effort-not-zero": ["KPI002-OPEN-B", (v) => v.buyer_effort],
-  "kpi-002-missing-supplier-effort-not-zero": ["KPI002-OPEN-B", (v) => v.started_unsubmitted_supplier_response_effort],
-  "kpi-002-missing-initiation-not-publication": ["KPI002-OPEN-D", (v) => v.full_flow],
-  "kpi-002-nonpublished-not-substituted": ["KPI002-BELOW-THRESHOLD", (v) => v.publication_to_signature],
-};
+export type FabricReconciliationScopes = Record<string, {
+  caseId: string; projection: "timing" | "buyer-effort" | "unsubmitted-effort" | "full-flow" | "publication-to-signature";
+}>;
 
 const isOffsetTimestamp = (v: Row[string]) => v === null || /(?:Z|[+-]\d\d:\d\d)$/.test(String(v));
 
@@ -280,11 +287,18 @@ export function populationView(rows: Row[]) {
   };
 }
 
-function actualFor(check: Check, tables: FabricTables): unknown {
+function actualFor(check: Check, tables: FabricTables, scopes: FabricReconciliationScopes): unknown {
   if (check.surface === "kpi-view" && check.kind === "required") return workflowView(tables.workflow_rollups);
   if (check.surface === "kpi-view" && check.kind === "forbidden") {
-    const scope = forbiddenScopes[check.id];
-    return scope ? scope[1](caseView(tables.unit_metrics, scope[0])) : undefined;
+    const scope = scopes[check.id];
+    if (!scope) return undefined;
+    const view = caseView(tables.unit_metrics, scope.caseId);
+    if (scope.projection === "timing") return view.full_flow && view.publication_to_signature
+      ? { full_flow_hours: view.full_flow.hours, publication_to_signature_hours: view.publication_to_signature.hours } : undefined;
+    const value = scope.projection === "buyer-effort" ? view.buyer_effort
+      : scope.projection === "unsubmitted-effort" ? view.started_unsubmitted_supplier_response_effort
+        : scope.projection === "full-flow" ? view.full_flow : view.publication_to_signature;
+    return value ?? undefined;
   }
   if (check.surface === "audit-export" && check.expected && typeof check.expected === "object" && "case_ids" in check.expected)
     return populationView(tables.source_observations);
@@ -293,10 +307,11 @@ function actualFor(check: Check, tables: FabricTables): unknown {
   return undefined;
 }
 
-export function reconcileFabricKpis(contract: { id: string; checks: Check[] }, tables: FabricTables, source: Manifest) {
+export function reconcileFabricKpis(contract: { id: string; checks: Check[] }, tables: FabricTables, source: Manifest,
+  scopes: FabricReconciliationScopes = {}) {
   const checks = contract.checks.map((check) => {
-    const actual = actualFor(check, tables);
-    if (actual === undefined) return { id: check.id, kind: check.kind, passed: false, reason: "unmapped contract check" };
+    const actual = actualFor(check, tables, scopes);
+    if (actual === undefined) return { id: check.id, kind: check.kind, passed: false, reason: "unmapped or unavailable evidence" };
     const equal = matches(check.expected, actual);
     return { id: check.id, kind: check.kind, passed: check.kind === "forbidden" ? !equal : equal, actual };
   });

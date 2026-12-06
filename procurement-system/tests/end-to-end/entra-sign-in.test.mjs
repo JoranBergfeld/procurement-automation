@@ -304,18 +304,18 @@ test("officer case assignments restrict access and take effect immediately when 
     assert.equal((await server.get("/workspace/officer/CASE-A-SYNTHETIC", asOfficer)).status, 200);
     assert.equal((await server.get("/cases/CASE-B-SYNTHETIC", asOfficer)).status, 403);
     assert.equal((await server.post("/cases/CASE-B-SYNTHETIC/edit", {
-      version: "CASE-B-REQ-V1", quantity: "3",
+      version: "CASE-B-SYNTHETIC-REQ-V1", quantity: "3",
     }, asOfficer)).status, 403);
     assert.equal((await server.post("/cases/CASE-A-SYNTHETIC/edit", {
-      version: "CASE-A-REQ-V1", quantity: "3",
+      version: "CASE-A-SYNTHETIC-REQ-V1", quantity: "3",
     }, asOfficer)).status, 303);
     assert.equal((await server.post("/cases/CASE-A-SYNTHETIC/approve", {
-      version: "CASE-A-REQ-V2",
+      version: "CASE-A-SYNTHETIC-REQ-V2",
     }, asOfficer)).status, 303);
     assert.equal((await server.post(assignment, { case: "CASE-A-SYNTHETIC", action: "revoke" }, asAdmin)).status, 303);
     assert.equal((await server.get("/cases/CASE-A-SYNTHETIC", asOfficer)).status, 403);
     assert.equal((await server.post("/cases/CASE-A-SYNTHETIC/approve", {
-      version: "CASE-A-REQ-V2",
+      version: "CASE-A-SYNTHETIC-REQ-V2",
     }, asOfficer)).status, 403);
   } finally {
     await server.stop();
@@ -890,6 +890,7 @@ test("people sign in with Entra into their role workspace; mock identities are r
     const auditor = await signIn(server, oid.auditor, ["Procurement.Auditor"]);
     assert.equal(auditor.location, "/audit/cases");
     assert.equal((await server.get("/audit/cases", { cookie: auditor.session })).status, 200);
+    assert.equal((await server.get("/campaign/reporting/contract-views/KPI-001/kpi-view", { cookie: auditor.session })).status, 404);
     assert.equal((await server.get("/audit/clarifications/SYN-LIMIT-001", { cookie: auditor.session })).status, 403);
     assert.equal((await server.get("/audit/clarifications/SYN-LIMIT-002", { cookie: auditor.session })).status, 403);
 

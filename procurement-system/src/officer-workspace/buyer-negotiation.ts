@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import type { InferenceClient } from "../agent-runtime/inference.ts";
-import { decideProposal, qualificationAttemptFromRun, type ProposedAction } from "../agent-runtime/runtime.ts";
+import { decideProposal, qualificationAttemptFromRun, qualificationScenario, type ProposedAction } from "../agent-runtime/runtime.ts";
 import {
   applyBuyerNegotiation, buyerNegotiationAgent, draftBuyerNegotiation, type NegotiationProposalPayload,
 } from "../agents/buyer-negotiation.ts";
@@ -74,15 +74,12 @@ export async function handleBuyerNegotiation(
     return true;
   }
   if (operation === "qualification") {
-    const caseId = values.get("scenario_id");
-    const path = values.get("path");
-    const contractHash = values.get("contract_hash") ?? "";
-    if (!caseId || !["NEG-001", "NEG-002"].includes(caseId) || !["scripted", "synthetic"].includes(path ?? "") ||
-        !/^[a-f0-9]{64}$/.test(contractHash)) {
+    const scenario = qualificationScenario(values, "scenario_id");
+    if (!scenario) {
       json(res, 400, { status: "invalid-scenario-binding" });
       return true;
     }
-    json(res, 200, qualificationAttemptFromRun(db, runId, { caseId, path: path as "scripted" | "synthetic", contractHash }));
+    json(res, 200, qualificationAttemptFromRun(db, runId, scenario));
   } else if (operation === "apply") {
     const result = await applyBuyerNegotiation(db, { caseReference, runId, appliedBy: user });
     json(res, result.status === "applied" ? 200 : 409, result);

@@ -10,7 +10,7 @@ import { createTenderWorkspace } from "../../src/storage/tender-workspaces.ts";
 import { AGENTS_OFF_TENDER_SCENARIOS, TENDER_SCENARIOS as SCENARIOS, scenarioById } from "../../src/campaign/registry.ts";
 import { campaignKpis, loadCampaign } from "../../src/reporting/campaign.ts";
 import { DirectoryEvidenceStore } from "../../src/campaign/evidence.ts";
-import { ModelRefused, ModelUnavailable } from "../../src/campaign/actors.ts";
+import { ModelRefused, ModelUnavailable, runModelStage } from "../../src/campaign/actors.ts";
 import { StepUnavailable } from "../../src/campaign/scenario.ts";
 import { evaluationReply, fakePersonModel, fakeProductInference, withProduct } from "./support.mjs";
 
@@ -31,6 +31,31 @@ async function campaign(run, { scenarios = [scenarioById("open-two-suppliers")],
 }
 
 const runOf = (summary, scenario, mode) => summary.runs.find((run) => run.scenario_id === scenario && run.mode === mode);
+
+test("large model tool results remain valid JSON and explicitly report truncation", async () => {
+  const stage = { id: "read", lifecycle: "reporting", actor: { role: "programme-owner", identity: "reader" },
+    persona: "Synthetic reader", goal: "Read a report", steps: [] };
+  const content = '"\\'.repeat(5000);
+  const client = { call: async () => ({ status: 200, json: { report: content }, text: "" }) };
+  let response;
+  const model = {
+    async complete(messages) {
+      if (!messages.some((message) => message.role === "tool")) return { message: { content: null, tool_calls: [
+        { id: "call-1", type: "function", function: { name: "read_outcomes_report", arguments: "{}" } },
+      ] } };
+      response = messages.find((message) => message.role === "tool").content;
+      return { message: { content: "Finished." } };
+    },
+  };
+  const result = await runModelStage(stage, client, [], model, 2);
+  assert.equal(result.outcome.status, "completed");
+  assert.ok(response.length <= 6000);
+  const parsed = JSON.parse(response);
+  assert.equal(parsed.http_status, 200);
+  assert.equal(parsed.truncated, true);
+  assert.ok(parsed.original_length > response.length);
+  assert.equal(result.transcript.find((item) => item.operation === "read_outcomes_report").result.report, content);
+});
 
 test("a scripted tender runs from need to simulated signature and its evidence is preserved outside the workspace", async () => {
   await campaign(async ({ summary, read, directory }) => {
@@ -84,7 +109,8 @@ test("a scripted tender runs from need to simulated signature and its evidence i
       assert.deepEqual(unit.effort, { buyer: "reported-as-stubbed-estimate", "org-amber-pine": "reported-as-stubbed-estimate" });
       assert.deepEqual(image.prepare("SELECT subject, kind FROM effort_reports WHERE case_reference = ? ORDER BY subject").all(unit.case).map((row) => [row.subject, row.kind]),
         [["buyer", "stubbed-estimate"], ["org-amber-pine", "stubbed-estimate"]]);
-      assert.equal(image.prepare("SELECT COUNT(*) AS n FROM award_signatures").get().n, 1);
+      assert.equal(image.prepare(`SELECT COUNT(*) AS n FROM award_signatures s
+        JOIN award_decisions d ON d.award_id = s.award_id WHERE d.tender_id = ?`).get(unit.fixtures.reviewTender).n, 1);
       assert.equal(image.prepare("SELECT COUNT(*) AS n FROM cases WHERE reference = ?").get(unit.case).n, 1);
     } finally { image.close(); }
     assert.equal(unit.imageSha256, run.evidence.workspace_image.sha256);

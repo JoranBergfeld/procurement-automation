@@ -273,7 +273,14 @@ export function initQualification(db: DatabaseSync) {
   ); CREATE TABLE IF NOT EXISTS qualification_decisions (
     id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES qualification_runs(id), actor TEXT NOT NULL,
     decision TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL
+  ); CREATE TABLE IF NOT EXISTS qualification_assignments (
+    identity TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL,
+    PRIMARY KEY (identity, action)
   );`);
+}
+
+function assigned(db: DatabaseSync, user: string, action: string): boolean {
+  return !!db.prepare("SELECT 1 FROM qualification_assignments WHERE identity = ? AND action = ? AND status = 'active'").get(user, action);
 }
 
 function send(res: ServerResponse, status: number, body: unknown) {
@@ -294,14 +301,14 @@ export async function handleQualification(db: DatabaseSync, req: IncomingMessage
   const match = /^\/reporting\/qualification(?:\/([0-9a-f-]{36})(\/decision)?)?$/.exec(pathname);
   if (!match) return false;
   if (!user) { send(res, 401, { error: "Mock identity required" }); return true; }
-  if (!["programme-owner", "assurance-owner", "ops-admin-001"].includes(user)) { send(res, 403, { error: "No qualification assignment" }); return true; }
+  if (!assigned(db, user, "read")) { send(res, 403, { error: "No qualification assignment" }); return true; }
   const id = match[1];
   if (!id && req.method === "GET") {
     send(res, 200, { runs: db.prepare("SELECT id, actor, created_at FROM qualification_runs ORDER BY rowid DESC").all() });
     return true;
   }
   if (!id && req.method === "POST") {
-    if (user !== "assurance-owner") { send(res, 403, { error: "Assurance assignment required" }); return true; }
+    if (!assigned(db, user, "create")) { send(res, 403, { error: "Assurance assignment required" }); return true; }
     let input: unknown;
     try { input = await json(req); } catch { send(res, 400, { error: "Invalid JSON" }); return true; }
     if (!validInput(input)) { send(res, 400, { error: "Invalid qualification input" }); return true; }
@@ -337,8 +344,7 @@ export async function handleQualification(db: DatabaseSync, req: IncomingMessage
       if (!["accept", "reject", "override"].includes(String(decision.decision)) || !text(decision.reason)) {
         send(res, 400, { error: "Decision and reason required" }); return true;
       }
-      if ((decision.decision === "override" && user !== "ops-admin-001") ||
-          (decision.decision !== "override" && user !== "programme-owner")) {
+      if (!assigned(db, user, decision.decision === "override" ? "override" : "decide")) {
         send(res, 403, { error: "Decision role required" }); return true;
       }
       const createdAt = new Date().toISOString();

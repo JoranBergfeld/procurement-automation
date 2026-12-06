@@ -10,7 +10,8 @@ import { campaignKpis, loadCampaign } from "../../src/reporting/campaign.ts";
 async function withServer(run, environment = {}) {
   const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
     cwd: new URL("../..", import.meta.url),
-    env: { ...process.env, PORT: "0", CASE_DB: ":memory:", OBSERVED_EFFORT_ENABLED: undefined, ...environment },
+    env: { ...process.env, PORT: "0", CASE_DB: ":memory:", WORKSPACE_PROFILE: "test",
+      OBSERVED_EFFORT_ENABLED: undefined, ...environment },
     stdio: ["ignore", "pipe", "inherit"],
   });
   try {
@@ -167,7 +168,15 @@ test("officers and supplier representatives record explicit effort, corrections 
     assert.equal(correction.status, 201);
 
     const supplier = await accessCookie(base, "supplier-amber-pine");
-    assert.equal((await post(base, supplier, { case: "EFFORT-001-SYNTHETIC", subject: "org-amber-pine", hours: "0", kind: "measured", activity: "response preparation" })).status, 201);
+    assert.equal((await post(base, supplier, { case: "EFFORT-001-SYNTHETIC", subject: "org-amber-pine",
+      hours: "0", kind: "measured", activity: "response preparation" })).status, 403);
+    const admin = await accessCookie(base, "admin-amber-pine");
+    const granted = await fetch(`${base}/access/grants`, { method: "POST", headers: admin,
+      body: new URLSearchParams({ subject: "supplier-amber-pine", organisation: "org-amber-pine",
+        case: "SYN-LIMIT-001", action: "view-case" }) });
+    assert.ok(granted.status < 400, await granted.text());
+    assert.equal((await post(base, supplier, { case: "SYN-LIMIT-001", subject: "org-amber-pine",
+      hours: "0", kind: "measured", activity: "response preparation" })).status, 201);
 
     assert.equal((await post(base, supplier, { case: "EFFORT-001-SYNTHETIC", subject: "buyer", hours: "1", kind: "measured", activity: "x" })).status, 403);
     assert.equal((await post(base, supplier, { case: "EFFORT-001-SYNTHETIC", subject: "org-silver-birch", hours: "1", kind: "measured", activity: "x" })).status, 403);
@@ -185,8 +194,11 @@ test("officers and supplier representatives record explicit effort, corrections 
       ["buyer", 1.5, "measured", false, "officer-case-001"],
       ["buyer", 0.5, "stubbed-estimate", true, "officer-case-001"],
       ["buyer", 2, "measured", true, "officer-case-001"],
-      ["org-amber-pine", 0, "measured", true, "supplier-amber-pine"],
     ]);
+    const supplierView = await (await fetch(`${base}/measurement/effort?case=SYN-LIMIT-001`,
+      { headers: as("assurance-owner") })).json();
+    assert.deepEqual(supplierView.reports.map((r) => [r.subject, r.hours, r.actor]),
+      [["org-amber-pine", 0, "supplier-amber-pine"]]);
     assert.equal(view.reports[2].supersedes, firstId);
     assert.ok(view.reports.every((r) => r.source === "explicit self-declared report in the workspace" && /Z$/.test(r.recordedAt)));
     assert.deepEqual(view.complete.map((c) => [c.subject, c.declaredBy]), [["buyer", "officer-case-001"]]);

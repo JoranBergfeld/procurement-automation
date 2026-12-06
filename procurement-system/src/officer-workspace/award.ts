@@ -6,7 +6,7 @@ import { escalationAuditEvidence, raisePolicyEscalation } from "./escalation.ts"
 import { hasReviewProcedure, reviewPermission, reviewTenderGroup, tenderRoute, type ReviewTender } from "./review-tenders.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { evaluationComparisonAgent, type ComparisonInput, type ComparisonRationale } from "../agent-runtime/evaluation.ts";
-import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun } from "../agent-runtime/runtime.ts";
+import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun, qualificationScenario } from "../agent-runtime/runtime.ts";
 import { effortPrompt, effortSubmissionScript, observedEffortTracking } from "./effort.ts";
 
 type Row = Record<string, any>;
@@ -120,7 +120,7 @@ function portal(db: DatabaseSync, tender: ReviewTender, review: Row): string {
 export function initAward(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS award_assessments (
-      id INTEGER PRIMARY KEY, assessment_id TEXT UNIQUE NOT NULL, supplier_org TEXT NOT NULL,
+      id INTEGER PRIMARY KEY, tender_id TEXT NOT NULL, assessment_id TEXT UNIQUE NOT NULL, supplier_org TEXT NOT NULL,
       offer_version TEXT NOT NULL, review_id TEXT NOT NULL, eligibility TEXT NOT NULL,
       score INTEGER, evidence_refs TEXT NOT NULL, rationale TEXT NOT NULL, officer TEXT NOT NULL,
       created_at TEXT NOT NULL, review_cutoff INTEGER NOT NULL
@@ -130,14 +130,14 @@ export function initAward(db: DatabaseSync): void {
       rubric_text TEXT NOT NULL, published_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS award_comparisons (
-      id INTEGER PRIMARY KEY, comparison_id TEXT UNIQUE NOT NULL, input_hash TEXT NOT NULL,
+      id INTEGER PRIMARY KEY, tender_id TEXT NOT NULL, comparison_id TEXT UNIQUE NOT NULL, input_hash TEXT NOT NULL,
       snapshot TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS award_inspections (
-      id INTEGER PRIMARY KEY, comparison_id TEXT NOT NULL, officer TEXT NOT NULL, inspected_at TEXT NOT NULL
+      id INTEGER PRIMARY KEY, tender_id TEXT NOT NULL, comparison_id TEXT NOT NULL, officer TEXT NOT NULL, inspected_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS award_decisions (
-      id INTEGER PRIMARY KEY, award_id TEXT UNIQUE NOT NULL, comparison_id TEXT NOT NULL,
+      id INTEGER PRIMARY KEY, tender_id TEXT NOT NULL, award_id TEXT UNIQUE NOT NULL, comparison_id TEXT NOT NULL,
       supplier_org TEXT NOT NULL, reason TEXT NOT NULL, officer TEXT NOT NULL,
       prior_award_id TEXT, correction_reason TEXT, created_at TEXT NOT NULL
     );
@@ -145,15 +145,23 @@ export function initAward(db: DatabaseSync): void {
       award_id TEXT PRIMARY KEY, officer TEXT NOT NULL, signed_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS award_comparison_advice (
-      run_id TEXT PRIMARY KEY, comparison_id TEXT NOT NULL, approved_by TEXT, approved_at TEXT
+      run_id TEXT PRIMARY KEY, tender_id TEXT NOT NULL, comparison_id TEXT NOT NULL, approved_by TEXT, approved_at TEXT
     );
   `);
-  // Award records belong to one tender. Workspaces created before tenders were distinguished hold only SYN-REVIEW-001.
-  // A signature belongs to the tender of the award decision it signs, so it carries no tender of its own.
-  for (const table of ["award_assessments", "award_comparisons", "award_inspections", "award_decisions", "award_comparison_advice"]) {
-    const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Row[];
-    if (!columns.some((column) => column.name === "tender_id")) {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN tender_id TEXT NOT NULL DEFAULT 'SYN-REVIEW-001'`);
+  // Legacy rows without an established tender remain unscoped and are excluded from case views.
+  const scopedTables = ["award_assessments", "award_comparisons", "award_inspections", "award_decisions", "award_comparison_advice"];
+  const scopeColumns = scopedTables.map((table) => ({
+    table, column: (db.prepare(`PRAGMA table_info(${table})`).all() as Row[]).find((column) => column.name === "tender_id"),
+  }));
+  for (const { table, column } of scopeColumns) {
+    if (column?.dflt_value != null && db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()) {
+      throw new Error(`Award scope in ${table} has an unverified legacy default; preserve and resolve these records before migration.`);
+    }
+  }
+  for (const { table, column } of scopeColumns) {
+    if (!column) db.exec(`ALTER TABLE ${table} ADD COLUMN tender_id TEXT`);
+    else if (column.dflt_value != null) {
+      db.exec(`ALTER TABLE ${table} DROP COLUMN tender_id; ALTER TABLE ${table} ADD COLUMN tender_id TEXT NOT NULL`);
     }
   }
   if (!(db.prepare("PRAGMA table_info(award_assessments)").all() as Row[]).some((column) => column.name === "correction_reason")) {
@@ -168,8 +176,8 @@ function selectedInputs(db: DatabaseSync, caseId: string): Row {
   const offers = review.suppliers.map((supplier: Row) => {
     const selected = supplier.selected_review ?? supplier.advisory_review;
     const assessment = selected && db.prepare(`SELECT * FROM award_assessments
-      WHERE supplier_org = ? AND offer_version = ? AND review_id = ? ORDER BY id DESC LIMIT 1`)
-      .get(supplier.supplier_organisation, supplier.offer_version, selected.review_id) as Row | undefined;
+      WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND review_id = ? ORDER BY id DESC LIMIT 1`)
+      .get(caseId, supplier.supplier_organisation, supplier.offer_version, selected.review_id) as Row | undefined;
     const offer = db.prepare(`SELECT content, amount_eur FROM offer_versions
       WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND current = 1 AND status = 'accepted'`)
       .get(caseId, supplier.supplier_organisation, supplier.offer_version) as Row;
@@ -287,14 +295,11 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
   review = reviewState(db, caseId);
   const now = new Date().toISOString();
   if (agentRoute?.[2] === "qualification") {
-    const scenario = values.get("case_id") ?? "";
-    const path = values.get("path");
-    const contractHash = values.get("contract_hash") ?? "";
-    if (!["AWARD-001", "AWARD-002"].includes(scenario) || (path !== "scripted" && path !== "synthetic") ||
-      !/^[0-9a-f]{64}$/.test(contractHash)) {
+    const scenario = qualificationScenario(values, "case_id");
+    if (!scenario) {
       json(res, 409, { status: "invalid-scenario-metadata" }); return true;
     }
-    json(res, 200, qualificationAttemptFromRun(db, agentRoute[1], { caseId: scenario, path, contractHash })); return true;
+    json(res, 200, qualificationAttemptFromRun(db, agentRoute[1], scenario)); return true;
   }
   if (agentRoute?.[2] === "decision") {
     const decision = values.get("decision");
@@ -424,8 +429,8 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
     const signed = db.prepare(`SELECT d.award_id FROM award_decisions d JOIN award_signatures s
       ON s.award_id = d.award_id WHERE d.tender_id = ? ORDER BY d.id DESC LIMIT 1`).get(caseId) as Row | undefined;
     const correction = values.get("correction_reason")?.trim() ?? "";
-    if (!comparison || !reason || !db.prepare("SELECT 1 FROM award_inspections WHERE comparison_id = ? AND officer = ?")
-      .get(comparison.comparison_id, user) ||
+    if (!comparison || !reason || !db.prepare("SELECT 1 FROM award_inspections WHERE tender_id = ? AND comparison_id = ? AND officer = ?")
+      .get(caseId, comparison.comparison_id, user) ||
       !JSON.parse(comparison.snapshot).offers.some((o: Row) => o.supplier_organisation === supplier && o.eligibility === "eligible") ||
       (signed && (values.get("prior_award_id") !== signed.award_id || !correction)) ||
       (!signed && (values.get("prior_award_id") || correction))) {

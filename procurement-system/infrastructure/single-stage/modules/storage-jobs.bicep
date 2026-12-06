@@ -45,6 +45,7 @@ module jobs 'br/public:avm/res/app/job:0.7.2' = [for configuration in configurat
       command: ['node', 'src/storage/command.ts', configuration.command]
       resources: { cpu: '0.25', memory: '0.5Gi' }
       env: [
+        { name: 'WORKSPACE_PROFILE', value: 'synthetic' }
         { name: 'AZURE_SQL_SERVER', value: primaryServer }
         { name: 'AZURE_SQL_DATABASE', value: database }
         { name: 'AZURE_SQL_SECONDARY_SERVER', value: secondaryServer }

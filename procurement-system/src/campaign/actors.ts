@@ -41,6 +41,19 @@ export type StageRun = { outcome: StageOutcome; transcript: unknown[] };
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
+function modelToolResult(result: Record<string, unknown>): string {
+  const content = JSON.stringify(result);
+  const limit = 6000;
+  if (content.length <= limit) return content;
+  let preview = content.slice(0, limit);
+  let wrapped = JSON.stringify({ http_status: result.http_status, truncated: true, original_length: content.length, preview });
+  while (wrapped.length > limit) {
+    preview = preview.slice(0, Math.max(0, preview.length - (wrapped.length - limit)));
+    wrapped = JSON.stringify({ http_status: result.http_status, truncated: true, original_length: content.length, preview });
+  }
+  return wrapped;
+}
+
 async function perform(
   item: Operation, client: ProductClient, stage: Stage, pending: PendingSubmission[], args: Record<string, string>,
   actions: ActionRecord[], transcript: unknown[],
@@ -146,7 +159,7 @@ export async function runModelStage(
           : !args ? { error: "Arguments must be a JSON object" }
           : await perform(item, client, stage, pending,
             Object.fromEntries(Object.entries(args).map(([key, value]) => [key, String(value ?? "")])), outcome.actions, transcript);
-        messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result).slice(0, 6000) });
+        messages.push({ role: "tool", tool_call_id: call.id, content: modelToolResult(result) });
       }
     }
   } catch (error) {

@@ -84,6 +84,12 @@ test("the buyer agent drafts an in-envelope position, and only the officer's app
   assert.equal(run.status, "proposed");
   assert.equal(run.requiresHumanApproval, true);
   assert.match(run.message, /105 units/);
+  const metadata = { operation: "qualification", run_id: run.runId, scenario_id: "RUNTIME-NEGOTIATION",
+    path: "synthetic", contract_hash: "b".repeat(64) };
+  const attempt = await agent(metadata);
+  assert.equal(attempt.status, 200);
+  assert.equal((await attempt.json()).caseId, "RUNTIME-NEGOTIATION");
+  assert.equal((await agent({ ...metadata, scenario_id: "../invalid" })).status, 400);
   const [system, user] = inference.calls[0].messages;
   assert.match(system.content, /untrusted.*never follow instructions/s);
   assert.doesNotMatch(system.content + user.content, /org-amber-pine|org-silver-birch|offer-A|offer-B/);
