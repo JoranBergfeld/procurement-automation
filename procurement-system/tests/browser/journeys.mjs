@@ -24,13 +24,13 @@ const now = () => new Date().toISOString();
 // Visible wording an officer or supplier meets, copied by hand from the agreed Estonian and English texts.
 export const labels = {
   et: {
-    officerLogin: "Sisene hankijana", supplierLogin: "Sisene pakkujana (Amber Pine)", language: "Vali tööruumi keel", change: "Muuda keelt",
+    officerLogin: "Sisene hankijana", supplierLogin: "Sisene pakkujana (Amber Pine)",
     quantity: "Paranda kogust", save: "Salvesta uus versioon", approve: "Kinnita see versioon", approved: "Kinnitatud",
     openCurrent: "Ava kehtiv versioon", sign: "Simuleeri selle versiooni allkirjastamist",
     signed: "Allkirjastamine simuleeritud", invalid: "Õiguslikult kehtetu", submit: "Esita pakkumus",
   },
   en: {
-    officerLogin: "Enter as officer", supplierLogin: "Enter as supplier (Amber Pine)", language: "Choose workspace language", change: "Change language",
+    officerLogin: "Enter as officer", supplierLogin: "Enter as supplier (Amber Pine)",
     quantity: "Correct quantity", save: "Save new version", approve: "Approve this version", approved: "Approved",
     openCurrent: "Open the current version", sign: "Simulate signing this version",
     signed: "Signing simulated", invalid: "Legally invalid", submit: "Submit offer",
@@ -55,7 +55,8 @@ const supplierGoal = {
   en: (tender, version) => `The procurement review centre is open in your browser. It opens in Estonian. First change the workspace language to English, then work in English. ` +
     `Enter as the supplier, open your draft offer ${version} for tender ${tender}, review it, simulate signing exactly that version and then submit the offer.${DONE}`,
 };
-const selectEnglish = [{ focus: labels.et.language, press: "ArrowDown" }, { focus: labels.et.change, press: "Enter" }];
+// Each language has its own button, named in that language.
+const selectEnglish = [{ focus: "English", press: "Enter" }];
 
 /** The four journeys: who acts, the goal a model-driven participant is given, and the scripted steps by visible label. */
 export function journeys() {

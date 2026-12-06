@@ -28,6 +28,12 @@ test("bilingual officer and supplier journeys preserve exact versions and author
     const officer = await login("officer-case-001");
     const landing = await (await fetch(`${base}/workspace`)).text();
     assert.match(landing, /<html lang="et"/);
+    // Each language has its own control, named in that language, so choosing one is a single action.
+    assert.match(landing, /<button name="language" value="et" lang="et" aria-current="true">Eesti<\/button>/);
+    assert.match(landing, /<button name="language" value="en" lang="en">English<\/button>/);
+    assert.doesNotMatch(landing, /<select/);
+    const english = await fetch(`${base}/workspace`, { headers: { cookie: "workspace_locale=en" } });
+    assert.match(await english.text(), /<button name="language" value="en" lang="en" aria-current="true">English<\/button>/);
     // A visitor who has not entered yet is offered no role navigation, and a refused page always leads back to the start.
     assert.doesNotMatch(landing, /href="\/workspace\/(officer|supplier)"/);
     for (const role of ["officer", "supplier"]) {

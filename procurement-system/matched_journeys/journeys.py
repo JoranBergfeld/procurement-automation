@@ -33,8 +33,7 @@ INPUT_PROFILE = "supplier-a-submit-prepared-draft-browser:" + sha256(PERSONA + "
 # If the portal does not show it, the journey stops as incomplete. It never falls back to HTTP.
 SCRIPTED_STEPS = [
     {"open": START_PATH},
-    {"choose": "Vali tööruumi keel", "option": "English"},
-    {"click": "Muuda keelt"},
+    {"click": "English"},
     {"click": "Enter as supplier (Amber Pine)"},
     {"click": f"{TENDER} — {OFFER_VERSION}"},
     {"click": "Simulate signing this version"},

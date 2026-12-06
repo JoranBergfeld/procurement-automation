@@ -19,7 +19,7 @@ const words = {
   et: {
     name: "Hangete ülevaatekeskus", local: "Kohalik näidis fiktiivsete andmetega, mitte tegelik hange.",
     skip: "Liigu põhisisu juurde", nav: "Põhinavigatsioon", cases: "Hanked", queue: "Ühine otsuste järjekord",
-    supplier: "Minu pakkumused", language: "Keel", change: "Muuda keelt", officer: "Hankija töölaud",
+    supplier: "Minu pakkumused", officer: "Hankija töölaud",
     assigned: "Määratud hanked", need: "Vajadus", requirements: "Nõuded", version: "Versioon", quantity: "Kogus",
     status: "Olek", draft: "Mustand", approved: "Kinnitatud", correct: "Paranda kogust",
     save: "Salvesta uus versioon", approve: "Kinnita see versioon", back: "Tagasi nimekirja",
@@ -43,7 +43,7 @@ const words = {
   en: {
     name: "Procurement review centre", local: "Local demonstration with fictional data, not a real procurement.",
     skip: "Skip to main content", nav: "Main navigation", cases: "Cases", queue: "Shared decision queue",
-    supplier: "My offers", language: "Language", change: "Change language", officer: "Officer workspace",
+    supplier: "My offers", officer: "Officer workspace",
     assigned: "Assigned cases", need: "Need", requirements: "Requirements", version: "Version", quantity: "Quantity",
     status: "Status", draft: "Draft", approved: "Approved", correct: "Correct quantity",
     save: "Save new version", approve: "Approve this version", back: "Back to list",
@@ -104,11 +104,12 @@ function page(req: IncomingMessage, res: ServerResponse, status: number, title: 
     label{display:block;font-weight:600}input,select,button{font:inherit;padding:.5rem;max-width:100%}button{background:#005aa3;color:white;border:2px solid #005aa3;cursor:pointer}
     form{margin:1rem 0} :focus-visible{outline:3px solid #ffb81c;outline-offset:3px}
     .skip{display:inline-block;padding:.25rem} .language{display:flex;gap:.5rem;align-items:end;flex-wrap:wrap}
+    .language button[aria-current]{background:#fff;color:#005aa3}
     </style></head><body><a class="skip" href="#main">${t.skip}</a><header><div><strong>${t.name}</strong><p>${t.local}</p>
-    <nav aria-label="${t.nav}">${nav}</nav><form class="language" method="post" action="/workspace/language">
-    <input type="hidden" name="return" value="${escape(path)}"><label>${t.languageLabel}
-    <select name="language"><option value="et"${lang === "et" ? " selected" : ""}>Eesti</option><option value="en"${lang === "en" ? " selected" : ""}>English</option></select></label>
-    <button>${t.change}</button></form></div></header><main id="main" tabindex="-1"><h1>${escape(title)}</h1>${content}</main></body></html>`);
+    <nav aria-label="${t.nav}">${nav}</nav><form class="language" method="post" action="/workspace/language" aria-label="${t.languageLabel}">
+    <input type="hidden" name="return" value="${escape(path)}">
+    <button name="language" value="et" lang="et"${lang === "et" ? ' aria-current="true"' : ""}>Eesti</button>
+    <button name="language" value="en" lang="en"${lang === "en" ? ' aria-current="true"' : ""}>English</button></form></div></header><main id="main" tabindex="-1"><h1>${escape(title)}</h1>${content}</main></body></html>`);
 }
 
 export function officerError(req: IncomingMessage, res: ServerResponse, status: number, reference: string): void {
