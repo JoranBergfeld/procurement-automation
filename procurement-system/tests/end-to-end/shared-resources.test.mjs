@@ -64,7 +64,8 @@ function bootstrapManifest() {
 function createPrediction(input, target, item) {
   const after = {
     name: item.name, type: item.type,
-    tags: { "data-classification": "synthetic-only", "not-production": "true" },
+    tags: { "data-classification": "synthetic-only", "not-production": "true",
+      "cost-center": target.parameters.costCenter ?? "procurement-synthetic", owner: target.parameters.owner ?? "JoranBergfeld" },
     properties: { configuration: "reviewed" },
   };
   if (item.type.endsWith("/deployments")) {
@@ -74,14 +75,17 @@ function createPrediction(input, target, item) {
       versionUpgradeOption: "NoAutoUpgrade", raiPolicyName: "Microsoft.DefaultV2",
     });
   } else {
-    after.location = "swedencentral";
+    after.location = target.parameters.location ?? "swedencentral";
     if (item.type.endsWith("/registries")) {
-      after.sku = { name: target.template === "shared-registry" ? "Premium" : "Basic" };
+      after.sku = { name: target.template === "shared-registry" ? "Premium" : target.parameters.sku ?? "Basic" };
+      if (target.template === "evidence-registry") after.tags.purpose = "campaign-evidence";
       Object.assign(after.properties, {
         adminUserEnabled: false, anonymousPullEnabled: false, publicNetworkAccess: "Enabled",
         roleAssignmentMode: "LegacyRegistryPermissions",
-        ...(target.template === "shared-registry" ? { networkRuleSet: { defaultAction: "Allow" } } : {
-          encryption: { status: "disabled" },
+        ...(target.template === "shared-registry" ? {
+          networkRuleSet: { defaultAction: "Allow" }, policies: { exportPolicy: { status: "enabled" } },
+        } : {
+          encryption: { status: "disabled" }, dataEndpointEnabled: false,
           policies: { azureADAuthenticationAsArmPolicy: { status: "enabled" } },
         }),
       });
@@ -97,7 +101,7 @@ function createPrediction(input, target, item) {
         });
       } else {
         Object.assign(after.properties, {
-          displayName: "Procurement agents (synthetic)", description: "Synthetic inference only",
+          displayName: "Procurement agents (synthetic)", description: "Inference for government procurement agents. Synthetic data only.",
         });
       }
     }
@@ -183,6 +187,10 @@ test("bootstrap fails closed on adopted names, existence policies, retirements a
     (input) => { input.targets[1].parameters.environments = ["test"]; },
     (input) => { input.targets[2].parameters.inferencePrincipals = [{ principalId: "unapproved" }]; },
     (input) => { input.bootstrap.subscription = "invalid"; },
+    (input) => { input.targets[2].parameters.publicNetworkAccess = "Invalid"; },
+    (input) => { input.targets[2].parameters.location = "westeurope"; },
+    (input) => { input.targets[1].parameters.sku = "Invalid"; },
+    (input) => { input.targets[0].parameters.owner = false; },
   ];
   for (const mutate of mutations) {
     const input = bootstrapManifest();
@@ -255,7 +263,7 @@ test("conflicting repeated Foundry account or project predictions stop bootstrap
       const change = response.changes.find((item) => type === "accounts"
         ? item.resourceId.endsWith(`/accounts/${input.foundry.accountName}`)
         : item.resourceId.includes("/projects/"));
-      if (type === "projects") change.after.identity.type = "UserAssigned";
+      if (type === "projects") change.after.properties.configuration = "conflicting-provider-project-setting";
     } });
     assert.throws(() => planBundle(conflictingBundle, subscription, conflicting.runner), /incompatible repeated resource predictions/);
     assert.throws(() => applyBundle(conflictingBundle, subscription, approved, conflicting.runner), /incompatible repeated resource predictions/);
@@ -296,6 +304,51 @@ test("bootstrap rejects empty or partial Create configuration for every managed 
     assert.throws(() => planBundle(bundle, subscription, incomplete.runner), /incomplete Create configuration/);
     assert.equal(incomplete.calls.filter((args) => args[2] === "create").length, 0);
   }
+});
+
+test("bootstrap rejects Create values contradicting reviewed models and template security settings with zero writes", (t) => {
+  const input = bootstrapManifest();
+  const { bundle } = fixture(t, input);
+  const approved = planBundle(bundle, subscription, bootstrapAzure(input).runner);
+  for (const [type, path, value] of [
+    ["deployments", ["sku", "name"], "GlobalStandard"],
+    ["deployments", ["sku", "capacity"], 999],
+    ["deployments", ["properties", "model", "name"], "different-model"],
+    ["deployments", ["properties", "model", "version"], "different-version"],
+    ["deployments", ["properties", "versionUpgradeOption"], "OnceNewDefaultVersionAvailable"],
+    ["registries", ["properties", "adminUserEnabled"], true],
+    ["registries", ["properties", "anonymousPullEnabled"], true],
+    ["accounts", ["properties", "disableLocalAuth"], false],
+    ["accounts", ["properties", "publicNetworkAccess"], "Disabled"],
+    ["accounts", ["identity", "type"], "UserAssigned"],
+  ]) {
+    const contradictory = bootstrapAzure(input, { mutate(response, target) {
+      for (const item of target.expected.filter((item) => item.type.endsWith(`/${type}`))) {
+        const after = response.changes.find((change) => change.resourceId === id(target, item)).after;
+        const parent = path.slice(0, -1).reduce((object, key) => object[key], after);
+        parent[path.at(-1)] = value;
+      }
+    } });
+    assert.throws(() => planBundle(bundle, subscription, contradictory.runner), /contradicts reviewed Create settings/,
+      `${type}: ${path.join(".")}`);
+    assert.throws(() => applyBundle(bundle, subscription, approved, contradictory.runner), /contradicts reviewed Create settings/);
+    assert.equal(contradictory.calls.filter((args) => args[2] === "create").length, 0);
+  }
+  const overrides = bootstrapManifest();
+  for (const target of overrides.targets.filter((target) => target.template === "foundry")) {
+    target.parameters.publicNetworkAccess = "Disabled";
+  }
+  overrides.targets.find((target) => target.template === "evidence-registry").parameters.sku = "Standard";
+  const overriddenBundle = fixture(t, overrides).bundle;
+  const overridden = bootstrapAzure(overrides);
+  const overriddenPlan = planBundle(overriddenBundle, subscription, overridden.runner);
+  assert.equal(overriddenPlan.targets.find((target) => target.name === "evidence-registry")
+    .changes[0].createSettings["sku.name"], "Standard");
+  const account = overriddenPlan.targets.find((target) => target.name === "foundry-product")
+    .changes.find((change) => change.resourceId.endsWith(`/accounts/${overrides.foundry.accountName}`));
+  assert.equal(account.createSettings["properties.publicNetworkAccess"], "Disabled");
+  applyBundle(overriddenBundle, subscription, overriddenPlan, overridden.runner);
+  assert.equal(overridden.calls.filter((args) => args[2] === "create").length, overrides.targets.length);
 });
 
 const legacyDeployment = {
