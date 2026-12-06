@@ -20,6 +20,7 @@ const oid = {
   supplier: "aaaaaaaa-0000-4000-8000-000000000003",
   institution: "aaaaaaaa-0000-4000-8000-000000000004",
   stranger: "aaaaaaaa-0000-4000-8000-000000000005",
+  auditor: "aaaaaaaa-0000-4000-8000-000000000006",
 };
 
 const signing = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -217,7 +218,8 @@ test("people sign in with Entra into their role workspace; mock identities are r
     assert.equal((await server.get("/admin/accounts", asAdmin)).status, 200);
     assert.equal((await server.get("/cases", asAdmin)).status, 403, "platform administrators have no case access");
 
-    for (const [subject, principal] of [[oid.officer, "officer-case-001"], [oid.supplier, "supplier-amber-pine"], [oid.institution, "admin-cedar"]]) {
+    for (const [subject, principal] of [[oid.officer, "officer-case-001"], [oid.supplier, "supplier-amber-pine"], [oid.institution, "admin-cedar"],
+      [oid.auditor, "auditor-limit-001"]]) {
       const bound = await server.post("/admin/accounts", { oid: subject, principal }, asAdmin);
       assert.equal(bound.status, 303, principal);
     }
@@ -241,6 +243,11 @@ test("people sign in with Entra into their role workspace; mock identities are r
     const access = await server.get("/access", { cookie: institution.session });
     assert.equal(access.status, 200);
     assert.match(await access.text(), /org-cedar|Cedar/i);
+
+    const auditor = await signIn(server, oid.auditor, ["Procurement.Auditor"]);
+    assert.equal(auditor.location, "/workspace");
+    assert.equal((await server.get("/audit/clarifications/SYN-LIMIT-001", { cookie: auditor.session })).status, 200);
+    assert.equal((await server.get("/audit/clarifications/SYN-LIMIT-002", { cookie: auditor.session })).status, 403);
 
     const wrongRole = await signIn(server, oid.supplier, ["Procurement.Officer"]);
     assert.equal(wrongRole.response.status, 403, "the bound principal's app role must be in the token");

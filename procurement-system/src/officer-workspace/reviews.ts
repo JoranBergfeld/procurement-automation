@@ -4,11 +4,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { evaluationAgent, type EvaluationAssessment } from "../agent-runtime/evaluation.ts";
 import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun } from "../agent-runtime/runtime.ts";
-import { seedReviewTenders, tenderRoute } from "./review-tenders.ts";
+import { initReviewTenders, reviewPermission, tenderRoute } from "./review-tenders.ts";
 import { hasPendingOfferActions } from "./offers.ts";
 
 type Row = Record<string, any>;
-const defaultTender = "SYN-REVIEW-001";
 // A record reference an officer may assign instead of a generated identifier; it never changes what the record binds to.
 export const recordReference = /^[A-Za-z][A-Za-z0-9-]{2,79}$/;
 
@@ -54,7 +53,7 @@ export function initReviews(db: DatabaseSync): void {
     requested_by TEXT NOT NULL, requested_at TEXT NOT NULL, opened INTEGER NOT NULL, outcome TEXT NOT NULL,
     review_context_sha256 TEXT
   )`);
-  seedReviewTenders(db);
+  initReviewTenders(db);
 }
 
 function currentOffer(db: DatabaseSync, caseId: string, supplier: string, version: string): Row | undefined {
@@ -86,7 +85,8 @@ function contextHash(offer: Row, procedure: Row, evidence: Row[]): string {
 
 function reviewIsStale(db: DatabaseSync, review: Row): boolean {
   const caseId = String(review.tender_id);
-  const procedure = db.prepare("SELECT * FROM review_procedures WHERE tender_id = ?").get(caseId) as Row;
+  const procedure = db.prepare("SELECT * FROM review_procedures WHERE tender_id = ?").get(caseId) as Row | undefined;
+  if (!procedure) return true;
   const later = db.prepare(`SELECT 1 FROM offer_reviews WHERE tender_id = ? AND supplier_org = ?
     AND offer_version = ? AND criteria_version = ? AND id > ? AND status NOT IN ('pending', 'rejected-stale') LIMIT 1`)
     .get(caseId, review.supplier_org, review.offer_version, review.criteria_version, review.id);
@@ -131,7 +131,7 @@ function publicReview(row: Row, selectedId?: string): Row {
   };
 }
 
-export function reviewState(db: DatabaseSync, caseId: string = defaultTender): Row {
+export function reviewState(db: DatabaseSync, caseId: string): Row {
   const procedure = db.prepare("SELECT * FROM review_procedures WHERE tender_id = ?").get(caseId) as Row;
   const offers = db.prepare(`SELECT * FROM offer_versions
     WHERE tender_id = ? AND status = 'accepted' AND current = 1 ORDER BY supplier_org`).all(caseId) as Row[];
@@ -166,17 +166,19 @@ export async function handleReviews(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
   inference: InferenceClient = createInferenceClientFromEnv(),
 ): Promise<boolean> {
-  const route = tenderRoute(url.pathname, "reviews", "reviews");
+  const route = tenderRoute(db, url.pathname, "reviews", "reviews");
   if (!route) return false;
   const { tender, prefix, audit } = route;
   const caseId = tender.id;
   const officer = tender.officer;
   // Read-only viewers see the review state; only the tender's officer acts and only its auditors read the export.
-  const viewer = !audit && req.method === "GET" && url.pathname === prefix && tender.viewers.includes(user);
-  if ((audit && !tender.reviewAuditors.includes(user)) || (!audit && user !== officer && !viewer)) {
+  const viewer = !audit && req.method === "GET" && url.pathname === prefix && reviewPermission(db, user, tender, "view-reviews");
+  if (audit ? !reviewPermission(db, user, tender, "audit-reviews")
+    : !reviewPermission(db, user, tender, "manage-reviews") && !viewer) {
     json(res, 403, { status: "denied" }); return true;
   }
-  const procedure = db.prepare("SELECT * FROM review_procedures WHERE tender_id = ?").get(caseId) as Row;
+  const procedure = db.prepare("SELECT * FROM review_procedures WHERE tender_id = ?").get(caseId) as Row | undefined;
+  if (!procedure) { json(res, 409, { status: "review-procedure-unavailable" }); return true; }
   if (req.method === "GET" && url.pathname === `${prefix}/window`) {
     // The submission window as the product's own clock sees it, so an officer knows when opening becomes possible.
     const at = new Date().toISOString();

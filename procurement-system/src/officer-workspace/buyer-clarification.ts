@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { InferenceClient } from "../agent-runtime/inference.ts";
 import { decideProposal, qualificationAttemptFromRun } from "../agent-runtime/runtime.ts";
 import { applyBuyerClarification, buyerClarificationAgent, draftBuyerClarification } from "../agents/buyer-clarification.ts";
+import { canManageClarifications } from "./clarifications.ts";
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -12,9 +13,9 @@ function json(res: ServerResponse, status: number, body: unknown): void {
 export async function handleBuyerClarification(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string | undefined, inference: InferenceClient,
 ): Promise<boolean> {
-  const match = /^\/cases\/(SYN-LIMIT-00[12])\/clarification-agent$/.exec(url.pathname);
+  const match = /^\/cases\/([A-Za-z0-9-]+)\/clarification-agent$/.exec(url.pathname);
   if (!match) return false;
-  if (user !== "officer-case-001") {
+  if (!user || !canManageClarifications(db, match[1], user)) {
     json(res, 403, { status: "denied" });
     return true;
   }

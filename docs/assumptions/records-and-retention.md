@@ -1,6 +1,6 @@
 # Procurement records and retention
 
-**Status:** Planning assumption; authority-specific schedule unconfirmed.
+**Status:** Conditional implementation assumption for #202, pending owner ratification; authority-specific schedule unconfirmed. Not legal approval.
 
 ## Assumption
 
@@ -10,11 +10,21 @@ Plan to preserve attributable material procurement interactions, decisions, sign
 
 The research resolution found no general rule that every prompt or completion must be retained. It identified conditional minimums: at least six months for covered high-risk AI logs under the AI Act, subject to other applicable law; and at least three years after award for procurement documentation within Directive 2014/24/EU scope. Neither minimum establishes the authority's complete records schedule or applies universally.
 
+## Synthetic retention interpretation
+
+For synthetic crypto-shredding exercises only, a covered AI-log fixture may expire six calendar months after its recorded event; a procurement-document fixture may expire three calendar years after an explicitly supplied award date. These are minimum-based exercise assumptions, not approved maximum retention periods. Unknown types, unknown triggering dates, open cases without an award date, and held records have no automatic expiry. Do not assign the procurement period from insertion time.
+
+Independently expiring keys are scoped to one case, record type and record generation. No decrypted payload or key is assumed safe to retain in a replica cache after expiry. SQL backups and geo-secondary lag can preserve historical keys; live deletion cannot establish backup erasure. Any eventual real-use key custody and recovery procedure must separately address that risk.
+
 ## Impact and validation
 
 Retention settings and access policy remain unapproved. Before production, the authority's legal/records owner must identify the applicable schedule, record classes, periods, and access rules. The owner and schedule are unknown.
+
+**Validation owner:** Authority legal/records owner, identity unknown; product owner ratifies the delegated synthetic interpretation. **Trigger:** Before any real-data onboarding, schedule change or restoration of key-bearing backups. If minimum-based expiry is wrong, records could be destroyed too early; keep real-data mode refused and do not represent a synthetic expiry as compliance evidence.
 
 ## Sources
 
 - [Estonian AI and procurement recordkeeping duties for agent interactions](https://github.com/JoranBergfeld/procurement-automation/issues/20)
 - [Planning assumptions: AI classification, records and X-Road prerequisites](https://github.com/JoranBergfeld/procurement-automation/issues/23)
+- [#202 delegated crypto-shredding direction](https://github.com/JoranBergfeld/procurement-automation/issues/202)
+- [Ledger retention and case isolation](../decisions/ledger-retention-and-isolation.md)

@@ -37,6 +37,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [eForms notice validation](eforms-notice-validation.md)
 - [Foundry inference](foundry-inference.md) - conditional data boundary, served model and separate deployment quota assumptions.
 - [Shared synthetic resource deployment](shared-resource-deployment.md)
+- [Buyer clarification disclosure](buyer-clarification-disclosure.md) - conditional; human review, case authority and recipient eligibility need validation before non-synthetic use.
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)
 - [Negotiation policy](negotiation-policy.md) - legal interpretations assumed in lieu of legal review (not legal approval) that permit the live #142 rules, plus conditional assumptions on recorded context, periods, disclosure and legacy migration.
@@ -44,7 +45,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Regional recovery exercise](regional-recovery-exercise.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)
 - [Qualification report: protected oracle results](qualification-protected-results.md)
-- [Procurement records and retention](records-and-retention.md)
+- [Procurement records and retention](records-and-retention.md) - conditional #202 synthetic expiry interpretation pending ratification; authority schedule, holds, key custody and backup erasure remain unapproved.
 - [X-Road service scope and registration](xroad-service.md)
 - [X-Road A2A transport](xroad-a2a-transport.md) - conditional Security Server, intermediary failure, hosting, supplier trust and evidence assumptions; local stand-in only, unsigned fixtures isolated.
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)

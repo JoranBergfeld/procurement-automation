@@ -6,6 +6,8 @@ Each topic record identifies its status, decision, context, consequences, open q
 
 ## Current records
 
+- [Fixture seed boundary](fixture-seed-boundary.md) - partial access, limits, offer, review and award fixture extraction and CI ratchet under delegation, pending owner ratification; workspace-wide profile and zero-fixture enforcement remain open.
+- [Ledger retention and case isolation](ledger-retention-and-isolation.md) - partial synthetic #202 implementation pending owner ratification; disposable SQL RLS/shredding/integrity observed, while production routing, Azure qualification, backup erasure and Entra case roles remain open.
 - [Product measurement context and SME declarations](product-measurement-context.md) - synthetic implementation pending owner ratification; live register, real-use acceptance and single-case evidence remain open.
 - [Resource naming migration](resource-naming-migration.md) - four-character fresh defaults and explicit live-name adoption under delegation, pending owner ratification; fresh-subscription creation, access and #140 recreation remain open.
 - [Review-application register](review-application-register.md) - synthetic officer-entered register and coverage, pending owner ratification; authoritative source, legal review and real-use integration remain open.
@@ -48,7 +50,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 - [Contract dispute review, second-model judge and campaign evidence judging](oracle-dispute-review-and-ai-judge.md) - implemented for synthetic data; one contract amended under delegation, three kept; AI-judged qualitative results are labelled and are not a human review; awaits the owner's ratification.
 - [Seeded-defect lane and promotion signer](seeded-defect-lane-and-promotion.md) - delegated synthetic implementation; the lane is non-promotable evidence, not a promotion gate, and promotion accepts only its own workflow's attestation.
 - [Bilingual workspace keyboard and accessibility checks](bilingual-workspace-accessibility-checks.md) - delegated synthetic implementation; automated checks only, language review and specialist audit remain open.
-- [Buyer clarification agent](buyer-clarification-agent.md) - synthetic clarification implementation; its negotiation block is replaced by the negotiation policy below, and qualification remains open.
+- [Buyer clarification agent](buyer-clarification-agent.md) - partial #146 implementation pending owner ratification; case-scoped reviewed disclosures and exact-output approval, with production authority and qualification open. Its earlier negotiation block is replaced by the policy below.
 - [Negotiation policy](negotiation-policy.md) - documented assumptions, switchable by `NEGOTIATION_LEGAL_BASIS`, replace pending legal review as the gate's basis; #142 versioned rules in the live synthetic gate. Owner ratification pending; no legal approval recorded.
 - [Transparency campaign evidence](transparency-campaign-evidence.md) - synthetic implementation decision awaiting owner confirmation; delivery log as disclosure evidence, fixture alignment with the approved TRANS contracts and the reading of "initial" remain open.
 - [Review and award contract tenders](review-award-contract-tenders.md) - synthetic implementation decision awaiting owner confirmation; the review and award slices serve contract fixture tenders, and four contract disputes or product gaps remain open.
