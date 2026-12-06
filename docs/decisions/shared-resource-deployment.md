@@ -123,6 +123,33 @@ pull grants. Revoking other standing direct-write access, while preserving
 approved break-glass access, is an owner action. Until that is done the claim
 that these resources can be changed **only** by this pipeline is not enforced.
 
+### Legacy model retirement setup
+
+The [gated retirement](eu-model-deployments.md#legacy-model-retirement) of the
+non-EU `gpt-41-mini` deployment needs a third protected environment and
+identity. Shared promotion stays blocked at that step until both exist and the
+owner approves it. Federate a separate user-assigned managed identity to:
+
+```text
+repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:shared-retirement
+```
+
+Create `shared-retirement` with the same protection as `shared`: the repository
+owner as the sole required reviewer, self-review allowed, administrator bypass
+disabled, and only `main` as its deployment branch. The workflow checks these
+settings before the retirement job. Set `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and
+`AZURE_SUBSCRIPTION_ID` in that environment. The job rejects a client ID equal
+to the preview identity's, and the deploy job rejects one equal to the
+retirement identity's.
+
+| Principal | Role or actions | Scope |
+|---|---|---|
+| Retirement identity | Built-in `Reader`, plus a custom role with only `Microsoft.CognitiveServices/accounts/deployments/delete` | `rg-procurement-model-synthetic` / `Microsoft.CognitiveServices/accounts/aoai-procmatch-mtzvs` |
+| Preview and deploy identities | Built-in `Reader` | The same account, so plans can inventory the reviewed retirements |
+
+The retirement identity needs no deployment, what-if or role-assignment rights.
+Remove its delete grant after the retirement has succeeded.
+
 ## Evidence and remaining gaps
 
 - Read-only inventory on 2026-12-06 found Premium image registry
