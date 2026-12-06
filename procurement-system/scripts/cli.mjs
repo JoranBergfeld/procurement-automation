@@ -8,10 +8,11 @@ export function args(options) {
 const quote = (a) => (/[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
 
 // Real command runner. On Windows az is a .cmd shim, so it must run through the shell.
-export const runner = (command, commandArgs) =>
+// `env` adds variables for this command only (data.bicepparam reads its phase and release scope from the environment).
+export const runner = (command, commandArgs, env) =>
   new Promise((resolvePromise) => {
     const windows = process.platform === "win32";
-    const child = spawn(windows ? [command, ...commandArgs].map(quote).join(" ") : command, windows ? [] : commandArgs, { shell: windows });
+    const child = spawn(windows ? [command, ...commandArgs].map(quote).join(" ") : command, windows ? [] : commandArgs, { shell: windows, env: env ? { ...process.env, ...env } : process.env });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));

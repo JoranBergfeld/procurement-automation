@@ -11,16 +11,6 @@ param registryLoginServer string
 param agentVersion string
 param minReplicas int
 param frontDoorOriginMode string
-param frontDoorId string
-param deployApplication bool
-param runtimeIdentityId string
-param runtimePrincipalId string
-param runtimeClientId string
-param migrationIdentityId string
-param migrationClientId string
-param deploymentIdentityId string
-param deploymentClientId string
-param deploymentPrincipalId string
 param journeyIdentityId string
 param journeyPrincipalId string
 param journeyClientId string
@@ -33,10 +23,9 @@ param monitoringOwnerEmail string
 param monitoringActionGroupId string
 @secure()
 param syntheticAccessKey string
-param auth { mode: string, clientId: string, publicBaseUrl: string, bootstrapPlatformAdminOid: string, privilegedMfa: string }
+param authMode string
 param tags object
 
-var abbreviation = { test: 'tst', qualification: 'qual', 'prod-sim': 'psim' }[environmentName]
 var suffix = take(uniqueString(subscription().id, resourceGroup().id), 4)
 var names = environmentResourceNames(environmentName, locations, suffix, namingAdoption)
 
@@ -98,7 +87,8 @@ module monitoring 'monitoring.bicep' = [for (location, i) in locations: {
     allWorkspaceIds: workspaceIds
     allLocations: locations
     allInsightsIds: insightsIds
-    publisherPrincipalIds: [runtimePrincipalId, journeyPrincipalId]
+    // The runtime identity's grant is made from the data scope (runtime-grants.bicep).
+    publisherPrincipalIds: [journeyPrincipalId]
     alwaysOnRegions: minReplicas > 0 ? [location] : []
     actionGroupId: actionGroupId
     primary: i == 0
@@ -118,21 +108,8 @@ module vaultDns 'br/public:avm/res/network/private-dns-zone:0.8.1' = {
   }
 }
 
-module datastore 'datastore.bicep' = {
-  name: 'sql-datastore'
-  params: {
-    locations: locations
-    namePrefix: 'sql-procurement-${abbreviation}'
-    serverNameOverrides: names.sqlServers
-    failoverGroupNameOverride: names.sqlFailoverGroup
-    privateEndpointSubnetIds: [for (location, i) in locations: networks[i].outputs.subnetResourceIds[1]]
-    virtualNetworkIds: [for (location, i) in locations: networks[i].outputs.resourceId]
-    administratorPrincipalId: deploymentPrincipalId
-    tags: tags
-  }
-}
-
-// Both regions must reach either private SQL endpoint after a manual failover.
+// Both regions must reach either private SQL endpoint after a manual failover. The endpoints themselves are created
+// from the data scope; the peering carries no data-plane access on its own.
 resource regionalVnets 'Microsoft.Network/virtualNetworks@2024-05-01' existing = [for (location, i) in locations: {
   name: names.regions[i].network
 }]
@@ -162,12 +139,7 @@ module regions 'region.bicep' = [
       vaultDnsZoneId: vaultDns.outputs.resourceId
       workspaceId: workspaces[i].outputs.resourceId
       applicationInsightsConnectionString: monitoring[i].outputs.connectionString
-      runtimeIdentityId: runtimeIdentityId
-      runtimePrincipalId: runtimePrincipalId
-      runtimeClientId: runtimeClientId
-      sqlServer: datastore.outputs.server
-      sqlDatabase: datastore.outputs.database
-      sqlGeoPartners: datastore.outputs.geoPartners
+
       journeyIdentityId: journeyIdentityId
       journeyPrincipalId: journeyPrincipalId
       journeyClientId: journeyClientId
@@ -176,40 +148,14 @@ module regions 'region.bicep' = [
       imageReference: imageReference
       registryLoginServer: registryLoginServer
       agentVersion: agentVersion
-      minReplicas: minReplicas
       frontDoorOriginMode: frontDoorOriginMode
-      frontDoorId: frontDoorId
-      deployApplication: deployApplication
       syntheticAccessKey: syntheticAccessKey
-      auth: auth
+      authMode: authMode
       tags: tags
     }
   }
 ]
 
-module storageJobs 'storage-jobs.bicep' = {
-  name: 'sql-jobs'
-  params: {
-    location: locations[0]
-    resourceNames: names.storageJobs
-    environmentResourceId: regions[0].outputs.environmentId
-    imageReference: imageReference
-    registryLoginServer: registryLoginServer
-    primaryServer: datastore.outputs.primaryServer
-    secondaryServer: datastore.outputs.secondaryServer
-    geoPartners: datastore.outputs.geoPartners
-    database: datastore.outputs.database
-    runtimeIdentityId: runtimeIdentityId
-    runtimeClientId: runtimeClientId
-    migrationIdentityId: migrationIdentityId
-    migrationClientId: migrationClientId
-    deploymentIdentityId: deploymentIdentityId
-    deploymentClientId: deploymentClientId
-    tags: tags
-  }
-}
-
-// Primary region only: the cost is per resource group, not per region.
 module costAlertRules 'cost-alerts.bicep' = if (costAlerts.enabled) {
   name: 'cost-alerts'
   params: {
@@ -236,14 +182,12 @@ module costAlertRules 'cost-alerts.bicep' = if (costAlerts.enabled) {
   }
 }
 
-output appNames string[] = [for (location, i) in locations: regions[i].outputs.appName]
+// The workspaces are deployed from the data scope; their names are fixed by the shared naming module.
+output appNames string[] = [for (location, i) in locations: names.regions[i].app]
 output journeyJobNames string[] = [for (location, i) in locations: regions[i].outputs.journeyJobName]
 output campaignJobNames string[] = [for (location, i) in locations: regions[i].outputs.campaignJobName]
-output storageJobNames string[] = storageJobs.outputs.names
-output sqlServer string = datastore.outputs.server
 output monitoringDrillJobName string = regions[0].outputs.monitoringDrillJobName
 output monitoringDrillJobNames string[] = [for (location, i) in locations: regions[i].outputs.monitoringDrillJobName]
-output healthProbeJobNames string[] = [for (location, i) in locations: regions[i].outputs.healthProbeJobName]
 output applicationInsightsResourceId string = monitoring[0].outputs.resourceId
 output applicationInsightsResourceIds string[] = [for (location, i) in locations: monitoring[i].outputs.resourceId]
 output monitoringWorkspaceResourceIds string[] = [for (location, i) in locations: workspaces[i].outputs.resourceId]

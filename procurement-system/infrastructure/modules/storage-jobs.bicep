@@ -13,12 +13,12 @@ param runtimeIdentityId string
 param runtimeClientId string
 param migrationIdentityId string
 param migrationClientId string
-param deploymentIdentityId string
-param deploymentClientId string
+param bootstrapIdentityId string
+param bootstrapClientId string
 param tags object
 
 var configurations = [
-  { suffix: 'bootstrap', store: 'bootstrap', command: 'bootstrap', identity: deploymentIdentityId, client: deploymentClientId }
+  { suffix: 'bootstrap', store: 'bootstrap', command: 'bootstrap', identity: bootstrapIdentityId, client: bootstrapClientId }
   { suffix: 'migrate', store: 'migrate', command: 'migrate', identity: migrationIdentityId, client: migrationClientId }
   // Job names are capped at 32 characters, so the name suffix is short; the store tag keeps the full role.
   { suffix: 'probe-rt', store: 'probe-runtime', command: 'probe', identity: runtimeIdentityId, client: runtimeClientId }

@@ -1,74 +1,60 @@
 targetScope = 'resourceGroup'
 
-import { environmentResourceNames } from 'modules/resource-names.bicep'
+// The azd entry point. It deploys exactly one of two shapes, chosen by sqlIdentitySplit (PROCUREMENT_SQL_IDENTITY_SPLIT):
+//   disabled (default) - single-stage/main.bicep, today's single-stage environment frozen at main 85fa89c, deployed
+//                        by the release identity including SQL. Kept only until every environment is cut over (#192).
+//   enabled            - release.bicep, the release scope that holds nothing able to reach the SQL data plane; the
+//                        owner-gated data custodian deploys data.bicep separately.
+// See docs/decisions/ci-sql-identity-separation.md.
 
 @description('Synthetic environment, promoted in this order: test, qualification, prod-sim. prod-sim is an isolated stand-in, not production.')
 @allowed(['test', 'qualification', 'prod-sim'])
 param environmentName string
 
-@description('Cost allocation identifier. The interim synthetic default is pending owner ratification.')
+@description('disabled keeps the single-stage environment the release identity deploys, SQL included. enabled deploys only the release scope; switch an environment only after the owner cut-over (#192), and do not switch it back.')
+@allowed(['disabled', 'enabled'])
+param sqlIdentitySplit string = 'disabled'
+
 @minLength(1)
 param costCenter string = 'procurement-synthetic'
 
-@description('Accountable team or role, not a personal email address.')
 @minLength(1)
 param owner string = 'JoranBergfeld'
 
-@description('Primary region. Decision #29/#39: Sweden Central.')
 param primaryLocation string = 'swedencentral'
-
-@description('Warm-standby region for qualification and prod-sim. Decision #39 named West Europe, but its SQL is ProvisioningDisabled for the sandbox subscription, so France Central is used until the region is revisited.')
 param standbyLocation string = 'francecentral'
-
-@description('Deploy the warm-standby region. Defaults to on for qualification and prod-sim, off for the single-region test environment.')
 param deployStandby bool = environmentName != 'test'
-
-@description('Release image referenced by digest only: <registry>/<repository>@sha256:<64 hex>. Tags are rejected.')
 param imageReference string
-
-@description('Agent version recorded with the release.')
 param agentVersion string
-
-@description('Resource ID of the shared Premium container registry holding attested images.')
 param containerRegistryResourceId string
 
-@description('GitHub repository trusted for OIDC deployment, as owner/name.')
+@description('Single-stage only: GitHub repository trusted for OIDC deployment, as owner/name.')
 param githubRepository string = 'JoranBergfeld/procurement-automation'
 
-@description('Minimum replicas per region. Defaults to 0 for the single-region test environment and 1 where a warm standby must stay running.')
 @minValue(0)
 param minReplicas int = environmentName == 'test' ? 0 : 1
 
-@description('Keep disabled until real-user authentication and origin restrictions are deployed and exposure is approved. Enabled makes app ingress reachable at the internal environment boundary, not the public internet.')
 @allowed(['disabled', 'enabled'])
 param frontDoorOriginMode string = 'disabled'
 
-@description('The Front Door profile ID (properties.frontDoorId) the origin accepts in X-Azure-FDID. Required when frontDoorOriginMode is enabled; unused otherwise.')
+@description('Single-stage only; with the split it is a data-scope parameter.')
 param frontDoorId string = ''
 
-@description('Foundry inference for the government agents and the synthetic actors of the campaign (decision: foundry-agent-runtime). Access is granted separately by foundry-access.bicep; an environment without it fails closed.')
 param foundryOpenAiEndpoint string = ''
-
-@description('Centrally configured model deployment. A change is a new release, never an automatic upgrade.')
 param foundryModelDeployment string = 'gpt-4.1-mini'
 param foundryModelName string = 'gpt-4.1-mini'
 param foundryModelVersion string = '2025-04-14'
-@description('Defaults to the existing product deployment until shared promotion creates the dedicated actor deployment. Opt in only after verifying that deployment.')
 param campaignModelDeployment string = foundryModelDeployment
 param campaignModelName string = foundryModelName
 param campaignModelVersion string = foundryModelVersion
-
-@description('Login server of the protected campaign evidence registry (evidence-registry.bicep). Without it the campaign job refuses to run: a campaign without preserved evidence is not run.')
 param evidenceRegistryLoginServer string = ''
 
 @secure()
-@description('Interim human notification destination. Supply through an environment secret, not committed parameters. Required unless monitoringActionGroupId is supplied.')
 param monitoringOwnerEmail string = ''
 
-@description('Landing-zone-owned action group to replace the interim procurement notification group.')
 param monitoringActionGroupId string = ''
 
-@description('datastore provisions everything except the application revisions and the journey and campaign jobs, so the release can migrate the schema (and wait for geo-replication) before any revision of it exists; application then deploys the revisions. A manual provision deploys everything.')
+@description('Single-stage only; with the split the data custodian deploys the data scope per phase.')
 @allowed(['datastore', 'application'])
 param deploymentPhase string = 'application'
 
@@ -78,208 +64,143 @@ param deploymentPhase string = 'application'
 @description('Synthetic access key required on every request in private mode. Generated by azd; never a real credential.')
 param syntheticAccessKey string
 
-@description('mock keeps the fixture identities (no sign-in). entra signs people in with the environment\'s single-tenant app registration (scripts/entra-app-registration.ps1) and moves the fixture identities to an internal harness port used only by the journey and campaign jobs.')
 @allowed(['mock', 'entra'])
 param authMode string = 'mock'
 
-@description('Application (client) ID of this environment\'s app registration. Required when authMode is entra.')
+@description('Single-stage only; with the split the sign-in settings are data-scope parameters.')
 param entraClientId string = ''
 
-@description('Public https origin people sign in through (the Front Door host from #132); the redirect URI is <origin>/auth/callback. Required when authMode is entra.')
+@description('Single-stage only; with the split the sign-in settings are data-scope parameters.')
 param publicBaseUrl string = ''
 
-@description('Object ID of the member user who becomes the first platform administrator when none exists yet. Optional.')
+@description('Single-stage only; with the split the sign-in settings are data-scope parameters.')
 param entraBootstrapPlatformAdminOid string = ''
 
-@description('require-amr refuses privileged sign-ins whose token lacks the mfa method; tenant-policy relies on Conditional Access instead.')
+@description('Single-stage only; with the split the sign-in settings are data-scope parameters.')
 @allowed(['require-amr', 'tenant-policy'])
 param entraPrivilegedMfa string = 'require-amr'
 
-@description('Name of the separately bootstrapped release identity in this resource group. When supplied, its tags are merged with the cost tags; its other properties are untouched.')
 param releaseIdentityName string = ''
 
-@description('Gated daily cost alerts routed to the monitoring action group; disabled until the owner ratifies thresholds and grants the collector Cost Management Reader (#192).')
 @allowed(['disabled', 'enabled'])
 param costAlertsMode string = 'disabled'
 
-@description('ISO 4217 currency of the cost thresholds. Required when cost alerts are enabled.')
 param costCurrency string = ''
-
-@description('Whole-unit daily cost of this resource group above which an alert is raised. Required when cost alerts are enabled.')
 param costDailyThreshold string = ''
-
-@description('Anomaly when the latest day exceeds this percentage of the preceding mean, for example 150. Required when cost alerts are enabled.')
 param costAnomalyPercent string = ''
-
-@description('Whole-unit daily cost below which no anomaly is raised. Required when cost alerts are enabled.')
 param costAnomalyFloor string = ''
 
-var imageParts = split(imageReference, '@')
-var imageName = imageParts[0]
-var imageDigest = length(imageParts) == 2 ? imageParts[1] : ''
-var imageIsDigestOnly = length(imageParts) == 2 && startsWith(imageDigest, 'sha256:') && length(imageDigest) == 71 && !contains(last(split(imageName, '/')), ':')
-var imageRegistry = first(split(imageName, '/'))
+var splitEnabled = sqlIdentitySplit == 'enabled'
 
-var registrySubscription = split(containerRegistryResourceId, '/')[2]
-var registryResourceGroup = split(containerRegistryResourceId, '/')[4]
-var registryName = last(split(containerRegistryResourceId, '/'))
-var sharedResources = loadJsonContent('shared-resources.json')
-var adoptionInventory = loadJsonContent('resource-adoptions.json')
-var adoptionKey = '${toLower(subscription().subscriptionId)}/${toLower(resourceGroup().name)}'
-var scopeAdoption = adoptionInventory.environments[?adoptionKey] ?? {}
-var namingAdoption = (scopeAdoption[?'environmentName'] ?? environmentName) != environmentName ? fail('The resource group is adopted for a different environment') : scopeAdoption
-var resourceSuffix = take(uniqueString(subscription().id, resourceGroup().id), 4)
-var resourceNames = environmentResourceNames(environmentName, deployStandby ? [primaryLocation, standbyLocation] : [primaryLocation], resourceSuffix, namingAdoption)
-var resolvedFoundryEndpoint = empty(foundryOpenAiEndpoint) ? 'https://${sharedResources.foundry.accountName}.openai.azure.com/' : foundryOpenAiEndpoint
-var resolvedEvidenceRegistry = empty(evidenceRegistryLoginServer) ? '${sharedResources.targets[1].expected[0].name}.azurecr.io' : evidenceRegistryLoginServer
-
-resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = {
-  scope: resourceGroup(registrySubscription, registryResourceGroup)
-  name: registryName
-}
-
-var tags = {
-  'cost-center': costCenter
-  owner: owner
-  'azd-env-name': environmentName
-  'procurement-environment': environmentName
-  'data-classification': 'synthetic-only'
-  'real-ria-connection': 'false'
-  'not-production': 'true'
-}
-
-// Merged rather than replaced: the tags resource overwrites every tag on its scope.
-resource groupTags 'Microsoft.Resources/tags@2024-03-01' = {
-  name: 'default'
-  properties: { tags: union(resourceGroup().tags ?? {}, tags) }
-}
-
-resource releaseIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = if (!empty(releaseIdentityName)) {
-  name: releaseIdentityName
-}
-
-resource releaseIdentityTags 'Microsoft.Resources/tags@2024-03-01' = if (!empty(releaseIdentityName)) {
-  name: 'default'
-  scope: releaseIdentity
-  properties: { tags: union(releaseIdentity.?tags ?? {}, tags) }
-}
-
-var costAlertsEnabled = costAlertsMode == 'enabled'
-var costThresholdsSupplied = !empty(costDailyThreshold) && !empty(costAnomalyPercent) && !empty(costAnomalyFloor)
-var costAlertSettings = {
-  enabled: costAlertsEnabled
-  currency: !costAlertsEnabled ? '' : length(costCurrency) == 3 ? toUpper(costCurrency) : fail('costCurrency must be an ISO 4217 code when cost alerts are enabled')
-  dailyThreshold: !costAlertsEnabled ? 0 : costThresholdsSupplied ? int(costDailyThreshold) : fail('Cost alert thresholds are required when cost alerts are enabled')
-  anomalyPercent: !costAlertsEnabled ? 0 : costThresholdsSupplied ? int(costAnomalyPercent) : fail('Cost alert thresholds are required when cost alerts are enabled')
-  anomalyFloor: !costAlertsEnabled ? 0 : costThresholdsSupplied ? int(costAnomalyFloor) : fail('Cost alert thresholds are required when cost alerts are enabled')
-}
-
-module identities 'modules/identities.bicep' = {
-  name: 'procurement-${environmentName}-identities'
+module singleStage 'single-stage/main.bicep' = if (!splitEnabled) {
+  name: 'procurement-${environmentName}-single-stage'
   params: {
     environmentName: environmentName
-    location: primaryLocation
-    githubRepository: githubRepository
-    resourceNames: resourceNames.identities
-    costCollection: costAlertsEnabled
-    tags: tags
-  }
-}
-
-// AcrPull must exist before any app or job revision pulls the image, so grants use the pre-created identities.
-module registryAccess 'modules/registry-access.bicep' = {
-  name: 'procurement-${environmentName}-registry-access'
-  scope: resourceGroup(registrySubscription, registryResourceGroup)
-  params: {
-    registryName: registryName
-    pullPrincipalIds: concat([identities.outputs.runtimePrincipalId, identities.outputs.journeyPrincipalId, identities.outputs.deploymentPrincipalId, identities.outputs.migrationPrincipalId], costAlertsEnabled ? [identities.outputs.costPrincipalId] : [])
-  }
-}
-
-module environment 'modules/environment.bicep' = {
-  name: 'procurement-${environmentName}'
-  dependsOn: [registryAccess]
-  params: {
-    environmentName: environmentName
-    namingAdoption: namingAdoption
-    locations: deployStandby ? [primaryLocation, standbyLocation] : [primaryLocation]
-    imageReference: imageIsDigestOnly ? imageReference : fail('imageReference must be <registry>/<repository>@sha256:<64 hex> without a tag')
-    registryLoginServer: imageRegistry == registry.properties.loginServer ? registry.properties.loginServer : fail('imageReference must come from the configured container registry')
+    costCenter: costCenter
+    owner: owner
+    primaryLocation: primaryLocation
+    standbyLocation: standbyLocation
+    deployStandby: deployStandby
+    imageReference: imageReference
     agentVersion: agentVersion
+    containerRegistryResourceId: containerRegistryResourceId
+    githubRepository: githubRepository
     minReplicas: minReplicas
     frontDoorOriginMode: frontDoorOriginMode
-    frontDoorId: frontDoorOriginMode == 'enabled' && empty(frontDoorId) ? fail('frontDoorId is required when frontDoorOriginMode is enabled') : frontDoorId
-    deployApplication: deploymentPhase == 'application'
-    runtimeIdentityId: identities.outputs.runtimeIdentityId
-    runtimePrincipalId: identities.outputs.runtimePrincipalId
-    runtimeClientId: identities.outputs.runtimeClientId
-    migrationIdentityId: identities.outputs.migrationIdentityId
-    migrationClientId: identities.outputs.migrationClientId
-    deploymentIdentityId: identities.outputs.deploymentIdentityId
-    deploymentClientId: identities.outputs.deploymentClientId
-    deploymentPrincipalId: identities.outputs.deploymentPrincipalId
-    journeyIdentityId: identities.outputs.journeyIdentityId
-    journeyPrincipalId: identities.outputs.journeyPrincipalId
-    journeyClientId: identities.outputs.journeyClientId
-    costAlerts: union(costAlertSettings, {
-      identityId: identities.outputs.costIdentityId
-      principalId: identities.outputs.costPrincipalId
-      clientId: identities.outputs.costClientId
-    })
-    foundry: {
-      endpoint: resolvedFoundryEndpoint
-      deployment: foundryModelDeployment
-      modelName: foundryModelName
-      modelVersion: foundryModelVersion
-      campaignDeployment: campaignModelDeployment
-      campaignModelName: campaignModelName
-      campaignModelVersion: campaignModelVersion
-    }
-    evidenceRegistryLoginServer: resolvedEvidenceRegistry
+    frontDoorId: frontDoorId
+    foundryOpenAiEndpoint: foundryOpenAiEndpoint
+    foundryModelDeployment: foundryModelDeployment
+    foundryModelName: foundryModelName
+    foundryModelVersion: foundryModelVersion
+    campaignModelDeployment: campaignModelDeployment
+    campaignModelName: campaignModelName
+    campaignModelVersion: campaignModelVersion
+    evidenceRegistryLoginServer: evidenceRegistryLoginServer
+    monitoringOwnerEmail: monitoringOwnerEmail
+    monitoringActionGroupId: monitoringActionGroupId
+    deploymentPhase: deploymentPhase
+    syntheticAccessKey: syntheticAccessKey
+    authMode: authMode
+    entraClientId: entraClientId
+    publicBaseUrl: publicBaseUrl
+    entraBootstrapPlatformAdminOid: entraBootstrapPlatformAdminOid
+    entraPrivilegedMfa: entraPrivilegedMfa
+    releaseIdentityName: releaseIdentityName
+    costAlertsMode: costAlertsMode
+    costCurrency: costCurrency
+    costDailyThreshold: costDailyThreshold
+    costAnomalyPercent: costAnomalyPercent
+    costAnomalyFloor: costAnomalyFloor
+  }
+}
+
+module release 'release.bicep' = if (splitEnabled) {
+  name: 'procurement-${environmentName}-release'
+  params: {
+    environmentName: environmentName
+    costCenter: costCenter
+    owner: owner
+    primaryLocation: primaryLocation
+    standbyLocation: standbyLocation
+    deployStandby: deployStandby
+    imageReference: imageReference
+    agentVersion: agentVersion
+    containerRegistryResourceId: containerRegistryResourceId
+    minReplicas: minReplicas
+    frontDoorOriginMode: frontDoorOriginMode
+    foundryOpenAiEndpoint: foundryOpenAiEndpoint
+    foundryModelDeployment: foundryModelDeployment
+    foundryModelName: foundryModelName
+    foundryModelVersion: foundryModelVersion
+    campaignModelDeployment: campaignModelDeployment
+    campaignModelName: campaignModelName
+    campaignModelVersion: campaignModelVersion
+    evidenceRegistryLoginServer: evidenceRegistryLoginServer
     monitoringOwnerEmail: monitoringOwnerEmail
     monitoringActionGroupId: monitoringActionGroupId
     syntheticAccessKey: syntheticAccessKey
-    auth: authMode == 'entra'
-      ? {
-          mode: 'entra'
-          clientId: entraClientId != '' ? entraClientId : fail('entraClientId is required when authMode is entra')
-          publicBaseUrl: startsWith(publicBaseUrl, 'https://') ? publicBaseUrl : fail('publicBaseUrl must be an https origin when authMode is entra')
-          bootstrapPlatformAdminOid: entraBootstrapPlatformAdminOid
-          privilegedMfa: entraPrivilegedMfa
-        }
-      : { mode: 'mock', clientId: '', publicBaseUrl: '', bootstrapPlatformAdminOid: '', privilegedMfa: entraPrivilegedMfa }
-    tags: tags
+    authMode: authMode
+    releaseIdentityName: releaseIdentityName
+    costAlertsMode: costAlertsMode
+    costCurrency: costCurrency
+    costDailyThreshold: costDailyThreshold
+    costAnomalyPercent: costAnomalyPercent
+    costAnomalyFloor: costAnomalyFloor
   }
 }
 
+output PROCUREMENT_SQL_IDENTITY_SPLIT string = sqlIdentitySplit
 output AZURE_LOCATION string = primaryLocation
 output PROCUREMENT_ENVIRONMENT string = environmentName
-output RESOURCE_NAMES object = resourceNames
 output AZURE_RESOURCE_GROUP string = resourceGroup().name
 output RELEASE_IMAGE string = imageReference
-output PRIMARY_APP_NAME string = environment.outputs.appNames[0]
-output JOURNEY_JOB_NAME string = environment.outputs.journeyJobNames[0]
-output CAMPAIGN_JOB_NAME string = environment.outputs.campaignJobNames[0]
-output CAMPAIGN_EVIDENCE_REGISTRY string = resolvedEvidenceRegistry
-output STANDBY_APP_NAME string = deployStandby ? environment.outputs.appNames[1] : ''
-output STANDBY_JOURNEY_JOB_NAME string = deployStandby ? environment.outputs.journeyJobNames[1] : ''
-output DEPLOYMENT_IDENTITY_CLIENT_ID string = identities.outputs.deploymentClientId
-output OIDC_SUBJECT string = identities.outputs.oidcSubject
-output SQL_SERVER string = environment.outputs.sqlServer
-output STORAGE_JOB_NAMES array = environment.outputs.storageJobNames
-output SQL_BOOTSTRAP_JOB_NAME string = environment.outputs.storageJobNames[0]
-output SQL_MIGRATION_JOB_NAME string = environment.outputs.storageJobNames[1]
-output SQL_RUNTIME_PROBE_JOB_NAME string = environment.outputs.storageJobNames[2]
-output SQL_MIGRATION_PROBE_JOB_NAME string = environment.outputs.storageJobNames[3]
-output APPLICATION_INSIGHTS_RESOURCE_ID string = environment.outputs.applicationInsightsResourceId
-output APPLICATION_INSIGHTS_RESOURCE_IDS string[] = environment.outputs.applicationInsightsResourceIds
-output MONITORING_WORKSPACE_RESOURCE_IDS string[] = environment.outputs.monitoringWorkspaceResourceIds
-output MONITORING_DRILL_JOB_NAME string = environment.outputs.monitoringDrillJobName
-output MONITORING_DRILL_JOB_NAMES string[] = environment.outputs.monitoringDrillJobNames
-output HEALTH_PROBE_JOB_NAMES string[] = environment.outputs.healthProbeJobNames
-output MONITORING_ALERT_RESOURCE_IDS string[] = flatten(environment.outputs.monitoringAlertResourceIdsByRegion)
-output MONITORING_ACTION_GROUP_RESOURCE_ID string = environment.outputs.monitoringActionGroupResourceId
-output COST_ALERT_RESOURCE_IDS string[] = environment.outputs.costAlertResourceIds
-output COST_JOB_NAME string = environment.outputs.costJobName
-output MONITORING_WORKBOOK_RESOURCE_ID string = environment.outputs.monitoringWorkbookResourceId
-output MONITORING_WORKBOOK_RESOURCE_IDS string[] = environment.outputs.monitoringWorkbookResourceIds
+output RESOURCE_NAMES object = splitEnabled ? release!.outputs.RESOURCE_NAMES : singleStage!.outputs.RESOURCE_NAMES
+output PRIMARY_APP_NAME string = splitEnabled ? release!.outputs.PRIMARY_APP_NAME : singleStage!.outputs.PRIMARY_APP_NAME
+output JOURNEY_JOB_NAME string = splitEnabled ? release!.outputs.JOURNEY_JOB_NAME : singleStage!.outputs.JOURNEY_JOB_NAME
+output CAMPAIGN_JOB_NAME string = splitEnabled ? release!.outputs.CAMPAIGN_JOB_NAME : singleStage!.outputs.CAMPAIGN_JOB_NAME
+output CAMPAIGN_EVIDENCE_REGISTRY string = splitEnabled ? release!.outputs.CAMPAIGN_EVIDENCE_REGISTRY : singleStage!.outputs.CAMPAIGN_EVIDENCE_REGISTRY
+output STANDBY_APP_NAME string = splitEnabled ? release!.outputs.STANDBY_APP_NAME : singleStage!.outputs.STANDBY_APP_NAME
+output STANDBY_JOURNEY_JOB_NAME string = splitEnabled ? release!.outputs.STANDBY_JOURNEY_JOB_NAME : singleStage!.outputs.STANDBY_JOURNEY_JOB_NAME
+output APPLICATION_INSIGHTS_RESOURCE_ID string = splitEnabled ? release!.outputs.APPLICATION_INSIGHTS_RESOURCE_ID : singleStage!.outputs.APPLICATION_INSIGHTS_RESOURCE_ID
+output APPLICATION_INSIGHTS_RESOURCE_IDS string[] = splitEnabled ? release!.outputs.APPLICATION_INSIGHTS_RESOURCE_IDS : singleStage!.outputs.APPLICATION_INSIGHTS_RESOURCE_IDS
+output MONITORING_WORKSPACE_RESOURCE_IDS string[] = splitEnabled ? release!.outputs.MONITORING_WORKSPACE_RESOURCE_IDS : singleStage!.outputs.MONITORING_WORKSPACE_RESOURCE_IDS
+output MONITORING_DRILL_JOB_NAME string = splitEnabled ? release!.outputs.MONITORING_DRILL_JOB_NAME : singleStage!.outputs.MONITORING_DRILL_JOB_NAME
+output MONITORING_DRILL_JOB_NAMES string[] = splitEnabled ? release!.outputs.MONITORING_DRILL_JOB_NAMES : singleStage!.outputs.MONITORING_DRILL_JOB_NAMES
+output MONITORING_ALERT_RESOURCE_IDS string[] = splitEnabled ? release!.outputs.MONITORING_ALERT_RESOURCE_IDS : singleStage!.outputs.MONITORING_ALERT_RESOURCE_IDS
+output MONITORING_ACTION_GROUP_RESOURCE_ID string = splitEnabled ? release!.outputs.MONITORING_ACTION_GROUP_RESOURCE_ID : singleStage!.outputs.MONITORING_ACTION_GROUP_RESOURCE_ID
+output COST_ALERT_RESOURCE_IDS string[] = splitEnabled ? release!.outputs.COST_ALERT_RESOURCE_IDS : singleStage!.outputs.COST_ALERT_RESOURCE_IDS
+output COST_JOB_NAME string = splitEnabled ? release!.outputs.COST_JOB_NAME : singleStage!.outputs.COST_JOB_NAME
+output MONITORING_WORKBOOK_RESOURCE_ID string = splitEnabled ? release!.outputs.MONITORING_WORKBOOK_RESOURCE_ID : singleStage!.outputs.MONITORING_WORKBOOK_RESOURCE_ID
+output MONITORING_WORKBOOK_RESOURCE_IDS string[] = splitEnabled ? release!.outputs.MONITORING_WORKBOOK_RESOURCE_IDS : singleStage!.outputs.MONITORING_WORKBOOK_RESOURCE_IDS
+// The owner-gated data scope; empty while the environment is single-stage.
+output DATA_RESOURCE_GROUP string = splitEnabled ? release!.outputs.DATA_RESOURCE_GROUP : ''
+// Single-stage only: with the split these live in the data scope and come from its deployment outputs.
+output HEALTH_PROBE_JOB_NAMES string[] = splitEnabled ? [] : singleStage!.outputs.HEALTH_PROBE_JOB_NAMES
+output DEPLOYMENT_IDENTITY_CLIENT_ID string = splitEnabled ? '' : singleStage!.outputs.DEPLOYMENT_IDENTITY_CLIENT_ID
+output OIDC_SUBJECT string = splitEnabled ? '' : singleStage!.outputs.OIDC_SUBJECT
+output SQL_SERVER string = splitEnabled ? '' : singleStage!.outputs.SQL_SERVER
+output STORAGE_JOB_NAMES array = splitEnabled ? [] : singleStage!.outputs.STORAGE_JOB_NAMES
+output SQL_BOOTSTRAP_JOB_NAME string = splitEnabled ? '' : singleStage!.outputs.SQL_BOOTSTRAP_JOB_NAME
+output SQL_MIGRATION_JOB_NAME string = splitEnabled ? '' : singleStage!.outputs.SQL_MIGRATION_JOB_NAME
+output SQL_RUNTIME_PROBE_JOB_NAME string = splitEnabled ? '' : singleStage!.outputs.SQL_RUNTIME_PROBE_JOB_NAME
+output SQL_MIGRATION_PROBE_JOB_NAME string = splitEnabled ? '' : singleStage!.outputs.SQL_MIGRATION_PROBE_JOB_NAME

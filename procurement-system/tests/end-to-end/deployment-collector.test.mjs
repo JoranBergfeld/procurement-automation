@@ -25,7 +25,7 @@ function collectReport(environments, failures = {}) {
       process.stdout = new EventEmitter();
       process.stderr = new EventEmitter();
       queueMicrotask(() => {
-        const environment = /rg-procurement-(.+?)-ab12 /.exec(call + " ")?.[1];
+        const environment = /rg-procurement-(.+?)-ab12(?:-data)? /.exec(call + " ")?.[1];
         const failure = failures[environment];
         if (call.includes("account show")) {
           process.stdout.emit("data", ${JSON.stringify(SUB)});
@@ -131,7 +131,11 @@ test("the collector reads ARM state read-only with an explicit subscription and 
     assert.equal(call[0], "az");
     assert.ok(call.some((a) => a === "list" || a === "show"), `non read-only call: ${call.join(" ")}`);
     assert.equal(call[call.indexOf("--subscription") + 1], SUB);
-    assert.equal(call[call.indexOf("--resource-group") + 1], "rg-procurement-qualification-synthetic");
+    const group = call[call.indexOf("--resource-group") + 1];
+    assert.ok(["rg-procurement-qualification-synthetic", "rg-procurement-qualification-synthetic-data"].includes(group), group);
+    // The officer workspaces and SQL-capable identities live only in the owner-gated data scope.
+    if (call[1] === "containerapp") assert.equal(group, "rg-procurement-qualification-synthetic-data");
+    if (call[1] === "keyvault") assert.equal(group, "rg-procurement-qualification-synthetic");
   }
   assert.equal(observed.complete, true);
   assert.deepEqual(observed.regions.map((r) => [r.location, r.role]), [["swedencentral", "primary"], ["westeurope", "warm-standby"]]);
