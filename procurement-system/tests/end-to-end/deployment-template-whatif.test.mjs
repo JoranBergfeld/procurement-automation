@@ -29,7 +29,30 @@ const principal = "00000000-0000-0000-0000-000000000001";
 const environments = [
   { name: "test", abbreviation: "tst", locations: ["swedencentral"] },
   { name: "qualification", abbreviation: "qual", locations: ["swedencentral", "francecentral"] },
+  { name: "prod-sim", abbreviation: "psim", locations: ["swedencentral", "francecentral"] },
 ];
+
+// environment.bicep always passes the selected SQL names to datastore.bicep. Nested validation does not reach that module, and a
+// single-region list once made the inactive secondary database resolve to the primary's ID (promotion run 47649629079).
+const datastoreNameSets = (environment) => {
+  const adoption = environmentAdoption(environment.name, subscriptionId);
+  const regions = environment.locations.map((_, i) => (i === 0 ? "pri" : "sby"));
+  return [
+    ...(adoption ? [{ label: "adopted", servers: regions.map((region, i) => `sql-procurement-${environment.abbreviation}-${region}-${i === 0 ? adoption.suffix : adoption.secondarySqlSuffix}`),
+      failoverGroup: `sql-procurement-${environment.abbreviation}-fog` }] : []),
+    { label: "fresh", servers: regions.map((region) => `sql-procurement-${environment.abbreviation}-${region}-wxyz`), failoverGroup: `sql-procurement-${environment.abbreviation}-fog-wxyz` },
+  ];
+};
+
+const datastoreParameters = (environment, names) => {
+  const group = `/subscriptions/${subscriptionId}/resourceGroups/${environmentResourceGroup(environment.name, subscriptionId)}`;
+  const networks = environment.locations.map((location) => `${group}/providers/Microsoft.Network/virtualNetworks/vnet-procurement-${environment.abbreviation}-${location}`);
+  return {
+    locations: environment.locations, namePrefix: `sql-procurement-${environment.abbreviation}`, serverNameOverrides: names.servers,
+    failoverGroupNameOverride: names.failoverGroup, privateEndpointSubnetIds: networks.map((network) => `${network}/subnets/data`),
+    virtualNetworkIds: networks, administratorPrincipalId: principal, tags: {},
+  };
+};
 
 const mainParameters = (environment) => ({
   environmentName: environment.name, imageReference, agentVersion: "whatif", containerRegistryResourceId: registryId,
@@ -85,4 +108,16 @@ for (const environment of environments) {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  for (const names of datastoreNameSets(environment)) {
+    test(`the ${environment.name} datastore validates with ${names.label} SQL names`, { skip, timeout: 600_000 }, async () => {
+      const directory = await mkdtemp(join(tmpdir(), "procurement-datastore-"));
+      try {
+        const result = await deploymentCheck("validate", directory, environment, "modules/datastore.bicep", datastoreParameters(environment, names));
+        assert.equal(result.properties.provisioningState, "Succeeded", JSON.stringify(result.error));
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
+  }
 }
