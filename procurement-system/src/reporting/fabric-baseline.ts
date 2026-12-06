@@ -132,7 +132,19 @@ function classifyComparisonRow(row: Record<string, unknown>): ComparisonRowClass
 // Classifies every published comparison row per KPI so a missing system or baseline value is counted, never hidden.
 // A row counts as compared only when a system value sits beside a baseline value drawn from at least one admitted comparator.
 export function summariseBaselineComparisonRows(rows: Record<string, unknown>[]) {
-  const supplied = rows.filter((row) => row.dataset !== "NO-SYSTEM-DATA" && typeof row.case_id === "string" && !!row.case_id);
+  const placeholder = (row: Record<string, unknown>) => row.dataset === "NO-SYSTEM-DATA" && row.case_id === null;
+  const realIdentity = (row: Record<string, unknown>) => row.dataset !== "NO-SYSTEM-DATA" && nonEmptyId(row.dataset) &&
+    nonEmptyId(row.case_id);
+  const placeholders = rows.filter(placeholder);
+  const supplied = rows.filter(realIdentity);
+  const malformedIdentity = rows.length - placeholders.length - supplied.length;
+  const seen = new Set<string>();
+  let duplicateIdentity = 0;
+  for (const row of [...placeholders, ...supplied]) {
+    const key = JSON.stringify([row.dataset, row.case_id, row.metric]);
+    if (seen.has(key)) duplicateIdentity += 1;
+    seen.add(key);
+  }
   const metrics = baselineMetrics.map((metric) => {
     const classes = supplied.filter((row) => row.metric === metric).map(classifyComparisonRow);
     const count = (name: ComparisonRowClass) => classes.filter((item) => item === name).length;
@@ -143,8 +155,10 @@ export function summariseBaselineComparisonRows(rows: Record<string, unknown>[])
   });
   const unknownMetric = supplied.filter((row) => !(baselineMetrics as readonly unknown[]).includes(row.metric)).length;
   const sum = (key: "compared" | "invalid") => metrics.reduce((total, item) => total + item[key], 0);
-  return { rows: rows.length, system_rows: supplied.length, compared: sum("compared"), invalid: sum("invalid"),
-    unknown_metric: unknownMetric, metrics };
+  return { rows: rows.length, system_rows: supplied.length, placeholder_rows: placeholders.length,
+    malformed_identity: malformedIdentity, duplicate_identity: duplicateIdentity,
+    mixed_placeholder: placeholders.length > 0 && supplied.length > 0,
+    compared: sum("compared"), invalid: sum("invalid"), unknown_metric: unknownMetric, metrics };
 }
 
 const nonEmptyId = (value: unknown) => typeof value === "string" && value.trim().length > 0;
@@ -170,10 +184,12 @@ export function assessBaselineReportEvidence(evidence: ReportEvidence) {
     { id: "system-cases", passed: !!comparison && comparison.system_rows > 0,
       detail: "the published comparison contains supplied system cases, not only the no-system-data placeholder" },
     { id: "per-kpi-accounting", passed: !!comparison && comparison.invalid === 0 && comparison.unknown_metric === 0 &&
+        comparison.malformed_identity === 0 && comparison.duplicate_identity === 0 && !comparison.mixed_placeholder &&
+        comparison.system_rows + comparison.placeholder_rows === comparison.rows &&
         comparison.metrics.every((item) => item.rows > 0 &&
           item.compared + item.baseline_missing + item.system_missing + item.both_missing === item.rows) &&
         comparison.metrics.reduce((total, item) => total + item.rows, 0) === comparison.system_rows,
-      detail: "every KPI has comparison rows and each row is compared or explicitly missing; none is invalid or unclassified" },
+      detail: "every reconciled row has a well-formed, unique identity, no placeholder sits beside real rows, and each KPI row is compared or explicitly missing; none is invalid or unclassified" },
     { id: "matched-comparison", passed: !!comparison && comparison.compared > 0,
       detail: "at least one system KPI value is shown beside a baseline value from a matched, admitted comparator" },
     { id: "coverage-visual", passed: visual(baselineVisualTitles.coverage)?.passed === true,

@@ -72,6 +72,10 @@ file mechanically for the report criterion:
 - external records are published and reconciled at the current calculation
   version;
 - the published comparison rows were read back and reconciled;
+- every reconciled row is either a real row (non-empty dataset and case ID) or,
+  only when no system data exists, the `NO-SYSTEM-DATA` placeholder with no
+  case ID. Malformed or duplicate identities, and placeholders beside real
+  rows, fail the check;
 - system cases exist and every KPI is accounted for: each row is compared,
   missing a baseline, missing a system value or missing both. A row at another
   version, with an unknown KPI, or with a baseline value lacking positive

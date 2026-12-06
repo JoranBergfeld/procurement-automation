@@ -195,6 +195,33 @@ test("a finite pair without a valid version or admitted-comparator counts is inv
     ["per-kpi-accounting"]);
 });
 
+test("reconciled rows with malformed or duplicate identities, or a placeholder beside real rows, fail accounting beside a valid pair", async () => {
+  const passing = await evidenceFor([snapshot.records[0], reviewedRecord()], campaignCases());
+  const rows = passing.external_baseline.comparison_rows;
+  const withRows = (next) => ({ ...passing, external_baseline: { ...passing.external_baseline, comparison_rows: next },
+    reconciliation: [{ ...passing.reconciliation[0], checks: passing.reconciliation[0].checks.map((check) =>
+      ({ ...check, actualRows: next.length })) }] });
+  const other = rows.findIndex((row) => row.metric === "sme-bids");
+  const placeholder = { ...rows[other], dataset: "NO-SYSTEM-DATA", case_id: null, system_value: null };
+  for (const [label, next] of [
+    ["missing case id appended", [...rows, { ...rows[other], case_id: null }]],
+    ["empty case id", rows.map((row, index) => index === other ? { ...row, case_id: " " } : row)],
+    ["missing dataset", rows.map((row, index) => index === other ? { ...row, dataset: null } : row)],
+    ["placeholder with a case id", [...rows, { ...placeholder, case_id: "case-x" }]],
+    ["placeholder beside real rows", [...rows, placeholder]],
+    ["duplicate identity", [...rows, rows[other]]],
+  ]) {
+    const result = assessBaselineReportEvidence(withRows(next));
+    assert.deepEqual(result.checks.filter((check) => !check.passed).map((check) => check.id), ["per-kpi-accounting"], label);
+    assert.equal(result.comparison.compared, 1, label);
+  }
+
+  const empty = assessBaselineReportEvidence(await evidenceFor([reviewedRecord()], []));
+  assert.equal(empty.comparison.placeholder_rows, empty.comparison.rows);
+  assert.equal(empty.comparison.malformed_identity, 0);
+  assert.equal(empty.comparison.mixed_placeholder, false);
+});
+
 test("report evidence fails without system data, a matched reviewed comparator, an agreed method or a baseline measurement", async () => {
   assert.deepEqual(failed(await evidenceFor([reviewedRecord()], [])), ["system-cases", "per-kpi-accounting", "matched-comparison"]);
   const unmatched = reviewedRecord({ dimensions: { ...dimensions, buyerType: "central-government" } });
