@@ -60,7 +60,7 @@ export async function withProduct(run, inference = fakeProductInference()) {
   const server = createOfficerServer(store, inference);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  try { await run(`http://127.0.0.1:${server.address().port}`, inference); }
+  try { await run(`http://127.0.0.1:${server.address().port}`, inference, store); }
   finally { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); await store.close(); }
 }
 

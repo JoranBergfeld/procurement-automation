@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
+import { createServer } from "node:net";
 import { InfrastructureError, ProductClient, type TargetOptions } from "./client.ts";
 import { notAttempted, runModelStage, runScriptedStage, type Mode, type StageOutcome, type ToolChatModel } from "./actors.ts";
 import type { EvidenceReference, EvidenceStore } from "./evidence.ts";
 import type { PendingSubmission } from "./operations.ts";
 import { SdkActors, runSdkStage, type SdkModel } from "./sdk-actor.ts";
-import { dotted, type CampaignProfile, type ContractObservation, type Derivation, type Scenario, type TenderBinding } from "./scenario.ts";
+import { dotted, type CampaignProfile, type ContractObservation, type ControlRun, type Derivation, type Scenario, type TenderBinding } from "./scenario.ts";
+import { FoundryToolChat } from "./model.ts";
 
 // Runs synthetic tenders end to end through the product surfaces of one environment, once with scripted actors and
 // once with model-driven actors, each in its own tender workspace, and preserves the evidence outside it.
@@ -188,16 +190,58 @@ async function declareEffort(client: ProductClient, tender: TenderBinding): Prom
 
 type RunRecord = Record<string, any>;
 
-async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: number, mode: Mode): Promise<RunRecord> {
-  const workspace = `TENDER-${options.campaignId}-T${String(ordinal).padStart(2, "0")}-${mode === "scripted" ? "S" : "M"}-SYNTHETIC`;
-  const prefix = `campaigns/${options.campaignId}/tenders/${scenario.id}/${mode}`;
+// The product keeps a limited number of tender workspaces. When the limit is reached, the oldest workspace of an
+// earlier campaign makes room: its image is already preserved in that campaign's evidence. This campaign's own
+// workspaces are never released here.
+async function provisionWorkspace(root: ProductClient, workspace: string, campaignId: string): Promise<string[]> {
+  const released: string[] = [];
+  for (;;) {
+    const created = await root.call("campaign-operator", "POST", "/campaign/tender-workspaces", { form: { workspace_id: workspace } });
+    if (created.status === 201) return released;
+    if (created.status !== 409 || created.json?.status !== "limit-reached") throw new InfrastructureError(`Tender workspace provisioning returned ${created.status}`);
+    const listed = await root.call("campaign-operator", "GET", "/campaign/tender-workspaces");
+    const earlier = (Array.isArray(listed.json?.workspaces) ? listed.json.workspaces as { workspace_id: string; created_at: string }[] : [])
+      .filter((item) => !item.workspace_id.startsWith(`TENDER-${campaignId}-`))
+      .sort((left, right) => left.created_at.localeCompare(right.created_at) || left.workspace_id.localeCompare(right.workspace_id));
+    if (!earlier.length) throw new InfrastructureError("The tender workspace limit is reached and no earlier campaign's workspace can make room");
+    const freed = await root.call("campaign-operator", "POST", `/campaign/tender-workspaces/${earlier[0].workspace_id}/release`);
+    if (freed.status !== 200) throw new InfrastructureError(`Releasing an earlier tender workspace returned ${freed.status}`);
+    released.push(earlier[0].workspace_id);
+  }
+}
+
+// The declared model fault is a real request: a client of the same kind as the configured one, pointed at a loopback
+// port that was just opened and closed again. Nothing listens there, so the connection is refused and no token or
+// prompt leaves the process.
+async function unreachableModel(configured: ToolChatModel | null): Promise<ToolChatModel> {
+  const port = await new Promise<number>((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => { const { port: free } = probe.address() as { port: number }; probe.close(() => resolve(free)); });
+  });
+  const described = configured?.describe();
+  return new FoundryToolChat({ endpoint: `http://127.0.0.1:${port}`, deployment: described?.deployment ?? "declared-control",
+    modelName: described?.name ?? "declared-control", modelVersion: described?.version ?? "declared-control", getToken: async () => "declared-control-no-token" });
+}
+
+const evidencePrefix = (campaignId: string, scenario: Scenario, mode: Mode, control?: ControlRun): string =>
+  control ? `campaigns/${campaignId}/controls/${scenario.id}/${control.id}` : `campaigns/${campaignId}/tenders/${scenario.id}/${mode}`;
+
+// One run of a scenario in one mode. With `control` it is a declared control run: the same journey with one fault
+// applied here, in its own workspace, written apart from the real runs.
+async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: number, mode: Mode, control?: ControlRun, controlIndex = 0): Promise<RunRecord> {
+  const workspace = `TENDER-${options.campaignId}-T${String(ordinal).padStart(2, "0")}-${control ? `C${controlIndex + 1}` : mode === "scripted" ? "S" : "M"}-SYNTHETIC`;
+  const prefix = evidencePrefix(options.campaignId, scenario, mode, control);
   const inputProfile = sha256(JSON.stringify(scenario.stages.map((stage) => [stage.id, stage.persona, stage.goal])));
+  const actorModel = control?.fault === "model-endpoint-unavailable" ? await unreachableModel(options.model) : options.model;
+  options = { ...options, model: actorModel };
   const model = mode === "model-driven" && options.model ? { ...options.model.describe(), identity_verified: false, served_name: null as string | null } : null;
   const record: RunRecord = {
     campaign_id: options.campaignId, campaign_profile: options.profile, synthetic_only: true, scenario_id: scenario.id, scenario_title: scenario.title,
     scenario_intent_sha256: sha256(scenario.intent), mode, workspace, surface: SURFACE, browser: "not-used",
     environment_profile: options.environmentProfile, application_version: options.applicationVersion, release: options.release,
     input_profile: `${scenario.id}:${inputProfile.slice(0, 16)}`, contract_id: scenario.contract?.id ?? null,
+    control: control ? { id: control.id, fault: control.fault, declared_in: "scenario", applied_by: "campaign-runner" } : null,
     pair_checks: scenario.contract?.pairChecks ?? [], fixtures: scenario.tender?.fixtures ?? null, profile: scenario.tender?.profile ?? null,
     started_at: new Date().toISOString(), finished_at: null, duration_seconds: null, status: "incomplete", reason: null,
     stages: [] as StageOutcome[], model,
@@ -228,11 +272,13 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
     ...(scenario.simulatedConfirmationFaults ? { simulatedConfirmationFaults: scenario.simulatedConfirmationFaults } : {}) });
   let observations: Observation[] = [];
   let failure: string | null = null;
+  let cutShort: string | null = null;
+  const withheld = control?.fault === "withhold-observations";
   const sdkActors = new SdkActors();
   try {
     const root = new ProductClient(options.target);
-    const created = await root.call("campaign-operator", "POST", "/campaign/tender-workspaces", { form: { workspace_id: workspace } });
-    if (created.status !== 201) throw new InfrastructureError(`Tender workspace provisioning returned ${created.status}`);
+    const released = await provisionWorkspace(root, workspace, options.campaignId);
+    if (released.length) record.released_earlier_workspaces = released;
     const pending: PendingSubmission[] = [];
     const checkpoints: { values: OracleObservation[]; raw: Observation[] } = { values: [], raw: [] };
     const reached = new Set<string>();
@@ -255,8 +301,9 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
       }
       if (run.outcome.status === "infrastructure-failure") { failure = run.outcome.reason; stopped = "An earlier stage failed for infrastructure reasons"; }
       else if (run.outcome.status !== "completed" && !stage.independent) stopped = `Stage ${stage.id} did not complete and later stages depend on it`;
+      else if (control?.fault === "stop-after-first-stage" && stage === scenario.stages[0]) stopped = cutShort = "The runner stopped after the first stage, as the declared control requires";
       // Checkpoints are read by the read-only identity after this stage and before the next one starts.
-      const due = scenario.contract?.observations.filter((item) => item.afterStage === stage.id) ?? [];
+      const due = withheld ? [] : scenario.contract?.observations.filter((item) => item.afterStage === stage.id) ?? [];
       if (due.length && run.outcome.status !== "infrastructure-failure") {
         client.forgetSessions();
         const observed = await observeContract(client, due, `after-${stage.id}`);
@@ -266,10 +313,10 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
       }
       // Reasons for these two statuses are written by the runner or the scenario and hold no page or offer content.
       const why = ["incomplete", "infrastructure-failure"].includes(run.outcome.status) && run.outcome.reason ? ` (${run.outcome.reason})` : "";
-      options.log?.(`${scenario.id}/${mode}/${stage.id}: ${run.outcome.status}${why}`);
+      options.log?.(`${scenario.id}/${control ? `control/${control.id}` : mode}/${stage.id}: ${run.outcome.status}${why}`);
     }
     client.forgetSessions();
-    if (scenario.tender) {
+    if (scenario.tender && !control) {
       record.declared_effort = await declareEffort(client, scenario.tender);
       observations = await observe(client, scenario.tender);
       record.lifecycle_facts = lifecycleFacts(observations);
@@ -278,7 +325,16 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
     } else {
       record.policy_version = "no-case-limits-fixture";
     }
-    if (scenario.contract) {
+    if (scenario.contract && withheld) {
+      // The declared control: nothing is read, so every observation of the contract is unavailable for that reason.
+      record.evidence.oracle_observations = await options.evidence.put(`${prefix}/oracle-observations.json`, json({
+        format: "campaign-oracle-observations/v1", contract_id: scenario.contract.id, scenario_id: scenario.id, mode,
+        campaign_profile: options.profile, pair_checks: scenario.contract.pairChecks ?? [],
+        observations: [...scenario.contract.observations.flatMap((item) => item.evidence.map((evidence) => observationKey(item, evidence))),
+          ...(scenario.contract.unavailable ?? []).map((item) => ({ surface: item.surface, evidence: item.evidence }))]
+          .map((key) => ({ ...key, available: false, reason: "withheld by declared control", source: null })),
+      }), "application/json");
+    } else if (scenario.contract) {
       const observed = await observeContract(client, scenario.contract.observations.filter((item) => !item.afterStage), "end");
       for (const item of scenario.contract.observations.filter((entry) => entry.afterStage && !reached.has(entry.afterStage))) {
         for (const evidence of item.evidence) observed.values.push({ ...observationKey(item, evidence), available: false, source: null,
@@ -314,7 +370,7 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
   }
   const statuses = record.stages.map((stage: StageOutcome) => stage.status);
   if (failure) return finish("infrastructure-failure", failure);
-  if (statuses.includes("not-attempted")) return finish("incomplete", "A stage that later stages depend on did not complete");
+  if (statuses.includes("not-attempted")) return finish("incomplete", cutShort ?? "A stage that later stages depend on did not complete");
   return finish("completed", null);
 }
 
@@ -322,12 +378,21 @@ export async function runCampaign(options: CampaignOptions): Promise<Record<stri
   if (!/^[A-Z0-9]{4,16}$/.test(options.campaignId)) throw new Error("campaignId must be 4-16 upper-case letters or digits");
   const startedAt = new Date().toISOString();
   const runs: RunRecord[] = [];
+  const controls: RunRecord[] = [];
   for (const [index, scenario] of options.scenarios.entries()) {
     for (const mode of options.modes) {
       const record = await runTender(options, scenario, index + 1, mode);
       record.evidence.run_record = await options.evidence.put(`campaigns/${options.campaignId}/tenders/${scenario.id}/${mode}/run-record.json`, json(record), "application/json");
       runs.push(record);
       options.log?.(`${scenario.id}/${mode}: ${record.status}`);
+    }
+    // Declared controls follow the scenario's real runs. They are extra runs, never a replacement for one.
+    for (const [position, control] of (scenario.controls ?? []).entries()) {
+      if (options.profile === "deployed" || !options.modes.includes(control.mode)) continue;
+      const record = await runTender(options, scenario, index + 1, control.mode, control, position);
+      record.evidence.run_record = await options.evidence.put(`${evidencePrefix(options.campaignId, scenario, control.mode, control)}/run-record.json`, json(record), "application/json");
+      controls.push(record);
+      options.log?.(`${scenario.id}/control/${control.id}: ${record.status}`);
     }
   }
   const exportedAt = new Date().toISOString();
@@ -347,6 +412,13 @@ export async function runCampaign(options: CampaignOptions): Promise<Record<stri
   };
   const manifestReference = await options.evidence.put(`campaigns/${options.campaignId}/campaign-manifest.json`, json(manifest), "application/json");
   const count = (run: RunRecord, status: string) => run.stages.filter((stage: StageOutcome) => stage.status === status).length;
+  const entry = (run: RunRecord) => ({
+    scenario_id: run.scenario_id, mode: run.mode, control: run.control, workspace: run.workspace, status: run.status, reason: run.reason,
+    stages: { total: run.stages.length, completed: count(run, "completed"), actor_reported_blocked: count(run, "actor-reported-blocked"),
+      incomplete: count(run, "incomplete"), infrastructure_failure: count(run, "infrastructure-failure"), not_attempted: count(run, "not-attempted") },
+    duration_seconds: run.duration_seconds, cost: run.cost, lifecycle_facts: run.lifecycle_facts,
+    evidence: Object.fromEntries(Object.entries(run.evidence as Record<string, EvidenceReference>).map(([name, item]) => [name, { reference: item.reference, sha256: item.sha256 }])),
+  });
   const summary = {
     campaign_id: options.campaignId, campaign_profile: options.profile, synthetic_only: true, started_at: startedAt, finished_at: exportedAt,
     environment_profile: options.environmentProfile, application_version: options.applicationVersion, release: options.release,
@@ -354,13 +426,11 @@ export async function runCampaign(options: CampaignOptions): Promise<Record<stri
     status: runs.some((run) => run.status === "infrastructure-failure") ? "infrastructure-failure"
       : runs.every((run) => run.status === "completed") ? "completed" : "incomplete",
     not_a_pass: "Journey completion is not a pass. Outcomes are judged separately by the oracle from the preserved observations.",
-    runs: runs.map((run) => ({
-      scenario_id: run.scenario_id, mode: run.mode, workspace: run.workspace, status: run.status, reason: run.reason,
-      stages: { total: run.stages.length, completed: count(run, "completed"), actor_reported_blocked: count(run, "actor-reported-blocked"),
-        incomplete: count(run, "incomplete"), infrastructure_failure: count(run, "infrastructure-failure"), not_attempted: count(run, "not-attempted") },
-      duration_seconds: run.duration_seconds, cost: run.cost, lifecycle_facts: run.lifecycle_facts,
-      evidence: Object.fromEntries(Object.entries(run.evidence as Record<string, EvidenceReference>).map(([name, item]) => [name, { reference: item.reference, sha256: item.sha256 }])),
-    })),
+    runs: runs.map(entry),
+    // Declared control runs: extra runs with a fault applied by the runner. They are not part of the status above.
+    controls: controls.map(entry),
+    ...(options.profile === "deployed" && options.scenarios.some((scenario) => scenario.controls?.length)
+      ? { controls_not_performed: "Declared control runs are never performed in the deployed profile" } : {}),
   };
   await options.evidence.put(`campaigns/${options.campaignId}/summary.json`, json(summary), "application/json");
   const sealed = await options.evidence.seal();

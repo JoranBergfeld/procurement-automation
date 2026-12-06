@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { parquetReadObjects } from "hyparquet";
 import { syntheticCampaign } from "./fixtures/campaign-export.mjs";
 import { syntheticKpiEvidence } from "../../src/officer-workspace/kpis.ts";
-import { buildFabricKpiDataset, publishFabricKpis, readFabricTables, reconcileFabricKpis } from "../../src/reporting/fabric-kpis.ts";
+import { buildFabricKpiDataset, fabricSchemas, publishFabricKpis, readFabricTables, reconcileFabricKpis } from "../../src/reporting/fabric-kpis.ts";
 import { campaignFabricDatasets, reconcileCampaignFabric } from "../../src/reporting/fabric-campaign.ts";
-import { checkVisual, publishReconciliation, reportCaution, reportDefinition, visualChecks } from "../../src/reporting/fabric-dashboard.ts";
+import { checkVisual, publishReconciliation, reportCaution, reportDefinition, semanticModelDefinition, visualChecks } from "../../src/reporting/fabric-dashboard.ts";
 import { loadCampaign } from "../../src/reporting/campaign.ts";
 import { recomputeCampaignKpis } from "../../src/reporting/campaign-recompute.ts";
 
@@ -88,4 +88,14 @@ test("the report page states its limits on the canvas and shows no total that ad
     ["kpi_manifest.Datasets", "kpi_manifest.Source observations", "kpi_reconciliation.Checks passed", "kpi_reconciliation.Checks failed"]);
   const reconciliation = visuals.find((v) => v.projections?.Values.some((x) => x.queryRef === "kpi_reconciliation.check_id"));
   assert.equal(reconciliation.projections.Values[0].queryRef, "kpi_reconciliation.dataset");
+});
+
+test("the model shows counts without decimals and elapsed means with enough decimals for runs that last seconds", () => {
+  const types = Object.fromEntries(Object.entries(fabricSchemas).map(([table, columns]) =>
+    [table, Object.fromEntries(Object.entries(columns).map(([column, kind]) => [column, { string: "varchar", double: "float", bool: "bit" }[kind]]))]));
+  const rollups = semanticModelDefinition({ sqlEndpoint: "synthetic.invalid", database: "procurement_kpis" }, types).parts
+    .find((part) => part.path.endsWith("workflow_rollups.tmdl")).payload;
+  assert.match(rollups, /column eligible\n\t\tdataType: double\n\t\tformatString: 0\n/);
+  assert.match(rollups, /column mean_hours\n\t\tdataType: double\n\t\tformatString: 0\.0000\n/);
+  assert.match(rollups, /column total_hours\n\t\tdataType: double\n\t\tsourceColumn/);
 });

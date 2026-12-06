@@ -19,7 +19,9 @@ async function publish(layout) {
     await promisify(execFile)(process.execPath, [script, "--profiles", join(root, "profiles"), "--attempt", "1", "--output", join(root, "out"),
       "--environment", "prod-sim", "--requested", "both", "--commit", "0".repeat(40), "--ci-local-job", "success", "--deployed-job", "skipped"]);
     const read = async (name) => JSON.parse(await readFile(join(root, "out", name), "utf8"));
-    return { result: await read("campaign-result.json"), visible: await read("visible-results.json") };
+    const outcomes = {};
+    for (const profile of ["ci-local", "deployed"]) outcomes[profile] = await read(`stage-outcomes-${profile}.json`).catch(() => null);
+    return { result: await read("campaign-result.json"), visible: await read("visible-results.json"), outcomes };
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 
@@ -36,6 +38,18 @@ test("a profile judged only by the oracle-side entry point is reported as judged
   assert.equal(result.profiles.deployed.status, "no-result");
   assert.deepEqual(visible.map((entry) => [entry.scenario_id, entry.status, entry.campaign_id, entry.campaign_profile]),
     [["UI-001", "inconclusive", "UIJOURNEYS", "ci-local"]]);
+});
+
+test("each profile's stage outcomes are published next to the result, and a profile without them publishes none", async () => {
+  const stageOutcomes = { content_free: true, runs: [{ scenario_id: "case-001", mode: "scripted", status: "completed", stages: [] }] };
+  const { result, outcomes } = await publish({
+    "campaign-oracle-ci-local-1/campaign-oracle-result.json": { evidence_found: true, status_counts: {} },
+    "campaign-oracle-ci-local-1/stage-outcomes.json": stageOutcomes,
+  });
+  assert.deepEqual(outcomes["ci-local"], stageOutcomes);
+  assert.equal(outcomes.deployed, null);
+  assert.equal(result.profiles["ci-local"].stage_outcomes, "stage-outcomes-ci-local.json");
+  assert.equal(result.profiles.deployed.stage_outcomes, null);
 });
 
 test("a profile whose oracle steps found no evidence at all is reported as no-evidence", async () => {

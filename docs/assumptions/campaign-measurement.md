@@ -88,6 +88,8 @@ Cost Management data can trail usage by about a day. The figure covers the resou
 
 **Impact if false:** Controlled-phase cost is understated.
 
+**Evidence:** The figure recorded for the first deployed campaign (USD 5.89) was read about twelve minutes after the campaign export, so it holds almost none of that campaign's consumption.
+
 **Validation:** Re-run `npm run costs:azure` at least two days after the campaign ends. Owner: coordinator session.
 
 ## Sources

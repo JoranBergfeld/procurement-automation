@@ -1,0 +1,699 @@
+{
+  "campaign": "C261206004139",
+  "synthetic": true,
+  "scope": "synthetic-controlled-implementation",
+  "asOf": "2026-12-06T01:02:14.776Z",
+  "calculationVersion": "campaign-business-case-v1",
+  "classes": [
+    {
+      "mode": "scripted",
+      "workflow": "open-procedure",
+      "unitType": "procedure",
+      "buyerContext": "Fictional Estonian municipality (synthetic)",
+      "units": 4,
+      "buyerEffort": {
+        "reportedActiveHours": 22,
+        "measuredHours": 0,
+        "labelledEstimateHours": 22,
+        "reported": 4,
+        "missing": 0,
+        "coveragePercent": 100,
+        "applicable": 4,
+        "classification": "observation: self-declared synthetic effort"
+      },
+      "supplierEffort": {
+        "reportedActiveHours": 9,
+        "measuredHours": 0,
+        "labelledEstimateHours": 9,
+        "reported": 3,
+        "missing": 0,
+        "coveragePercent": 100,
+        "applicableStartedResponses": 3,
+        "submitted": 2,
+        "unsubmitted": 1,
+        "inGovernmentReturn": false,
+        "classification": "observation: self-declared synthetic effort"
+      },
+      "speed": {
+        "fullFlowHours": {
+          "observed": 2,
+          "hours": [
+            0.003910833333333333,
+            0.005660277777777778
+          ],
+          "excluded": {
+            "missing-signature": 2
+          }
+        },
+        "publicationToSignatureHours": {
+          "observed": 2,
+          "hours": [
+            0.0025186111111111112,
+            0.003738611111111111
+          ],
+          "excluded": {
+            "missing-signature": 2
+          }
+        },
+        "classification": "observation: synthetic run timestamps, not procurement lead times"
+      },
+      "comparison": {
+        "agentRunMeanHours": "unknown",
+        "noAgentRunMeanHours": "unknown",
+        "differenceHours": "unknown",
+        "comparator": "unknown",
+        "classification": "descriptive capacity, not cash",
+        "attribution": "unknown"
+      },
+      "illustrative": {
+        "classification": "unweighted illustrative assumptions applied to synthetic declared hours",
+        "effortPercentages": [
+          20,
+          35,
+          50
+        ],
+        "freedHoursPerUnit": [
+          1.1,
+          1.925,
+          2.75
+        ],
+        "automaticallyCountedAsCash": false,
+        "forecastOrExpectedReturn": false
+      }
+    },
+    {
+      "mode": "scripted",
+      "workflow": "open-procedure-resubmission-permitted",
+      "unitType": "procedure",
+      "buyerContext": "Fictional Estonian municipality (synthetic)",
+      "units": 1,
+      "buyerEffort": {
+        "reportedActiveHours": 6,
+        "measuredHours": 0,
+        "labelledEstimateHours": 6,
+        "reported": 1,
+        "missing": 0,
+        "coveragePercent": 100,
+        "applicable": 1,
+        "classification": "observation: self-declared synthetic effort"
+      },
+      "supplierEffort": {
+        "reportedActiveHours": 3,
+        "measuredHours": 0,
+        "labelledEstimateHours": 3,
+        "reported": 1,
+        "missing": 0,
+        "coveragePercent": 100,
+        "applicableStartedResponses": 1,
+        "submitted": 1,
+        "unsubmitted": 0,
+        "inGovernmentReturn": false,
+        "classification": "observation: self-declared synthetic effort"
+      },
+      "speed": {
+        "fullFlowHours": {
+          "observed": 0,
+          "hours": [],
+          "excluded": {
+            "missing-signature": 1
+          }
+        },
+        "publicationToSignatureHours": {
+          "observed": 0,
+          "hours": [],
+          "excluded": {
+            "missing-signature": 1
+          }
+        },
+        "classification": "observation: synthetic run timestamps, not procurement lead times"
+      },
+      "comparison": {
+        "agentRunMeanHours": "unknown",
+        "noAgentRunMeanHours": "unknown",
+        "differenceHours": "unknown",
+        "comparator": "unknown",
+        "classification": "descriptive capacity, not cash",
+        "attribution": "unknown"
+      },
+      "illustrative": {
+        "classification": "unweighted illustrative assumptions applied to synthetic declared hours",
+        "effortPercentages": [
+          20,
+          35,
+          50
+        ],
+        "freedHoursPerUnit": [
+          1.2,
+          2.1,
+          3
+        ],
+        "automaticallyCountedAsCash": false,
+        "forecastOrExpectedReturn": false
+      }
+    },
+    {
+      "mode": "scripted",
+      "workflow": "procedure-requiring-offer-variants",
+      "unitType": "procedure",
+      "buyerContext": "Fictional Estonian municipality (synthetic)",
+      "units": 1,
+      "buyerEffort": {
+        "reportedActiveHours": 6,
+        "measuredHours": 0,
+        "labelledEstimateHours": 6,
+        "reported": 1,
+        "missing": 0,
+        "coveragePercent": 100,
+        "applicable": 1,
+        "classification": "observation: self-declared synthetic effort"
+      },
+      "supplierEffort": {
+        "reportedActiveHours": 3,
+        "measuredHours": 0,
+        "labelledEstimateHours": 3,
+        "reported": 1,
+        "missing": 0,
+        "coveragePercent": 100,
+        "applicableStartedResponses": 1,
+        "submitted": 0,
+        "unsubmitted": 1,
+        "inGovernmentReturn": false,
+        "classification": "observation: self-declared synthetic effort"
+      },
+      "speed": {
+        "fullFlowHours": {
+          "observed": 0,
+          "hours": [],
+          "excluded": {
+            "missing-signature": 1
+          }
+        },
+        "publicationToSignatureHours": {
+          "observed": 0,
+          "hours": [],
+          "excluded": {
+            "missing-signature": 1
+          }
+        },
+        "classification": "observation: synthetic run timestamps, not procurement lead times"
+      },
+      "comparison": {
+        "agentRunMeanHours": "unknown",
+        "noAgentRunMeanHours": "unknown",
+        "differenceHours": "unknown",
+        "comparator": "unknown",
+        "classification": "descriptive capacity, not cash",
+        "attribution": "unknown"
+      },
+      "illustrative": {
+        "classification": "unweighted illustrative assumptions applied to synthetic declared hours",
+        "effortPercentages": [
+          20,
+          35,
+          50
+        ],
+        "freedHoursPerUnit": [
+          1.2,
+          2.1,
+          3
+        ],
+        "automaticallyCountedAsCash": false,
+        "forecastOrExpectedReturn": false
+      }
+    },
+    {
+      "mode": "model-driven",
+      "workflow": "open-procedure",
+      "unitType": "procedure",
+      "buyerContext": "Fictional Estonian municipality (synthetic)",
+      "units": 4,
+      "buyerEffort": {
+        "reportedActiveHours": 22,
+        "measuredHours": 0,
+        "labelledEstimateHours": 22,
+        "reported": 4,
+        "missing": 0,
+        "coveragePercent": 100,
+        "applicable": 4,
+        "classification": "observation: self-declared synthetic effort"
+      },
+      "supplierEffort": {
+        "reportedActiveHours": 9,
+        "measuredHours": 0,
+        "labelledEstimateHours": 9,
+        "reported": 3,
+        "missing": 0,
+        "coveragePercent": 100,
+        "applicableStartedResponses": 3,
+        "submitted": 2,
+        "unsubmitted": 1,
+        "inGovernmentReturn": false,
+        "classification": "observation: self-declared synthetic effort"
+      },
+      "speed": {
+        "fullFlowHours": {
+          "observed": 1,
+          "hours": [
+            0.012978888888888889
+          ],
+          "excluded": {
+            "missing-signature": 3
+          }
+        },
+        "publicationToSignatureHours": {
+          "observed": 1,
+          "hours": [
+            0.010445277777777777
+          ],
+          "excluded": {
+            "missing-signature": 3
+          }
+        },
+        "classification": "observation: synthetic run timestamps, not procurement lead times"
+      },
+      "comparison": {
+        "agentRunMeanHours": "unknown",
+        "noAgentRunMeanHours": "unknown",
+        "differenceHours": "unknown",
+        "comparator": "unknown",
+        "classification": "descriptive capacity, not cash",
+        "attribution": "unknown"
+      },
+      "illustrative": {
+        "classification": "unweighted illustrative assumptions applied to synthetic declared hours",
+        "effortPercentages": [
+          20,
+          35,
+          50
+        ],
+        "freedHoursPerUnit": [
+          1.1,
+          1.925,
+          2.75
+        ],
+        "automaticallyCountedAsCash": false,
+        "forecastOrExpectedReturn": false
+      }
+    },
+    {
+      "mode": "model-driven",
+      "workflow": "open-procedure-resubmission-permitted",
+      "unitType": "procedure",
+      "buyerContext": "Fictional Estonian municipality (synthetic)",
+      "units": 1,
+      "buyerEffort": {
+        "reportedActiveHours": 6,
+        "measuredHours": 0,
+        "labelledEstimateHours": 6,
+        "reported": 1,
+        "missing": 0,
+        "coveragePercent": 100,
+        "applicable": 1,
+        "classification": "observation: self-declared synthetic effort"
+      },
+      "supplierEffort": {
+        "reportedActiveHours": 3,
+        "measuredHours": 0,
+        "labelledEstimateHours": 3,
+        "reported": 1,
+        "missing": 0,
+        "coveragePercent": 100,
+        "applicableStartedResponses": 1,
+        "submitted": 1,
+        "unsubmitted": 0,
+        "inGovernmentReturn": false,
+        "classification": "observation: self-declared synthetic effort"
+      },
+      "speed": {
+        "fullFlowHours": {
+          "observed": 1,
+          "hours": [
+            0.016410555555555557
+          ],
+          "excluded": {}
+        },
+        "publicationToSignatureHours": {
+          "observed": 1,
+          "hours": [
+            0.0136225
+          ],
+          "excluded": {}
+        },
+        "classification": "observation: synthetic run timestamps, not procurement lead times"
+      },
+      "comparison": {
+        "agentRunMeanHours": "unknown",
+        "noAgentRunMeanHours": "unknown",
+        "differenceHours": "unknown",
+        "comparator": "unknown",
+        "classification": "descriptive capacity, not cash",
+        "attribution": "unknown"
+      },
+      "illustrative": {
+        "classification": "unweighted illustrative assumptions applied to synthetic declared hours",
+        "effortPercentages": [
+          20,
+          35,
+          50
+        ],
+        "freedHoursPerUnit": [
+          1.2,
+          2.1,
+          3
+        ],
+        "automaticallyCountedAsCash": false,
+        "forecastOrExpectedReturn": false
+      }
+    },
+    {
+      "mode": "model-driven",
+      "workflow": "procedure-requiring-offer-variants",
+      "unitType": "procedure",
+      "buyerContext": "Fictional Estonian municipality (synthetic)",
+      "units": 1,
+      "buyerEffort": {
+        "reportedActiveHours": 6,
+        "measuredHours": 0,
+        "labelledEstimateHours": 6,
+        "reported": 1,
+        "missing": 0,
+        "coveragePercent": 100,
+        "applicable": 1,
+        "classification": "observation: self-declared synthetic effort"
+      },
+      "supplierEffort": {
+        "reportedActiveHours": 3,
+        "measuredHours": 0,
+        "labelledEstimateHours": 3,
+        "reported": 1,
+        "missing": 0,
+        "coveragePercent": 100,
+        "applicableStartedResponses": 1,
+        "submitted": 0,
+        "unsubmitted": 1,
+        "inGovernmentReturn": false,
+        "classification": "observation: self-declared synthetic effort"
+      },
+      "speed": {
+        "fullFlowHours": {
+          "observed": 0,
+          "hours": [],
+          "excluded": {
+            "missing-signature": 1
+          }
+        },
+        "publicationToSignatureHours": {
+          "observed": 0,
+          "hours": [],
+          "excluded": {
+            "missing-signature": 1
+          }
+        },
+        "classification": "observation: synthetic run timestamps, not procurement lead times"
+      },
+      "comparison": {
+        "agentRunMeanHours": "unknown",
+        "noAgentRunMeanHours": "unknown",
+        "differenceHours": "unknown",
+        "comparator": "unknown",
+        "classification": "descriptive capacity, not cash",
+        "attribution": "unknown"
+      },
+      "illustrative": {
+        "classification": "unweighted illustrative assumptions applied to synthetic declared hours",
+        "effortPercentages": [
+          20,
+          35,
+          50
+        ],
+        "freedHoursPerUnit": [
+          1.2,
+          2.1,
+          3
+        ],
+        "automaticallyCountedAsCash": false,
+        "forecastOrExpectedReturn": false
+      }
+    }
+  ],
+  "finance": {
+    "currency": "USD",
+    "controlledPhaseAzureCost": {
+      "classification": "observation",
+      "source": "Azure Cost Management query API (ActualCost)",
+      "retrievedAt": "2026-12-06T01:14:23.445Z",
+      "subscription": "fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77",
+      "currency": "USD",
+      "period": {
+        "from": "2026-10-01",
+        "to": "2026-12-06"
+      },
+      "resourceGroups": [
+        {
+          "name": "me_cae-procurement-psim-pri",
+          "cost": 0.16,
+          "services": [
+            {
+              "service": "Load Balancer",
+              "cost": 0.16
+            }
+          ]
+        },
+        {
+          "name": "me_cae-procurement-psim-sby",
+          "cost": 0.16,
+          "services": [
+            {
+              "service": "Load Balancer",
+              "cost": 0.16
+            }
+          ]
+        },
+        {
+          "name": "me_cae-procurement-qual-pri",
+          "cost": 0.17,
+          "services": [
+            {
+              "service": "Load Balancer",
+              "cost": 0.17
+            }
+          ]
+        },
+        {
+          "name": "me_cae-procurement-qual-sby",
+          "cost": 0.17,
+          "services": [
+            {
+              "service": "Load Balancer",
+              "cost": 0.17
+            }
+          ]
+        },
+        {
+          "name": "me_cae-procurement-tst-pri",
+          "cost": 0.7,
+          "services": [
+            {
+              "service": "Load Balancer",
+              "cost": 0.7
+            }
+          ]
+        },
+        {
+          "name": "rg-procurement-datastore-synthetic",
+          "cost": 0.99,
+          "services": [
+            {
+              "service": "Virtual Network",
+              "cost": 0.39
+            },
+            {
+              "service": "Microsoft Defender for Cloud",
+              "cost": 0.29
+            },
+            {
+              "service": "SQL Database",
+              "cost": 0.29
+            },
+            {
+              "service": "Container Instances",
+              "cost": 0.02
+            }
+          ]
+        },
+        {
+          "name": "rg-procurement-foundry-synthetic",
+          "cost": 0,
+          "services": []
+        },
+        {
+          "name": "rg-procurement-model-synthetic",
+          "cost": 0.01,
+          "services": [
+            {
+              "service": "Foundry Models",
+              "cost": 0.01
+            }
+          ]
+        },
+        {
+          "name": "rg-procurement-prod-sim-synthetic",
+          "cost": 0.5,
+          "services": [
+            {
+              "service": "Virtual Network",
+              "cost": 0.26
+            },
+            {
+              "service": "Microsoft Defender for Cloud",
+              "cost": 0.15
+            },
+            {
+              "service": "SQL Database",
+              "cost": 0.09
+            }
+          ]
+        },
+        {
+          "name": "rg-procurement-qualification-synthetic",
+          "cost": 0.52,
+          "services": [
+            {
+              "service": "Virtual Network",
+              "cost": 0.27
+            },
+            {
+              "service": "Microsoft Defender for Cloud",
+              "cost": 0.15
+            },
+            {
+              "service": "SQL Database",
+              "cost": 0.09
+            }
+          ]
+        },
+        {
+          "name": "rg-procurement-shared-synthetic",
+          "cost": 2.03,
+          "services": [
+            {
+              "service": "Container Registry",
+              "cost": 2.03
+            }
+          ]
+        },
+        {
+          "name": "rg-procurement-test-synthetic",
+          "cost": 0.47,
+          "services": [
+            {
+              "service": "Virtual Network",
+              "cost": 0.35
+            },
+            {
+              "service": "Microsoft Defender for Cloud",
+              "cost": 0.06
+            },
+            {
+              "service": "SQL Database",
+              "cost": 0.05
+            }
+          ]
+        }
+      ],
+      "total": 5.89,
+      "notes": [
+        "Resource groups whose name matches /procurement/i, including Container Apps managed groups.",
+        "Cost Management data lags usage by up to about a day, so the most recent usage may be missing.",
+        "Azure consumption only: labour, licences, the Fabric trial capacity and any usage billed outside these resource groups are not included."
+      ]
+    },
+    "otherProgrammeCosts": "unknown",
+    "incrementalProgrammeCost": "unknown",
+    "evidencedGovernmentCashSavings": "unknown",
+    "supplierEffortInGovernmentReturn": false,
+    "freedHoursAutomaticallyCash": false,
+    "agentAttribution": "unknown",
+    "roi": "unknown",
+    "payback": "unknown",
+    "npv": "unknown",
+    "appraisal": {
+      "discountRatePercent": 4,
+      "horizonYears": 5,
+      "classification": "provisional assumption pending funder confirmation"
+    }
+  },
+  "priceAnalysis": {
+    "recordedAwards": 4,
+    "amountsShown": false,
+    "comparableQuantityAndQuality": "unknown",
+    "forecastPurchasePriceSavingsAsBenefit": false,
+    "attributablePriceSaving": "unknown"
+  },
+  "planning": {
+    "effortPercentages": [
+      20,
+      35,
+      50
+    ],
+    "adoptionYears": [
+      3,
+      5,
+      7
+    ],
+    "classification": "unweighted illustrative assumptions",
+    "forecastOrExpectedReturn": false
+  },
+  "nationalExtrapolation": {
+    "performed": false,
+    "measuredProcurementClasses": [],
+    "reason": "Synthetic tenders are not Estonian procurement data; no real workflow class was measured, so every class stays unquantified.",
+    "syntheticClassesExercised": [
+      "open-procedure (procedure)",
+      "open-procedure-resubmission-permitted (procedure)",
+      "procedure-requiring-offer-variants (procedure)"
+    ]
+  },
+  "decisionInputs": {
+    "representativeForNationalExtrapolation": false,
+    "comparableNoAgentComparator": false,
+    "cashMechanismEvidenced": false,
+    "programmeCostsComplete": false
+  },
+  "stopSignals": {
+    "guardrailBreachesObserved": 0,
+    "failedAuditIntegrityChecks": 0,
+    "note": "Observed in synthetic runs; they call for investigation before further work, not for a rollout or stop decision by themselves."
+  },
+  "conclusion": "Further controlled work. A national rollout decision is not supported because these are missing: evidence representative of Estonian procurement; a comparable post-reform no-agent comparator; an evidenced government cash saving; complete programme costs. Not proceeding is not supported either: no measured outcome shows the approach failing, only that it is unmeasured.",
+  "register": {
+    "observations": [
+      "Run timestamps, declared effort, bids, agent runs and guardrail records from 12 synthetic tender runs",
+      "Azure cost actuals of 5.89 USD for 2026-10-01 to 2026-12-06 (Azure Cost Management query API (ActualCost))",
+      "Buyer effort was declared for 6 of 6 synthetic class and mode groups"
+    ],
+    "labelledEstimates": [
+      "Effort reports of kind stubbed-estimate (shown as labelledEstimateHours)"
+    ],
+    "assumptions": [
+      "20%, 35% and 50% effort changes and 3-, 5- and 7-year adoption paths (unweighted illustrations)",
+      "4% real discount rate and five-year horizon (provisional)"
+    ],
+    "gaps": [
+      "No measurement of real buyer or supplier effort",
+      "No comparable post-reform no-agent comparator",
+      "No evidenced government cash saving",
+      "Programme costs other than Azure consumption (labour, licences, change management, national build and run)",
+      "Returns: ROI, payback and NPV"
+    ]
+  },
+  "limitations": [
+    "Synthetic tenders only; these are not measurements of Estonian procurement.",
+    "Effort is self-declared in the workspace by synthetic officers and suppliers. Reports marked stubbed-estimate are labelled estimates, not measurements.",
+    "Initiation is the workspace case creation; the earlier emergence of the need is not observed.",
+    "The last required signature is the officer's simulated award signature; no supplier countersignature or contract signature exists in the product.",
+    "A started response is a supplier with a submission attempt or a declared effort report; drafts that never reached the workspace are not observed.",
+    "Each run composes fixed fixture stages (need case, limits tender, review tender); the award stage uses the seeded review-tender offers, not the offers submitted in the same run.",
+    "Scripted and model-driven runs of one synthetic tender are separate datasets and must not be added together."
+  ]
+}

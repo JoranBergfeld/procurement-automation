@@ -41,6 +41,15 @@ for (const scenario of loaded) {
       if (derivation === "projection" && !item.read) problems.push(`${scenario.id}: ${evidence} is declared a projection but the observation has no read that computes it`);
     }
   }
+  const controlIds = new Set<string>();
+  for (const control of scenario.controls ?? []) {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(control.id) || controlIds.has(control.id)) problems.push(`${scenario.id}: control identifiers must be unique lower-case kebab (${control.id})`);
+    controlIds.add(control.id);
+    if (!scenario.contract) problems.push(`${scenario.id}: only a contract scenario can declare control ${control.id}`);
+    if (control.fault === "model-endpoint-unavailable" && control.mode !== "model-driven") problems.push(`${scenario.id}: control ${control.id} needs the model-driven mode`);
+    if (control.fault === "stop-after-first-stage" && scenario.stages.length < 2) problems.push(`${scenario.id}: control ${control.id} needs a journey of at least two stages`);
+    if (control.fault === "model-endpoint-unavailable" && scenario.stages[0]?.sdkAgent) problems.push(`${scenario.id}: control ${control.id} cannot fault a stage that runs through the supplier SDK`);
+  }
   const observers = new Set(scenario.contract?.observations.map((item) => item.identity));
   for (const stage of scenario.stages) {
     if (observers.has(stage.actor.identity)) problems.push(`${scenario.id}: ${stage.actor.identity} both acts and observes`);

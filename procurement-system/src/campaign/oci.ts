@@ -70,7 +70,8 @@ class Registry {
         headers: { ...(await this.#authorization()), ...(init.headers ?? {}) } });
     } catch (error) {
       if (error instanceof EvidenceWriteFailed) throw error;
-      throw new EvidenceWriteFailed(`Evidence registry unreachable: ${(error as Error).name}`);
+      // A sign-in or network error holds no evidence content; its first line says what to fix.
+      throw new EvidenceWriteFailed(`Evidence registry unreachable: ${(error as Error).name}: ${String((error as Error).message).split("\n")[0].slice(0, 240)}`);
     }
   }
 

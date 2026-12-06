@@ -49,6 +49,8 @@ function tmdlType(sqlType: string) {
 
 const counts = new Set(["seq", "eligible", "observed", "missing", "partial", "with_estimates", "submitted", "unsubmitted", "missing_initiation",
   "missing_publication", "missing_signature", "not_applicable", "unknown_applicability", "invalid_order", "source_observation_count"]);
+// Synthetic runs last seconds, so elapsed means and medians need four decimals of an hour to be told apart.
+const elapsedHours = new Set(["mean_hours", "median_hours"]);
 const quote = (name: string) => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : `'${name}'`);
 
 // Direct Lake over the lakehouse tables, typed from what the SQL analytics endpoint reports.
@@ -76,7 +78,8 @@ export function semanticModelDefinition(lakehouse: Lakehouse, observed: Observed
     for (const m of measures[table] ?? []) lines.push(`\tmeasure ${quote(m.name)} = ${m.dax}`, "\t\tformatString: 0", "");
     for (const column of Object.keys(fabricSchemas[table])) {
       if (!types[column]) throw new Error(`Fabric table ${table} is missing column ${column}`);
-      lines.push(`\tcolumn ${column}`, `\t\tdataType: ${tmdlType(types[column])}`, ...(counts.has(column) ? ["\t\tformatString: 0"] : []),
+      lines.push(`\tcolumn ${column}`, `\t\tdataType: ${tmdlType(types[column])}`,
+        ...(counts.has(column) ? ["\t\tformatString: 0"] : elapsedHours.has(column) ? ["\t\tformatString: 0.0000"] : []),
         `\t\tsourceColumn: ${column}`, "\t\tsummarizeBy: none", "");
     }
     lines.push(`\tpartition ${table} = entity`, "\t\tmode: directLake", "\t\tsource", `\t\t\tentityName: ${table}`,
