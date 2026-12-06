@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "monitoredResourceGroups": {
+      "value": [
+        "rg-procurement-shared-synthetic",
+        "rg-procurement-test-synthetic",
+        "rg-procurement-qualification-synthetic",
+        "rg-procurement-prod-sim-synthetic",
+        "rg-procurement-model-synthetic",
+        "rg-procurement-datastore-synthetic",
+        "rg-procurement-foundry-synthetic",
+        "rg-procurement-evidence-synthetic"
+      ]
+    }
+  }
+}
