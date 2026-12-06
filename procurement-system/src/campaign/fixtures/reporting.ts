@@ -141,6 +141,14 @@ export function seedReporting(db: DatabaseSync): void {
   }
 }
 
+// Campaign tender runs record supplier response effort against the composed need case, which no supplier tender
+// links to. The product only accepts effort from an assigned representative, so the synthetic profile assigns one.
+export function seedCampaignNeedCaseEffortAccess(db: DatabaseSync): void {
+  db.prepare("INSERT OR IGNORE INTO access_case_resources VALUES ('CASE-001-SYNTHETIC', 'org-amber-pine', 'Synthetic campaign need case', 0)").run();
+  db.prepare(`INSERT OR IGNORE INTO access_assignments
+    VALUES ('supplier-amber-pine', 'org-amber-pine', 'CASE-001-SYNTHETIC', 'view-case', 'active', 'synthetic-reporting-seed')`).run();
+}
+
 export function seedReportingUnavailableItems(db: DatabaseSync): void {
   const seededDataset = db.prepare(`SELECT 1 FROM reporting_datasets d
     WHERE d.id = ? AND d.source_kind = 'synthetic' AND EXISTS (
