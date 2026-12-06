@@ -8,6 +8,14 @@ export const SHARED_AUTHORIZATION_TABLES = new Set([
   "auth_case_owners", "auth_case_assignments", "access_assignments", "access_case_resources", "access_events",
   "negotiation_case_access", "offer_supplier_memberships", "case_agent_assignments", "case_workflow_links",
 ]);
+
+/** Shared-authoritative tables that case partitions refuse to write (`case-authorization-shared-only`). */
+export const SHARED_ONLY_IN_PARTITIONS = ["case_agent_assignments", "case_workflow_links"];
+
+/** Marks a workspace as a case partition (idempotent), arming the shared-only write guards. */
+export function markCasePartition(db: DatabaseSync): void {
+  db.prepare("INSERT OR IGNORE INTO case_partition_role VALUES (1, 'case')").run();
+}
 const NEVER_MOVED = new Set(["case_partition_map", "case_authorization_shred", "synthetic_seed_migrations", "tender_workspaces"]);
 /**
  * Case-independent reference data that case rows name by text rather than foreign key. It holds no case content, so
@@ -129,13 +137,35 @@ function assertForeignKeys(db: DatabaseSync, where: string): void {
 }
 
 /**
- * Triggers that derive history rows from an insert or update (for example `offer_events_*`). A split copies that
- * history verbatim, so these must not record the copy again; guard (`BEFORE`) and delete triggers stay active.
+ * The history triggers a split must bypass: they derive `offer_events` rows from an insert or update, and the split
+ * copies that history verbatim, so they must not record the copy again. Every other trigger stays active.
  */
+const COPY_HISTORY_TRIGGERS: Record<string, string[]> = {
+  offer_action_conflicts: ["offer_events_conflict"],
+  offer_submissions: ["offer_events_action_outcome", "offer_events_action_recorded"],
+  offer_versions: ["offer_events_current_changed", "offer_events_current_inserted"],
+};
+
+/**
+ * The append-only delete guards a split must bypass in shared: the split moves these rows rather than erasing them.
+ * Every other delete trigger stays active, and one that aborts stops the migration.
+ */
+const MOVE_DELETE_GUARDS: Record<string, string[]> = {
+  case_events: ["case_events_append_only_delete"],
+  escalations: ["escalations_never_deleted"],
+  evidence_delivery_events: ["evidence_delivery_events_no_delete"],
+  review_application_coverage_events: ["review_application_coverage_no_delete"],
+  review_application_events: ["review_application_events_no_delete"],
+};
+
+function knownTriggers(db: DatabaseSync, table: string, known: Record<string, string[]>): { name: string; sql: string }[] {
+  const names = known[table] ?? [];
+  return (db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? ORDER BY name")
+    .all(table) as { name: string; sql: string }[]).filter((trigger) => names.includes(trigger.name));
+}
+
 function historyTriggers(db: DatabaseSync, tables: string[]): { name: string; sql: string }[] {
-  return (db.prepare(`SELECT name, sql FROM sqlite_master WHERE type = 'trigger'
-    AND tbl_name IN (SELECT value FROM json_each(?)) ORDER BY name`).all(JSON.stringify(tables)) as { name: string; sql: string }[])
-    .filter((trigger) => /\bAFTER\s+(INSERT|UPDATE)\b/i.test(trigger.sql) && /\bBEGIN\b[\s\S]*\bINSERT\s+INTO\b/i.test(trigger.sql));
+  return tables.flatMap((table) => knownTriggers(db, table, COPY_HISTORY_TRIGGERS));
 }
 
 /** Copies a planned case into `partition` (already minimally initialised) from the attached schema `source`. */
@@ -206,6 +236,19 @@ export function authorizationCaseColumns(db: DatabaseSync, table: string): strin
 export function installCasePartitionGuards(db: DatabaseSync): void {
   const mapped = (column: string) => `${column} IN (SELECT case_reference FROM case_partition_map)`;
   const stub = `'${CASE_PARTITION_STUB}'`;
+  // A case partition never holds agent-governance rows: they are authoritative in shared only (see
+  // SHARED_AUTHORIZATION_TABLES), so a partition write would be silently ignored by eligibility checks.
+  db.exec(`CREATE TABLE IF NOT EXISTS case_partition_role (
+    id INTEGER PRIMARY KEY CHECK (id = 1), role TEXT NOT NULL CHECK (role = 'case')
+  )`);
+  for (const table of SHARED_ONLY_IN_PARTITIONS) {
+    if (!tableNames(db).includes(table)) continue;
+    for (const event of ["INSERT", "UPDATE"]) {
+      db.exec(`CREATE TRIGGER IF NOT EXISTS ${quote(`case_partition_shared_only_${table}_${event.toLowerCase()}`)}
+        BEFORE ${event} ON ${quote(table)} WHEN EXISTS (SELECT 1 FROM case_partition_role)
+        BEGIN SELECT RAISE(ABORT, 'case-authorization-shared-only'); END`);
+    }
+  }
   db.exec(`CREATE TRIGGER IF NOT EXISTS case_partition_guard_cases_insert BEFORE INSERT ON cases
     WHEN NEW.need IS NOT ${stub} AND ${mapped("NEW.reference")}
     BEGIN SELECT RAISE(ABORT, 'case-partition-not-routed'); END;
@@ -271,12 +314,11 @@ function tablesReferencing(db: DatabaseSync, keys: Set<string>, tables: string[]
 }
 
 /**
- * Deletes rows already copied to the partition. Append-only tables refuse deletes by trigger; a split moves those rows
- * rather than erasing them, so their delete triggers are lifted for this statement only and recreated unchanged.
+ * Deletes rows already copied to the partition. Only the known append-only delete guards are lifted, for this
+ * statement only, and recreated unchanged; any other delete trigger fires (and fails the migration if it aborts).
  */
 function deleteMovedRows(shared: DatabaseSync, table: string, rows: number[]): void {
-  const triggers = (shared.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?").all(table) as
-    { name: string; sql: string }[]).filter((trigger) => /\bDELETE\s+ON\b/i.test(trigger.sql));
+  const triggers = knownTriggers(shared, table, MOVE_DELETE_GUARDS);
   for (const trigger of triggers) shared.exec(`DROP TRIGGER ${quote(trigger.name)}`);
   try {
     shared.prepare(`DELETE FROM ${quote(table)} WHERE rowid IN (SELECT value FROM json_each(?))`).run(JSON.stringify(rows));

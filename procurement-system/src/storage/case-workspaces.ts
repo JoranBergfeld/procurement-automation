@@ -14,7 +14,7 @@ import {
 import type { WorkspaceStore } from "./workspace.ts";
 import { initializeWorkspace } from "./initialize.ts";
 import { casePartitionId, casePartitionOf, requireCasePartitions } from "./case-partition-map.ts";
-import { copyCaseSplit, planCaseSplit, removeCaseSplit } from "./case-split.ts";
+import { copyCaseSplit, markCasePartition, planCaseSplit, removeCaseSplit } from "./case-split.ts";
 
 // The partition holding everything that is not a registered tender: officer cases outside campaign runs and the
 // tender registry itself. It never carries a synthetic retention schedule.
@@ -205,6 +205,7 @@ export async function migrateWorkspaceToCaseLedger(
     for (const split of planned) {
       images.push(await buildImage((partition) => {
         initializeWorkspace(partition, { fixtures: false });
+        markCasePartition(partition);
         partition.prepare("ATTACH DATABASE ? AS source").run(path);
         copyCaseSplit(partition, split);
         partition.exec("DETACH DATABASE source");

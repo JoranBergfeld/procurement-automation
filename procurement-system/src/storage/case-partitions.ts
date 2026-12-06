@@ -6,7 +6,7 @@ import {
 } from "./case-partition-map.ts";
 import { SHARED_CASE_PARTITION, seedCasePartition, type CasePartitions } from "./case-workspaces.ts";
 import {
-  SHARED_AUTHORIZATION_TABLES, authorizationCaseColumns, caseReferenceDataOf, insertCaseReferenceData,
+  SHARED_AUTHORIZATION_TABLES, authorizationCaseColumns, caseReferenceDataOf, insertCaseReferenceData, markCasePartition,
 } from "./case-split.ts";
 import { ledgerRowIdsWhere } from "./ledger-store.ts";
 import { initializeWorkspace } from "./initialize.ts";
@@ -17,8 +17,11 @@ export {
   casePartitionOf, casePartitionsRequired, isCaseReference, listCasePartitions, requireCasePartitions, type CasePartitionEntry,
 } from "./case-partition-map.ts";
 
-/** Case partitions always start from the schema alone, never the synthetic fixture cases. */
-export const minimalCasePartition = (db: DatabaseSync) => initializeWorkspace(db, { fixtures: false });
+/** Case partitions always start from the schema alone, never the synthetic fixture cases, and are marked as such. */
+export const minimalCasePartition = (db: DatabaseSync) => {
+  initializeWorkspace(db, { fixtures: false });
+  markCasePartition(db);
+};
 
 export type CasePartitionCreation = "created" | "exists" | "unsplit-case" | "invalid";
 
