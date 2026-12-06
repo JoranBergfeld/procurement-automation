@@ -79,11 +79,15 @@ export async function bootstrapDatabase(
         CREATE USER procurement_retention_job WITH SID = ${sid(retentionClient)}, TYPE = E;
       IF (SELECT sid FROM sys.database_principals WHERE name = 'procurement_retention_job') <> ${sid(retentionClient)}
         THROW 51024, 'Retention principal mismatch', 1;
-      ALTER ROLE procurement_retention ADD MEMBER procurement_retention_job;
+      ${retentionMembership}
     `);
   }
   return { bootstrapped: true, store: "whole-sqlite-checkpoint-in-one-azure-sql-row" };
 }
+
+// Promotion reruns bootstrap, so the retention job's role membership must be safe to apply again.
+export const retentionMembership = `
+      ALTER ROLE procurement_retention ADD MEMBER procurement_retention_job;`;
 
 // The least-privilege grants for the contained users bootstrap creates; exported so they can be exercised locally.
 export const bootstrapGrants = `

@@ -215,6 +215,7 @@ const SPLIT = "NEED-SPLIT-SYNTHETIC";
 const KEPT = "NEED-KEPT-SYNTHETIC";
 
 const CLARIFICATION = { [SPLIT]: "6f1c2b0e-0000-4000-8000-00000000c1a1", [KEPT]: "6f1c2b0e-0000-4000-8000-00000000c1a2" };
+const REQUEST = { [SPLIT]: "6f1c2b0e-0000-4000-8000-00000000e1a1", [KEPT]: "6f1c2b0e-0000-4000-8000-00000000e1a2" };
 
 async function legacyImageWithCases(edit) {
   const directory = await mkdtemp(join(tmpdir(), "case-split-"));
@@ -505,18 +506,47 @@ test("a legacy split moves clarification recipients with their clarification and
     db.prepare("INSERT INTO clarification_recipients VALUES (?, 'supplier-org-a'), (?, 'supplier-org-b')")
       .run(CLARIFICATION[reference], CLARIFICATION[reference]);
   };
+  const deliver = (db, reference) => {
+    db.prepare(`INSERT INTO evidence_delivery_requests (request_id, case_id, applicant_org, kind, review_reference, contested_decision,
+      received_on, due_on, deadline_basis, deadline_policy, registered_by, registered_at) VALUES (?, ?, 'supplier-org-a', 'review',
+      'R-1', 'award', '2026-01-01', '2026-01-15', 'synthetic', 'synthetic', 'officer-case-001', '2026-01-01T00:00:00Z')`)
+      .run(REQUEST[reference], reference);
+    for (const id of [1, 2].map((n) => n + (reference === SPLIT ? 0 : 10))) {
+      db.prepare(`INSERT INTO evidence_delivery_events VALUES (?, ?, NULL, 'officer-case-001', 'registered', NULL, '{}',
+        '2026-01-01T00:00:00Z', '', 'synthetic')`).run(id, REQUEST[reference]);
+    }
+  };
   const ledger = createMemoryCaseLedger();
-  const [moved] = (await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => { clarify(db, SPLIT); clarify(db, KEPT); }),
-    partitionsOf(ledger), "synthetic-legacy", { cases: [SPLIT] })).cases;
+  const [moved] = (await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => {
+    clarify(db, SPLIT); clarify(db, KEPT); deliver(db, SPLIT); deliver(db, KEPT);
+  }), partitionsOf(ledger), "synthetic-legacy", { cases: [SPLIT] })).cases;
   assert.equal(moved.moved.clarification_recipients, 2);
+  assert.equal(moved.moved.evidence_delivery_events, 2);
   assert.deepEqual(moved.unassigned_tables, []);
+  await restored(ledger, casePartitionId(SPLIT), (db) => assert.deepEqual(
+    db.prepare("SELECT id, request_id FROM evidence_delivery_events ORDER BY id").all().map((row) => ({ ...row })),
+    [{ id: 1, request_id: REQUEST[SPLIT] }, { id: 2, request_id: REQUEST[SPLIT] }]));
   await restored(ledger, casePartitionId(SPLIT), (db) => assert.deepEqual(
     db.prepare("SELECT clarification_id, organisation FROM clarification_recipients ORDER BY organisation").all().map((row) => ({ ...row })),
     [{ clarification_id: CLARIFICATION[SPLIT], organisation: "supplier-org-a" }, { clarification_id: CLARIFICATION[SPLIT], organisation: "supplier-org-b" }]));
+  await restored(ledger, casePartitionId(SPLIT), (db) =>
+    db.prepare("INSERT INTO clarification_recipients VALUES (?, 'supplier-org-c')").run(CLARIFICATION[SPLIT]));
   await restored(ledger, SHARED_CASE_PARTITION, (db) => {
     assert.deepEqual(db.prepare("SELECT DISTINCT clarification_id FROM clarification_recipients").all().map((row) => row.clarification_id),
       [CLARIFICATION[KEPT]]);
     assert.equal(casePartitionOf(db, SPLIT).routable, true);
+    // Shared refuses recipients whose clarification moved, by insert or by update, and still accepts unsplit ones.
+    assert.throws(() => db.prepare("INSERT INTO clarification_recipients VALUES (?, 'supplier-org-c')").run(CLARIFICATION[SPLIT]),
+      /undeclared-parent-missing/);
+    assert.throws(() => db.prepare("UPDATE clarification_recipients SET clarification_id = ? WHERE clarification_id = ?")
+      .run(CLARIFICATION[SPLIT], CLARIFICATION[KEPT]), /undeclared-parent-missing/);
+    db.prepare("INSERT INTO clarification_recipients VALUES (?, 'supplier-org-c')").run(CLARIFICATION[KEPT]);
+    // Evidence events moved with their request: shared keeps them append-only and refuses events for the moved request.
+    assert.deepEqual(db.prepare("SELECT DISTINCT request_id FROM evidence_delivery_events").all().map((row) => row.request_id),
+      [REQUEST[KEPT]]);
+    assert.throws(() => db.prepare("DELETE FROM evidence_delivery_events").run(), /append-only/);
+    assert.throws(() => db.prepare(`INSERT INTO evidence_delivery_events VALUES (99, ?, NULL, 'officer-case-001', 'registered', NULL,
+      '{}', '2026-01-02T00:00:00Z', '', 'synthetic')`).run(REQUEST[SPLIT]), /undeclared-parent-missing/);
   });
 
   // A shared row that names a moved row's id without a case column or declared foreign key keeps the case unroutable.
