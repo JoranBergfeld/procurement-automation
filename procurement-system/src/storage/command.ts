@@ -4,9 +4,33 @@ import type { CheckpointRepository } from "./checkpoint.ts";
 import { createHash } from "node:crypto";
 import { bootstrapDatabase } from "./bootstrap.ts";
 import { migrateDatabase, migrationStatement, type MigrationReplication } from "./migrations.ts";
-import { verifyDatabaseLedger } from "./ledger.ts";
+import { probeDatabaseLedger, verifyDatabaseLedger } from "./ledger.ts";
 import { openCheckpointWorkspace } from "./checkpoint.ts";
 import { rollbackSqlTransaction } from "./transaction.ts";
+import {
+  LEDGER_AUTHORITATIVE, connectLedgerRepository, exportLedgerToCheckpoint, importCheckpointToLedger, storeAuthority,
+  verifyLedgerChain,
+} from "./azure-sql-ledger.ts";
+import { LEDGER_STORE, openLedgerWorkspace, type LedgerRepository } from "./ledger-store.ts";
+import type { WorkspaceStore } from "./workspace.ts";
+
+// With the ledger as the system of record there is no checkpoint to re-commit, so the fence confirms the ledger head.
+async function probeLedgerFence(env: NodeJS.ProcessEnv): Promise<Record<string, unknown>> {
+  let repository: LedgerRepository | undefined;
+  try {
+    if (geoPartners(env).length === 0) return { mode: "single-region-primary-commit", confirmed: null, reason: "no-geo-secondary-configured" };
+    repository = await connectLedgerRepository(env);
+    const { head } = await repository.read(Number.MAX_SAFE_INTEGER);
+    if (!head) throw new Error("The ledger is empty");
+    const confirmation = await repository.confirmOnSecondary!({ version: head.sequence, sha256: head.sha256, committedAt: head.committedAt },
+      Number(env.OFFER_CONFIRMATION_TIMEOUT_MS ?? 30_000));
+    return { mode: "geo-secondary", commit: "existing-ledger-head", ...confirmation };
+  } catch (error) {
+    return { mode: "geo-secondary", confirmed: false, failure: `fence-probe-error: ${(error as Error).message.slice(0, 200)}` };
+  } finally {
+    await repository?.close();
+  }
+}
 
 // Commits the unchanged checkpoint as the calling identity and asks the geo-secondary to confirm that exact commit.
 // It reports rather than throws: a missing secondary or a failed fence is evidence, not a crashed probe.
@@ -40,7 +64,8 @@ try {
   const mode = process.argv[2];
   if (mode === "bootstrap") {
     if (process.env.ALLOW_SQL_BOOTSTRAP !== "true") throw new Error("Explicit ALLOW_SQL_BOOTSTRAP is required");
-    console.log(JSON.stringify(await bootstrapDatabase(pool, process.env.RUNTIME_CLIENT_ID ?? "", process.env.MIGRATION_CLIENT_ID ?? "", process.env.RELEASE_IMAGE ?? "")));
+    console.log(JSON.stringify(await bootstrapDatabase(pool, process.env.RUNTIME_CLIENT_ID ?? "", process.env.MIGRATION_CLIENT_ID ?? "",
+      process.env.RELEASE_IMAGE ?? "", process.env.RETENTION_CLIENT_ID ?? "")));
   } else if (mode === "migrate") {
     const image = process.env.RELEASE_IMAGE ?? "";
     const result = await migrateDatabase(pool, image);
@@ -68,13 +93,26 @@ try {
       HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER ANY SCHEMA') AS alter_any_schema,
       HAS_PERMS_BY_NAME('procurement', 'SCHEMA', 'ALTER') AS alter_schema,
       HAS_PERMS_BY_NAME('procurement.checkpoint', 'OBJECT', 'SELECT') AS read_checkpoint,
-      HAS_PERMS_BY_NAME('procurement.checkpoint', 'OBJECT', 'UPDATE') AS update_checkpoint
+      HAS_PERMS_BY_NAME('procurement.checkpoint', 'OBJECT', 'UPDATE') AS update_checkpoint,
+      HAS_PERMS_BY_NAME('procurement.workspace_change', 'OBJECT', 'INSERT') AS append_ledger,
+      HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW LEDGER CONTENT') AS view_ledger_content
       FROM sys.database_principals WHERE name = USER_NAME()`);
+    // The migration identity is denied the checkpoint row, so only identities that may read it report the authority.
+    const authority = permissions.recordset[0]?.read_checkpoint === 1 ? await storeAuthority(pool) : null;
+    const ledgerAuthoritative = authority === LEDGER_AUTHORITATIVE;
     const result: Record<string, unknown> = {
       source: "azure-sql", observed_at: new Date().toISOString(), database: process.env.AZURE_SQL_DATABASE,
       store: "whole-sqlite-checkpoint-in-one-azure-sql-row", permissions: permissions.recordset[0],
+      // The checkpoint row stays as the authority flag; once the ledger holds the record, it is the store in use.
+      store_authority: ledgerAuthoritative ? "ledger" : authority === null ? null : "checkpoint",
+      ledger_store: ledgerAuthoritative ? LEDGER_STORE : null,
       offer_secondary_confirmation: null,
     };
+    if (ledgerAuthoritative) {
+      try { result.ledger_chain = await verifyLedgerChain(pool); } catch (error) {
+        result.ledger_chain = { verified: false, failure: (error as Error).message.slice(0, 200) };
+      }
+    }
     if (permissions.recordset[0]?.database_user === "procurement_runtime") {
       const transaction = new sql.Transaction(pool);
       await transaction.begin();
@@ -86,14 +124,27 @@ try {
         result.runtime_create_table_rejected = true;
       } finally { await rollbackSqlTransaction(transaction); }
       // Only the runtime identity acknowledges offers, so only it probes the offer fence.
-      result.offer_secondary_confirmation = await probeSecondaryFence(process.env);
+      result.offer_secondary_confirmation = ledgerAuthoritative ? await probeLedgerFence(process.env) : await probeSecondaryFence(process.env);
+      // Every promotion runs this probe, so it is where live SQL Ledger verification is observed.
+      result.sql_ledger = await probeDatabaseLedger(pool, sql.NVarChar(sql.MAX));
     }
     if (permissions.recordset[0]?.database_user === "procurement_migration") {
       result.migrations = (await pool.request().query("SELECT version, checksum, applied_by, applied_at, image, replication_confirmed_at FROM procurement.schema_migrations ORDER BY version")).recordset;
     }
     console.log(JSON.stringify(result));
-  } else if (mode === "verify-ledger") {
-    console.log(JSON.stringify(await verifyDatabaseLedger(pool, sql.NVarChar(sql.MAX))));
+  } else if (mode === "verify-ledger" || mode === "verify-case-ledger") {
+    console.log(JSON.stringify(await verifyDatabaseLedger(pool, sql.NVarChar(sql.MAX), mode === "verify-case-ledger" ? "case" : "workspace")));
+  } else if (mode === "verify-ledger-chain") {
+    const chain = await verifyLedgerChain(pool);
+    console.log(JSON.stringify({ source: "azure-sql", check: "ledger-hash-chain", observed_at: new Date().toISOString(), ...chain }));
+    if (!chain.verified) process.exitCode = 1;
+  } else if (mode === "import-checkpoint") {
+    // Cutover is a one-way switch of the system of record; it runs only when the operator asks for it explicitly.
+    if (process.env.ALLOW_LEDGER_CUTOVER !== "true") throw new Error("Explicit ALLOW_LEDGER_CUTOVER is required");
+    console.log(JSON.stringify({ source: "azure-sql", ...(await importCheckpointToLedger(pool)) }));
+  } else if (mode === "export-ledger-to-checkpoint") {
+    if (process.env.ALLOW_LEDGER_ROLLBACK !== "true") throw new Error("Explicit ALLOW_LEDGER_ROLLBACK is required");
+    console.log(JSON.stringify({ source: "azure-sql", ...(await exportLedgerToCheckpoint(pool)) }));
   } else if (mode === "verify-cas") {
     const repository = await connectCheckpointRepository(process.env);
     try {
@@ -109,11 +160,14 @@ try {
       console.log(JSON.stringify({ source: "azure-sql", concurrent_writers: 2, committed, stale_rejected: conflicts }));
     } finally { await repository.close(); }
   } else if (mode === "verify-offer-fence") {
-    const fence = await probeSecondaryFence(process.env);
+    const fence = (await storeAuthority(pool)) === LEDGER_AUTHORITATIVE ? await probeLedgerFence(process.env) : await probeSecondaryFence(process.env);
     console.log(JSON.stringify({ source: "azure-sql", check: "offer-secondary-fence", observed_at: new Date().toISOString(), ...fence }));
     if (fence.confirmed !== true) process.exitCode = 1;
   } else if (mode === "verify-persistence") {
-    const store = await openCheckpointWorkspace(await connectCheckpointRepository(process.env));
+    const ledgerAuthoritative = (await storeAuthority(pool)) === LEDGER_AUTHORITATIVE;
+    const store: WorkspaceStore = ledgerAuthoritative
+      ? await openLedgerWorkspace(await connectLedgerRepository(process.env))
+      : await openCheckpointWorkspace(await connectCheckpointRepository(process.env));
     try {
       const reference = process.env.PERSISTENCE_PROBE_REFERENCE;
       if (!reference || !/^DATASTORE-PROBE-[A-Za-z0-9-]+$/.test(reference)) throw new Error("Unique PERSISTENCE_PROBE_REFERENCE is required");
@@ -121,10 +175,12 @@ try {
       if (!before) await store.run((db) => {
         db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run(reference, "Synthetic durability probe", "synthetic-store-observer", new Date().toISOString());
       });
-      console.log(JSON.stringify({ store: "whole-sqlite-checkpoint-in-one-azure-sql-row", reference, recovered_existing: before, persisted: true }));
+      console.log(JSON.stringify({ store: ledgerAuthoritative ? LEDGER_STORE : "whole-sqlite-checkpoint-in-one-azure-sql-row",
+        reference, recovered_existing: before, persisted: true }));
     } finally { await store.close(); }
   } else {
-    throw new Error("Use bootstrap, migrate, probe, verify-ledger, verify-cas, verify-offer-fence or verify-persistence");
+    throw new Error("Use bootstrap, migrate, probe, verify-ledger, verify-case-ledger, verify-ledger-chain, verify-cas, verify-offer-fence, " +
+      "verify-persistence, import-checkpoint or export-ledger-to-checkpoint");
   }
 } finally {
   await pool.close();

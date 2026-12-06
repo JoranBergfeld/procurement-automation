@@ -3,7 +3,7 @@ import { DONE, need, oneOrList, type Memory, type PortalObservation, type Scenar
 import { TENDER_OFFICER } from "./review.ts";
 
 // Award journeys of oracle contracts AWARD-001 and AWARD-002 on their fixture tenders (see
-// src/officer-workspace/review-tenders.ts). The review operations they use are declared in ./review.ts.
+// src/campaign/fixtures/review-tenders.ts). The review operations they use are declared in ./review.ts.
 const TENDER = "Tender identifier";
 const REFERENCE = "Optional. Your own reference for the new record (letters, digits and hyphens); leave empty for a generated identifier";
 const award = (tender: string) => `/officer/cases/${tender}/award`;

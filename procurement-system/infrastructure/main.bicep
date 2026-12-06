@@ -95,6 +95,25 @@ param entraBootstrapPlatformAdminOid string = ''
 @allowed(['require-amr', 'tenant-policy'])
 param entraPrivilegedMfa string = 'require-amr'
 
+@description('Name of the separately bootstrapped release identity in this resource group. When supplied, its tags are merged with the cost tags; its other properties are untouched.')
+param releaseIdentityName string = ''
+
+@description('Gated daily cost alerts routed to the monitoring action group; disabled until the owner ratifies thresholds and grants the collector Cost Management Reader (#192).')
+@allowed(['disabled', 'enabled'])
+param costAlertsMode string = 'disabled'
+
+@description('ISO 4217 currency of the cost thresholds. Required when cost alerts are enabled.')
+param costCurrency string = ''
+
+@description('Whole-unit daily cost of this resource group above which an alert is raised. Required when cost alerts are enabled.')
+param costDailyThreshold string = ''
+
+@description('Anomaly when the latest day exceeds this percentage of the preceding mean, for example 150. Required when cost alerts are enabled.')
+param costAnomalyPercent string = ''
+
+@description('Whole-unit daily cost below which no anomaly is raised. Required when cost alerts are enabled.')
+param costAnomalyFloor string = ''
+
 var imageParts = split(imageReference, '@')
 var imageName = imageParts[0]
 var imageDigest = length(imageParts) == 2 ? imageParts[1] : ''
@@ -129,6 +148,32 @@ var tags = {
   'not-production': 'true'
 }
 
+// Merged rather than replaced: the tags resource overwrites every tag on its scope.
+resource groupTags 'Microsoft.Resources/tags@2024-03-01' = {
+  name: 'default'
+  properties: { tags: union(resourceGroup().tags ?? {}, tags) }
+}
+
+resource releaseIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = if (!empty(releaseIdentityName)) {
+  name: releaseIdentityName
+}
+
+resource releaseIdentityTags 'Microsoft.Resources/tags@2024-03-01' = if (!empty(releaseIdentityName)) {
+  name: 'default'
+  scope: releaseIdentity
+  properties: { tags: union(releaseIdentity.?tags ?? {}, tags) }
+}
+
+var costAlertsEnabled = costAlertsMode == 'enabled'
+var costThresholdsSupplied = !empty(costDailyThreshold) && !empty(costAnomalyPercent) && !empty(costAnomalyFloor)
+var costAlertSettings = {
+  enabled: costAlertsEnabled
+  currency: !costAlertsEnabled ? '' : length(costCurrency) == 3 ? toUpper(costCurrency) : fail('costCurrency must be an ISO 4217 code when cost alerts are enabled')
+  dailyThreshold: !costAlertsEnabled ? 0 : costThresholdsSupplied ? int(costDailyThreshold) : fail('Cost alert thresholds are required when cost alerts are enabled')
+  anomalyPercent: !costAlertsEnabled ? 0 : costThresholdsSupplied ? int(costAnomalyPercent) : fail('Cost alert thresholds are required when cost alerts are enabled')
+  anomalyFloor: !costAlertsEnabled ? 0 : costThresholdsSupplied ? int(costAnomalyFloor) : fail('Cost alert thresholds are required when cost alerts are enabled')
+}
+
 module identities 'modules/identities.bicep' = {
   name: 'procurement-${environmentName}-identities'
   params: {
@@ -136,6 +181,7 @@ module identities 'modules/identities.bicep' = {
     location: primaryLocation
     githubRepository: githubRepository
     resourceNames: resourceNames.identities
+    costCollection: costAlertsEnabled
     tags: tags
   }
 }
@@ -146,7 +192,7 @@ module registryAccess 'modules/registry-access.bicep' = {
   scope: resourceGroup(registrySubscription, registryResourceGroup)
   params: {
     registryName: registryName
-    pullPrincipalIds: [identities.outputs.runtimePrincipalId, identities.outputs.journeyPrincipalId, identities.outputs.deploymentPrincipalId, identities.outputs.migrationPrincipalId]
+    pullPrincipalIds: concat([identities.outputs.runtimePrincipalId, identities.outputs.journeyPrincipalId, identities.outputs.deploymentPrincipalId, identities.outputs.migrationPrincipalId], costAlertsEnabled ? [identities.outputs.costPrincipalId] : [])
   }
 }
 
@@ -175,6 +221,11 @@ module environment 'modules/environment.bicep' = {
     journeyIdentityId: identities.outputs.journeyIdentityId
     journeyPrincipalId: identities.outputs.journeyPrincipalId
     journeyClientId: identities.outputs.journeyClientId
+    costAlerts: union(costAlertSettings, {
+      identityId: identities.outputs.costIdentityId
+      principalId: identities.outputs.costPrincipalId
+      clientId: identities.outputs.costClientId
+    })
     foundry: {
       endpoint: resolvedFoundryEndpoint
       deployment: foundryModelDeployment
@@ -225,7 +276,10 @@ output APPLICATION_INSIGHTS_RESOURCE_IDS string[] = environment.outputs.applicat
 output MONITORING_WORKSPACE_RESOURCE_IDS string[] = environment.outputs.monitoringWorkspaceResourceIds
 output MONITORING_DRILL_JOB_NAME string = environment.outputs.monitoringDrillJobName
 output MONITORING_DRILL_JOB_NAMES string[] = environment.outputs.monitoringDrillJobNames
+output HEALTH_PROBE_JOB_NAMES string[] = environment.outputs.healthProbeJobNames
 output MONITORING_ALERT_RESOURCE_IDS string[] = flatten(environment.outputs.monitoringAlertResourceIdsByRegion)
 output MONITORING_ACTION_GROUP_RESOURCE_ID string = environment.outputs.monitoringActionGroupResourceId
+output COST_ALERT_RESOURCE_IDS string[] = environment.outputs.costAlertResourceIds
+output COST_JOB_NAME string = environment.outputs.costJobName
 output MONITORING_WORKBOOK_RESOURCE_ID string = environment.outputs.monitoringWorkbookResourceId
 output MONITORING_WORKBOOK_RESOURCE_IDS string[] = environment.outputs.monitoringWorkbookResourceIds

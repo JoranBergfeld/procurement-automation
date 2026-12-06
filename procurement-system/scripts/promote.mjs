@@ -10,7 +10,7 @@ const options = args({ image: { type: "string" }, "agent-version": { type: "stri
 const planRunner = async (command, commandArgs) => {
   process.stdout.write(`[dry-run] ${command} ${commandArgs.join(" ")}\n`);
   const environment = commandArgs[commandArgs.indexOf("-e") + 1];
-  if (commandArgs.includes("get-values")) return { exitCode: 0, stdout: JSON.stringify({ AZURE_RESOURCE_GROUP: `rg-procurement-${environment}-synthetic`, RELEASE_IMAGE: options.image, SQL_BOOTSTRAP_JOB_NAME: "<bootstrap-job>", SQL_MIGRATION_JOB_NAME: "<migration-job>", SQL_RUNTIME_PROBE_JOB_NAME: "<runtime-probe-job>", SQL_MIGRATION_PROBE_JOB_NAME: "<migration-probe-job>", JOURNEY_JOB_NAME: "<journey-job>" }), stderr: "" };
+  if (commandArgs.includes("get-values")) return { exitCode: 0, stdout: JSON.stringify({ AZURE_RESOURCE_GROUP: `<${environment}-resource-group>`, RELEASE_IMAGE: options.image, SQL_BOOTSTRAP_JOB_NAME: "<bootstrap-job>", SQL_MIGRATION_JOB_NAME: "<migration-job>", SQL_RUNTIME_PROBE_JOB_NAME: "<runtime-probe-job>", SQL_MIGRATION_PROBE_JOB_NAME: "<migration-probe-job>", JOURNEY_JOB_NAME: "<journey-job>" }), stderr: "" };
   if (commandArgs.includes("start")) return { exitCode: 0, stdout: JSON.stringify({ name: "<execution>" }), stderr: "" };
   if (commandArgs.includes("execution")) return { exitCode: 0, stdout: JSON.stringify({ properties: { status: "Succeeded" } }), stderr: "" };
   return { exitCode: 0, stdout: "[]", stderr: "" };

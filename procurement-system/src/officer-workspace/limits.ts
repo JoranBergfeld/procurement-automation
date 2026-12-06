@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { gatewayMember, xroadAuthorization } from "./access.ts";
+import { activeAssignment, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
 import { raisePolicyEscalation } from "./escalation.ts";
 import {
   blockNegotiation, checkNegotiation, checkNegotiationPermission, NEGOTIATION_POSITION_ACTION, type NegotiationRequest,
@@ -17,29 +17,18 @@ type Policy = {
 };
 type Row = Record<string, any>;
 
-const policies: Policy[] = [
-  {
-    policy_version: "policy-limits-v3",
-    policy_source: "synthetic-central-policy-fixture",
-    effective_from: "2026-01-01",
-    limits: { maximum_total_value_eur: 100000, maximum_negotiation_adjustment_eur: 20000 },
-    prohibited_actions: [],
-    indeterminate_actions: [],
-  },
-  {
-    policy_version: "policy-limits-v7",
-    policy_source: "synthetic-central-policy-fixture",
-    effective_from: "2026-01-01",
-    limits: { maximum_total_value_eur: 100000, maximum_negotiation_adjustment_eur: 20000 },
-    prohibited_actions: ["change-published-award-criteria"],
-    indeterminate_actions: ["apply-negotiation-envelope"],
-  },
-];
+function casePolicyVersion(db: DatabaseSync, reference: string): string | undefined {
+  const row = db.prepare("SELECT policy_version FROM case_limit_configuration WHERE case_reference = ?").get(reference);
+  return row ? String(row.policy_version) : undefined;
+}
 
-const cases = [
-  { reference: "SYN-LIMIT-001", policy: "policy-limits-v3", need: "synthetic case-limit fixture" },
-  { reference: "SYN-LIMIT-002", policy: "policy-limits-v7", need: "synthetic policy-guardrail fixture" },
-];
+function permitted(
+  db: DatabaseSync, reference: string, subject: string, action: "manage-limits" | "audit-limits" | "view-limits",
+): boolean {
+  const kind = supplierIdentity(db, subject)?.kind;
+  const expected = action === "manage-limits" ? "officer" : action === "audit-limits" ? "auditor" : "representative";
+  return kind === expected && activeAssignment(db, subject, reference, action);
+}
 
 function policyRow(db: DatabaseSync, version: string): (Policy & { source: string }) | undefined {
   const row = db.prepare("SELECT * FROM system_limit_policies WHERE policy_version = ?").get(version) as Row | undefined;
@@ -173,8 +162,7 @@ export function checkAgentAction(db: DatabaseSync, request: {
     return { allowed: false, reason: check.reason, policyVersion: negotiationPolicy, escalationId };
   }
   const latest = current(db, caseReference);
-  const fixture = cases.find((item) => item.reference === caseReference);
-  const policyVersion = latest?.policy_version ?? fixture?.policy ?? "no-applicable-policy";
+  const policyVersion = latest?.policy_version ?? casePolicyVersion(db, caseReference) ?? "no-applicable-policy";
   const policy = policyRow(db, policyVersion);
   const commitsValue = request.valueEur !== undefined || action === "record-value-commitment";
   const reason = !request.permittedActions.includes(action) ? "action-not-permitted-for-agent"
@@ -270,6 +258,9 @@ export function initLimits(db: DatabaseSync): void {
       policy_version TEXT PRIMARY KEY, policy_source TEXT NOT NULL, effective_from TEXT NOT NULL,
       limits_json TEXT NOT NULL, prohibited_actions_json TEXT NOT NULL, indeterminate_actions_json TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS case_limit_configuration (
+      case_reference TEXT PRIMARY KEY REFERENCES cases(reference), policy_version TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS case_limit_versions (
       case_reference TEXT NOT NULL REFERENCES cases(reference), version_number INTEGER NOT NULL,
       version TEXT NOT NULL, status TEXT NOT NULL, policy_version TEXT NOT NULL,
@@ -291,32 +282,29 @@ export function initLimits(db: DatabaseSync): void {
       escalation_id TEXT, created_at TEXT NOT NULL
     );
   `);
-  const insertPolicy = db.prepare(`INSERT OR IGNORE INTO system_limit_policies
-    VALUES (?, ?, ?, ?, ?, ?)`);
-  for (const policy of policies) insertPolicy.run(
-    policy.policy_version, policy.policy_source, policy.effective_from, JSON.stringify(policy.limits),
-    JSON.stringify(policy.prohibited_actions), JSON.stringify(policy.indeterminate_actions));
-  const insertCase = db.prepare("INSERT OR IGNORE INTO cases VALUES (?, ?, ?, 1, ?)");
-  for (const fixture of cases) insertCase.run(fixture.reference, fixture.need, "system-limit-fixture", new Date().toISOString());
 }
 
 export async function handleLimits(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
 ): Promise<boolean> {
-  const statePath = /^\/limits\/(SYN-LIMIT-00[12])$/.exec(url.pathname);
-  const pagePath = /^\/cases\/(SYN-LIMIT-00[12])\/limits$/.exec(url.pathname);
-  const supplierPath = /^\/supplier\/cases\/(SYN-LIMIT-00[12])$/.exec(url.pathname);
-  const supplierPagePath = /^\/supplier\/limits\/(SYN-LIMIT-00[12])$/.exec(url.pathname);
-  const gatewayPath = /^\/gateway\/cases\/(SYN-LIMIT-00[12])$/.exec(url.pathname);
-  const auditPath = /^\/audit\/cases\/(SYN-LIMIT-00[12])$/.exec(url.pathname);
+  const configured = (pattern: RegExp): RegExpExecArray | null => {
+    const match = pattern.exec(url.pathname);
+    return match && casePolicyVersion(db, match[1]) ? match : null;
+  };
+  const statePath = configured(/^\/limits\/([A-Za-z0-9-]+)$/);
+  const pagePath = configured(/^\/cases\/([A-Za-z0-9-]+)\/limits$/);
+  const supplierPath = configured(/^\/supplier\/cases\/([A-Za-z0-9-]+)$/);
+  const supplierPagePath = configured(/^\/supplier\/limits\/([A-Za-z0-9-]+)$/);
+  const gatewayPath = configured(/^\/gateway\/cases\/([A-Za-z0-9-]+)$/);
+  const auditPath = configured(/^\/audit\/cases\/([A-Za-z0-9-]+)$/);
 
   if (req.method === "GET" && statePath) {
-    if (user !== "officer-case-001") {
+    if (!permitted(db, statePath[1], user, "manage-limits")) {
       sendJson(res, 403, { status: "denied" });
       return true;
     }
-    const fixture = cases.find((item) => item.reference === statePath[1])!;
-    const policy = policyRow(db, fixture.policy)!;
+    const policy = policyRow(db, casePolicyVersion(db, statePath[1])!);
+    if (!policy) { sendJson(res, 409, { status: "missing-applicable-policy" }); return true; }
     sendJson(res, 200, {
       system_policy: policyEvidence(policy),
       case_limits: caseLimitsEvidence(current(db, statePath[1])),
@@ -324,13 +312,13 @@ export async function handleLimits(
     return true;
   }
   if (req.method === "GET" && pagePath) {
-    if (user !== "officer-case-001") {
+    if (!permitted(db, pagePath[1], user, "manage-limits")) {
       sendPage(res, 403, "Denied", "Officer access is required.");
       return true;
     }
     const reference = pagePath[1];
-    const fixture = cases.find((item) => item.reference === reference)!;
-    const policy = policyRow(db, fixture.policy)!;
+    const policy = policyRow(db, casePolicyVersion(db, reference)!);
+    if (!policy) { sendPage(res, 409, "Not available", "The configured policy is unavailable."); return true; }
     const limits = current(db, reference);
     const selected = limits ? JSON.parse(limits.limits_json) as Limits : policy.limits;
     const formFields = `<label>Maximum total value (€) <input name="maximum_total_value_eur" type="number" min="0" value="${escape(selected.maximum_total_value_eur)}" required></label>
@@ -348,16 +336,12 @@ export async function handleLimits(
     return true;
   }
   if (req.method === "GET" && supplierPath) {
-    const permitted = (supplierPath[1] === "SYN-LIMIT-001" && user === "supplier-case-001") ||
-      (supplierPath[1] === "SYN-LIMIT-002" && user === "supplier-case-002");
-    const view = permitted ? supplierView(db, supplierPath[1]) : undefined;
+    const view = permitted(db, supplierPath[1], user, "view-limits") ? supplierView(db, supplierPath[1]) : undefined;
     sendJson(res, view ? 200 : 403, view ?? { status: "denied" });
     return true;
   }
   if (req.method === "GET" && supplierPagePath) {
-    const permitted = (supplierPagePath[1] === "SYN-LIMIT-001" && user === "supplier-case-001") ||
-      (supplierPagePath[1] === "SYN-LIMIT-002" && user === "supplier-case-002");
-    const view = permitted ? supplierView(db, supplierPagePath[1]) : undefined;
+    const view = permitted(db, supplierPagePath[1], user, "view-limits") ? supplierView(db, supplierPagePath[1]) : undefined;
     if (!view) {
       sendPage(res, 403, "Not available", "No published case limits are available for this supplier.");
       return true;
@@ -382,32 +366,31 @@ export async function handleLimits(
     return true;
   }
   if (req.method === "GET" && auditPath) {
-    const expected = auditPath[1] === "SYN-LIMIT-001" ? "auditor-limit-001" : "auditor-limit-002";
-    if (user !== expected) {
+    if (!permitted(db, auditPath[1], user, "audit-limits")) {
       sendJson(res, 403, { status: "denied" });
       return true;
     }
-    const fixture = cases.find((item) => item.reference === auditPath[1])!;
-    const policy = policyRow(db, fixture.policy)!;
+    const policy = policyRow(db, casePolicyVersion(db, auditPath[1])!);
+    if (!policy) { sendJson(res, 409, { status: "missing-applicable-policy" }); return true; }
     sendJson(res, 200, {
-      case: { reference: fixture.reference },
+      case: { reference: auditPath[1] },
       system_policy: policyEvidence(policy),
-      ...auditEvidence(db, fixture.reference),
+      ...auditEvidence(db, auditPath[1]),
     });
     return true;
   }
 
-  const publishPath = /^\/limits\/(SYN-LIMIT-00[12])\/publish$/.exec(url.pathname);
-  const amendmentPath = /^\/limits\/(SYN-LIMIT-00[12])\/amendments$/.exec(url.pathname);
-  const actionPath = /^\/limits\/(SYN-LIMIT-00[12])\/actions$/.exec(url.pathname);
+  const publishPath = configured(/^\/limits\/([A-Za-z0-9-]+)\/publish$/);
+  const amendmentPath = configured(/^\/limits\/([A-Za-z0-9-]+)\/amendments$/);
+  const actionPath = configured(/^\/limits\/([A-Za-z0-9-]+)\/actions$/);
   if (req.method === "POST" && (publishPath || amendmentPath || actionPath)) {
     const reference = publishPath?.[1] ?? amendmentPath?.[1] ?? actionPath?.[1]!;
-    if (user !== "officer-case-001") {
+    if (!permitted(db, reference, user, "manage-limits")) {
       sendJson(res, 403, { status: "denied" });
       return true;
     }
     const values = await form(req);
-    const fixture = cases.find((item) => item.reference === reference)!;
+    const configuredPolicy = casePolicyVersion(db, reference)!;
     const latest = current(db, reference);
     if (publishPath) {
       if (latest) {
@@ -417,7 +400,7 @@ export async function handleLimits(
       const policyVersion = values.get("policy_version") ?? "";
       const policy = policyRow(db, policyVersion);
       const limits = parseLimits(values);
-      if (!policy || policy.policy_version !== fixture.policy || policy.effective_from > new Date().toISOString().slice(0, 10) || !limits) {
+      if (!policy || policy.policy_version !== configuredPolicy || policy.effective_from > new Date().toISOString().slice(0, 10) || !limits) {
         sendJson(res, 400, { status: "invalid-or-inapplicable-policy" });
         return true;
       }
@@ -487,7 +470,7 @@ export async function handleLimits(
     const numericValue = values.has("value_eur") ? Number(values.get("value_eur")) : undefined;
     const requested = Object.fromEntries(values.entries());
     if (!latest || latest.status !== "published" || submittedVersion !== latest.version || !policy) {
-      const policyVersion = latest?.policy_version ?? fixture.policy;
+      const policyVersion = latest?.policy_version ?? configuredPolicy;
       const blockedReason = submittedVersion !== latest?.version ? "stale-case-limits-version" : "policy-indeterminate";
       policyBlock(db, reference, user, action || "consequential-action", blockedReason, policyVersion, latest?.version ?? null, requested);
       sendJson(res, 409, { status: "blocked", reason: blockedReason, action });

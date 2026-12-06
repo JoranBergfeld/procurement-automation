@@ -20,6 +20,7 @@ const oid = {
   supplier: "aaaaaaaa-0000-4000-8000-000000000003",
   institution: "aaaaaaaa-0000-4000-8000-000000000004",
   stranger: "aaaaaaaa-0000-4000-8000-000000000005",
+  auditor: "aaaaaaaa-0000-4000-8000-000000000006",
 };
 
 const signing = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -94,7 +95,7 @@ async function start(extraEnv) {
   });
   const base = result.started ? `http://127.0.0.1:${result.started.port}` : undefined;
   return {
-    ...result, base,
+    ...result, base, caseDb: env.CASE_DB,
     get: (path, headers = {}) => fetch(base + path, { redirect: "manual", headers }),
     post: (path, body, headers = {}) => fetch(base + path, {
       method: "POST", redirect: "manual", body: new URLSearchParams(body).toString(),
@@ -179,6 +180,9 @@ test("deployed Entra mode refuses client secrets and keeps the harness behind th
     assert.match(await home.text(), /Sign in with Microsoft/);
     assert.equal((await server.get("/deployment/release")).status, 401);
     assert.equal((await server.get("/login?identity=officer-case-001", { "x-synthetic-access-key": accessKey })).status, 404);
+    await assert.rejects(server.get("/gateway/v1/cases/tender-amber-17", {
+      "x-synthetic-access-key": accessKey, authorization: "Bearer agent-amber-pine-01",
+    }));
     const harness = `http://127.0.0.1:${server.started.harness_port}`;
     assert.equal((await fetch(`${harness}/login?identity=officer-case-001`, { redirect: "manual" })).status, 401);
     const fixture = await fetch(`${harness}/login?identity=officer-case-001`, { redirect: "manual", headers: { "x-synthetic-access-key": accessKey } });
@@ -397,6 +401,57 @@ test("supplier case roles are scoped to the assigned tender and supplier organis
     assert.equal((await server.post("/workspace/supplier/SYN-LIMIT-001/offer-A-v1/sign", {
       version: "wrong", content_hash: "wrong",
     }, asSupplier)).status, 403);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("assigned suppliers can open and sign configured offers outside fixture tender names", async () => {
+  const server = await start({ ...entraEnv(), HARNESS_PORT: "0" });
+  try {
+    const harness = `http://127.0.0.1:${server.started.harness_port}`;
+    for (const reference of ["BID-ALPHA-SYNTHETIC", "BID-BETA-SYNTHETIC"]) {
+      assert.equal((await fetch(`${harness}/cases`, {
+        method: "POST", redirect: "manual",
+        headers: { cookie: "mock_session=officer-case-001", "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ reference, need: "Synthetic supplies", quantity: "1" }),
+      })).status, 303);
+    }
+    const db = new DatabaseSync(server.caseDb);
+    try {
+      for (const reference of ["BID-ALPHA-SYNTHETIC", "BID-BETA-SYNTHETIC"]) {
+        db.prepare("INSERT INTO offer_tenders VALUES (?, ?, 0)").run(reference, "2099-12-31T23:59:59.000Z");
+        db.prepare("INSERT INTO offer_supplier_memberships VALUES (?, ?)").run(reference, "org-contender");
+        db.prepare("INSERT INTO offer_versions VALUES (?, ?, ?, ?, ?, ?, 0)")
+          .run(reference, "org-contender", "draft-1", `Offer for ${reference}`, 1000, "draft");
+      }
+    } finally {
+      db.close();
+    }
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    const asAdmin = { cookie: admin.session };
+    assert.equal((await server.post("/admin/accounts", {
+      oid: oid.supplier, role: "Supplier.Representative", organisation: "org-contender",
+    }, asAdmin)).status, 303);
+    const assignment = `/admin/accounts/${oid.supplier}/case-assignments`;
+    assert.equal((await server.post(assignment, { case: "BID-ALPHA-SYNTHETIC", action: "grant" }, asAdmin)).status, 303);
+    const supplier = await signIn(server, oid.supplier, ["Supplier.Representative"]);
+    const asSupplier = { cookie: supplier.session };
+    const list = await server.get("/workspace/supplier", asSupplier);
+    assert.equal(list.status, 200);
+    const html = await list.text();
+    assert.match(html, /BID-ALPHA-SYNTHETIC/);
+    assert.doesNotMatch(html, /BID-BETA-SYNTHETIC/);
+    const path = "/workspace/supplier/BID-ALPHA-SYNTHETIC/draft-1";
+    const page = await server.get(path, asSupplier);
+    assert.equal(page.status, 200);
+    const hash = /name="content_hash" value="([^"]+)"/.exec(await page.text())?.[1];
+    assert.ok(hash);
+    assert.equal((await server.get("/workspace/supplier/BID-BETA-SYNTHETIC/draft-1", asSupplier)).status, 403);
+    assert.equal((await server.post(`${path}/sign`, { version: "draft-1", content_hash: hash }, asSupplier)).status, 303);
+    assert.equal((await server.post(assignment, { case: "BID-ALPHA-SYNTHETIC", action: "revoke" }, asAdmin)).status, 303);
+    assert.equal((await server.get(path, asSupplier)).status, 403);
+    assert.equal((await server.post(`${path}/sign`, { version: "draft-1", content_hash: hash }, asSupplier)).status, 403);
   } finally {
     await server.stop();
   }
@@ -805,6 +860,7 @@ test("people sign in with Entra into their role workspace; mock identities are r
       [oid.officer, "Procurement.Officer", "org-cedar"],
       [oid.supplier, "Supplier.Representative", "org-amber-pine"],
       [oid.institution, "Institution.Administrator", "org-cedar"],
+      [oid.auditor, "Procurement.Auditor", "org-cedar"],
     ]) {
       const provisioned = await server.post("/admin/accounts", { oid: subject, role, organisation }, asAdmin);
       assert.equal(provisioned.status, 303, role);
@@ -831,6 +887,12 @@ test("people sign in with Entra into their role workspace; mock identities are r
     assert.equal(access.status, 200);
     assert.match(await access.text(), /org-cedar|Cedar/i);
 
+    const auditor = await signIn(server, oid.auditor, ["Procurement.Auditor"]);
+    assert.equal(auditor.location, "/audit/cases");
+    assert.equal((await server.get("/audit/cases", { cookie: auditor.session })).status, 200);
+    assert.equal((await server.get("/audit/clarifications/SYN-LIMIT-001", { cookie: auditor.session })).status, 403);
+    assert.equal((await server.get("/audit/clarifications/SYN-LIMIT-002", { cookie: auditor.session })).status, 403);
+
     const wrongRole = await signIn(server, oid.supplier, ["Procurement.Officer"]);
     assert.equal(wrongRole.response.status, 403, "the provisioned app role must be in the token");
 
@@ -848,6 +910,41 @@ test("people sign in with Entra into their role workspace; mock identities are r
     assert.match(audit, /account-disable/);
     assert.match(audit, /privileged role signed in without a multifactor amr claim/);
     assert.doesNotMatch(audit, /member@synthetic\.example|eyJ/);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("opt-in privacy auditing records Entra access before releasing the response", async () => {
+  const server = await start({
+    ...entraEnv(), PRIVACY_AUDIT_ENABLED: "true", PRIVACY_AUDIT_HMAC_KEY: "a1".repeat(32),
+  });
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    assert.equal((await server.post("/admin/accounts", { oid: oid.officer, role: "Procurement.Officer", organisation: "org-cedar" },
+      { cookie: admin.session })).status, 303);
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    assert.equal((await server.get("/cases?case=PRIVATE-CASE-CANARY&token=PRIVATE-TOKEN-CANARY",
+      { cookie: officer.session })).status, 200);
+    assert.equal((await server.get("/cases", { cookie: admin.session })).status, 403);
+    assert.equal((await server.get("/cases")).status, 303);
+
+    const db = new DatabaseSync(server.caseDb);
+    try {
+      const rows = db.prepare("SELECT * FROM privacy_access_events ORDER BY id").all();
+      assert.ok(rows.some((row) => row.actor_oid === oid.officer && row.action === "GET /cases" && row.status_code === 200));
+      assert.ok(rows.some((row) => row.actor_oid === oid.platform && row.action === "GET /cases" && row.status_code === 403));
+      assert.ok(rows.some((row) => row.actor_oid === null && row.action === "GET /cases" && row.status_code === 303));
+      assert.ok(rows.every((row) => row.purpose === "security-access-audit"));
+      assert.doesNotMatch(JSON.stringify(rows), /PRIVATE-|person-[0-9a-f]{8}-|__Host-procurement_session/i);
+      db.exec(`CREATE TRIGGER fail_privacy_audit BEFORE INSERT ON privacy_access_events
+        BEGIN SELECT RAISE(ABORT, 'synthetic audit failure'); END`);
+    } finally {
+      db.close();
+    }
+    const failed = await server.get("/cases", { cookie: officer.session });
+    assert.equal(failed.status, 500);
+    assert.doesNotMatch(await failed.text(), /synthetic audit failure|CASE-001/);
   } finally {
     await server.stop();
   }

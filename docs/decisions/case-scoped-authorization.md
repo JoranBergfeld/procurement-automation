@@ -78,9 +78,14 @@ account, deployed authorization test or production security assessment has
 been performed. [#203](https://github.com/JoranBergfeld/procurement-automation/issues/203)
 remains open until its route-wide acceptance criteria are met.
 
-The shared SQLite/checkpoint store does not provide the per-record retention,
-ledger encryption or row-level and replica-cache isolation required by
+The shared SQLite, checkpoint and workspace-ledger stores used by the Entra
+HTTP listener do not provide the per-record retention, ledger encryption or
+row-level and replica-cache isolation required by
 [#202](https://github.com/JoranBergfeld/procurement-automation/issues/202).
+Its separate opt-in case-ledger API implements synthetic encryption, scoped SQL
+access and key expiry, but is not connected to Entra routing; migration,
+backup/key custody and live qualification remain open. See the
+[ledger retention decision](ledger-retention-and-isolation.md).
 Real-data mode and production startup remain refused under the
 [personal-data release gate](personal-data-release-gate.md); completing this
 partial authorization work does not change that gate.

@@ -2,10 +2,30 @@ import { createHash } from "node:crypto";
 import sql from "mssql";
 import { bootstrapSchema } from "./bootstrap.ts";
 import { rollbackSqlTransaction } from "./transaction.ts";
+import { caseLedgerSchema } from "./case-ledger-schema.ts";
+
+// Ledger tables in the existing database: an append-only change log hash-chained by the application, and the current
+// rows, whose every update and delete SQL Ledger keeps in a history table and covers with its own database digests.
+export const ledgerSchema = `
+CREATE TABLE procurement.workspace_change (
+  sequence bigint NOT NULL CONSTRAINT PK_workspace_change PRIMARY KEY CONSTRAINT CK_workspace_change_sequence CHECK (sequence > 0),
+  previous_sha256 char(64) NOT NULL, sha256 char(64) NOT NULL, rows_sha256 char(64) NOT NULL, row_count int NOT NULL,
+  schema_json nvarchar(max) NULL, sequences_json nvarchar(max) NOT NULL, source nvarchar(400) NULL,
+  committed_by sysname NOT NULL CONSTRAINT DF_workspace_change_by DEFAULT USER_NAME(),
+  committed_at datetime2 NOT NULL CONSTRAINT DF_workspace_change_at DEFAULT SYSUTCDATETIME()
+) WITH (LEDGER = ON (APPEND_ONLY = ON));
+CREATE TABLE procurement.workspace_row (
+  row_id char(64) NOT NULL CONSTRAINT PK_workspace_row PRIMARY KEY,
+  table_name nvarchar(128) NOT NULL, row_key nvarchar(max) NOT NULL, row_data nvarchar(max) NULL, sequence bigint NOT NULL
+) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = procurement.workspace_row_history), LEDGER = ON);
+CREATE INDEX IX_workspace_row_sequence ON procurement.workspace_row (sequence);`;
 
 const changes = [
   { version: 0, sql: bootstrapSchema },
   { version: 1, sql: "ALTER TABLE procurement.[checkpoint] ADD format_version int NOT NULL CONSTRAINT DF_checkpoint_format DEFAULT 1;" },
+  // Additive: the ledger tables stay empty, and the checkpoint stays the system of record, until an owner-run import.
+  { version: 2, sql: ledgerSchema },
+  { version: 3, sql: caseLedgerSchema },
 ];
 export const migrations = changes.map((migration) => ({
   ...migration, checksum: createHash("sha256").update(migration.sql).digest("hex"),

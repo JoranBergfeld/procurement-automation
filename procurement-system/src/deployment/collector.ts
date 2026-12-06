@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { CommandRunner, PromotionRecord } from "./promotion.ts";
 import type { MigrationRun, ObservedDatastore, ObservedEnvironment, ObservedRegion, SqlProbe } from "./observer.ts";
 import type { MigrationStatement } from "../storage/migrations.ts";
+import { durableSqlStorage } from "../storage/workspace.ts";
 
 type ArmApp = {
   name: string;
@@ -35,8 +36,8 @@ export type CollectedEnvironment = ObservedEnvironment & { error?: string };
 const normalize = (location: string) => location.toLowerCase().replace(/\s+/g, "");
 
 // Read-only: every call is an az list/show, scoped to the environment's resource group and an explicit subscription.
-export async function collectEnvironment(input: { runner: CommandRunner; subscriptionId: string; environment: string }): Promise<CollectedEnvironment> {
-  const scope = ["--resource-group", `rg-procurement-${input.environment}-synthetic`, "--subscription", input.subscriptionId, "--output", "json"];
+export async function collectEnvironment(input: { runner: CommandRunner; subscriptionId: string; environment: string; resourceGroup: string }): Promise<CollectedEnvironment> {
+  const scope = ["--resource-group", input.resourceGroup, "--subscription", input.subscriptionId, "--output", "json"];
   const read = async <T>(args: string[]): Promise<T> => {
     const result = await input.runner("az", [...args, ...scope]);
     if (result.exitCode !== 0) throw new Error(`az ${args.join(" ")} failed: ${result.stderr.trim()}`);
@@ -75,7 +76,7 @@ export async function collectEnvironment(input: { runner: CommandRunner; subscri
     }
     regions.sort((a, b) => (a.role === "primary" ? -1 : b.role === "primary" ? 1 : 0));
     let datastore: ObservedDatastore | undefined;
-    if (regions.some((region) => region.runtime_env.WORKSPACE_STORAGE === "azure-sql-checkpoint")) {
+    if (regions.some((region) => durableSqlStorage(region.runtime_env))) {
       datastore = {};
       let jobList: Promise<StoreJob[]> | undefined;
       const jobs = () => (jobList ??= read<StoreJob[]>(["containerapp", "job", "list"]));

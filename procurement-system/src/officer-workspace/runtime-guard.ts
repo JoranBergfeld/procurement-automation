@@ -17,7 +17,9 @@ export type RuntimeMode =
 export function resolveRuntimeMode(env: NodeJS.ProcessEnv): RuntimeMode {
   const dataMode = env.DATA_HANDLING_MODE ?? "synthetic-only";
   if (dataMode !== "synthetic-only") {
-    throw new Error("Refusing data handling mode: only synthetic-only is supported; real-data controls and approvals are not implemented");
+    throw new Error(dataMode === "real-data"
+      ? "Refusing data handling mode: real-data case isolation and records retention are not implemented"
+      : "Refusing data handling mode: expected synthetic-only or real-data");
   }
   if (env.SYNTHETIC_ONLY !== undefined && env.SYNTHETIC_ONLY !== "true") {
     throw new Error("Refusing data handling mode: SYNTHETIC_ONLY must be true when set");

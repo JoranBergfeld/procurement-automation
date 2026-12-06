@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
-import { openLocalWorkspace, type WorkspaceStore } from "../storage/workspace.ts";
+import { DURABLE_SQL_STORAGE, openLocalWorkspace, type WorkspaceStore } from "../storage/workspace.ts";
 import { openCheckpointWorkspace } from "../storage/checkpoint.ts";
 import { initializeWorkspace } from "../storage/initialize.ts";
 import { serveStoredRequest } from "../storage/http.ts";
@@ -39,7 +39,7 @@ import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
 import { guardFrontDoorOrigin, resolveFrontDoorOrigin } from "./front-door-origin.ts";
 import { NOTICE_DISCLAIMER, noticeContexts, noticeDescription, noticeKnownGaps, validateNotice, type NoticeValidation } from "./notice-validation.ts";
 import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
-import { handleEffort } from "./effort.ts";
+import { applyObservedEffortRetention, handleEffort } from "./effort.ts";
 import { caseProcedureTypes, caseProductContext, handleProductData, saveCaseProductContext,
   type BusinessRegisterAdapter } from "./product-data.ts";
 import { agentAssignment, agentsOff } from "./agent-assignment.ts";
@@ -57,12 +57,15 @@ import {
   completeSignIn, handleAccountAdministration, handleInstitutionAdministration, hasCaseAssignment, PLATFORM_ADMINS,
   principalDirectory, recordCaseOwner, resolveSession, sameOriginWrite, signInPage, signOut, SignInThrottle, type Session,
 } from "../identity/accounts.ts";
+import { applyPrivacyRetention, beginPrivacyAccess, finishPrivacyAccess, resolvePrivacyAuditPolicy } from "../identity/privacy-audit.ts";
 import { initializeTelemetry, observeRequest, startHeartbeat, shutdownTelemetry } from "../monitoring/telemetry.ts";
 import { createXRoadAdapterServer, handleA2AXRoadAudit, loadXRoadAdapterConfig } from "./a2a-xroad.ts";
 
 const runtimeMode = resolveRuntimeMode(process.env);
 const authConfig = resolveAuthConfig(process.env, runtimeMode.kind === "private-deployment");
-if (process.env.NODE_ENV === "production") throw new Error("Refusing production: real-data controls and approvals are not implemented");
+if (process.env.NODE_ENV === "production") throw new Error("Refusing production: real-data controls are not implemented");
+const privacyAudit = resolvePrivacyAuditPolicy(process.env);
+if (privacyAudit && authConfig.kind !== "entra") throw new Error("Privacy access auditing requires AUTH_MODE=entra");
 const frontDoorOrigin = resolveFrontDoorOrigin(process.env);
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
@@ -192,7 +195,7 @@ function humanRouteAllowed(db: DatabaseSync, req: IncomingMessage, url: URL, ses
   if (req.method === "POST" && url.pathname === "/cases") return permissions.create;
   if (req.method === "POST" && url.pathname === "/workspace/language") return true;
   if (req.method === "GET" && url.pathname === "/workspace/supplier") return session.role === "Supplier.Representative";
-  const supplier = /^\/workspace\/supplier\/(SYN-LIMIT-00[12])\/[A-Za-z0-9-]+(?:\/(sign|submit))?$/.exec(url.pathname);
+  const supplier = /^\/workspace\/supplier\/([A-Z0-9-]+)\/[A-Za-z0-9-]+(?:\/(sign|submit))?$/.exec(url.pathname);
   if (supplier && ((req.method === "GET" && !supplier[2]) || (req.method === "POST" && !!supplier[2]))) {
     return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplier[1]);
   }
@@ -414,7 +417,7 @@ async function handle(
     const workspace = url.searchParams.get("workspace") === "1";
     const location = workspace && identity === "officer-case-001" ? "/workspace/officer"
       : workspace && identity === "supplier-amber-pine" ? "/workspace/supplier"
-      : accessIdentity ? "/access" : identity.startsWith("supplier-") ? "/supplier/notices" : "/cases";
+      : accessIdentity && !Object.hasOwn(identities, identity) ? "/access" : identity.startsWith("supplier-") ? "/supplier/notices" : "/cases";
     res.writeHead(303, { location, "set-cookie": `mock_session=${token}; HttpOnly; SameSite=Strict; Path=/` });
     res.end();
     return;
@@ -760,7 +763,40 @@ async function handle(
   send(res, 404, page("Not found", "Page not found."));
 }
 
-export type OfficerServerOptions = { auth?: AuthConfig; keyRequired?: boolean; businessRegister?: BusinessRegisterAdapter };
+export type OfficerServerOptions = {
+  auth?: AuthConfig; keyRequired?: boolean; businessRegister?: BusinessRegisterAdapter; syntheticHarness?: boolean;
+};
+
+function refuseProductGateway(req: IncomingMessage, res: ServerResponse, syntheticHarness = false): boolean {
+  const path = new URL(req.url ?? "/", "http://localhost").pathname;
+  const signedRequest = req.headers["a2a-version"] !== undefined || req.headers["x-road-client"] !== undefined ||
+    req.headers["x-road-service"] !== undefined || req.headers["content-type"] === "application/jose";
+  const signedPath = /^\/(?:rpc|r1)(?:\/|$)/.test(path);
+  const supplierPath = /^\/(?:gateway|rpc|r1)(?:\/|$)/.test(path) &&
+    !/^\/gateway\/(?:client-routes\/[a-z0-9-]{1,80}|message-log\/[a-z0-9-]+|audit\/cases\/[A-Za-z0-9-]+)$/.test(path);
+  if (!signedRequest && !signedPath && (syntheticHarness || !supplierPath)) return false;
+  console.error(JSON.stringify({ event: "gateway.transport.refused", reason: "signed-transport-required" }));
+  res.destroy();
+  return true;
+}
+
+function gatewayBoundary(server: Server, syntheticHarness = false): Server {
+  server.on("checkContinue", (req, res) => {
+    if (refuseProductGateway(req, res, syntheticHarness)) return;
+    res.writeContinue();
+    server.emit("request", req, res);
+  });
+  server.on("checkExpectation", (req, res) => {
+    if (refuseProductGateway(req, res, syntheticHarness)) return;
+    res.writeHead(417);
+    res.end();
+  });
+  server.on("clientError", (_error, socket) => {
+    console.error(JSON.stringify({ event: "application.transport.refused", reason: "http-parser-failed" }));
+    socket.destroy();
+  });
+  return server;
+}
 
 // Headers that select synthetic fixtures, mock gateway members or tender workspaces belong to the harness only.
 function stripHarnessHeaders(req: IncomingMessage): void {
@@ -780,8 +816,16 @@ export function createOfficerServer(
   store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv(), options: OfficerServerOptions = {},
 ) {
   const auth = options.auth ?? authConfig;
+  if (options.syntheticHarness) {
+    resolveRuntimeMode(process.env);
+    if (auth.kind !== "mock" || process.env.NODE_ENV === "production" ||
+        (runtimeMode.kind === "private-deployment" && options.keyRequired === false)) {
+      throw new Error("The fixture gateway requires a synthetic-only mock harness with the deployment access key");
+    }
+  }
   if (auth.kind === "entra") return createEntraServer(store, inference, auth, options.keyRequired ?? false, options.businessRegister);
-  return createServer((req, res) => observeRequest(req, res, () => {
+  return gatewayBoundary(createServer((req, res) => observeRequest(req, res, () => {
+    if (refuseProductGateway(req, res, options.syntheticHarness)) return;
     if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res, options.keyRequired ?? true)) return;
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
     const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
@@ -790,7 +834,7 @@ export function createOfficerServer(
       if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
       failed(res, error);
     });
-  }));
+  })), options.syntheticHarness);
 }
 
 export async function closeWorkspaceServers(store: WorkspaceStore, servers: Server[]): Promise<void> {
@@ -804,11 +848,12 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
   businessRegister?: BusinessRegisterAdapter) {
   const oidc = new EntraOidc(config);
   const throttle = new SignInThrottle();
-  return createServer((req, res) => observeRequest(req, res, () => {
+  return gatewayBoundary(createServer((req, res) => observeRequest(req, res, () => {
+    if (refuseProductGateway(req, res)) return;
     if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res, keyRequired)) return;
     stripHarnessHeaders(req);
     const url = new URL(req.url ?? "/", "http://localhost");
-    if (url.pathname === "/login" || url.pathname.startsWith("/campaign/") || url.pathname.startsWith("/gateway/")) {
+    if (url.pathname === "/login" || url.pathname.startsWith("/campaign/")) {
       return send(res, 404, page("Not found", "Page not found."));
     }
     if (!sameOriginWrite(req, config)) return send(res, 403, page("Denied", "Cross-site requests are refused."));
@@ -823,6 +868,12 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
       return;
     }
     let user: string | undefined;
+    let privacyAttempt: number | bigint | undefined;
+    const recordGateway = gatewayExchangeRecorder(req, () => user);
+    const recordAnswer = privacyAudit ? (database: DatabaseSync, answer: { status: number; body: Buffer }) => {
+      recordGateway?.(database, answer);
+      if (privacyAttempt !== undefined) finishPrivacyAccess(database, privacyAttempt, answer.status);
+    } : recordGateway;
     (async () => {
       // The code exchange and token checks run before the store is entered, so no request waits on Entra.
       const outcome = url.pathname === "/auth/callback" && req.method === "GET" ? await oidc.completeSignIn(req, url) : undefined;
@@ -830,6 +881,10 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
         if (outcome) return completeSignIn(database, response, config, principalDirectory, outcome);
         const session = resolveSession(database, req, config, principalDirectory);
         user = session?.principal;
+        if (privacyAudit && !url.pathname.startsWith("/auth/")) {
+          applyPrivacyRetention(database, privacyAudit);
+          privacyAttempt = beginPrivacyAccess(database, privacyAudit, req, session);
+        }
         if (url.pathname === "/auth/logout") {
           if (req.method !== "POST") return send(response, 405, page("Method not allowed", "Use the sign-out button."));
           return signOut(database, response, session);
@@ -849,15 +904,14 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
           return send(response, 403, page("Denied", "No assignment for this route or case."));
         }
         return handle(database, req, response, inference, false, user, businessRegister, session);
-      }, gatewayExchangeRecorder(req, () => user));
+      }, recordAnswer);
     })().catch((error: unknown) => failed(res, error));
-  }));
+  })));
 }
 
 function harnessPort(): number | undefined {
   const value = process.env.HARNESS_PORT;
   if (!value) return undefined;
-  if (authConfig.kind !== "entra") throw new Error("HARNESS_PORT is only used with AUTH_MODE=entra");
   if (process.env.NODE_ENV === "production") throw new Error("Refusing the mock-identity harness listener in production");
   const port = Number(value);
   if (!Number.isInteger(port) || port < 0 || port > 65535 || (port !== 0 && port === Number(process.env.PORT ?? 3000))) {
@@ -869,11 +923,25 @@ function harnessPort(): number | undefined {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await initializeTelemetry();
   const storageMode = process.env.WORKSPACE_STORAGE ?? "sqlite";
-  if (!["sqlite", "azure-sql-checkpoint"].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
+  if (!["sqlite", ...DURABLE_SQL_STORAGE].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
   const harness = harnessPort();
   const store = storageMode === "azure-sql-checkpoint"
     ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env), initializeWorkspace)
-    : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
+    : storageMode === "azure-sql-ledger"
+      ? await (await import("../storage/ledger-store.ts")).openLedgerWorkspace(
+        await (await import("../storage/azure-sql-ledger.ts")).connectLedgerRepository(process.env), initializeWorkspace)
+      : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
+  if (privacyAudit) await store.run((database) => applyPrivacyRetention(database, privacyAudit));
+  const privacyRetention = privacyAudit ? setInterval(() => {
+    void store.run((database) => applyPrivacyRetention(database, privacyAudit))
+      .catch(() => console.error(JSON.stringify({ event: "privacy.retention.failed" })));
+  }, 60 * 60 * 1000) : undefined;
+  privacyRetention?.unref();
+  await store.run((database) => { applyObservedEffortRetention(database); });
+  setInterval(() => {
+    void store.run((database) => { applyObservedEffortRetention(database); })
+      .catch(() => console.error(JSON.stringify({ event: "observed-effort.retention.failed" })));
+  }, 60 * 60 * 1000).unref();
   const inference = createInferenceClientFromEnv();
   const server = createOfficerServer(store, inference);
   const xroadConfigPath = process.env.XROAD_ADAPTER_CONFIG;
@@ -887,7 +955,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   // The synthetic journeys and campaign keep their mock and agent identities on a second, internal-only listener.
   const harnessServer = harness === undefined ? undefined
-    : createOfficerServer(store, inference, { auth: { kind: "mock" }, keyRequired: true });
+    : createOfficerServer(store, inference, { auth: { kind: "mock" }, keyRequired: true, syntheticHarness: true });
   const listening = (target: ReturnType<typeof createServer>) => {
     const address = target.address();
     if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");
@@ -907,6 +975,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     harnessServer.listen(harness, runtimeMode.host, () => startXRoad(listening(harnessServer)));
   });
   process.once("SIGTERM", () => {
+    if (privacyRetention) clearInterval(privacyRetention);
     const listeners = [server, ...(harnessServer ? [harnessServer] : []), ...(xroadServer ? [xroadServer] : [])];
     void closeWorkspaceServers(store, listeners).then(shutdownTelemetry).catch(() => {
       console.error(JSON.stringify({ event: "application.shutdown.failed" }));

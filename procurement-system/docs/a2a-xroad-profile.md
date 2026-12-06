@@ -74,10 +74,36 @@ the configured provider key, claim bindings, request hash, status and
 response freshness before returning anything, and records received response
 IDs to reject replays across client instances using the same receipt database.
 
-HTTP/TLS failures before a valid application response, including a rejected
-Security Server, oversized body or infrastructure failure, may be unsigned.
-They are not successful exchanges; the SDK fails closed. A verified signed
-HTTP error is raised as `XRoadGatewayError` with its status and RPC response.
+The adapter never emits an unsigned application response. An untrusted peer,
+invalid transport request, oversized or undecodable body, HTTP parser error,
+unsupported HTTP expectation, signer failure or storage failure closes the
+connection without an HTTP payload. Sanitised operational events record
+these refusals. This is a transport failure, not a signed acceptance or
+rejection; a business action may already have committed before response
+finalisation failed.
+
+A real Security Server or other intermediary may generate an unsigned
+infrastructure error outside the adapter's control. The SDK rejects it and
+records failed verification; it never falls back to the fixture protocol.
+A verified signed HTTP error is raised as `XRoadGatewayError` with its status
+and RPC response.
+
+## Product and synthetic harness isolation
+
+The workspace product listener does not expose the unsigned supplier REST
+protocol. Supplier requests to `/gateway/*`, `/rpc` or `/r1/*` are
+transport-refused there; use the configured signed adapter. Human-only
+message-log, client-route and case audit views retain their existing access checks.
+Requests marked as signed A2A/X-Road traffic are also refused on a wrong
+workspace or harness listener.
+
+`HARNESS_PORT` explicitly enables a distinct synthetic fixture listener,
+including in local mock mode. It must differ from `PORT` and the adapter
+port. The harness is restricted to synthetic-only data and mock identities,
+refuses production startup, and requires the existing access key in private
+deployment mode. Only this harness retains the unsigned REST protocol for
+the legacy SDK and campaign. Migrating those fixture exchanges to signing is
+a follow-up; they are not signed product or X-Road exchanges.
 
 ## JSON-RPC operations
 

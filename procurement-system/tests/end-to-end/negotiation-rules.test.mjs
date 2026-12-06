@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { initializeWorkspace } from "../../src/storage/initialize.ts";
-import { checkNegotiationPermission, handleNegotiation, initNegotiation } from "../../src/officer-workspace/negotiation.ts";
+import { checkNegotiationPermission, handleNegotiation, initNegotiation, negotiationLegalBasis } from "../../src/officer-workspace/negotiation.ts";
 import { handleBuyerNegotiation } from "../../src/officer-workspace/buyer-negotiation.ts";
 import {
   evaluateNegotiation, evaluatePosition, negotiationRules, validateEnvelope, valueBand,
@@ -219,6 +219,42 @@ test("every procedure disposition and missing or restrictive rule context reache
     } else assert.equal(response.status, 400);
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM negotiation_positions WHERE case_reference = ?").get(id).n, 0);
   }
+});
+
+test("documented assumptions, switchable by configuration, are the recorded legal basis and never an approval", async (t) => {
+  const { db, createCase, record, publish, post, get } = await liveWorkspace(t);
+  const id = createCase();
+  assert.equal((await record(id)).status, 201);
+  assert.equal((await publish(id)).status, 201);
+  const saved = process.env.NEGOTIATION_LEGAL_BASIS;
+  t.after(() => { if (saved === undefined) delete process.env.NEGOTIATION_LEGAL_BASIS; else process.env.NEGOTIATION_LEGAL_BASIS = saved; });
+  delete process.env.NEGOTIATION_LEGAL_BASIS;
+  for (const value of [undefined, "documented-assumptions", "disabled", "", "approved", "qualified-legal-review"]) {
+    const basis = negotiationLegalBasis(value === undefined ? {} : { NEGOTIATION_LEGAL_BASIS: value });
+    assert.equal(basis.approval, null);
+    assert.equal(basis.legal_review, "pending");
+    assert.equal(basis.mode, value === undefined || value === "documented-assumptions" ? "documented-assumptions"
+      : value === "disabled" ? "disabled" : "unrecognised", String(value));
+  }
+  assert.equal(checkNegotiationPermission(db, id).allowed, true);
+  const sent = await post(`/negotiation/${id}/positions`, { term: "price", value: "900000", case_version: "PUBLIC-V1" });
+  assert.equal(sent.status, 201);
+  assert.equal((await sent.json()).legal_basis.label, "assumed in lieu of legal review — not legal approval");
+  for (const value of ["disabled", "approved"]) {
+    process.env.NEGOTIATION_LEGAL_BASIS = value;
+    const blocked = checkNegotiationPermission(db, id);
+    assert.equal(blocked.allowed, false);
+    assert.match(blocked.detail, /NEGOTIATION_LEGAL_BASIS/);
+    assert.equal((await post(`/negotiation/${id}/positions`, { term: "price", value: "900000", case_version: "PUBLIC-V1" })).status, 409);
+  }
+  delete process.env.NEGOTIATION_LEGAL_BASIS;
+  const evidence = await (await get(`/negotiation/${id}`)).json();
+  assert.equal(evidence.legal_basis.mode, "documented-assumptions");
+  assert.equal(evidence.legal_basis.assumptions_record, "docs/assumptions/negotiation-policy.md");
+  assert.equal(evidence.positions[0].legal_basis.mode, "documented-assumptions");
+  assert.deepEqual(evidence.attempts.map((attempt) => attempt.legal_basis.mode), ["disabled", "unrecognised"]);
+  assert.equal(evidence.system_policy.review_status, "synthetic-policy-pending-legal-review");
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM negotiation_positions WHERE case_reference = ?").get(id).n, 1);
 });
 
 test("restored legacy records and approval assertions cannot bypass the new fail-closed gate", async (t) => {

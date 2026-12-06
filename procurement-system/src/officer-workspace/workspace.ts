@@ -233,15 +233,16 @@ export async function handleWorkspace(
       ${user === "officer-case-001" ? `<p><a href="/review-applications/page?case=${encodeURIComponent(reference)}">${t.reviews}</a></p>` : ""}`,
     "officer", undefined, fixtureRoutesAvailable ? { caseReference: reference, activity: "case-review" } : undefined); return true;
   }
-  const supplier = /^\/workspace\/supplier(?:\/(SYN-LIMIT-00[12])\/([A-Za-z0-9-]+)(\/sign|\/submit)?)?$/.exec(url.pathname);
+  const supplier = /^\/workspace\/supplier(?:\/([A-Z0-9-]+)\/([A-Za-z0-9-]+)(\/sign|\/submit)?)?$/.exec(url.pathname);
   if (supplier) {
     const person = supplierIdentity(db, user);
     if (person?.kind !== "representative") { page(req, res, 403, t.denied, `<p><a href="/workspace">${t.welcome}</a></p>`, "visitor"); return true; }
     const [, caseId, version, step] = supplier;
     const sign = step === "/sign";
     if (!caseId && req.method === "GET") {
-      const rows = db.prepare("SELECT tender_id, offer_version FROM offer_versions WHERE supplier_org = ? AND status = 'draft' AND tender_id IN ('SYN-LIMIT-001', 'SYN-LIMIT-002') ORDER BY tender_id, offer_version").all(person.organisation) as Row[];
-      const links = rows.filter((row) => authorization(db, user, row.tender_id, "view-case") === "allowed")
+      const rows = db.prepare("SELECT tender_id, offer_version FROM offer_versions WHERE supplier_org = ? AND status = 'draft' ORDER BY tender_id, offer_version").all(person.organisation) as Row[];
+      const links = rows.filter((row) => /^[A-Z0-9-]+$/.test(String(row.tender_id)) &&
+        /^[A-Za-z0-9-]+$/.test(String(row.offer_version)) && authorization(db, user, row.tender_id, "view-case") === "allowed")
         .map((row) => `<li><a href="/workspace/supplier/${escape(row.tender_id)}/${escape(row.offer_version)}">${escape(row.tender_id)} — ${escape(row.offer_version)}</a></li>`).join("");
       const currentSme = supplierSme(db, person.organisation).status;
       const smeLabel = currentSme === "yes" ? t.smeYes : currentSme === "no" ? t.smeNo : t.smeUnknown;

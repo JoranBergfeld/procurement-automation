@@ -9,12 +9,12 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 async function workspace(run) {
   const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
-    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:" },
+    cwd: root, env: { ...process.env, PORT: "0", HARNESS_PORT: "0", CASE_DB: ":memory:" },
     stdio: ["ignore", "pipe", "inherit"],
   });
   try {
     const [chunk] = await once(server.stdout, "data");
-    await run(`http://127.0.0.1:${JSON.parse(chunk.toString()).port}`);
+    await run(`http://127.0.0.1:${JSON.parse(chunk.toString()).harness_port}`);
   } finally {
     server.kill();
     await once(server, "exit");
@@ -149,6 +149,10 @@ test("existing submissions and correspondence project only the assigned organisa
       text: "What is the delivery window? MY-QUESTION",
     });
     const { question_id } = await question.json();
+    assert.equal((await request(base, `/cases/${id}/clarification-clearances`, "officer-case-001", {
+      question_id, clarification: "Question: What is the delivery window? Answer: Ten working days.",
+      case_limits_version: "case-limits-v1", confirm_review: "yes",
+    })).status, 201);
     assert.equal((await request(base, `/cases/${id}/clarifications`, "officer-case-001", {
       question_id, clarification: "Question: What is the delivery window? Answer: Ten working days.",
       case_limits_version: "case-limits-v1",
