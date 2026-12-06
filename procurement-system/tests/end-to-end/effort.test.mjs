@@ -81,7 +81,7 @@ test("effort declared through the workspace reaches the campaign KPI report from
     const [chunk] = await once(server.stdout, "data");
     const base = `http://127.0.0.1:${JSON.parse(chunk.toString()).port}`, officer = as("officer-case-001");
     await fetch(`${base}/cases`, { method: "POST", headers: officer, redirect: "manual",
-      body: new URLSearchParams({ reference: "EFFORT-002-SYNTHETIC", need: "Synthetic desks", quantity: "2" }) });
+      body: new URLSearchParams({ reference: "EFFORT-002-SYNTHETIC", need: "Synthetic desks", quantity: "2", procedure_type: "below-threshold" }) });
     await post(base, officer, { case: "EFFORT-002-SYNTHETIC", subject: "buyer", hours: "0.75", kind: "stubbed-estimate", activity: "requirements review" });
     await post(base, officer, { case: "EFFORT-002-SYNTHETIC", subject: "buyer", hours: "0.25", kind: "measured", activity: "approval", complete: "1" });
   } finally {

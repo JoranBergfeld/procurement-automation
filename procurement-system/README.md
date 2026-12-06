@@ -1114,8 +1114,9 @@ failure.
 `campaign-manifest.json` is the input of the KPI reports: one unit per tender
 run with its `image`, `imageSha256`, `mode`, `fixtures`
 (`needCase`, `limitsTender`, `reviewTender`) and declared labels. Every
-tender appears once per mode; the two are one tender run twice. Labels such
-as `workflow` are campaign-declared, not product state.
+tender appears once per mode; the two are one tender run twice. Workflow,
+buyer context, competitiveness and response SME status come from product
+records where available; missing records are unknown, not manifest labels.
 
 **Judging.** From the repository root, with `oracle/requirements.txt`
 installed:
@@ -2553,6 +2554,14 @@ Fabric deployment. See the
 [decision](../docs/decisions/public-data-no-agent-baseline.md) and
 [assumptions](../docs/assumptions/public-data-no-agent-baseline.md).
 
+### Product measurement context (#150)
+
+Supplier representatives and administrators can self-declare organisation SME status (`yes`, `no` or `unknown`) in the supplier portal or with `POST /supplier/organisation/sme`; `GET` returns the current declaration and provenance. An authorised representative can reconfirm it for an offer action via `POST /supplier/cases/<tender>/sme` with `action_id` and `status`, or choose it when submitting through the portal. The confirmation belongs to that action; it is not inherited from onboarding. Older clients without a confirmation remain unknown.
+
+`POST /supplier/organisation/sme/register-check` uses an injectable adapter; the default returns 503 unavailable. `GET` shows the latest recorded result and whether it applies to the current declaration. No live register integration or legal SME determination is provided.
+
+An officer can declare an organisation and type through `POST /measurement/buyer-profile`. Case creation records its procedure, derived workflow, buyer context and competitiveness with provenance; `GET /measurement/cases/<case>/context` exposes the snapshot to an officer or authorised reporting reader. Missing or ambiguous values remain unknown; contradictory procedure, buyer or competition facts are rejected. These classifications are synthetic, not legal determinations.
+
 ### Explicit effort and campaign reports (#100, #103, #104)
 
 Effort is declared, never inferred. `POST /measurement/effort` takes form fields `case`, `subject` (`buyer` or the supplier organisation), `hours`, `kind` (`measured` or `stubbed-estimate`), `activity`, optional `supersedes` and optional `complete=1`. An officer declares buyer effort; a supplier representative declares effort for their own organisation; agent identities get 403. Reports count as a complete observation only after `complete=1`. `GET /measurement/effort?case=<reference>` shows the history to officers, the programme owner and the assurance owner.
@@ -2573,7 +2582,9 @@ npm run report:campaign -- --manifest=<campaign-manifest.json> --costs=azure-cos
 `report:campaign` writes `kpis.json`, `outcomes.json`, `outcomes-audit.json`, `business-case.json`, `programme-costs.json` and `summary.md`, and exits non-zero if the SQL recompute disagrees with the KPI calculator. The reports:
 
 - keep scripted and model-driven runs apart, because they are two runs of one synthetic tender;
-- treat workflow, buyer context, competitiveness and SME status as campaign-declared labels;
+- use recorded case workflow, buyer context and competitiveness and response-specific SME confirmations; missing product fields and older exports remain unknown;
+- retain a manifest unit-type fallback and declared publication applicability, agent assistance, run status and fixture joins;
+- count SME participation from accepted submissions at the cutoff; an unknown status is never counted as no, and a known SME bid makes participation known even if another bidder is unknown;
 - exclude a run whose image digest does not match the manifest or whose case is not in its image;
 - treat the bids of a run with no offer stage as unknown, never as zero bids;
 - report disputes and incident classification as unknown, because the workspace records neither;
@@ -2591,6 +2602,8 @@ See the [programme cost input and allocation guide](../docs/operations/programme
 Both deployed campaigns (prod-sim, 2026-12-06) have been processed this way; the final one, `C261206034708`, is current and the first, `C261206004139`, is kept beside it in `docs/evidence/controlled-implementation/`. To refresh for a new campaign: pull its evidence artifact from the evidence registry (about 3 minutes), run the two commands above (under a minute), then `npm run fabric:apply -- --campaign-manifest=<file>` (about 7 minutes) and `node scripts/fabric-report-visuals.mjs` (about 1 minute). The figures quoted in the business-case records are then updated by hand from `summary.md`.
 
 These reports describe the synthetic system. They are not measurements of Estonian procurement. See [the decision](../docs/decisions/campaign-measurement-and-reporting.md), [the assumptions](../docs/assumptions/campaign-measurement.md) and the [business-case validation record](../docs/decisions/business-case-validation.md).
+
+The campaign's need, offer and seeded review fixtures are not one end-to-end procurement; the seeded award evaluates different offers from those submitted during the run. The supplier-agent flow does not automatically reconfirm SME status, so its submissions remain unknown without an authorised representative's confirmation. Guardrail, audit, agent and incident summaries use the full exported images rather than a historical snapshot at `--as-of`. Real-user operation, a live register check and owner acceptance remain open; see [product measurement context](../docs/decisions/product-measurement-context.md).
 
 ### Reporting contract journeys (#100, #103, #104)
 

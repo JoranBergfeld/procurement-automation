@@ -46,13 +46,15 @@ Effort hours are posted by the campaign's synthetic officers and suppliers, most
 
 **Validation:** Replace with reports from real officers and suppliers in a controlled implementation with real users. Owner unknown.
 
-### Campaign-declared labels are accurate for the scenario
+### Remaining campaign-declared labels are accurate for the scenario
 
 **Status:** Unverified; declared by the campaign.
 
-Workflow, unit type, buyer context, publication applicability, competitiveness, agent assistance and SME status come from the manifest. The product cannot confirm them.
+Publication applicability, agent assistance, run status and fixture joins come from the manifest; unit type can fall back to it. Later synthetic product records supply workflow, buyer context, competitiveness and response-specific SME status when available; missing fields remain unknown, not manifest defaults. See the [product measurement decision](../decisions/product-measurement-context.md).
 
-**Impact if false:** Figures are grouped under the wrong class, or a denominator is wrong.
+**Evidence:** The manifest names the remaining inputs; the reporting adapter does not independently verify their business meaning. **Inference:** They correctly describe each synthetic run.
+
+**Impact if false:** Figures are grouped under the wrong unit or a denominator is wrong.
 
 **Validation:** The campaign session checks its manifest against its scenario definitions. Owner: campaign session; trigger: each export.
 

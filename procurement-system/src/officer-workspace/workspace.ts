@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { authorization, recordOfferView, supplierIdentity } from "./access.ts";
 import { completeOfferAction, offerConfirmationPolicy, recordOfferAction } from "./offers.ts";
+import { recordResponseSme, supplierSme } from "./product-data.ts";
 
 // The portal's secondary-confirmation boundary is a local simulator only; it never receives a real geo-secondary
 // receipt. SYNTHETIC_SECONDARY_CONFIRMATION=late or missing simulates a confirmation that misses the timeout.
@@ -40,6 +41,10 @@ const words = {
     invalidQuantity: "Kogus peab olema positiivne täisarv.",
     return: "Tagasi töölauda", openCurrent: "Ava kehtiv versioon", empty: "Määratud kirjeid ei ole.", languageLabel: "Vali tööruumi keel",
     welcome: "Vali fiktiivne kasutaja", officerLogin: "Sisene hankijana", supplierLogin: "Sisene pakkujana (Amber Pine)",
+    smeTitle: "Organisatsiooni VKE staatus", smeNote: "Organisatsiooni enda deklaratsioon, mitte registri kinnitus.",
+    smeResponse: "Kinnita VKE staatus selle pakkumuse jaoks", smeChoose: "Vali staatus",
+    smeYes: "Jah", smeNo: "Ei", smeUnknown: "Teadmata", smeSave: "Salvesta VKE deklaratsioon",
+    smeInvalid: "Vali kehtiv VKE staatus.", smeConflict: "Selle toimingu VKE kinnitus on juba salvestatud.",
   },
   en: {
     name: "Procurement review centre", local: "Local demonstration with fictional data, not a real procurement.",
@@ -65,6 +70,10 @@ const words = {
     invalidQuantity: "Quantity must be a positive whole number.",
     return: "Back to workspace", openCurrent: "Open the current version", empty: "No assigned records.", languageLabel: "Choose workspace language",
     welcome: "Choose a fictional user", officerLogin: "Enter as officer", supplierLogin: "Enter as supplier (Amber Pine)",
+    smeTitle: "Organisation SME status", smeNote: "Self-declared by the organisation; not a register determination.",
+    smeResponse: "Reconfirm SME status for this offer", smeChoose: "Choose a status",
+    smeYes: "Yes", smeNo: "No", smeUnknown: "Unknown", smeSave: "Save SME declaration",
+    smeInvalid: "Choose a valid SME status.", smeConflict: "SME confirmation for this action has already been recorded.",
   },
 } as const;
 
@@ -219,7 +228,14 @@ export async function handleWorkspace(
       const rows = db.prepare("SELECT tender_id, offer_version FROM offer_versions WHERE supplier_org = ? AND status = 'draft' AND tender_id IN ('SYN-LIMIT-001', 'SYN-LIMIT-002') ORDER BY tender_id, offer_version").all(person.organisation) as Row[];
       const links = rows.filter((row) => authorization(db, user, row.tender_id, "view-case") === "allowed")
         .map((row) => `<li><a href="/workspace/supplier/${escape(row.tender_id)}/${escape(row.offer_version)}">${escape(row.tender_id)} — ${escape(row.offer_version)}</a></li>`).join("");
-      page(req, res, 200, t.supplier, `<section class="card"><h2>${t.offers}</h2>${links ? `<ul>${links}</ul>` : `<p>${t.empty}</p>`}</section>`, "supplier"); return true;
+      const currentSme = supplierSme(db, person.organisation).status;
+      const smeLabel = currentSme === "yes" ? t.smeYes : currentSme === "no" ? t.smeNo : t.smeUnknown;
+      page(req, res, 200, t.supplier, `<section class="card"><h2>${t.smeTitle}</h2><p>${t.smeNote}</p>
+        <p>${t.status}: ${smeLabel}</p><form method="post" action="/supplier/organisation/sme">
+        <input type="hidden" name="return_to" value="supplier-workspace"><label>${t.smeTitle}
+        <select name="status" required><option value="">${t.smeChoose}</option><option value="yes">${t.smeYes}</option>
+        <option value="no">${t.smeNo}</option><option value="unknown">${t.smeUnknown}</option></select></label><button>${t.smeSave}</button></form></section>
+        <section class="card"><h2>${t.offers}</h2>${links ? `<ul>${links}</ul>` : `<p>${t.empty}</p>`}</section>`, "supplier"); return true;
     }
     if (!caseId || authorization(db, user, caseId, "view-case") !== "allowed") { page(req, res, 403, t.denied, "", "supplier"); return true; }
     const offer = db.prepare("SELECT * FROM offer_versions WHERE tender_id = ? AND supplier_org = ? AND offer_version = ?").get(caseId, person.organisation, version) as Row | undefined;
@@ -244,6 +260,13 @@ export async function handleWorkspace(
         page(req, res, 409, t.notSigned, `<p><a href="${path}">${t.return}</a></p>`, "supplier", path); return true;
       }
       const actionId = values.get("action_id") ?? "";
+      if (values.has("sme_status")) {
+        const recorded = recordResponseSme(db, caseId, person.organisation, actionId, values.get("sme_status") ?? "", user);
+        if (recorded === "invalid" || recorded === "conflict") {
+          page(req, res, recorded === "invalid" ? 400 : 409, recorded === "invalid" ? t.smeInvalid : t.smeConflict,
+            `<p><a href="${path}">${t.return}</a></p>`, "supplier", path); return true;
+        }
+      }
       completeOfferAction(db, res, recordOfferAction(db, caseId, person.organisation, user, new URLSearchParams({
         action_id: actionId, action: "submit", offer_version: version, signed_version: values.get("version") ?? "",
         evidence_ids: values.getAll("evidence_id").join(","), amount_eur: String(offer.amount_eur),
@@ -271,7 +294,10 @@ export async function handleWorkspace(
         <input type="hidden" name="content_hash" value="${hash(offer)}"><fieldset><legend>${t.evidence}</legend>
         ${evidence.map((e) => e.available
           ? `<label><input type="checkbox" name="evidence_id" value="${escape(e.evidence_id)}" checked> ${escape(e.evidence_id)} — ${escape(e.content)}</label>`
-          : `<p>${escape(e.evidence_id)} — ${t.unavailable}</p>`).join("")}</fieldset><button>${t.submit}</button></form>` : "";
+          : `<p>${escape(e.evidence_id)} — ${t.unavailable}</p>`).join("")}</fieldset>
+        <label>${t.smeResponse}<select name="sme_status" required><option value="">${t.smeChoose}</option>
+        <option value="yes">${t.smeYes}</option><option value="no">${t.smeNo}</option><option value="unknown">${t.smeUnknown}</option></select></label>
+        <button>${t.submit}</button></form>` : "";
       page(req, res, 200, t.offer, `<p><a href="/workspace/supplier">${t.back}</a></p><section class="card">
         <p>${t.cases}: ${escape(caseId)}</p><p>${t.version}: ${escape(version)}</p><p>${t.status}: ${offer.status === "draft" ? t.draft : offer.status === "accepted" ? t.accepted : escape(offer.status)}</p>
         <p>${t.content}: ${escape(offer.content)}</p><p>${t.amount}: ${escape(offer.amount_eur)} EUR</p><p><strong>${t.disclaimer}</strong></p>

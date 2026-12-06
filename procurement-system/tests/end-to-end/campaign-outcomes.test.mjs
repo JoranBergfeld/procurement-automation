@@ -1,19 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
-import { syntheticCampaign } from "./fixtures/campaign-export.mjs";
+import { syntheticCampaign, workspaceImage } from "./fixtures/campaign-export.mjs";
 import { campaignBusinessCase, campaignOutcomes, loadCampaign } from "../../src/reporting/campaign.ts";
 
-test("campaign outcomes keep applicable denominators, declared labels and unknowns apart by mode, workflow and buyer", () => {
+test("campaign outcomes keep applicable denominators and unknowns apart by mode, workflow and buyer", () => {
   const report = campaignOutcomes(loadCampaign(syntheticCampaign().manifestPath));
   assert.deepEqual(report.population.byMode, { scripted: 2, "model-driven": 1 });
 
-  const open = report.outcomes.scripted["open-procedure"]["municipal-A"];
+  const open = report.outcomes.scripted["open-procedure"]["local-authority"];
   assert.deepEqual(open.competition, { applicable: 1, unknownApplicability: 0, directAwardsExcluded: 0,
     bidderCountsByUnit: { "ws-a-scripted": 1 }, submittedBidders: 1, exactlyOne: 1, zeroBids: 0, exactlyOneFraction: "1/1",
     startedNotSubmitted: 1,
     sme: { yes: 1, no: 0, unknown: 0, knownBidUnits: 1, unknownUnits: 0, participationFraction: "1/1", knownBidderShare: "1/1",
-      statusSource: "campaign-declared scenario label, not a register lookup" } });
+      statusSource: "product response reconfirmation; not a register determination" } });
   assert.deepEqual([open.disputes.register, open.disputes.applications, open.disputes.per100], ["absent", "unknown", null]);
   // Four runs: one approved and applied, one rejected, one awaiting a decision, one failed.
   const { byAgent, note, ...agent } = open.agent;
@@ -21,9 +21,9 @@ test("campaign outcomes keep applicable denominators, declared labels and unknow
     finalized: 2, rejectedFraction: "1/2", materiallyChangedAfterApproval: "not-observable", agentComputeSeconds: 4.8 });
   assert.deepEqual(Object.keys(byAgent), ["audit-transparency", "evaluation", "requirement-structuring"]);
 
-  const direct = report.outcomes.scripted["below-threshold"]["municipal-B"].competition;
+  const direct = report.outcomes.scripted["below-threshold"]["regional-authority"].competition;
   assert.deepEqual([direct.applicable, direct.directAwardsExcluded, direct.exactlyOneFraction], [0, 1, "not-applicable"]);
-  const model = report.outcomes["model-driven"]["open-procedure"]["municipal-A"].competition;
+  const model = report.outcomes["model-driven"]["open-procedure"]["local-authority"].competition;
   assert.deepEqual([model.applicable, model.zeroBids, model.exactlyOneFraction, model.sme.participationFraction], [1, 1, "0/1", "0/1"]);
 
   assert.deepEqual(report.effort.scripted, {
@@ -53,7 +53,7 @@ test("guardrail results, audit evidence and incidents are counted without assert
   assert.equal(report.guardrails["model-driven"].audit.applicableConcludedUnits, 0);
   assert.deepEqual(report.guardrails.scripted.escalations, { total: 1, mandatoryGuardrail: 1, byStatus: { Open: 1 } });
   assert.deepEqual([report.guardrails.scripted.incidents.recorded, report.guardrails.scripted.incidents.confirmed], [0, "unknown"]);
-  assert.equal(report.guardrails.scripted.byContext["below-threshold"]["municipal-B"].audit.failed, 1);
+  assert.equal(report.guardrails.scripted.byContext["below-threshold"]["regional-authority"].audit.failed, 1);
 
   const { provenance, ...ordinary } = report;
   assert.doesNotMatch(JSON.stringify(report), /SYNTH-CONFIDENTIAL|41000/);
@@ -68,7 +68,7 @@ test("the measured business case separates observations, labelled estimates, ass
     period: { from: "2026-12-01", to: "2026-12-05" }, resourceGroups: [{ name: "rg-a", cost: 100 }, { name: "rg-b", cost: 23.45 }], total: 123.45 };
   const report = campaignBusinessCase(campaign, costs);
   const open = report.classes.find((c) => c.mode === "scripted" && c.workflow === "open-procedure");
-  assert.equal(open.buyerContext, "municipal-A");
+  assert.equal(open.buyerContext, "local-authority");
   assert.deepEqual(open.buyerEffort, { reportedActiveHours: 1.5, measuredHours: 0.5, labelledEstimateHours: 1, reported: 1, missing: 0,
     coveragePercent: 100, applicable: 1, classification: "observation: self-declared synthetic effort" });
   assert.deepEqual(open.supplierEffort, { reportedActiveHours: 2, measuredHours: 0, labelledEstimateHours: 2, reported: 1, missing: 1,
@@ -103,13 +103,17 @@ test("the measured business case separates observations, labelled estimates, ass
 });
 
 test("a synthetic no-agent run gives a descriptive difference only, never attribution", () => {
-  const { manifestPath, manifest } = syntheticCampaign();
-  manifest.units.push({ ...manifest.units[2], workspace: "ws-c-agent", workflow: "below-threshold" });
+  const { directory, manifestPath, manifest } = syntheticCampaign();
+  const reference = "TENDER-D-SYNTHETIC", at = "2026-12-03T08:00:00.000Z";
+  const image = workspaceImage(directory, "direct-agent.sqlite", (w) => {
+    w.needCase(reference, at);
+    w.caseContext(reference, at, { procedure: "below-threshold", buyerType: "regional-authority", competitive: false });
+    w.effort(reference, "buyer", 1.5, "stubbed-estimate", at);
+    w.effortComplete(reference, "buyer", at);
+  });
+  manifest.units.push({ ...manifest.units[2], ...image, workspace: "ws-c-agent", case: reference,
+    fixtures: { needCase: reference, limitsTender: null, reviewTender: null } });
   manifest.units[2].agentAssisted = false;
-  manifest.units[3].image = manifest.units[0].image;
-  manifest.units[3].imageSha256 = manifest.units[0].imageSha256;
-  manifest.units[3].fixtures = manifest.units[0].fixtures;
-  manifest.units[3].case = "TENDER-A-SYNTHETIC";
   writeFileSync(manifestPath, JSON.stringify(manifest));
   const direct = campaignBusinessCase(loadCampaign(manifestPath), null).classes.find((c) => c.workflow === "below-threshold");
   // No-agent run declared 0.5 h; the agent-assisted run declared 1.5 h.
@@ -123,7 +127,7 @@ test("a run with no offer stage has unobserved bids, which is unknown competitio
   manifest.units[1].fixtures.limitsTender = null;
   writeFileSync(manifestPath, JSON.stringify(manifest));
   const report = campaignOutcomes(loadCampaign(manifestPath));
-  const competition = report.outcomes["model-driven"]["open-procedure"]["municipal-A"].competition;
+  const competition = report.outcomes["model-driven"]["open-procedure"]["local-authority"].competition;
   assert.deepEqual([competition.applicable, competition.unknownApplicability, competition.zeroBids, competition.exactlyOneFraction,
     competition.sme.participationFraction], [0, 1, 0, "unknown", "unknown"]);
   assert.ok(report.limitations.some((line) => /no offer stage/.test(line)));
@@ -133,7 +137,7 @@ test("a run the campaign declares incomplete has unknown competition, never zero
   const { manifestPath, manifest } = syntheticCampaign();
   manifest.units[1].journeyStatus = "incomplete";
   writeFileSync(manifestPath, JSON.stringify(manifest));
-  const competition = campaignOutcomes(loadCampaign(manifestPath)).outcomes["model-driven"]["open-procedure"]["municipal-A"].competition;
+  const competition = campaignOutcomes(loadCampaign(manifestPath)).outcomes["model-driven"]["open-procedure"]["local-authority"].competition;
   assert.deepEqual([competition.applicable, competition.unknownApplicability, competition.zeroBids, competition.exactlyOneFraction],
     [0, 1, 0, "unknown"]);
 });

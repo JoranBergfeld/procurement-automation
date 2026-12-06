@@ -19,6 +19,12 @@ export function workspaceImage(directory, name, fill) {
       run("INSERT INTO versions VALUES (?, ?, 1, 3, 'officer-case-001', NULL, ?)", `${reference}-REQ-V1`, reference, createdAt);
       if (approved) run("INSERT INTO approvals VALUES (?, 'officer-case-001', 'human', 1, ?)", `${reference}-REQ-V1`, createdAt);
     },
+    caseContext(reference, at, { procedure, buyerType, competitive }) {
+      const provenance = Object.fromEntries(["procedureType", "workflow", "buyerContext", "competitive"].map((field) =>
+        [field, { source: "synthetic-product-record", method: "fixture", actor: "officer-case-001", recordedAt: at }]));
+      run("INSERT INTO case_measurement_context VALUES (?, ?, ?, 'procedure', 'SYN-BUYER-001', ?, ?, ?, ?)",
+        reference, procedure, procedure, buyerType, competitive === null ? null : Number(competitive), JSON.stringify(provenance), at);
+    },
     publish(reference, at) {
       run("INSERT INTO notice_events (case_reference, version, type, actor, details, created_at) VALUES (?, 1, 'platform-publication', 'officer-case-001', '{}', ?)", reference, at);
     },
@@ -30,6 +36,11 @@ export function workspaceImage(directory, name, fill) {
         VALUES (?, ?, ?, 'synthetic-supplier', 'v1', 'v1', 41000, 'SYNTH-CONFIDENTIAL offer text', '[]', 'h', ?, ?, 'simulated',
         'positive-simulated', 1, 1, '', ?, 'submit')`, action, tender, organisation, status, Number(status === "accepted"), at);
       if (status === "accepted") run("INSERT INTO offer_submission_evidence VALUES (?, 'E1', ?, ?)", action, evidence, storedDigest ?? sha(evidence));
+    },
+    responseSme(tender, organisation, submittedAt, status) {
+      run(`INSERT INTO response_sme_confirmations VALUES (?, ?, ?, ?, 'supplier-self-declaration',
+        'response-reconfirmation', 'synthetic-supplier', ?)`,
+      tender, organisation, `${tender}-${organisation}-${submittedAt}`, status, submittedAt);
     },
     award(decidedAt, signedAt, { inspectedAt = decidedAt, officer = "officer-case-001" } = {}) {
       run("INSERT INTO award_comparisons (comparison_id, input_hash, snapshot, created_by, created_at) VALUES ('C1', 'h', '{}', ?, ?)", officer, decidedAt);
@@ -73,8 +84,11 @@ export function syntheticCampaign() {
   const limits = "SYN-LIMIT-001", fixtures = (needCase) => ({ needCase, limitsTender: limits, reviewTender: "SYN-REVIEW-001" });
   const a = workspaceImage(directory, "open-scripted.sqlite", (w) => {
     w.needCase("TENDER-A-SYNTHETIC", "2026-12-01T08:00:00.000Z");
+    w.caseContext("TENDER-A-SYNTHETIC", "2026-12-01T08:00:00.000Z",
+      { procedure: "open-procedure", buyerType: "local-authority", competitive: true });
     w.publish("TENDER-A-SYNTHETIC", "2026-12-01T10:00:00.000Z");
     w.submission(limits, "org-amber-pine", "2026-12-01T12:00:00.000Z", "accepted");
+    w.responseSme(limits, "org-amber-pine", "2026-12-01T12:00:00.000Z", "yes");
     w.submission(limits, "org-silver-birch", "2026-12-01T12:30:00.000Z", "retryable-failure");
     w.award("2026-12-02T08:00:00.000Z", "2026-12-02T10:00:00.000Z");
     const first = w.effort("TENDER-A-SYNTHETIC", "buyer", 3, "stubbed-estimate", "2026-12-01T09:00:00.000Z");
@@ -95,6 +109,8 @@ export function syntheticCampaign() {
   });
   const b = workspaceImage(directory, "open-model.sqlite", (w) => {
     w.needCase("TENDER-A-SYNTHETIC", "2026-12-01T09:00:00.000Z");
+    w.caseContext("TENDER-A-SYNTHETIC", "2026-12-01T09:00:00.000Z",
+      { procedure: "open-procedure", buyerType: "local-authority", competitive: true });
     w.publish("TENDER-A-SYNTHETIC", "2026-12-01T09:30:00.000Z");
     w.agentRun("TENDER-A-SYNTHETIC", "RUN-REQ", "requirement-structuring", "applied", "2026-12-01T09:05:00.000Z");
     w.applied("RUN-REQ", "officer-case-001", "2026-12-01T09:06:00.000Z");
@@ -102,19 +118,22 @@ export function syntheticCampaign() {
   });
   const c = workspaceImage(directory, "direct-scripted.sqlite", (w) => {
     w.needCase("TENDER-C-SYNTHETIC", "2026-12-03T08:00:00.000Z");
+    w.caseContext("TENDER-C-SYNTHETIC", "2026-12-03T08:00:00.000Z",
+      { procedure: "below-threshold", buyerType: "regional-authority", competitive: false });
     w.award("2026-12-03T19:00:00.000Z", "2026-12-03T20:00:00.000Z", { inspectedAt: null });
     w.effort("TENDER-C-SYNTHETIC", "buyer", 0.5, "stubbed-estimate", "2026-12-03T20:05:00.000Z");
     w.effortComplete("TENDER-C-SYNTHETIC", "buyer", "2026-12-03T20:05:00.000Z");
     w.submission(limits, "org-amber-pine", "2026-12-03T10:00:00.000Z", "accepted", { storedDigest: "0".repeat(64) });
+    w.responseSme(limits, "org-amber-pine", "2026-12-03T10:00:00.000Z", "yes");
   });
-  const open = { workflow: "open-procedure", unit: "procedure", buyerContext: "municipal-A", publicationApplicable: true, competitive: true, agentAssisted: true };
+  const open = { workflow: "open-procedure", unit: "procedure", buyerContext: "local-authority", publicationApplicable: true, competitive: true, agentAssisted: true };
   const manifest = {
     campaign: "TEST-CAMPAIGN", synthetic: true, exportedAt: "2026-12-04T00:00:00Z",
     units: [
       { case: "TENDER-A-SYNTHETIC", workspace: "ws-a-scripted", mode: "scripted", ...open, ...a, fixtures: fixtures("TENDER-A-SYNTHETIC") },
       { case: "TENDER-A-SYNTHETIC", workspace: "ws-a-model", mode: "model-driven", ...open, ...b, fixtures: fixtures("TENDER-A-SYNTHETIC") },
       { case: "TENDER-C-SYNTHETIC", workspace: "ws-c-scripted", mode: "scripted", workflow: "below-threshold", unit: "procedure",
-        buyerContext: "municipal-B", publicationApplicable: false, competitive: false, agentAssisted: true, ...c, fixtures: fixtures("TENDER-C-SYNTHETIC") },
+        buyerContext: "regional-authority", publicationApplicable: false, competitive: false, agentAssisted: true, ...c, fixtures: fixtures("TENDER-C-SYNTHETIC") },
     ],
     suppliers: { "org-amber-pine": { sme: "yes" } },
   };
