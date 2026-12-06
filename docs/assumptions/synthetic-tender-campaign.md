@@ -13,21 +13,23 @@
 2. **Route-level actors behave like portal users.** Actors use the product's HTTP routes with the page's hidden
    form fields. This does not exercise rendering, keyboard use, layout or accessibility, and a browser could
    expose barriers these actors cannot see.
-3. **The private job can reach the model and the evidence registry.** The environment template has no outbound
-   restriction on the Container Apps subnet, so the job is assumed to reach the public Foundry endpoint and the
-   evidence registry. Not verified from inside the environment.
-4. **A managed identity can use the registry's token exchange.** The exchange was verified with a developer
-   sign-in. The same call with the journey managed identity's token is assumed to work.
-5. **The CI sign-in can be refreshed during a long run.** GitHub's OIDC assertion is short-lived. The workflow
-   scripts request a fresh assertion and sign the Azure CLI in again at their start and every 30 minutes, and
-   obtain the inference token at each sign-in. Not verified on a runner.
-6. **One deployed run fits the job's limits.** A live model-driven tender took about four to six minutes locally.
-   In Azure every request rewrites the whole checkpoint and an offer action can wait up to about a minute for
-   geo-secondary confirmation. A run with every contract scenario may exceed the three-hour job timeout.
+3. **The private job can reach the model and the evidence registry.** Validated for prod-sim on 2026-12-06: the
+   job called the Foundry endpoint and pushed to the evidence registry from the private environment. Still
+   assumed for test and qualification, which use the same template.
+4. **A managed identity can use the registry's token exchange.** Validated for prod-sim on 2026-12-06: the
+   journey managed identity pushed the evidence artifact.
+5. **The CI sign-in can be refreshed during a long run.** GitHub's OIDC assertion is short-lived. The first
+   deployed run showed the effect: a token first requested 22 minutes after sign-in could not be obtained. The
+   workflow scripts now request a fresh assertion and sign the Azure CLI in again at their start, every 30
+   minutes and right before retrieving evidence, and obtain the inference and registry tokens at each sign-in.
+   The refresh itself has not been observed on a runner.
+6. **One deployed run fits the job's limits.** Validated for the current catalogue on 2026-12-06: 40 scenarios in
+   both modes took 21 minutes in prod-sim against a three-hour limit. A larger catalogue or more retained
+   workspaces would take longer; every request rewrites the whole checkpoint.
 7. **The checkpoint stays within its size limit.** A fresh workspace image is about 12 KB compressed. Twelve
-   retained tender workspaces per campaign are assumed to keep the shared checkpoint far below 16 MiB; the
-   product caps the number of workspaces at 40, so repeated campaigns in one environment eventually need a
-   clean-up.
+   retained tender workspaces per campaign are assumed to keep the shared checkpoint far below 16 MiB. The
+   product caps the number of workspaces at 40; when the cap is reached the campaign releases the oldest
+   workspace of an earlier campaign. Not observed in a deployed environment, where the cap has not been reached.
 8. **The stand-in model is adequate for synthetic actors.** The model-driven actors use the sandbox
    `gpt-4.1-mini` deployment, the same model as the product's agents. A different model may behave differently,
    and results do not carry over. The provider-served model identity is unverified.

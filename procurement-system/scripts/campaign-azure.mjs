@@ -21,8 +21,11 @@ async function signIn(env) {
   const login = await run("az", ["login", "--service-principal", "--username", env.CAMPAIGN_OIDC_CLIENT_ID, "--tenant", env.AZURE_TENANT_ID,
     "--federated-token", assertion, "--allow-no-subscriptions", "--output", "none"]);
   if (login.exitCode !== 0) return "az-login-failed";
-  // The assertion is only valid for minutes: obtain the inference token now, so a later first use finds it cached.
-  await run("az", ["account", "get-access-token", "--resource", "https://cognitiveservices.azure.com", "--output", "none"]);
+  // The assertion is only valid for minutes: obtain the inference and the registry-exchange token now, so a later
+  // first use finds them cached.
+  for (const resource of ["https://cognitiveservices.azure.com", "https://management.azure.com"]) {
+    await run("az", ["account", "get-access-token", "--resource", resource, "--output", "none"]);
+  }
   return "refreshed";
 }
 

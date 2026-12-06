@@ -134,6 +134,12 @@ def evaluate(evidence_dir, output_dir, *, contracts_root=None):
     for summary_path in campaigns:
         summary = _load(summary_path)
         campaign_dir = summary_path.parent
+        # Declared control runs are extra runs with a fault applied by the campaign runner. This step never judges them.
+        for control in summary.get("controls") or []:
+            unjudged.append({"campaign_id": summary["campaign_id"], "campaign_profile": summary.get("campaign_profile"),
+                             "campaign_scenario": control.get("scenario_id"), "control": control.get("control"),
+                             "journey_status": control.get("status"),
+                             "reason": "A declared control run performed by the campaign runner; not an ordinary run and not judged here"})
         by_scenario = {}
         for summary_run in summary["runs"]:
             run_dir = campaign_dir / "tenders" / summary_run["scenario_id"] / summary_run["mode"]

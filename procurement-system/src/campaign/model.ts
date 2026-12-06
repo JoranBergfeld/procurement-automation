@@ -39,7 +39,9 @@ export class FoundryToolChat implements ToolChatModel {
         signal: AbortSignal.timeout(this.#options.timeoutMs ?? 90_000),
       }), { maxWaits: 10, maxWaitMs: 60_000, defaultWaitMs: 20_000, sleep: this.#options.sleep }));
     } catch (error) {
-      throw new ModelUnavailable(`request failed: ${(error as Error).name}`);
+      // The error name and the socket error code say what failed without echoing any content.
+      const code = ((error as Error).cause as { code?: unknown } | undefined)?.code;
+      throw new ModelUnavailable(`request failed: ${(error as Error).name}${typeof code === "string" ? ` (${code})` : ""}`);
     }
     if (!response.ok) {
       let code: unknown;

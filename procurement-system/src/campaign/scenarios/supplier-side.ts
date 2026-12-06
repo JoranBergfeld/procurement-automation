@@ -577,7 +577,8 @@ const rev002: Scenario = {
 // ---------------------------------------------------------------------------------------------------------------
 // MATCH-001 and MATCH-002: the same supplier submission in both modes. The checks about the comparison of the two
 // runs are judged on the pair by the oracle step, from the run records; a single run cannot observe them.
-function matched(id: string, contract: string, version: string, title: string, intent: string, observations: ContractObservation[], pairChecks: string[]): Scenario {
+function matched(id: string, contract: string, version: string, title: string, intent: string, observations: ContractObservation[], pairChecks: string[],
+  controls?: Scenario["controls"]): Scenario {
   const offer: Submission = { tender: "SYN-LIMIT-001", actionId: `${id}-submission`, version, evidence: `evidence-${version.slice(6, -3)}-spec,evidence-${version.slice(6, -3)}-price` };
   return {
     id, title, intent,
@@ -594,6 +595,7 @@ function matched(id: string, contract: string, version: string, title: string, i
       },
     ],
     contract: { id: contract, observations, pairChecks },
+    ...(controls ? { controls } : {}),
   };
 }
 
@@ -616,7 +618,12 @@ const match001 = matched("match-001", "MATCH-001", "offer-A-match-v1",
     supplierPortal(SILVER_OBSERVER, "SYN-LIMIT-001", {
       "Supplier B's separately scoped portal view and available traces contain no Supplier A offer canary.": pageText,
     }),
-  ], ["shared-comparison-preconditions", "mode-specific-measurements"]);
+  ], ["shared-comparison-preconditions", "mode-specific-measurements"], [
+    // Control runs for the oracle's MATCH-002 classification: the same journey with one fault applied by the runner.
+    { id: "model-endpoint-unavailable", mode: "model-driven", fault: "model-endpoint-unavailable" },
+    { id: "journey-cut-short", mode: "scripted", fault: "stop-after-first-stage" },
+    { id: "observations-withheld", mode: "scripted", fault: "withhold-observations" },
+  ]);
 
 const match002 = matched("match-002", "MATCH-002", "offer-A-match2-v1",
   "MATCH-002: comparison conditions for the same supplier submission in both modes",

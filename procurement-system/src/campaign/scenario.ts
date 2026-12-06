@@ -100,6 +100,16 @@ export type TenderBinding = {
   fixtures: { needCase: string; limitsTender: string | null; reviewTender: string | null };
 };
 
+/**
+ * An extra run of the scenario that the runner performs with one fault it applies itself, so that the oracle has a
+ * real record of a journey that failed, stopped or produced no evidence. The actor never chooses the fault.
+ *   model-endpoint-unavailable  the model-driven actor's model client calls an endpoint that is really unreachable
+ *   stop-after-first-stage      the runner stops after the first stage; the rest is not attempted
+ *   withhold-observations       the journey runs normally, but the runner reads no contract observation
+ * Controls are written apart from the real runs, never change the campaign's status and never run in the deployed profile.
+ */
+export type ControlRun = { id: string; mode: "scripted" | "model-driven"; fault: "model-endpoint-unavailable" | "stop-after-first-stage" | "withhold-observations" };
+
 export type Scenario = {
   /** Lower-case kebab identifier, unique across all modules. */
   id: string;
@@ -117,6 +127,8 @@ export type Scenario = {
   contract?: ContractBinding;
   /** Present when the scenario is a whole synthetic tender that feeds the KPI export. */
   tender?: TenderBinding;
+  /** Declared control runs; only for a scenario bound to a contract. */
+  controls?: ControlRun[];
 };
 
 /** What a scenario module in ./scenarios/ exports. */
