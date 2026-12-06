@@ -15,6 +15,16 @@ export type RuntimeMode =
 // Non-loopback binding is allowed only for the internal Container Apps deployment,
 // and only with every synthetic-only control set. Mock identities stay impersonable there only behind the access key.
 export function resolveRuntimeMode(env: NodeJS.ProcessEnv): RuntimeMode {
+  const dataMode = env.DATA_HANDLING_MODE ?? "synthetic-only";
+  if (dataMode !== "synthetic-only") {
+    throw new Error("Refusing data handling mode: only synthetic-only is supported; real-data controls and approvals are not implemented");
+  }
+  if (env.SYNTHETIC_ONLY !== undefined && env.SYNTHETIC_ONLY !== "true") {
+    throw new Error("Refusing data handling mode: SYNTHETIC_ONLY must be true when set");
+  }
+  if (env.REAL_RIA_CONNECTION !== undefined && env.REAL_RIA_CONNECTION !== "false") {
+    throw new Error("Refusing data handling mode: REAL_RIA_CONNECTION must be false when set");
+  }
   const requested = env.SYNTHETIC_PRIVATE_DEPLOYMENT;
   if (requested === undefined || requested === "") return { kind: "loopback", host: "127.0.0.1" };
   const problems: string[] = [];
