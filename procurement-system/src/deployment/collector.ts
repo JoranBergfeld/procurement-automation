@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { CommandRunner, PromotionRecord } from "./promotion.ts";
 import type { MigrationRun, ObservedDatastore, ObservedEnvironment, ObservedRegion, SqlProbe } from "./observer.ts";
 import type { MigrationStatement } from "../storage/migrations.ts";
+import { durableSqlStorage } from "../storage/workspace.ts";
 
 type ArmApp = {
   name: string;
@@ -75,7 +76,7 @@ export async function collectEnvironment(input: { runner: CommandRunner; subscri
     }
     regions.sort((a, b) => (a.role === "primary" ? -1 : b.role === "primary" ? 1 : 0));
     let datastore: ObservedDatastore | undefined;
-    if (regions.some((region) => region.runtime_env.WORKSPACE_STORAGE === "azure-sql-checkpoint")) {
+    if (regions.some((region) => durableSqlStorage(region.runtime_env))) {
       datastore = {};
       let jobList: Promise<StoreJob[]> | undefined;
       const jobs = () => (jobList ??= read<StoreJob[]>(["containerapp", "job", "list"]));

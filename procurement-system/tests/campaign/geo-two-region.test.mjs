@@ -30,7 +30,7 @@ async function twoRegionRun(scenarioId, contractId, timeoutMs) {
   initializeWorkspace(db);
   db.close();
   const store = await openCheckpointWorkspace(regionalDatastore(await readFile(seed)).repository, initializeWorkspace);
-  const server = createOfficerServer(store, fakeProductInference());
+  const server = createOfficerServer(store, fakeProductInference(), { syntheticHarness: true });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   try {

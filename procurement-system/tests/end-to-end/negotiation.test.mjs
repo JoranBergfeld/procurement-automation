@@ -14,12 +14,12 @@ const conditions = "Negotiation may cover the delivery adjustment only, in writi
 
 async function workspace(run) {
   const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
-    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:" },
+    cwd: root, env: { ...process.env, PORT: "0", HARNESS_PORT: "0", CASE_DB: ":memory:" },
     stdio: ["ignore", "pipe", "inherit"],
   });
   try {
     const [chunk] = await once(server.stdout, "data");
-    await run(`http://127.0.0.1:${JSON.parse(chunk.toString()).port}`);
+    await run(`http://127.0.0.1:${JSON.parse(chunk.toString()).harness_port}`);
   } finally {
     server.kill();
     await once(server, "exit");

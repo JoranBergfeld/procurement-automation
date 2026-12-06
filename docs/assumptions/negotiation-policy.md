@@ -2,7 +2,12 @@
 
 **Status:** Unverified assumptions behind a synthetic-implementation policy.
 None has had a qualified legal review. None is a fact, an approval or a
-compliance determination.
+compliance determination. As of 2026-12-06, on the owner's direction, the
+legal interpretations below are **assumed in lieu of legal review — not
+legal approval**. They, not a pending review, are the basis on which the gate
+permits negotiation under `RHS-2026-11-v1`. The basis is switchable with
+`NEGOTIATION_LEGAL_BASIS` and recorded in negotiation evidence; see the
+[decision](../decisions/negotiation-policy.md).
 
 These assumptions support the
 [negotiation policy decision](../decisions/negotiation-policy.md). The
@@ -52,8 +57,38 @@ unreviewed findings.
 | 12 | A supplier message drafted from an agent proposal and approved by an officer needs no AI disclosure. | AI Act Article 50(1) applies to AI systems interacting directly with natural persons. | The message would need a disclosure statement. |
 | 13 | Results obtained on the stand-in sandbox model say nothing about another model. See [Foundry inference](foundry-inference.md). | One live probe was run. | None beyond the limits already stated there. |
 
-Assumptions 1 to 3 and 12 are legal questions. Assumptions 4 to 11 remain
-limits of source verification even where the live gate checks recorded values.
+Assumptions 1 to 3 and 12 are legal questions, each assumed in lieu of legal
+review — not legal approval. Assumptions 4 to 11 remain limits of source
+verification even where the live gate checks recorded values.
+
+## Legal interpretations assumed in lieu of legal review
+
+Each row is **assumed in lieu of legal review — not legal approval**. The
+numbers in the first column refer to the uncertainties in
+[research §15](../research/negotiation-legality.md) (#56).
+
+| §15 | Assumed interpretation | How the system relies on it |
+|---|---|---|
+| 1 | The §§ 70–71 safeguards (minimum requirements and award criteria not negotiated, equal treatment, confidentiality, no negotiation of final offers) apply to the simple procedure by analogy, and § 125(5) does not let the documents relax them. | Those subjects are never envelope terms; closure blocks every position. |
+| 2 | § 125(4) periods are calendar days from the day after the event, rolled forward to the next working day over weekends and supplied holidays. | The tender-period floor and the standstill helper. |
+| 3 | The TsÜS status quirk does not change the counting in item 2. | None beyond item 2. |
+| 4 | The buyer's *hankekord* can only restrict negotiation further. It is supplied as the recorded buyer rules and is complete. | Buyer-rule bounds and allowed terms narrow the envelope. |
+| 5 | Negotiation below the simple threshold is not modelled: whether the § 3 principles and the cross-border-interest doctrine apply there is not assumed either way. | `below-simple-threshold` stays outside the assumptions and blocked. |
+| 6 | An AI agent may draft a buyer's position when a named human approves the exact message before it is sent; the human acts for the buyer. Article 50(1) of the AI Act needs no disclosure in an officer-approved message (assumption 12). GDPR Article 22 does not apply because no decision about a natural person is automated. | The Buyer agent's drafting task and the exact-hash approval. |
+| 7 | A supplier agent's authority to bind its principal is not relied on. Suppliers answer only by revising their own offers. | No supplier-side negotiation channel exists. |
+| 8 | Sending one identical, system-rendered text to every eligible supplier, without other suppliers' information, avoids algorithmic exchange of competitively sensitive information. | The single-text, all-recipients position. |
+| 9 | The negotiation exemption in § 45(2)(5) does not remove the need to keep a full record; the system records every position and attempt. Whether A2A over X-Road meets the § 45(8) regulation is not assumed. | Audit records; the X-Road profile is governed separately (#144). |
+| 10 | § 48(3)(1) is not used. | No negotiated procedure without prior publication is modelled. |
+| 11 | § 114(1¹) is not used. | None. |
+| 12 | The 1 January 2027 changes do not apply to procedures started in November or December 2026. | The rule set is valid only 2026-11-01 to 2026-12-31. |
+| 13 | Under § 219³, a procedure's recorded start date selects the edition (assumption 8). | Out-of-window starts are blocked. |
+| 14 | Utilities, defence and concessions are outside the assumptions. | Those procedures stay blocked. |
+| 15 | A simple-procedure negotiation round announced in the documents is a negotiation within the Act, not a clarification. | The simple procedure is the only negotiable route. |
+
+What still blocks: non-synthetic data (a data-handling control), procedures
+outside these assumptions, missing recorded facts or buyer rules, and the
+envelope checks. Legal review does not block. Setting
+`NEGOTIATION_LEGAL_BASIS=disabled` blocks every position.
 
 ## Validation
 
@@ -70,8 +105,9 @@ rules. It does not establish those facts, assess aggregation or splitting, or
 verify a notice. It computes conservative synthetic periods using a supplied
 calendar, not a legally verified calendar or counting model. Misclassification
 could allow an impermissible term or wrong procedure. Non-synthetic use remains
-blocked; legal review and a reliable source-evidence model are required before
-that boundary changes.
+blocked by the data-handling controls. Legal review no longer gates the
+synthetic work; it is advisable before that boundary changes, together with a
+reliable source-evidence model.
 
 The source of a term's label, unit and baseline is assumed public and safe for
 supplier disclosure. The model cannot set them, but an officer's incorrect

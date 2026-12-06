@@ -66,10 +66,16 @@ export async function bootstrapDatabase(pool: sql.ConnectionPool, runtimeClient:
     IF (SELECT sid FROM sys.database_principals WHERE name = 'procurement_migration') <> ${sid(migrationClient)}
       THROW 51003, 'Migration principal mismatch', 1;
     GRANT SELECT, UPDATE ON OBJECT::procurement.[checkpoint] TO procurement_runtime;
+    -- Schema-wide so the ledger tables a later migration creates are writable without another bootstrap; nothing in the
+    -- runtime grants deletes, and SQL Ledger rejects updates to the append-only change log.
+    GRANT SELECT, INSERT, UPDATE ON SCHEMA::procurement TO procurement_runtime;
+    DENY INSERT, DELETE ON OBJECT::procurement.[checkpoint] TO procurement_runtime;
+    GRANT VIEW LEDGER CONTENT, GENERATE LEDGER DIGEST TO procurement_runtime;
     DENY ALTER, TAKE OWNERSHIP ON SCHEMA::procurement TO procurement_runtime;
     DENY CREATE TABLE, ALTER ANY SCHEMA, ALTER ANY USER, ALTER ANY ROLE TO procurement_runtime;
     DENY SELECT, INSERT, UPDATE, DELETE ON OBJECT::procurement.schema_migrations TO procurement_runtime;
     GRANT CREATE TABLE TO procurement_migration;
+    GRANT ENABLE LEDGER TO procurement_migration;
     GRANT ALTER ON SCHEMA::procurement TO procurement_migration;
     GRANT SELECT, INSERT, UPDATE ON OBJECT::procurement.schema_migrations TO procurement_migration;
     DENY SELECT, INSERT, UPDATE, DELETE ON OBJECT::procurement.[checkpoint] TO procurement_migration;
