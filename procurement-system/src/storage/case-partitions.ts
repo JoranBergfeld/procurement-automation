@@ -47,11 +47,12 @@ export function casePartitionedCases(
       if (root.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) return "unsplit-case";
       const id = casePartitionId(reference);
       const reference_data = caseReferenceDataOf(root);
-      const seeded = await seedCasePartition(partitions.repository(id), (db) => {
+      // A partition that exists without a map entry was seeded by an attempt whose shared map commit was lost; the
+      // map row (or the absence of a shared case row, checked above) is the only authority, so registration resumes.
+      await seedCasePartition(partitions.repository(id), (db) => {
         initialize(db);
         insertCaseReferenceData(db, reference_data);
       }, `case-partition:${reference}`);
-      if (seeded === "exists") return "exists";
       registerCasePartition(root, reference, actor);
       return "created";
     },

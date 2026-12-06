@@ -322,6 +322,14 @@ test("a new case partition starts minimal and an existing unsplit case cannot be
     assert.equal(await create("NEED-NEW-SYNTHETIC"), "exists");
     assert.equal(await create("SYN-LIMIT-001"), "unsplit-case");
     assert.equal(await create("lower-case"), "invalid");
+    // A partition seeded before its shared map commit was lost is registered on retry, not orphaned.
+    await assert.rejects(shared.run(async (root) => {
+      await cases.create(root, "NEED-LOST-SYNTHETIC", "officer-case-001");
+      throw new Error("lost map commit");
+    }), /lost map commit/);
+    assert.equal(await shared.run((root) => casePartitionOf(root, "NEED-LOST-SYNTHETIC")), undefined);
+    assert.equal(await create("NEED-LOST-SYNTHETIC"), "created");
+    assert.equal(await shared.run((root) => casePartitionOf(root, "NEED-LOST-SYNTHETIC").routable), true);
     await restored(ledger, casePartitionId("NEED-NEW-SYNTHETIC"), (db) => {
       assert.equal(db.prepare("SELECT count(*) AS n FROM cases").get().n, 0);
       for (const table of caseKeyed(db)) assert.equal(db.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n, 0, table);
@@ -330,7 +338,7 @@ test("a new case partition starts minimal and an existing unsplit case cannot be
     await shared.run((root) => {
       assert.equal(root.prepare("SELECT need FROM cases WHERE reference = ?").get("NEED-NEW-SYNTHETIC").need, CASE_PARTITION_STUB);
       assert.deepEqual(listCasePartitions(root).map((item) => [item.case_reference, item.status, item.routable]),
-        [["NEED-NEW-SYNTHETIC", "active", true]]);
+        [["NEED-LOST-SYNTHETIC", "active", true], ["NEED-NEW-SYNTHETIC", "active", true]]);
     });
   } finally { await shared.close(); }
 });
