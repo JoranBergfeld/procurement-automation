@@ -21,6 +21,11 @@ const safeValues = new Set([
   "properties.roleAssignmentMode", "properties.networkRuleSet.defaultAction",
   "properties.model.name", "properties.model.version",
   "properties.versionUpgradeOption", "properties.raiPolicyName",
+  "kind", "identity.type", "properties.disableLocalAuth",
+  "properties.allowProjectManagement", "properties.customSubDomainName",
+  "properties.networkAcls.defaultAction", "properties.encryption.status",
+  "properties.policies.azureADAuthenticationAsArmPolicy.status",
+  "tags.data-classification", "tags.not-production",
 ]);
 
 const fail = (message) => { throw new Error(message); };
@@ -286,6 +291,57 @@ function assertResolved(value) {
   else if (isObject(value)) Object.values(value).forEach(assertResolved);
 }
 
+const valueAt = (object, path) => path.split(".").reduce((value, key) => isObject(value) ? value[key] : undefined, object);
+const nonemptyString = (value) => typeof value === "string" && value.trim().length > 0;
+const boolean = (value) => typeof value === "boolean";
+const networkAccess = (value) => ["Enabled", "Disabled"].includes(value);
+const networkAction = (value) => ["Allow", "Deny"].includes(value);
+const createRequirements = {
+  "Microsoft.ContainerRegistry/registries": {
+    location: nonemptyString, "sku.name": nonemptyString,
+    "properties.adminUserEnabled": boolean, "properties.anonymousPullEnabled": boolean,
+    "properties.publicNetworkAccess": networkAccess, "properties.roleAssignmentMode": nonemptyString,
+  },
+  "Microsoft.CognitiveServices/accounts": {
+    location: nonemptyString, kind: nonemptyString, "sku.name": nonemptyString, "identity.type": nonemptyString,
+    "properties.disableLocalAuth": boolean, "properties.allowProjectManagement": boolean,
+    "properties.publicNetworkAccess": networkAccess, "properties.networkAcls.defaultAction": networkAction,
+    "properties.customSubDomainName": nonemptyString,
+  },
+  "Microsoft.CognitiveServices/accounts/projects": {
+    location: nonemptyString, "identity.type": nonemptyString,
+    "properties.displayName": nonemptyString, "properties.description": nonemptyString,
+  },
+  "Microsoft.CognitiveServices/accounts/deployments": {
+    "sku.name": nonemptyString, "sku.capacity": (value) => Number.isInteger(value) && value > 0,
+    "properties.model.format": nonemptyString, "properties.model.name": nonemptyString,
+    "properties.model.version": nonemptyString, "properties.versionUpgradeOption": nonemptyString,
+    "properties.raiPolicyName": nonemptyString,
+  },
+};
+
+function createSettings(after, item, target) {
+  const requirements = {
+    ...createRequirements[item.type],
+    "tags.data-classification": (value) => value === "synthetic-only",
+    "tags.not-production": (value) => value === "true",
+    ...(target.template === "shared-registry" ? { "properties.networkRuleSet.defaultAction": networkAction } : {}),
+    ...(target.template === "evidence-registry" ? {
+      "properties.encryption.status": nonemptyString,
+      "properties.policies.azureADAuthenticationAsArmPolicy.status": nonemptyString,
+    } : {}),
+  };
+  if (!nonemptyString(after.name) || after.name.toLowerCase() !== item.name.toLowerCase() ||
+      !nonemptyString(after.type) || after.type.toLowerCase() !== item.type.toLowerCase() ||
+      Object.entries(requirements).some(([path, validate]) => !validate(valueAt(after, path)))) {
+    fail(`${target.name}: incomplete Create configuration for ${item.type}/${item.name}`);
+  }
+  return Object.fromEntries([...safeValues].sort().flatMap((path) => {
+    const value = valueAt(after, path);
+    return value === null || ["string", "number", "boolean"].includes(typeof value) ? [[path, value]] : [];
+  }));
+}
+
 export function summarizeWhatIf(response, target, subscription, bootstrap = false) {
   if (!isObject(response) || response.status !== "Succeeded" || !Array.isArray(response.changes) ||
       (response.diagnostics && (Array.isArray(response.diagnostics) ? response.diagnostics.length : true)) ||
@@ -320,7 +376,10 @@ export function summarizeWhatIf(response, target, subscription, bootstrap = fals
       resourceId: id,
       changeType: change.changeType,
       delta: (change.delta ?? []).map(summarizeDelta).sort((a, b) => a.path.localeCompare(b.path)),
-      ...(bootstrap ? { afterSha256: digest(json(change.after)) } : {}),
+      ...(bootstrap ? {
+        afterSha256: digest(json(change.after)),
+        createSettings: createSettings(change.after, item, target),
+      } : {}),
     });
   }
   for (const id of expected.keys()) if (!seen.has(id)) fail(`${target.name}: expected resource was not evaluated: ${id}`);
@@ -399,6 +458,17 @@ export function planBundle(directory, subscriptionId, runner = runAz) {
     const response = parseJson(runner(args), `${target.name} what-if`);
     return { name: target.name, resourceGroup: target.resourceGroup, changes: summarizeWhatIf(response, target, subscription, bootstrap) };
   }));
+  if (bootstrap) {
+    const predictions = new Map();
+    for (const target of targets) {
+      for (const change of target.changes) {
+        if (predictions.has(change.resourceId) && predictions.get(change.resourceId) !== change.afterSha256) {
+          fail(`${target.name}: incompatible repeated resource predictions for ${change.resourceId}`);
+        }
+        predictions.set(change.resourceId, change.afterSha256);
+      }
+    }
+  }
   const foundry = bundle.manifest.foundry;
   // The account's absence was explicitly inventoried above; listing its children would return 404.
   const live = bootstrap ? [] : listDeployments(runner, subscription, foundry.resourceGroup, foundry.accountName, "Foundry inventory");
@@ -496,6 +566,9 @@ function markdown(plan) {
     for (const change of target.changes.filter((item) => item.changeType !== "NoChange")) {
       const paths = change.delta.map((item) => item.path.replace(/[`\r\n]/g, "")).join(", ");
       lines.push(`- **${change.changeType}** \`${change.resourceId.replace(/[`\r\n]/g, "")}\`${paths ? `: ${paths}` : ""}`);
+      for (const [path, value] of Object.entries(change.createSettings ?? {})) {
+        lines.push(`  - \`${path}\`: \`${JSON.stringify(value).replace(/[`\r\n]/g, "")}\``);
+      }
     }
     if (target.changes.every((item) => item.changeType === "NoChange")) lines.push("- No predicted changes.");
     lines.push("");

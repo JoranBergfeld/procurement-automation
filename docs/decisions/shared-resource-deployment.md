@@ -222,8 +222,17 @@ absence. Any expected resource already present stops bootstrap and requires a
 new adoption manifest/review instead. The absent Foundry account is not queried
 for deployments: its verified absence means its child inventory is empty.
 Each expected what-if result must be `Create` with a complete `after` object;
-the report hashes that full configuration, including values omitted from the
-human-readable summary. Apply repeats inventory and every what-if and compares
+empty or partial objects are rejected. Name/type must match the allowlist and
+resource-specific review fields must be present, typed and resolved: registry
+authentication/network settings; account local-auth, identity, network and
+subdomain settings; project identity/metadata; deployment model, SKU/capacity
+and upgrade/RAI settings; and synthetic-only tags on every resource.
+The JSON and human-readable report expose allowlisted non-sensitive Create
+settings and hash the full configuration, including other values omitted from
+the summary. Repeated account/project resource IDs must have identical complete
+Create predictions across all targets; conflicting settings stop planning and
+apply before any write. No provider-field difference is silently ignored.
+Apply repeats inventory and every what-if and compares
 the full plan/bundle digest before any incremental deployment. Unexpected,
 destructive, unsupported or contradictory results still stop the operation.
 
@@ -239,6 +248,8 @@ a reviewed adoption inventory; bootstrap is intentionally not rerunnable
 against present resources. A partial failure also requires inventory and a
 new reviewed adoption/creation plan, not an automatic retry or rollback.
 The plan check is not an Azure transaction or exclusive-write lock.
+Sequential Foundry deployments replay the same predicted parent configuration;
+they are not allowed to change that parent differently for each model target.
 
 Fresh second-subscription deployment, scoped RBAC sufficiency, owner gates,
 live shared promotion, legacy retirement and Fabric exception ratification
