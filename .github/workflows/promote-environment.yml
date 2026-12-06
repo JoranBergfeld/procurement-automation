@@ -35,6 +35,8 @@ jobs:
       TARGET_ENVIRONMENT: ${{ inputs.environment }}
       IMAGE_REFERENCE: ${{ inputs.image }}
       AGENT_VERSION: ${{ inputs.agent-version }}
+      MONITORING_OWNER_EMAIL: ${{ secrets.MONITORING_OWNER_EMAIL }}
+      MONITORING_ACTION_GROUP_ID: ${{ vars.MONITORING_ACTION_GROUP_ID }}
       GH_TOKEN: ${{ github.token }}
       AZURE_CORE_COLLECT_TELEMETRY: "false"
       AZD_COLLECT_TELEMETRY: "no"
@@ -66,6 +68,8 @@ jobs:
           azd env new "$TARGET_ENVIRONMENT" --subscription "$AZURE_SUBSCRIPTION_ID" --location "$AZURE_LOCATION" --no-prompt
           azd env set AZURE_RESOURCE_GROUP "rg-procurement-${TARGET_ENVIRONMENT}-synthetic" -e "$TARGET_ENVIRONMENT"
           azd env set PROCUREMENT_REGISTRY_RESOURCE_ID "/subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/rg-procurement-shared-synthetic/providers/Microsoft.ContainerRegistry/registries/crprocurementsyndc66ej" -e "$TARGET_ENVIRONMENT"
+          azd env set MONITORING_OWNER_EMAIL "$MONITORING_OWNER_EMAIL" -e "$TARGET_ENVIRONMENT"
+          azd env set MONITORING_ACTION_GROUP_ID "$MONITORING_ACTION_GROUP_ID" -e "$TARGET_ENVIRONMENT"
       - name: Verify and promote the attested digest
         run: |
           npm run deploy:promote -- \

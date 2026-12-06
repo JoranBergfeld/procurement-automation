@@ -17,6 +17,12 @@ or private held-out secrecy.
 
 With Node.js 24 or later:
 
+Operational monitoring is implemented separately from campaign KPIs:
+[Application Insights deployment, queries and alert runbooks](../docs/operations/application-insights.md).
+It exports explicitly constructed, payload-free request/run/dependency traces
+with managed-identity ingestion. Thresholds and cost controls are provisional;
+see the runbook's verification register before claiming live acceptance.
+
 ```sh
 cd procurement-system
 npm ci

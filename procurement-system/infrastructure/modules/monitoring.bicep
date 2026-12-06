@@ -1,0 +1,229 @@
+targetScope = 'resourceGroup'
+
+param location string
+param environmentName string
+param namePrefix string
+param workspaceId string
+param publisherPrincipalIds string[]
+param alwaysOnRegions string[]
+@secure()
+param ownerEmail string
+param sharedActionGroupId string = ''
+param tags object
+
+resource insights 'Microsoft.Insights/components@2020-02-02' = {
+  name: 'ai-${namePrefix}'
+  location: location
+  kind: 'web'
+  tags: tags
+  properties: {
+    Application_Type: 'web'
+    WorkspaceResourceId: workspaceId
+    IngestionMode: 'LogAnalytics'
+    DisableLocalAuth: true
+    // Sanitized telemetry, Entra-authenticated HTTPS only. AMPLS is not an approved platform prerequisite today.
+    publicNetworkAccessForIngestion: 'Enabled'
+    publicNetworkAccessForQuery: 'Enabled'
+    RetentionInDays: 30
+  }
+}
+
+resource cap 'Microsoft.Insights/components/CurrentBillingFeatures@2015-05-01' = {
+  parent: insights
+  name: 'CurrentBillingFeatures'
+  properties: {
+    CurrentBillingFeatures: ['Basic']
+    DataVolumeCap: { Cap: 1, StopSendNotificationWhenHitCap: false }
+  }
+}
+
+var publisherRoleId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3913510d-42f4-4e42-8a64-420c390055eb')
+resource publishers 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for principal in publisherPrincipalIds: {
+  name: guid(insights.id, principal, publisherRoleId)
+  scope: insights
+  properties: { principalId: principal, principalType: 'ServicePrincipal', roleDefinitionId: publisherRoleId }
+}]
+
+resource interimGroup 'Microsoft.Insights/actionGroups@2023-01-01' = if (empty(sharedActionGroupId)) {
+  name: 'ag-${namePrefix}-owner'
+  location: 'global'
+  tags: union(tags, { ownership: 'interim-workload-notification' })
+  properties: {
+    groupShortName: 'proc-${take(environmentName, 6)}'
+    enabled: true
+    emailReceivers: [{
+      name: 'procurement-owner'
+      emailAddress: empty(ownerEmail) ? fail('Provide a secure monitoring owner email or a landing-zone action group ID') : ownerEmail
+      useCommonAlertSchema: true
+    }]
+  }
+}
+var actionGroupId = empty(sharedActionGroupId) ? interimGroup!.id : sharedActionGroupId
+var scopeFilter = '| where _ResourceId =~ "${insights.id}"\n| where tostring(Properties["deployment.environment"]) == "${environmentName}"\n'
+var liveFilter = concat(scopeFilter, '| where tostring(Properties["monitoring.drill"]) != "true"\n')
+var catalogue = [
+  {
+    id: 'agent-failures'
+    severity: 2
+    window: 'PT5M'
+    enabled: true
+    query: concat('AppDependencies\n', liveFilter, '''
+| where Name == "agent.run"
+| where tostring(Properties["agent.outcome"]) in ("proposed", "failed")
+| summarize completed=count(), failed=countif(tostring(Properties["agent.outcome"]) == "failed")
+| where completed >= 20 and 100.0 * failed / completed > 10
+''')
+  }
+  {
+    id: 'agent-latency'
+    severity: 3
+    window: 'PT10M'
+    enabled: true
+    query: concat('AppDependencies\n', liveFilter, '''
+| where Name == "agent.run"
+| where tostring(Properties["agent.outcome"]) in ("proposed", "failed")
+| summarize completed=count(), p95=percentile(todouble(Properties["agent.duration_ms"]), 95) by agent=tostring(Properties["agent.id"])
+| where completed >= 20 and p95 > 60000
+''')
+  }
+  {
+    id: 'agent-stuck'
+    severity: 2
+    window: 'P1D'
+    enabled: true
+    query: concat('let runs = AppDependencies\n', liveFilter, '''
+| where Name in ("agent.started", "agent.run")
+| summarize started=minif(TimeGenerated, Name == "agent.started"), ended=countif(Name == "agent.run"), timeout=max(tolong(Properties["execution.timeout_ms"])) by OperationId, run=tostring(Properties["run.id"]);
+runs
+| where ended == 0 and isnotnull(started) and now() - started > timeout * 1ms
+''')
+  }
+  {
+    id: 'dependency-failures'
+    severity: 2
+    window: 'PT5M'
+    enabled: true
+    query: concat('AppDependencies\n', liveFilter, '''
+| where Name == "model.dependency"
+| where tostring(Properties["dependency.outcome"]) != "refused"
+| summarize completed=count(), failed=countif(tostring(Properties["dependency.outcome"]) == "failed")
+| where completed >= 20 and 100.0 * failed / completed > 10
+''')
+  }
+  {
+    id: 'request-failures'
+    severity: 2
+    window: 'PT5M'
+    enabled: true
+    query: concat('AppRequests\n', liveFilter, '''
+| where Name !endswith "/healthz"
+| summarize completed=count(), failed=countif(tostring(Properties["request.outcome"]) == "failed")
+| where completed >= 20 and 100.0 * failed / completed > 10
+''')
+  }
+  {
+    id: 'missing-heartbeat'
+    severity: 2
+    window: 'PT30M'
+    enabled: !empty(alwaysOnRegions)
+    query: concat('let expected = datatable(region:string) [${join(map(alwaysOnRegions, region => '"${region}"'), ',')}];\nlet seen = AppDependencies\n', liveFilter, '''
+| where Name == "workload.heartbeat"
+| summarize lastSeen=max(TimeGenerated) by region=tostring(Properties["deployment.region"]);
+expected
+| join kind=leftouter seen on region
+| where isnull(lastSeen) or lastSeen < ago(10m)
+''')
+  }
+  {
+    id: 'ingestion-budget'
+    severity: 3
+    window: 'P1D'
+    enabled: true
+    query: concat('union isfuzzy=true AppRequests, AppDependencies\n', scopeFilter, '''
+| summarize bytes=sum(_BilledSize)
+| where bytes > 800000000
+''')
+  }
+  {
+    id: 'controlled-drill'
+    severity: 4
+    window: 'PT5M'
+    enabled: environmentName == 'test'
+    query: concat('AppDependencies\n', scopeFilter, '''
+| where Name == "model.dependency" and tostring(Properties["monitoring.drill"]) == "true"
+| summarize completed=count(), failed=countif(tostring(Properties["dependency.outcome"]) == "failed")
+| where completed >= 20 and 100.0 * failed / completed > 10
+''')
+  }
+]
+
+resource alerts 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = [for rule in catalogue: {
+  name: 'alert-${namePrefix}-${rule.id}'
+  location: location
+  tags: union(tags, { owner: 'procurement-automation', signal: rule.id, thresholds: 'provisional' })
+  properties: {
+    displayName: '${environmentName}: ${rule.id}'
+    description: 'Owner: procurement owner. Runbook: https://github.com/JoranBergfeld/procurement-automation/blob/main/docs/operations/application-insights.md#${rule.id}. Provisional thresholds; auto-resolves when the query returns no violating rows.'
+    enabled: rule.enabled
+    severity: rule.severity
+    scopes: [workspaceId]
+    evaluationFrequency: 'PT5M'
+    windowSize: rule.window
+    autoMitigate: true
+    // The first deployment precedes telemetry table creation. Validate the queries against live data after promotion.
+    skipQueryValidation: true
+    criteria: {
+      allOf: [{
+        query: rule.query
+        timeAggregation: 'Count'
+        operator: 'GreaterThan'
+        threshold: 0
+        failingPeriods: { numberOfEvaluationPeriods: 1, minFailingPeriodsToAlert: 1 }
+      }]
+    }
+    actions: { actionGroups: [actionGroupId] }
+  }
+}]
+
+resource workbook 'Microsoft.Insights/workbooks@2023-06-01' = {
+  name: guid(resourceGroup().id, 'procurement-operational-monitoring')
+  location: location
+  kind: 'shared'
+  tags: tags
+  properties: {
+    displayName: '${environmentName} procurement operations'
+    category: 'workbook'
+    sourceId: workspaceId
+    serializedData: string({
+      version: 'Notebook/1.0'
+      items: [
+        {
+          type: 1
+          content: { json: '# Procurement operational monitoring\nSanitized execution signals, not business KPIs, oracle results or proof of applied actions. Thresholds are provisional. [Runbooks](https://github.com/JoranBergfeld/procurement-automation/blob/main/docs/operations/application-insights.md).' }
+        }
+        {
+          type: 3
+          content: {
+            version: 'KqlItem/1.0'
+            title: 'Correlated agent runs and model dependencies'
+            query: concat('AppDependencies\n', scopeFilter, '''
+| where Name in ("agent.run", "model.dependency")
+| project TimeGenerated, OperationId, ParentId, Name, DurationMs, Success, Properties
+| order by TimeGenerated desc
+''')
+            queryType: 0
+            resourceType: 'microsoft.operationalinsights/workspaces'
+            crossComponentResources: [workspaceId]
+            timeContext: { durationMs: 3600000 }
+          }
+        }
+      ]
+    })
+  }
+}
+
+output resourceId string = insights.id
+output connectionString string = insights.properties.ConnectionString
+output actionGroupResourceId string = actionGroupId
+output alertResourceIds string[] = [for (rule, i) in catalogue: alerts[i].id]
+output workbookResourceId string = workbook.id

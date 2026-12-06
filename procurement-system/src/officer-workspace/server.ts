@@ -46,6 +46,7 @@ import {
 } from "../storage/tender-workspaces.ts";
 import { createHash } from "node:crypto";
 import { handleGatewayClients, recordGatewayCall } from "./gateway-clients.ts";
+import { initializeTelemetry, observeRequest, startHeartbeat, shutdownTelemetry } from "../monitoring/telemetry.ts";
 
 if (process.env.NODE_ENV === "production") throw new Error("Mock identities must not run in production");
 const runtimeMode = resolveRuntimeMode(process.env);
@@ -640,21 +641,22 @@ async function handle(
 }
 
 export function createOfficerServer(store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv()) {
-  return createServer((req, res) => {
+  return createServer((req, res) => observeRequest(req, res, () => {
     if (guardRequest(runtimeMode, req, res)) return;
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
     const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
     serveStoredRequest(target, req, res, (database, response) => handle(database, req, response, inference, tender !== undefined),
       gatewayExchangeRecorder(req, () => actor(req))).catch((error: unknown) => {
       if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
-      console.error(error);
+      console.error(JSON.stringify({ event: "application.request.failed" }));
       if (!res.headersSent) send(res, 500, page("Error", "The operation failed."));
       else res.destroy();
     });
-  });
+  }));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await initializeTelemetry();
   const storageMode = process.env.WORKSPACE_STORAGE ?? "sqlite";
   if (!["sqlite", "azure-sql-checkpoint"].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
   const store = storageMode === "azure-sql-checkpoint"
@@ -662,9 +664,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
   const server = createOfficerServer(store);
   server.listen(Number(process.env.PORT ?? 3000), runtimeMode.host, () => {
+    startHeartbeat();
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");
     console.log(JSON.stringify({ port: address.port, host: runtimeMode.host }));
   });
-  process.once("SIGTERM", () => { server.close(() => { void store.close(); }); });
+  process.once("SIGTERM", () => { server.close(() => { void store.close().then(shutdownTelemetry); }); });
 }

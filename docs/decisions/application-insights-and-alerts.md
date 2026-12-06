@@ -1,0 +1,89 @@
+# Application Insights and application alerts
+
+**Status:** Implementation decision under delegated ticket execution (#131,
+2026-12-06). Not an owner-ratified SLO, notification policy or cost envelope.
+Live acceptance evidence is recorded separately in the operations runbook.
+
+## Decision and ownership
+
+Procurement owns one workspace-based Application Insights component per synthetic
+environment, linked to its existing 30-day Log Analytics workspace. It owns
+application scheduled-query alerts, a shared operational workbook and
+Monitoring Metrics Publisher assignments scoped to that component for the
+runtime and journey identities. Names and resource-ID outputs are stable.
+
+The landing zone owns shared action groups and routing, but #132's inspection
+found none. Under the implementation delegation, provision an **interim**
+procurement action group per environment with a common-alert-schema email to the
+owner. The destination is an environment secret (`MONITORING_OWNER_EMAIL`),
+not public documentation or a committed parameter. `MONITORING_ACTION_GROUP_ID`
+selects the future platform group. Switching it redirects all rules; explicitly
+remove the unreferenced interim group after a successful routing test, because
+incremental ARM deployment does not delete it.
+
+## Telemetry and networking
+
+Use the standalone Azure Monitor OpenTelemetry trace exporter with
+OpenTelemetry's Node tracer provider, not automatic instrumentation. This is a
+deliberate deviation from the general distro recommendation: strict construction
+of request, lifecycle and dependency spans prevents accidental payload, console,
+exception, database, header or generative-AI capture. Node 24 is the deployed
+runtime. The pinned exporter is a beta; upgrades require these privacy tests and
+a deployed ingestion test.
+
+The connection string identifies the destination, not an ingestion credential:
+local auth is disabled and the exporter uses the selected managed identity.
+Only sanitized operational telemetry uses public HTTPS ingestion/query.
+The application's ingress and SQL, Key Vault and storage protections are
+unchanged. No policy exemption, public business endpoint or Front Door change is
+included. Private monitoring connectivity is **not** assumed available: the
+landing-zone work has not supplied AMPLS/DNS. ARM validation and live ingestion
+must establish whether the Sandbox permits this path. If it does not, promotion
+is blocked until the platform supplies an approved private-monitoring path;
+never silently re-enable anonymous ingestion or relax policy.
+
+## Signals, retention and cost
+
+Use unsampled traces and finite request/agent categories. Random run and trace IDs
+are correlation fields, not metric dimensions. No case references, actors,
+prompts, replies, hashes of business content or protected oracle evidence are
+exported. Model identity is the configured binding, not a verified provider
+assertion. Token counts are exported only when supplied.
+
+Proposed thresholds become explicitly labelled **provisional** rules: failure
+rates above 10% with at least 20 samples, agent p95 above 60 seconds with 20
+samples, execution beyond its declared timeout, request failures excluding
+health probes and a missing heartbeat only for declared always-on regions.
+Guardrail refusals, policy holds, unauthorised requests and human approval waits
+are not execution outages. A proposal is explicitly not an applied action.
+
+Retain 30 days and set a 1 GB/day Application Insights cap with a warning at
+0.8 GB of recorded request/dependency ingestion. This is not a hard spend limit:
+caps can overshoot, alert evaluation costs money, workspace console ingestion
+has its own budget and the cap stops useful telemetry. No production cost
+approval is claimed.
+
+## Consequences and limits
+
+- A missing deployment configuration fails startup, not business operations
+  mid-request. Export failures log fixed content-free events; they do not
+  trigger business retries. Bounded in-memory buffering has no disk spill.
+- Stuck detection joins lifecycle start/end telemetry over a day. It is not a
+  durable business-state monitor; a lost lifecycle event may produce a false
+  alert, and a run older than the window needs independent investigation.
+- Scale-to-zero test is deliberately not paged for missing heartbeats.
+  An always-on environment's planned stop requires an alert maintenance window.
+- A test-only private job exercises the dependency-failure threshold with a
+  loopback 503 stub and a separate severity-4 drill alert. Live alert firing and
+  recovery do not establish human email receipt, all production rule behaviours,
+  private synthetic-journey availability or SLO suitability.
+- The workbook is operational, not a replacement for Fabric campaign KPIs.
+  SRE Agent (#133) consumes the resource IDs and retains human fallback.
+
+## Sources
+
+- [#131](https://github.com/JoranBergfeld/procurement-automation/issues/131), including its unratified initial alert catalogue.
+- [#132 ownership inspection](https://github.com/JoranBergfeld/procurement-automation/issues/132#issuecomment-7454332184).
+- [Landing-zone restrictions](azure-landing-zone-workarounds.md).
+- [Entra ingestion and Monitoring Metrics Publisher](https://learn.microsoft.com/en-us/azure/azure-monitor/app/azure-ad-authentication).
+- [OpenTelemetry configuration](https://learn.microsoft.com/en-us/azure/azure-monitor/app/opentelemetry-configuration).

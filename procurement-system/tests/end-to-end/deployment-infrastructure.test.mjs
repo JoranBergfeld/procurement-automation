@@ -90,7 +90,10 @@ test("registry pull grants exist before any app or job pulls the image, without 
   const [identities] = named("-identities");
   const [environment] = deployments.filter((deployment) => deployment !== registryAccess && deployment !== identities);
   assert.ok(registryAccess && identities && environment, "expected identities, registry-access and environment deployments");
-  const dependsOn = (deployment, other) => (deployment.dependsOn ?? []).some((entry) => entry.includes(`'Microsoft.Resources/deployments', ${other.name.slice(1, -1)})`));
+  const dependsOn = (deployment, other) => {
+    const symbol = Object.entries(template.resources).find(([, resource]) => resource === other)?.[0];
+    return (deployment.dependsOn ?? []).some((entry) => entry === symbol || entry.includes(`'Microsoft.Resources/deployments', ${other.name.slice(1, -1)})`));
+  };
   assert.ok(dependsOn(registryAccess, identities), "AcrPull grants must use the pre-created identities");
   assert.ok(!dependsOn(registryAccess, environment), "AcrPull grants must not wait for the apps and jobs");
   assert.ok(dependsOn(environment, registryAccess), "apps and jobs must wait for the AcrPull grants");
@@ -110,6 +113,29 @@ test("the deployment identity trusts only its own GitHub environment", () => {
   })(template);
   assert.deepEqual(subjects, ["[format('repo:{0}:environment:{1}', parameters('githubRepository'), parameters('environmentName'))]"]);
   assert.deepEqual(credentials[0].audiences, ["api://AzureADTokenExchange"]);
+});
+
+test("monitoring reuses the workspace with Entra-only ingestion and isolates drill and idle signals", () => {
+  const deployments = nestedDeployments(template);
+  const monitoring = deployments.find(({ name }) => name === "monitoring").deployment.properties.template;
+  const resources = Object.values(monitoring.resources);
+  const insights = resources.find((resource) => resource.type === "Microsoft.Insights/components");
+  assert.equal(insights.properties.DisableLocalAuth, true);
+  assert.equal(insights.properties.WorkspaceResourceId, "[parameters('workspaceId')]");
+  const catalogue = monitoring.variables.catalogue;
+  const query = (id) => catalogue.find((rule) => rule.id === id).query;
+  assert.match(query("agent-failures"), /completed >= 20 and 100\.0 \* failed \/ completed > 10/);
+  assert.match(query("agent-failures"), /in \("proposed", "failed"\)/, "guardrail blocks and approval waits must not become outages");
+  assert.match(query("dependency-failures"), /!= "refused"/);
+  assert.match(query("request-failures"), /!endswith "\/healthz/);
+  assert.match(monitoring.variables.liveFilter, /monitoring\.drill/);
+  assert.doesNotMatch(JSON.stringify(monitoring.variables), /\$\{/, "KQL must not contain uninterpolated Bicep placeholders");
+  assert.match(catalogue.find((rule) => rule.id === "missing-heartbeat").enabled, /alwaysOnRegions/);
+  const drill = deployments.find(({ name }) => String(name).includes("monitoring-drill-")).deployment;
+  assert.match(drill.condition, /deployApplication/);
+  assert.match(drill.condition, /equals\(parameters\('environmentName'\), 'test'\)/);
+  assert.equal(monitoring.parameters.ownerEmail.type, "securestring");
+  assert.ok(template.outputs.APPLICATION_INSIGHTS_RESOURCE_ID && template.outputs.MONITORING_ALERT_RESOURCE_IDS);
 });
 
 test("azd never builds or pushes images by tag and validates the digest before provisioning", async () => {
@@ -190,7 +216,7 @@ test("the private journey and storage jobs pass container cpu as the string the 
       JSON.stringify(node.properties.template ?? {}).includes('"Microsoft.App/jobs"')) jobs.push(node.properties.parameters.containers.value);
     Object.values(node).forEach(walk);
   })(template);
-  assert.equal(jobs.length, 3, "expected journey, campaign and looped storage job deployments");
+  assert.equal(jobs.length, 4, "expected journey, campaign, test monitoring drill and looped storage job deployments");
   // A json() expression compiles to "[json('0.25')]" and reaches ARM as a Float, which the job module rejects.
   for (const containers of jobs) for (const container of containers) assert.match(container.resources.cpu, /^\d+(\.\d+)?$/);
 });

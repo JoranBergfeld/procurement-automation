@@ -1,5 +1,7 @@
 // Inference port for government agents. Agents run in Container Apps; Azure AI Foundry supplies inference only.
 // Callers depend on InferenceClient, so tests inject a fake and production injects FoundryInferenceClient.
+import { SpanStatusCode, type Span } from "@opentelemetry/api";
+import { observeOperation } from "../monitoring/telemetry.ts";
 
 export type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
@@ -135,6 +137,15 @@ export class FoundryInferenceClient implements InferenceClient {
   }
 
   async complete(request: InferenceRequest): Promise<InferenceResult> {
+    return observeOperation("model.dependency", {
+      "dependency.provider": "azure-ai-foundry",
+      "model.name": this.binding.modelName,
+      "model.version": this.binding.modelVersion,
+      "dependency.outcome": "failed",
+    }, async (span) => this.#complete(request, span));
+  }
+
+  async #complete(request: InferenceRequest, span: Span): Promise<InferenceResult> {
     let token: string;
     try {
       token = await this.#getToken();
@@ -147,17 +158,25 @@ export class FoundryInferenceClient implements InferenceClient {
       body.response_format = { type: "json_schema", json_schema: { ...request.responseSchema, strict: false } };
     }
     let response: Response;
+    let waits: number;
     try {
       // An officer or supplier is waiting on this request, so a rate limit is waited out only briefly.
-      ({ response } = await sendWithRateLimitWaits(() => fetch(this.#url, {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(request.timeoutMs ?? this.#timeoutMs),
-      }), { maxWaits: 2, maxWaitMs: 20_000, defaultWaitMs: 5_000, sleep: this.#sleep }));
+      let throttles = 0;
+      ({ response, waits } = await sendWithRateLimitWaits(async () => {
+        const reply = await fetch(this.#url, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(request.timeoutMs ?? this.#timeoutMs),
+        });
+        if (reply.status === 429) throttles++;
+        span.setAttributes({ "dependency.throttle_count": throttles, "dependency.http_status": reply.status });
+        return reply;
+      }, { maxWaits: 2, maxWaitMs: 20_000, defaultWaitMs: 5_000, sleep: this.#sleep }));
     } catch (error) {
       throw new InferenceUnavailable(`Foundry request failed: ${(error as Error).name}`);
     }
+    span.setAttribute("dependency.retry_count", waits);
     if (!response.ok) {
       let code: unknown;
       try {
@@ -165,7 +184,10 @@ export class FoundryInferenceClient implements InferenceClient {
       } catch {
         code = undefined;
       }
-      if (code === "content_filter") throw new InferenceUnavailable("Foundry content filter blocked the request");
+      if (code === "content_filter") {
+        span.setAttribute("dependency.outcome", "refused");
+        throw new InferenceUnavailable("Foundry content filter blocked the request");
+      }
       throw new InferenceUnavailable(`Foundry returned HTTP ${response.status}`);
     }
     let payload: any;
@@ -179,6 +201,11 @@ export class FoundryInferenceClient implements InferenceClient {
       throw new InferenceUnavailable(`Foundry reply incomplete: ${String(choice?.finish_reason ?? "missing")}`);
     }
     const usage = payload.usage;
+    span.setAttribute("dependency.outcome", "completed");
+    span.setStatus({ code: SpanStatusCode.OK });
+    if (usage && Number.isFinite(usage.prompt_tokens) && Number.isFinite(usage.completion_tokens)) {
+      span.setAttributes({ "model.input_tokens": usage.prompt_tokens, "model.output_tokens": usage.completion_tokens });
+    }
     return {
       content: choice.message.content,
       servedModel: typeof payload.model === "string" ? payload.model : null,
