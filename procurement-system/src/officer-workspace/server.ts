@@ -39,7 +39,7 @@ import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
 import { guardFrontDoorOrigin, resolveFrontDoorOrigin } from "./front-door-origin.ts";
 import { NOTICE_DISCLAIMER, noticeContexts, noticeDescription, noticeKnownGaps, validateNotice, type NoticeValidation } from "./notice-validation.ts";
 import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
-import { handleEffort } from "./effort.ts";
+import { applyObservedEffortRetention, handleEffort } from "./effort.ts";
 import { caseProcedureTypes, caseProductContext, handleProductData, saveCaseProductContext,
   type BusinessRegisterAdapter } from "./product-data.ts";
 import { agentAssignment, agentsOff } from "./agent-assignment.ts";
@@ -907,6 +907,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       .catch(() => console.error(JSON.stringify({ event: "privacy.retention.failed" })));
   }, 60 * 60 * 1000) : undefined;
   privacyRetention?.unref();
+  await store.run((database) => { applyObservedEffortRetention(database); });
+  setInterval(() => {
+    void store.run((database) => { applyObservedEffortRetention(database); })
+      .catch(() => console.error(JSON.stringify({ event: "observed-effort.retention.failed" })));
+  }, 60 * 60 * 1000).unref();
   const inference = createInferenceClientFromEnv();
   const server = createOfficerServer(store, inference);
   const xroadConfigPath = process.env.XROAD_ADAPTER_CONFIG;
