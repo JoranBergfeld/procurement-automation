@@ -19,7 +19,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Review-application register](review-application-register.md) - conditional coverage, evidence matching, outcome denominator and campaign case-mapping assumptions.
 - [Agents-off comparison](agents-off-comparison.md) - randomisation lawfulness and feasibility assumed without legal review; workflow links as an interim case binding, contamination controls and comparability remain unverified.
 - [Regional health model](regional-health-model.md) - conditional thresholds, flow dependencies, probe thresholds, read-only flow probes, undeployed components and interim human routing require validation.
-- [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture and call attribution, billing tags and complete cohorts require validation.
+- [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture and call attribution, call-journal reconciliation and migration ordering, billing tags and complete cohorts require validation.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - conditional and unverified; billing allocation, subscription-wide anomaly email, resource-group cost-query scope, cost latency and collector deployment need validation.
 - [Personal-data release](personal-data-release.md) - conditional assumptions in lieu of legal/DPIA review, not approval; partial synthetic audit controls and real-data technical gaps.
 - [Case-scoped authorization](case-scoped-authorization.md) - conditional organisation, supplier authority, approval-duty and deprovisioning assumptions require validation.

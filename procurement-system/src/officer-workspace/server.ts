@@ -46,6 +46,7 @@ import { agentAssignment, agentsOff, linkWorkflow, workflowLinks } from "./agent
 import { contractViewIds, contractViews, type ContractViewId } from "../reporting/contract-views.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { inferenceCallPreservation } from "../agent-runtime/runtime.ts";
+import { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } from "../agent-runtime/call-journal.ts";
 import {
   TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, createTenderWorkspace, exportTenderWorkspace,
   listTenderWorkspaces, releaseTenderWorkspace, tenderWorkspaceStore,
@@ -970,7 +971,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     void store.run((database) => { applyObservedEffortRetention(database); })
       .catch(() => console.error(JSON.stringify({ event: "observed-effort.retention.failed" })));
   }, 60 * 60 * 1000).unref();
-  const inference = createInferenceClientFromEnv();
+  const inferenceCallJournal = storageMode !== "sqlite"
+    ? (await import("../storage/azure-sql-call-journal.ts")).sqlCallJournal(await (await import("../storage/azure-sql.ts")).connectSql(process.env))
+    : sqliteCallJournal(process.env.CASE_DB === ":memory:" ? ":memory:" : `${process.env.CASE_DB ?? "cases.sqlite"}.calls.sqlite`);
+  const reconcileCalls = () => reconcileInferenceCallJournal(store, inferenceCallJournal)
+    .catch(() => console.error(JSON.stringify({ event: "inference.journal.reconcile_failed" })));
+  await reconcileCalls();
+  const callReconciliation = setInterval(() => { void reconcileCalls(); }, 5 * 60 * 1000);
+  callReconciliation.unref();
+  const inference = journaledInference(createInferenceClientFromEnv(), inferenceCallJournal);
   const server = createOfficerServer(store, inference);
   const xroadConfigPath = process.env.XROAD_ADAPTER_CONFIG;
   const xroadServer = xroadConfigPath
@@ -1004,8 +1013,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   });
   process.once("SIGTERM", () => {
     if (privacyRetention) clearInterval(privacyRetention);
+    clearInterval(callReconciliation);
     const listeners = [server, ...(harnessServer ? [harnessServer] : []), ...(xroadServer ? [xroadServer] : [])];
-    void closeWorkspaceServers(store, listeners).then(shutdownTelemetry).catch(() => {
+    void closeWorkspaceServers(store, listeners).then(() => inferenceCallJournal.close()).then(shutdownTelemetry).catch(() => {
       console.error(JSON.stringify({ event: "application.shutdown.failed" }));
       process.exitCode = 1;
     });

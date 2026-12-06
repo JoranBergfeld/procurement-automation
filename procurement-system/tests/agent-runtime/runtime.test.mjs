@@ -124,6 +124,46 @@ test("every provider call is recorded against its case as soon as it returns or 
   assert.deepEqual(JSON.parse(calls[0].model_json), binding);
 });
 
+test("a model call is journaled before it is made, and is never made if it cannot be journaled", async () => {
+  const { recoverJournaledCall } = await import("../../src/agent-runtime/runtime.ts");
+  const events = [];
+  const journal = (failure = {}) => ({
+    instance: "test", open: async () => [], reconciled: async () => {}, close: async () => {},
+    async begin(start) { if (failure.begin) throw new Error("journal down"); events.push(["started", start.caseReference, start.callId]); },
+    async settle(callId, outcome) { if (failure.settle) throw new Error("journal down"); events.push([outcome.outcome, callId, outcome.usage]); },
+  });
+  const db = setup();
+  const model = fakeInference({ quantity: 2, rationale: "x" });
+  const result = await runAgent(draftAgent, { need: "laptops" }, context(db, { ...model, callJournal: journal() }));
+  assert.equal(result.status, "proposed");
+  const call = db.prepare("SELECT call_id FROM inference_calls").get();
+  assert.deepEqual(events, [["started", "AGENT-RT-SYNTHETIC", call.call_id], ["answered", call.call_id, { inputTokens: 12, outputTokens: 7 }]]);
+
+  const errors = console.error;
+  console.error = () => {};
+  try {
+    const refused = fakeInference({ quantity: 2, rationale: "x" });
+    const closed = await runAgent(draftAgent, { need: "laptops" }, context(db, { ...refused, callJournal: journal({ begin: true }) }));
+    assert.equal(closed.status, "failed");
+    assert.equal(closed.reason, "model-unavailable");
+    assert.equal(refused.calls.length, 0, "the model is not called without a durable journal entry");
+    const settled = await runAgent(draftAgent, { need: "laptops" }, context(db, { ...model, callJournal: journal({ settle: true }) }));
+    assert.equal(settled.status, "proposed", "a call already made is still used and recorded when its outcome cannot be journaled");
+  } finally { console.error = errors; }
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM inference_calls").get().n, 2);
+
+  const interrupted = { callId: "00000000-0000-4000-8000-000000000001", runId: "r", caseReference: "AGENT-RT-SYNTHETIC",
+    agentId: "test-drafter", agentVersion: "1", model: binding, startedAt: "2026-12-01T08:00:00.000Z", instance: "gone", outcome: null };
+  assert.equal(recoverJournaledCall(db, interrupted), true);
+  assert.equal(recoverJournaledCall(db, interrupted), false, "recovery is idempotent");
+  assert.equal(recoverJournaledCall(db, { ...interrupted, outcome: { outcome: "answered", servedModel: "s", usage: { inputTokens: 5, outputTokens: 1 },
+    completedAt: "2026-12-01T08:00:01.000Z" } }), true, "a later-known outcome replaces an interrupted record");
+  assert.equal(recoverJournaledCall(db, interrupted), false, "a known outcome is never downgraded");
+  assert.equal(recoverJournaledCall(db, { ...interrupted, callId: call.call_id }), false, "an operation's own record is never replaced");
+  const row = db.prepare("SELECT outcome, usage_json, recovery_reason FROM inference_calls WHERE call_id = ?").get(interrupted.callId);
+  assert.deepEqual({ ...row }, { outcome: "answered", usage_json: JSON.stringify({ inputTokens: 5, outputTokens: 1 }), recovery_reason: "process-interrupted" });
+});
+
 test("output that is not JSON, breaks the schema, or fails domain validation fails closed", async () => {
   for (const [reply, problem] of [
     ["not json at all", /JSON/],
