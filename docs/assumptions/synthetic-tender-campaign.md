@@ -19,7 +19,8 @@
 4. **A managed identity can use the registry's token exchange.** The exchange was verified with a developer
    sign-in. The same call with the journey managed identity's token is assumed to work.
 5. **The CI sign-in can be refreshed during a long run.** GitHub's OIDC assertion is short-lived. The workflow
-   scripts request a fresh assertion and sign the Azure CLI in again every 30 minutes. Not verified on a runner.
+   scripts request a fresh assertion and sign the Azure CLI in again at their start and every 30 minutes, and
+   obtain the inference token at each sign-in. Not verified on a runner.
 6. **One deployed run fits the job's limits.** A live model-driven tender took about four to six minutes locally.
    In Azure every request rewrites the whole checkpoint and an offer action can wait up to about a minute for
    geo-secondary confirmation. A run with every contract scenario may exceed the three-hour job timeout.
@@ -41,6 +42,13 @@
 12. **A self-declared client header is acceptable evidence of the SDK route.** The gateway shows which client a
     request said it was. A different client could send the same header, so this shows what was declared, not
     what was verified. Evidence: the header is set only by the SDK in this repository.
+13. **An inference token obtained at sign-in outlives the browser journeys.** The journeys do not refresh their
+    sign-in. The workflow obtains the token right after a fresh sign-in and bounds the step to 60 minutes.
+    Inference: Entra access tokens for a workload identity are valid for about an hour. Not verified on a runner.
+14. **One deployment's rate limit is enough when callers wait.** The sandbox deployment allows 50,000 tokens per
+    minute. A model-driven tender used about 120,000 input tokens locally and the browser journeys about 280,000
+    in total, as their owner reports. With both profiles running at once the limit will be reached; the waits are
+    assumed to keep runs slower rather than failing. Not measured under concurrent load.
 
 ## Impact if false
 
@@ -52,12 +60,16 @@
 - 8 false: model-driven results are not representative of the intended model.
 - 9 or 11 false: the evidence cannot support a qualification claim. None is made.
 - 12 false: a check about the SDK route needs evidence the gateway cannot give, such as an attested client.
+- 13 false: model-driven browser journeys end as incomplete for a sign-in reason; nothing is reported as passed.
+- 14 false: stages end as infrastructure failures (`HTTP 429`) or agent proposals are missing for a quota
+  reason. `cost.model_throttled_waits` and the stage reasons show it; dispatch the profiles separately.
 
 ## Validation
 
 Owner: Unknown. Triggers: the first run of the "Synthetic tender campaign" workflow against a promoted
 environment (3 to 7); before any result is used for agent qualification (1, 2, 8, 9, 11); before effort figures
-are quoted anywhere (10); before the SDK route is cited as verified (12).
+are quoted anywhere (10); before the SDK route is cited as verified (12); the first workflow run with both
+profiles and the browser journeys (13, 14).
 
 ## Sources
 

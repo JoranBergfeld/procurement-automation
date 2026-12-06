@@ -824,9 +824,14 @@ az deployment group create --subscription <id> --resource-group rg-procurement-f
 
 **Workflow.** `.github/workflows/synthetic-campaign.yml` ("Synthetic tender
 campaign") is manual. Inputs: `environment` (`prod-sim`, `qualification` or
-`test`) and `profiles` (`both`, `ci-local` or `deployed`). The
+`test`), `profiles` (`both`, `ci-local` or `deployed`), `scenarios` (an
+optional comma-separated selection for both profiles; a trailing `*` selects
+by prefix) and `browser_journeys` (`auto`, `only` or `never`). The
 `ci-local` job starts an ephemeral product on the runner and runs the
-contract scenarios with the real model. The `deployed` job starts the
+contract scenarios with the real model. It then runs the bilingual keyboard
+journeys (`tests/browser/run-journeys.mjs`) in the runner's browser when the
+commit has them: with `auto` only when no scenario selection is given, with
+`only` without the contract scenarios. The `deployed` job starts the
 environment's private job, waits, and pulls the evidence artifact tagged with
 the job execution. Both judge the evidence with the oracle at the dispatched
 commit, using `oracle.campaign` when that commit has it. `publish` writes
@@ -834,10 +839,18 @@ the attested artifact `campaign-result-<attempt>` with `campaign-result.json`
 and `visible-results.json`, listing the profiles separately. Evidence files
 never become workflow artifacts.
 
+**Rate limits.** The product's agents, the synthetic actors and the browser
+journeys share one model deployment. A synthetic actor's model call waits
+out an HTTP 429 (up to ten waits of at most 60 seconds) and the run record
+counts the waits in `cost.model_throttled_waits`. The product's inference
+client waits at most twice, 20 seconds each, because a person is waiting on
+it; after that the agent request fails closed as before.
+
 **Limits.**
 
-- No browser is used. Actors call the portal routes and the gateway, and
-  every record says so. The Playwright harness above remains the browser path.
+- The campaign's own actors use no browser. They call the portal routes and
+  the gateway, and every record says so. The browser journeys are a separate
+  runner that the workflow starts in the `ci-local` job only.
 - The campaign's supplier agent is a Node gateway client by default. A stage
   that declares `sdkAgent` runs through the Python SDK instead (scripted) or
   as the reference agent on Agent Framework (model-driven), but only in the

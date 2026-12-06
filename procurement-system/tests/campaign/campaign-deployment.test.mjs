@@ -190,6 +190,24 @@ test("the campaign workflow is manual, OIDC-only, pinned, and publishes an attes
     assert.match(step.run, /--scenarios "\$SCENARIOS"/);
     assert.doesNotMatch(step.run, /inputs\./);
   }
+  // The browser journeys run on the runner between two fresh sign-ins, bounded in time, and only when asked for.
+  const steps = workflow.jobs["ci-local"].steps;
+  const journeys = steps.find((step) => step.run?.includes("tests/browser/run-journeys.mjs"));
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.browser_journeys.options, ["auto", "only", "never"]);
+  assert.equal(journeys.if, "always() && (inputs.browser_journeys == 'only' || (inputs.browser_journeys == 'auto' && inputs.scenarios == ''))");
+  assert.equal(local.if, "inputs.browser_journeys != 'only'", "the journeys can run without the contract scenarios");
+  assert.equal(journeys.env.AZURE_CLIENT_ID, undefined);
+  assert.ok(journeys["timeout-minutes"] <= 60, "an inference token obtained at the step's start outlives the step");
+  assert.match(journeys.run, /--mode scripted --evidence-dir "\$RUNNER_TEMP\/evidence"/);
+  assert.match(journeys.run, /--mode model-driven --evidence-dir "\$RUNNER_TEMP\/evidence"/);
+  assert.match(journeys.run, /\[ -f tests\/browser\/run-journeys\.mjs \]/, "a commit without the journeys skips the step instead of failing");
+  const at = (step) => steps.indexOf(step);
+  const signIns = steps.filter((step) => step.uses?.startsWith("azure/login@")).map(at);
+  const judged = at(steps.find((step) => step.run?.includes("python -m campaign_oracle")));
+  assert.ok(at(local) < at(journeys) && at(journeys) < judged, "the journeys' evidence is in place before the oracle judges");
+  assert.ok(signIns.includes(at(journeys) - 1), "the journeys start right after a fresh sign-in");
+  assert.ok(signIns.some((index) => index > at(journeys) && index < judged), "the oracle step signs in again after the journeys");
+  assert.equal(workflow.jobs.deployed.steps.some((step) => step.run?.includes("run-journeys")), false, "the private environment has no browser");
   const publish = workflow.jobs.publish;
   assert.deepEqual(publish.needs, ["ci-local", "deployed"]);
   assert.equal(publish.if, "always()");

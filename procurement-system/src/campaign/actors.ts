@@ -7,7 +7,11 @@ export type Mode = "scripted" | "model-driven";
 
 export type ChatMessage = { role: string; content: string | null; tool_calls?: ToolCall[]; tool_call_id?: string };
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
-export type ChatReply = { message: ChatMessage; usage?: { prompt_tokens?: number; completion_tokens?: number }; model?: string };
+export type ChatReply = {
+  message: ChatMessage; usage?: { prompt_tokens?: number; completion_tokens?: number }; model?: string;
+  /** How often the call waited out the provider's rate limit before it was answered. */
+  throttled_waits?: number;
+};
 
 /** The model that plays a synthetic person. It is separate from the product's own agents and their inference. */
 export interface ToolChatModel {
@@ -27,6 +31,8 @@ export type StageOutcome = {
   status: "completed" | "actor-reported-blocked" | "incomplete" | "infrastructure-failure" | "not-attempted";
   reason: string | null; actions: ActionRecord[]; duration_ms: number;
   model_calls: number; input_tokens: number; output_tokens: number; served_model: string | null;
+  /** Waits for the model provider's rate limit during this stage's answered model calls. */
+  throttled_waits?: number;
   /** Present when the stage ran through the Python supplier SDK instead of the runner's own client. */
   supplier_agent_runtime?: { kind: string; python: string; sdk_version: string; interface_versions: string[]; agent_framework: string | null };
 };
@@ -120,6 +126,7 @@ export async function runModelStage(
       outcome.model_calls += 1;
       outcome.input_tokens += reply.usage?.prompt_tokens ?? 0;
       outcome.output_tokens += reply.usage?.completion_tokens ?? 0;
+      if (reply.throttled_waits) outcome.throttled_waits = (outcome.throttled_waits ?? 0) + reply.throttled_waits;
       outcome.served_model = reply.model ?? outcome.served_model;
       const calls = reply.message.tool_calls ?? [];
       messages.push({ role: "assistant", content: reply.message.content ?? null, ...(calls.length ? { tool_calls: calls } : {}) });

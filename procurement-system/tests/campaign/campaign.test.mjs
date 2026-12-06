@@ -121,6 +121,19 @@ test("a model-driven tender uses the same operations from a persona and goal alo
   }, { modes: ["scripted", "model-driven"], model });
 });
 
+test("waits for the model provider's rate limit are counted in the run record, apart from model calls", async () => {
+  const scenario = scenarioById("case-001");
+  const person = fakePersonModel([scenario]);
+  const model = { describe: () => person.describe(), complete: async (messages, tools) => ({ ...(await person.complete(messages, tools)), throttled_waits: 2 }) };
+  await campaign(async ({ read }) => {
+    const driven = await read("tenders/case-001/model-driven/run-record.json");
+    assert.equal(driven.status, "completed");
+    assert.ok(driven.cost.model_calls > 0);
+    assert.equal(driven.cost.model_throttled_waits, 2 * driven.cost.model_calls);
+    assert.equal((await read("tenders/case-001/scripted/run-record.json")).cost.model_throttled_waits, null);
+  }, { scenarios: [scenario], modes: ["scripted", "model-driven"], model });
+});
+
 test("model-driven runs that stop are classified apart: not configured, blocked, out of turns and endpoint failure", async () => {
   const scenario = scenarioById("open-two-suppliers");
   await campaign(async ({ summary, read }) => {

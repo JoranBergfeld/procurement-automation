@@ -46,12 +46,29 @@ export type FoundryClientOptions = {
   apiVersion?: string;
   getToken?: () => Promise<string>;
   timeoutMs?: number;
+  /** Replaces the real wait for a rate limit, for tests. */
+  sleep?: (ms: number) => Promise<void>;
 };
+
+export type RateLimitWaits = { maxWaits: number; maxWaitMs: number; defaultWaitMs: number; sleep?: (ms: number) => Promise<void> };
+
+// A rate limit says nothing about the request. Wait as the provider asks, never longer than the caller allows, and
+// send the same request again; after the allowed number of waits the 429 response is returned to the caller.
+export async function sendWithRateLimitWaits(send: () => Promise<Response>, limits: RateLimitWaits): Promise<{ response: Response; waits: number }> {
+  const sleep = limits.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  for (let waits = 0; ; waits++) {
+    const response = await send();
+    if (response.status !== 429 || waits >= limits.maxWaits) return { response, waits };
+    const asked = Number(response.headers.get("retry-after-ms")) || Number(response.headers.get("retry-after")) * 1000;
+    await response.arrayBuffer().catch(() => undefined);
+    await sleep(Math.min(limits.maxWaitMs, Number.isFinite(asked) && asked > 0 ? Math.ceil(asked) : limits.defaultWaitMs));
+  }
+}
 
 const COGNITIVE_SCOPE = "https://cognitiveservices.azure.com/.default";
 const DEFAULT_API_VERSION = "2024-10-21";
 
-function safeEndpoint(endpoint: string): URL | null {
+export function safeEndpoint(endpoint: string): URL | null {
   try {
     const url = new URL(endpoint);
     const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";
@@ -101,6 +118,7 @@ export class FoundryInferenceClient implements InferenceClient {
   readonly #url: string;
   readonly #getToken: () => Promise<string>;
   readonly #timeoutMs: number;
+  readonly #sleep: FoundryClientOptions["sleep"];
 
   constructor(options: FoundryClientOptions) {
     const url = safeEndpoint(options.endpoint);
@@ -113,6 +131,7 @@ export class FoundryInferenceClient implements InferenceClient {
     this.#url = `${base}/openai/deployments/${encodeURIComponent(options.deployment)}/chat/completions?api-version=${encodeURIComponent(options.apiVersion ?? DEFAULT_API_VERSION)}`;
     this.#getToken = options.getToken ?? entraTokenProvider();
     this.#timeoutMs = options.timeoutMs ?? 60000;
+    this.#sleep = options.sleep;
   }
 
   async complete(request: InferenceRequest): Promise<InferenceResult> {
@@ -129,12 +148,13 @@ export class FoundryInferenceClient implements InferenceClient {
     }
     let response: Response;
     try {
-      response = await fetch(this.#url, {
+      // An officer or supplier is waiting on this request, so a rate limit is waited out only briefly.
+      ({ response } = await sendWithRateLimitWaits(() => fetch(this.#url, {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(request.timeoutMs ?? this.#timeoutMs),
-      });
+      }), { maxWaits: 2, maxWaitMs: 20_000, defaultWaitMs: 5_000, sleep: this.#sleep }));
     } catch (error) {
       throw new InferenceUnavailable(`Foundry request failed: ${(error as Error).name}`);
     }

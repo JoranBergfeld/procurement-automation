@@ -78,6 +78,26 @@ once per workspace.
     undeclared. The declaration is the author's statement and is not verified, and it changes no verdict.
     Alternative rejected: defaulting every undeclared observation to `field`, which would present projections as
     product values.
+14. **A model rate limit is waited out, within bounds, and counted.** The product's agents, the campaign's actors
+    and the browser journeys share one deployment with a tokens-per-minute limit, and the two profiles run at the
+    same time. An HTTP 429 says nothing about the product, so a synthetic actor's model call waits as the
+    provider asks (at most 60 seconds per wait, 20 seconds when no wait is named, at most ten waits) and is then
+    sent again. A call that is still limited after that ends as `HTTP 429`, an infrastructure failure, as before.
+    The run record counts the waits in `cost.model_throttled_waits`, so a slow run can be told from a slow
+    product. The product's own inference client waits too, but briefly; see
+    [the Foundry agent runtime record](foundry-agent-runtime.md). Alternatives rejected: running the profiles one
+    after the other, which doubles the elapsed time and is still available by dispatching them separately; and
+    raising the shared deployment's capacity, which changes a resource other sessions use.
+15. **The browser journeys run inside the `ci-local` job** (agreed with the session that owns them). The
+    bilingual keyboard journeys for the UI contracts are a separate runner, `tests/browser/run-journeys.mjs`, with
+    its own ephemeral portal. The workflow runs it after the contract scenarios, when the dispatched commit has
+    it, and it writes its own campaign `UIJOURNEYS` into the same evidence directory in the documented layout, so
+    the oracle-side entry point judges it like any other campaign. The step starts right after a fresh sign-in,
+    obtains its inference token at once and is bounded to 60 minutes; the oracle step signs in again afterwards.
+    The input `browser_journeys` chooses `auto` (run when no scenario selection is given, so a batch run does not
+    repeat them), `only` (run them without the contract scenarios) or `never`. A profile whose only results come
+    from the oracle-side entry point is published as judged. The private environment has no browser, so the
+    `deployed` profile never runs them.
 
 ## Consequences
 

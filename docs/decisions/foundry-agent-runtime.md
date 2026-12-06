@@ -77,6 +77,11 @@ in Azure, not yet observed in a promoted release.
   private job) and the release identity (the campaign's `ci-local` profile and the oracle's judge on the CI
   runner). It was deployed on 2026-12-06 for test, qualification and prod-sim. Keeping it separate means the
   promotion identities need no new permission and an environment without the grant fails closed.
+- A rate-limited agent request (HTTP 429) is sent again after the wait the provider names, at most 20 seconds per
+  wait (5 seconds when none is named) and at most twice (added 2026-12-06). A person is waiting on the request,
+  so the wait is short; a limit that lasts longer still fails closed as `InferenceUnavailable`. Other provider
+  errors are not retried. The reason: the campaign's two profiles and its synthetic actors share this deployment's
+  tokens-per-minute limit, and a rate limit would otherwise appear as a missing agent proposal.
 - The model-driven synthetic actors use the same deployment as the product's agents. That is a sandbox
   convenience, recorded as an assumption in
   [the campaign assumptions](../assumptions/synthetic-tender-campaign.md).
