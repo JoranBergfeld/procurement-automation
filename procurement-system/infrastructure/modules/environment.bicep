@@ -87,6 +87,8 @@ module monitoring 'monitoring.bicep' = [for (location, i) in locations: {
     namePrefix: 'procurement-${abbreviation}-${suffix}${i == 0 ? '' : '-sby'}'
     workspaceId: workspaces[i].outputs.resourceId
     otherWorkspaceIds: concat(take(workspaceIds, i), skip(workspaceIds, i + 1))
+    allWorkspaceIds: workspaceIds
+    allLocations: locations
     allInsightsIds: insightsIds
     publisherPrincipalIds: [runtimePrincipalId, journeyPrincipalId]
     alwaysOnRegions: minReplicas > 0 ? [location] : []
