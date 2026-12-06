@@ -215,6 +215,54 @@ test("a model call survives when its ledger operation fails or its append is rej
   }
 });
 
+test("a model call that never returns is attributed to its case after its ledger replica stops", async () => {
+  const { runAgent } = await import("../../src/agent-runtime/runtime.ts");
+  const { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } = await import("../../src/agent-runtime/call-journal.ts");
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const repository = await seeded((db) => {
+    initializeWorkspace(db);
+    db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run("CALL-JOURNAL-LEDGER", "synthetic need", "officer-case-001", "2026-12-01T08:00:00Z");
+  });
+  const directory = await mkdtemp(join(tmpdir(), "procurement-call-journal-"));
+  const crashedJournal = sqliteCallJournal(join(directory, "calls.sqlite"), "crashed-replica");
+  const survivingJournal = sqliteCallJournal(join(directory, "calls.sqlite"), "surviving-replica");
+  const agent = {
+    agentId: "journal-test", agentVersion: "journal-test@1", instructions: "Return JSON.", permittedActions: ["noop"],
+    outputSchema: { type: "object" }, renderInput: () => "synthetic", proposeActions: () => [],
+  };
+  let requested;
+  const sent = new Promise((resolve) => { requested = resolve; });
+  const hanging = { binding: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" },
+    complete() { requested(); return new Promise(() => {}); } };
+  try {
+    const crashed = await replica(repository, initializeWorkspace);
+    void crashed.run((db) => runAgent(agent, {}, { db, caseReference: "CALL-JOURNAL-LEDGER", requestedBy: "officer-case-001",
+      requesterAuthorised: true, inference: journaledInference(hanging, crashedJournal) }));
+    await sent;
+
+    const surviving = await replica(repository, initializeWorkspace);
+    try {
+      assert.deepEqual(await reconcileInferenceCallJournal(surviving, survivingJournal, { now: () => Date.now() + 16 * 60 * 1000 }),
+        { recovered: 1, confirmed: 0, deferred: 0 });
+      const rows = await surviving.run((db) => db.prepare(`SELECT case_reference, agent_id, outcome, usage_json, completed_at, recovery_reason
+        FROM inference_calls`).all().map((row) => ({ ...row })));
+      assert.deepEqual(rows, [{ case_reference: "CALL-JOURNAL-LEDGER", agent_id: "journal-test", outcome: "interrupted",
+        usage_json: null, completed_at: null, recovery_reason: "process-interrupted" }],
+      "the call is attributed with its usage unknown rather than lost");
+    } finally { await surviving.close(); }
+    const reader = await replica(repository, initializeWorkspace);
+    try {
+      assert.equal(await reader.run((db) => db.prepare("SELECT COUNT(*) AS n FROM inference_calls").get().n), 1, "the recovery is committed to the ledger");
+    } finally { await reader.close(); }
+  } finally {
+    await crashedJournal.close();
+    await survivingJournal.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("privacy access events and active-row retention replicate across ledger replicas", async () => {
   const repository = await seeded(initializeWorkspace);
   const a = await replica(repository, initializeWorkspace);

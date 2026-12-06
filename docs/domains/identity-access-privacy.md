@@ -1,6 +1,6 @@
 # Identity, access and privacy
 
-Synthetic-only: Entra sign-in is implemented but off by default; case authority is partial, real-data startup is refused, and the DPIA remains a draft.
+Synthetic mode only today. [Real mode](../../README.md#operating-modes), for real Entra users and real cases, is the target but is under construction: Entra sign-in is implemented but off by default, case authority is partial, real-data startup is refused and the DPIA remains a draft.
 
 ## Why this domain
 

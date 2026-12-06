@@ -4,7 +4,7 @@
 import { DirectoryEvidenceStore, type EvidenceStore } from "./evidence.ts";
 import { OciEvidenceStore } from "./oci.ts";
 import { createModelFromEnv, registryTokenProvider } from "./model.ts";
-import { CONTRACT_SCENARIOS, SCENARIOS, TENDER_SCENARIOS, scenarioById } from "./registry.ts";
+import { AGENTS_OFF_TENDER_SCENARIOS, COMPARISON_SCENARIOS, CONTRACT_SCENARIOS, SCENARIOS, TENDER_SCENARIOS, scenarioById } from "./registry.ts";
 import { runCampaign } from "./runner.ts";
 import type { Mode } from "./actors.ts";
 import type { Scenario } from "./scenario.ts";
@@ -27,6 +27,8 @@ function selectScenarios(value: string | undefined, profile: Profile): Scenario[
   if (chosen === "all") return SCENARIOS.filter(valid);
   if (chosen === "tenders") return TENDER_SCENARIOS.filter(valid);
   if (chosen === "contracts") return CONTRACT_SCENARIOS.filter(valid);
+  if (chosen === "agents-off") return AGENTS_OFF_TENDER_SCENARIOS.filter(valid);
+  if (chosen === "comparison") return COMPARISON_SCENARIOS.filter(valid);
   // A comma-separated list of scenario ids; an entry ending in * selects every valid scenario with that prefix.
   const selected = new Map<string, Scenario>();
   for (const entry of chosen.split(",").map((item) => item.trim()).filter(Boolean)) {

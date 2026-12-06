@@ -256,6 +256,9 @@ test("recovered model calls are priced against their case and never double-count
       workspace.agentRun("COST-CASE-SYNTHETIC", "recorded-run", "requirements", "proposed", "2026-12-02T11:00:00Z");
       call(workspace, "call-recorded", "recorded-run", null, null);
       call(workspace, "call-discarded", "discarded-run", "2026-12-02T11:00:05Z", "operation-failed");
+      workspace.sql(`INSERT INTO inference_calls (call_id, run_id, case_reference, agent_id, agent_version, model_json, outcome,
+        started_at, recovered_at, recovery_reason) VALUES ('call-interrupted', 'interrupted-run', 'COST-CASE-SYNTHETIC', 'requirements',
+        'v1', ?, 'interrupted', '2026-12-02T12:00:00Z', '2026-12-02T12:20:00Z', 'process-interrupted')`, JSON.stringify(binding));
     });
     const manifestPath = join(directory, "manifest.json");
     writeFileSync(manifestPath, JSON.stringify({ campaign: "TEST", synthetic: true, exportedAt: asOf, units: [{
@@ -265,15 +268,22 @@ test("recovered model calls are priced against their case and never double-count
     }] }));
     const inference = campaignProgrammeCosts(loadCampaign(manifestPath), manifestPath, parseProgrammeCostModel(modelInput()), asOf)
       .units[0].inference;
-    assert.equal(inference.attemptedRuns, 3, "the recorded run is counted once, through its call");
-    assert.equal(inference.ledgerCalls, 2);
-    assert.equal(inference.recoveredCalls, 1);
+    assert.equal(inference.attemptedRuns, 4, "the recorded run is counted once, through its call");
+    assert.equal(inference.ledgerCalls, 3);
+    assert.equal(inference.recoveredCalls, 2);
+    assert.equal(inference.interruptedCalls, 1);
     assert.equal(inference.runsWithoutCallRecord, 1);
     const discarded = inference.runs.find((run) => run.callId === "call-discarded");
     assert.equal(discarded.status, "discarded");
     assert.equal(discarded.recovered, true);
     assert.equal(discarded.caseReference, "COST-CASE-SYNTHETIC");
     nearly(discarded.amount, 0.0022);
-    nearly(inference.byAgent.requirements.amount, 0.0066);
+    const interrupted = inference.runs.find((run) => run.callId === "call-interrupted");
+    assert.deepEqual([interrupted.interrupted, interrupted.caseReference, interrupted.amount, interrupted.reason],
+      [true, "COST-CASE-SYNTHETIC", null, "usage-missing"], "a call whose usage is unknown is attributed but never priced as zero");
+    assert.equal(inference.amount, null);
+    nearly(inference.observedAmount, 0.0066);
+    assert.equal(inference.byAgent.requirements.amount, null);
+    nearly(inference.byAgent.requirements.observedAmount, 0.0066);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
