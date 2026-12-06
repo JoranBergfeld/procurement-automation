@@ -1926,7 +1926,13 @@ until #146's case-scoped Entra roles and the remaining release gates are met.
   Checkpoint DML is explicitly denied to it; it also holds `ENABLE LEDGER`
   for the ledger tables. Migration v3 additionally needs `CREATE FUNCTION`
   and database-level `ALTER ANY SECURITY POLICY`; bootstrap grants these for
-  the case-scoped RLS functions and policy. The runtime has `SELECT`/`UPDATE` on the checkpoint,
+  the case-scoped RLS functions and policy. Binding that schema-bound policy also needs
+  `REFERENCES` on the new tables (granted on the `procurement` schema, denied on the
+  checkpoint and migration ledger) and `SELECT`/`REFERENCES` on the predicate functions.
+  The functions therefore live in `procurement_security`, a schema bootstrap creates
+  owned by the migration identity, so no schema-wide `SELECT` is granted. Rerun
+  bootstrap before applying v3; `migration-sql.test.mjs` applies v3 over a v2
+  database as a login holding only these grants. The runtime has `SELECT`/`UPDATE` on the checkpoint,
   `SELECT`/`INSERT`/`UPDATE` (no `DELETE`) on the `procurement` schema for the
   ledger tables and `VIEW LEDGER CONTENT`, no schema DDL, and no access to the
   migration ledger. Any user may generate a ledger digest; SQL Server 2022
