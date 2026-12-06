@@ -28,6 +28,7 @@
       "not_judged": {
         "SUBMIT-001": "fixture precondition (controlled confirmation stub) absent in this profile",
         "SUBMIT-002": "fixture precondition (controlled confirmation stub) absent in this profile",
+        "REV-002": "fixture precondition (a revision attempt whose geo-secondary confirmation is made to time out) absent in this profile; the real fence cannot be held for this tender, so no timeout occurs",
         "MATCH-002": "control runs for this contract (declared runner faults) are produced only in the local simulation",
         "DEPLOY-002": "fixture precondition (controlled simulated clock and the prescribed exercise record) absent in this profile; a real drill is reported as measured evidence and is not judged against this contract"
       }
