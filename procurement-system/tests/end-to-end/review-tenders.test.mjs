@@ -275,7 +275,7 @@ test("the audit export names who decided in which role and what the comparison s
       [["offer-syn-002-a-v1", 4, null], ["offer-syn-002-b-v1", 4, null], ["offer-syn-002-b-v1", 3, "Evidence supports 3"]]);
     // The officer's working view stays the record view; the derived state is the auditor's.
     const working = (await call(officer, award(tender))).json;
-    assert.deepEqual(Object.keys(working), ["case_id", "assessments", "comparisons", "awards", "agent_advice", "inspections"]);
+    assert.deepEqual(Object.keys(working), ["case_id", "assessments", "comparisons", "awards", "agent_advice", "inspections", "closure"]);
     // The demonstration tender has none of these records.
     assert.deepEqual((await call("auditor-award-001", "/audit/awards/SYN-REVIEW-001")).json.awards, []);
   });
