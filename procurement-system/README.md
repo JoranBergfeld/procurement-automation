@@ -15,6 +15,16 @@ is refused even with Entra sign-in. These checks do not inspect or classify
 inputs: operators must not supply real data. Real-data controls and approvals
 are not implemented; see the [draft assessment](../docs/personal-data-handling-dpia.md).
 
+Observed-effort capture is **off by default** in local, test, qualification
+and prod-sim environments. Only the exact server setting
+`OBSERVED_EFFORT_ENABLED=true` enables it for explicitly authorised synthetic
+exercises. When off, workspace pages do not load the tracker and the
+observed-effort endpoint refuses submissions; self-reports remain available.
+This switch is not approval for monitoring people: a lawful basis, notice,
+retention and safeguards require owner and legal/privacy review before any
+real-user collection. Previously stored observations are not deleted by
+disabling capture.
+
 **Scenario approval status (2026-12-05):** The maintainer has accepted all 64
 exact scenario versions. The 62 new approval assertions and catalogue were
 recorded in the separate [scenario-only commit](https://github.com/JoranBergfeld/procurement-automation/commit/3a7c7e1ef5c3dbf2eec967cf65198ddda4a10974)

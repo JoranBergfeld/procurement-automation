@@ -1,8 +1,49 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { syntheticCampaign, workspaceImage } from "./fixtures/campaign-export.mjs";
 import { campaignBusinessCase, campaignOutcomes, loadCampaign } from "../../src/reporting/campaign.ts";
+
+test("campaign effort reports observed focused time beside self-reports with separate coverage", () => {
+  const { directory, manifest } = syntheticCampaign();
+  const scriptedUnit = manifest.units.find((unit) => unit.mode === "scripted");
+  assert.ok(scriptedUnit);
+  const image = new DatabaseSync(join(directory, scriptedUnit.image));
+  image.prepare(`INSERT INTO observed_effort VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    "event-buyer-1", "TENDER-A-SYNTHETIC", "buyer", "officer-case-001", "case-review", null, 60, "2026-12-01T09:45:00Z");
+  image.prepare(`INSERT INTO observed_effort VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    "event-buyer-2", "TENDER-A-SYNTHETIC", "buyer", "officer-case-001", "case-review", null, 30, "2026-12-01T09:46:00Z");
+  image.prepare(`INSERT INTO observed_effort VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    "event-supplier-1", "SYN-LIMIT-001", "org-amber-pine", "supplier-amber-pine", "response-preparation", "v1", 45,
+    "2026-12-01T12:15:00Z");
+  image.close();
+  scriptedUnit.imageSha256 = createHash("sha256").update(readFileSync(join(directory, scriptedUnit.image))).digest("hex");
+  writeFileSync(join(directory, "campaign-manifest.json"), JSON.stringify(manifest));
+
+  const campaign = loadCampaign(join(directory, "campaign-manifest.json"));
+  const report = campaignOutcomes(campaign);
+  assert.deepEqual(report.effort.scripted.observed.buyer,
+    { applicable: 2, observed: 1, missing: 1, coverage: "1/2", activeSeconds: 90, activeHours: 0.025,
+      byActivity: [{ activity: "case-review", activeSeconds: 90, cases: 1, users: 1 }] });
+  assert.deepEqual(report.effort.scripted.observed.supplier, {
+    started: 3, observed: 1, missing: 2, coverage: "1/3", activeSeconds: 45, activeHours: 0.0125,
+    responseGranularity: "supplier response in the existing campaign population; time is grouped from offer versions",
+    byActivity: [{ activity: "response-preparation", activeSeconds: 45, cases: 1, users: 1 }],
+    byResponse: [{ case: "TENDER-A-SYNTHETIC", organisation: "org-amber-pine", responseReference: "v1",
+      activity: "response-preparation", activeSeconds: 45, users: 1 }],
+  });
+  const businessCase = campaignBusinessCase(campaign, null);
+  const open = businessCase.classes.find((item) => item.mode === "scripted" && item.workflow === "open-procedure");
+  assert.deepEqual(open.observedEffort, {
+    buyer: { applicable: 1, observed: 1, coveragePercent: 100, activeSeconds: 90, activeHours: 0.025 },
+    supplier: { applicableStartedResponses: 2, observed: 1, coveragePercent: 50, activeSeconds: 45, activeHours: 0.0125 },
+  });
+  assert.equal(open.buyerEffort.reportedActiveHours, 1.5);
+  assert.equal(open.supplierEffort.reportedActiveHours, 2);
+});
 
 test("campaign disputes use the case register and suppress rates when coverage is incomplete", () => {
   const { directory, manifestPath, manifest } = syntheticCampaign();
@@ -56,7 +97,14 @@ test("campaign outcomes keep applicable denominators, declared labels and unknow
 
   assert.deepEqual(report.effort.scripted, {
     buyer: { applicable: 2, reported: 2, missing: 0, coverage: "2/2", missingValue: "not-reported-not-zero" },
-    supplier: { started: 3, submitted: 2, notSubmitted: 1, reported: 1, missing: 2, coverage: "1/3", missingValue: "not-reported-not-zero" } });
+    supplier: { started: 3, submitted: 2, notSubmitted: 1, reported: 1, missing: 2, coverage: "1/3", missingValue: "not-reported-not-zero" },
+    observed: {
+      buyer: { applicable: 2, observed: 0, missing: 2, coverage: "0/2", activeSeconds: null, activeHours: null, byActivity: [] },
+      supplier: { started: 3, observed: 0, missing: 3, coverage: "0/3", activeSeconds: null, activeHours: null,
+        responseGranularity: "supplier response in the existing campaign population; time is grouped from offer versions",
+        byActivity: [], byResponse: [] },
+    },
+  });
   assert.deepEqual(report.effort["model-driven"].buyer.coverage, "0/1");
   assert.deepEqual(report.effort["model-driven"].supplier.coverage, "not-applicable");
 });

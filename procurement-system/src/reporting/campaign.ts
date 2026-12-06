@@ -36,6 +36,8 @@ export type UnitEvidence = {
   audit: { status: "complete" | "missing" | "not-performed" | "failed"; missing: string[]; verified: number; mismatched: number } | null;
   escalations: { id: string; kind: string; status: string; mandatoryGuardrail: boolean }[];
   incidents: { id: string; status: string }[]; limitations: string[];
+  observedEffort: { subject: string; actor: string; activity: string; responseReference: string | null;
+    activeSeconds: number; recordedAt: string }[];
   disputeEvents: { applications: Application[]; coverage: Coverage[] } | null;
 };
 export type Campaign = { manifest: CampaignManifest; units: UnitEvidence[] };
@@ -59,7 +61,7 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
   const limitsTender = declared.fixtures?.limitsTender ?? declared.tenderId ?? needCase;
   const reviewTender = declared.fixtures?.reviewTender ?? limitsTender;
   const [caseRow] = all("cases", "SELECT created_at FROM cases WHERE reference = ?", needCase);
-  if (!caseRow) return { ...base, kpi: null, excluded: `case ${needCase} not found in the image` };
+  if (!caseRow) return { ...base, kpi: null, excluded: `case ${needCase} not found in the image`, observedEffort: [] };
   const cases = [...new Set([needCase, limitsTender, reviewTender])];
   const inCases = cases.map(() => "?").join(",");
   const limitations = base.limitations;
@@ -79,6 +81,12 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
   const effort = all("effort_reports", "SELECT * FROM effort_reports WHERE case_reference = ? ORDER BY rowid", needCase);
   const complete = new Map(all("effort_completeness", "SELECT subject, declared_at FROM effort_completeness WHERE case_reference = ?", needCase)
     .map((r) => [String(r.subject), String(r.declared_at)]));
+  const observedEffort = all("observed_effort", `SELECT subject, actor, activity, response_reference, active_seconds, recorded_at
+    FROM observed_effort WHERE (case_reference = ? AND subject = 'buyer')
+      OR (case_reference = ? AND subject <> 'buyer') ORDER BY rowid`, needCase, limitsTender)
+    .map((r) => ({ subject: String(r.subject), actor: String(r.actor), activity: String(r.activity),
+      responseReference: r.response_reference === null ? null : String(r.response_reference),
+      activeSeconds: Number(r.active_seconds), recordedAt: String(r.recorded_at) }));
   const responses = attempts.map((r) => ({ id: String(r.supplier_org), startedAt: String(r.started_at),
     submittedAt: r.submitted_at ?? null, effortCompleteAt: complete.get(String(r.supplier_org)) ?? null }));
   // A supplier that declared effort started a response even if no submission attempt reached the workspace.
@@ -184,6 +192,7 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
       .map((e) => ({ id: String(e.id), kind: String(e.kind), status: String(e.status), mandatoryGuardrail: !!e.mandatory_guardrail })),
     incidents: all("incident_escalations", "SELECT incident_id, status FROM incident_escalations ORDER BY created_at, incident_id")
       .map((i) => ({ id: String(i.incident_id), status: String(i.status) })),
+    observedEffort,
     disputeEvents: tables.has("review_application_events") && tables.has("review_application_coverage_events") ? {
       applications: all("review_application_events", "SELECT * FROM review_application_events WHERE case_reference = ? ORDER BY seq", needCase) as Application[],
       coverage: all("review_application_coverage_events", "SELECT * FROM review_application_coverage_events WHERE case_reference = ? ORDER BY seq", needCase) as Coverage[],
@@ -209,6 +218,7 @@ export function loadCampaign(manifestPath: string): Campaign {
         plannedEnding: declared.plannedEnding ?? null, observedEnding: declared.observedEnding ?? null },
       image: { file: declared.image, sha256: digest, declaredSha256: declared.imageSha256 ?? null },
       bidders: [], startedResponses: [], signed: false, agentRuns: [], checks: [], audit: null, escalations: [], incidents: [],
+      observedEffort: [],
       disputeEvents: null,
       limitations: [
         ...(declared.imageSha256 ? [] : ["The manifest declares no image digest; the image was not verified against one."]),
@@ -232,6 +242,8 @@ const excluded = (campaign: Campaign) => campaign.units.filter((u) => u.excluded
 export const kpiLimitations = [
   "Synthetic tenders only; these are not measurements of Estonian procurement.",
   "Effort is self-declared in the workspace by synthetic officers and suppliers. Reports marked stubbed-estimate are labelled estimates, not measurements.",
+  "Observed effort is focused, visible browser time with a 60-second idle cutoff; it is a separate signal, not proof of work performed or a replacement for self-reports.",
+  "Employee monitoring lawful basis, approved privacy notice and retention are unresolved; real-user collection is not approved.",
   "Initiation is the workspace case creation; the earlier emergence of the need is not observed.",
   "The last required signature is the officer's simulated award signature; no supplier countersignature or contract signature exists in the product.",
   "A started response is a supplier with a submission attempt or a declared effort report; drafts that never reached the workspace are not observed.",
@@ -241,11 +253,13 @@ export const kpiLimitations = [
 
 export function campaignKpis(campaign: Campaign, asOf = campaign.manifest.exportedAt) {
   const datasets = Object.fromEntries(Object.entries(byMode(campaign)).map(([mode, units]) => [mode, calculateKpis(units.map((u) => u.kpi!), asOf)]));
+  const observedEffort = Object.fromEntries(Object.entries(byMode(campaign)).map(([mode, units]) =>
+    [mode, observedEffortSummary(units, asOf)]));
   const agentArms = Object.fromEntries(Object.entries(byMode(campaign)).map(([mode, units]) => [mode,
     Object.fromEntries((["off", "assisted"] as const).map((arm) => [arm,
       calculateKpis(units.filter((u) => u.recordedAgentMode === arm).map((u) => u.kpi!), asOf)]))]));
   return { campaign: campaign.manifest.campaign, synthetic: true, scope: "synthetic-controlled-implementation", asOf,
-    source: "campaign workspace images; workflow and buyer context are campaign-declared labels", datasets, agentArms,
+    source: "campaign workspace images; workflow and buyer context are campaign-declared labels", datasets, observedEffort, agentArms,
     agentArmUnclassified: campaign.units.filter((u) => !u.excluded && !u.recordedAgentMode)
       .map((u) => ({ id: u.id, mode: u.mode, reason: u.assignmentIssue })),
     runs: campaign.units.map((u) => ({ id: u.id, mode: u.mode, workflow: u.workflow, ...u.declared, signedAwardInImage: u.excluded ? null : u.signed })),
@@ -257,6 +271,58 @@ export type CampaignKpiReport = ReturnType<typeof campaignKpis>;
 
 const ratio = (n: number, d: number) => d ? `${n}/${d}` : "not-applicable";
 const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+
+function observedEffortSummary(units: UnitEvidence[], asOf: string) {
+  const cutoff = Date.parse(asOf);
+  const observations = units.flatMap((unit) => unit.observedEffort
+    .filter((event) => {
+      const recorded = Date.parse(event.recordedAt);
+      if (!Number.isFinite(recorded) || !Number.isSafeInteger(event.activeSeconds) ||
+        event.activeSeconds < 1 || event.activeSeconds > 60) throw new Error("Invalid observed effort evidence");
+      return recorded <= cutoff;
+    }).map((event) => ({ ...event, unit: unit.id, caseReference: unit.case })));
+  const buyerEvents = observations.filter((event) => event.subject === "buyer");
+  const supplierEvents = observations.filter((event) => event.subject !== "buyer");
+  const activitySummary = (events: typeof observations) => {
+    const groups = new Map<string, typeof observations>();
+    for (const event of events) groups.set(event.activity, [...(groups.get(event.activity) ?? []), event]);
+    return [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([activity, entries]) => ({
+      activity, activeSeconds: sum(entries.map((event) => event.activeSeconds)),
+      cases: new Set(entries.map((event) => event.caseReference)).size, users: new Set(entries.map((event) => event.actor)).size,
+    }));
+  };
+  const buyerUnits = new Set(buyerEvents.map((event) => event.unit));
+  const supplierResponses = new Map<string, { unit: string; subject: string }>();
+  for (const unit of units) for (const response of unit.kpi?.responses ?? [])
+    supplierResponses.set(`${unit.id}:${response.id}`, { unit: unit.id, subject: response.id });
+  for (const event of supplierEvents) supplierResponses.set(`${event.unit}:${event.subject}`, {
+    unit: event.unit, subject: event.subject,
+  });
+  const observedSupplierResponses = new Set(supplierEvents.map((event) => `${event.unit}:${event.subject}`));
+  const responseGroups = new Map<string, typeof supplierEvents>();
+  for (const event of supplierEvents) {
+    const key = `${event.unit}:${event.subject}:${event.responseReference ?? ""}:${event.activity}`;
+    responseGroups.set(key, [...(responseGroups.get(key) ?? []), event]);
+  }
+  const seconds = (events: typeof observations) => events.length ? sum(events.map((event) => event.activeSeconds)) : null;
+  const supplierSeconds = seconds(supplierEvents);
+  return {
+    buyer: { applicable: units.length, observed: buyerUnits.size, missing: units.length - buyerUnits.size,
+      coverage: ratio(buyerUnits.size, units.length), activeSeconds: seconds(buyerEvents),
+      activeHours: buyerEvents.length ? sum(buyerEvents.map((event) => event.activeSeconds)) / 3600 : null,
+      byActivity: activitySummary(buyerEvents) },
+    supplier: { started: supplierResponses.size, observed: observedSupplierResponses.size,
+      missing: supplierResponses.size - observedSupplierResponses.size, coverage: ratio(observedSupplierResponses.size, supplierResponses.size),
+      activeSeconds: supplierSeconds, activeHours: supplierSeconds === null ? null : supplierSeconds / 3600,
+      responseGranularity: "supplier response in the existing campaign population; time is grouped from offer versions",
+      byActivity: activitySummary(supplierEvents),
+      byResponse: [...responseGroups].sort(([a], [b]) => a.localeCompare(b)).map(([, events]) => ({
+        case: events[0].caseReference, organisation: events[0].subject, responseReference: events[0].responseReference,
+        activity: events[0].activity, activeSeconds: sum(events.map((event) => event.activeSeconds)),
+        users: new Set(events.map((event) => event.actor)).size,
+      })) },
+  };
+}
 
 function checkSummary(checks: GuardrailCheck[]) {
   const applicable = checks.filter((c) => c.applicable === true);
@@ -358,6 +424,7 @@ export function campaignOutcomes(campaign: Campaign, asOf = campaign.manifest.ex
         notSubmitted: responses.filter((r) => !r.submitted).length, reported: reported(responses.map((r) => r.effort)),
         missing: responses.length - reported(responses.map((r) => r.effort)),
         coverage: ratio(reported(responses.map((r) => r.effort)), responses.length), missingValue: "not-reported-not-zero" },
+      observed: kpis.observedEffort[mode],
     };
   }
   const included = campaign.units.filter((u) => !u.excluded);
@@ -401,6 +468,15 @@ export function campaignBusinessCase(campaign: Campaign, costs: CostActuals | nu
       };
       const buyer = summary(measured.map((m) => m.buyer)), responses = measured.flatMap((m) => m.responses);
       const supplier = summary(responses.map((r) => r.effort));
+      const observed = observedEffortSummary(group, asOf);
+      const observedEffort = {
+        buyer: { applicable: observed.buyer.applicable, observed: observed.buyer.observed,
+          coveragePercent: group.length ? observed.buyer.observed * 100 / group.length : "unknown" as const,
+          activeSeconds: observed.buyer.activeSeconds, activeHours: observed.buyer.activeHours },
+        supplier: { applicableStartedResponses: observed.supplier.started, observed: observed.supplier.observed,
+          coveragePercent: observed.supplier.started ? observed.supplier.observed * 100 / observed.supplier.started : "unknown" as const,
+          activeSeconds: observed.supplier.activeSeconds, activeHours: observed.supplier.activeHours },
+      };
       const timing = (pick: (m: typeof measured[number]) => { status: string; hours: number | null }) => {
         const hours = measured.map(pick).flatMap((t) => t.hours === null ? [] : [t.hours]).sort((a, b) => a - b);
         const statuses: Record<string, number> = {};
@@ -419,6 +495,7 @@ export function campaignBusinessCase(campaign: Campaign, costs: CostActuals | nu
         supplierEffort: { ...supplier, applicableStartedResponses: responses.length, submitted: responses.filter((r) => r.submitted).length,
           unsubmitted: responses.filter((r) => !r.submitted).length, inGovernmentReturn: false,
           classification: "observation: self-declared synthetic effort" },
+        observedEffort,
         speed: { fullFlowHours: timing((m) => m.fullFlow), publicationToSignatureHours: timing((m) => m.publicationToSignature),
           classification: "observation: synthetic run timestamps, not procurement lead times" },
         comparison: { agentRunMeanHours: comparable ? withAgent : "unknown", noAgentRunMeanHours: comparable ? withoutAgent : "unknown",
