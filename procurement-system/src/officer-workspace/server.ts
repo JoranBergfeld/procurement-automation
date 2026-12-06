@@ -35,6 +35,7 @@ import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase 
 import { handleWorkspace, officerError, outcomeCookie } from "./workspace.ts";
 import { handleQualification } from "./qualification.ts";
 import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
+import { guardFrontDoorOrigin, resolveFrontDoorOrigin } from "./front-door-origin.ts";
 import { NOTICE_DISCLAIMER, noticeContexts, noticeDescription, noticeKnownGaps, validateNotice, type NoticeValidation } from "./notice-validation.ts";
 import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
 import { handleEffort } from "./effort.ts";
@@ -57,6 +58,7 @@ import { initializeTelemetry, observeRequest, startHeartbeat, shutdownTelemetry 
 
 const runtimeMode = resolveRuntimeMode(process.env);
 const authConfig = resolveAuthConfig(process.env, runtimeMode.kind === "private-deployment");
+const frontDoorOrigin = resolveFrontDoorOrigin(process.env);
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
   "officer-case-001": { create: true, edit: true, approve: true, view: true, audit: null },
@@ -700,7 +702,7 @@ export function createOfficerServer(
   const auth = options.auth ?? authConfig;
   if (auth.kind === "entra") return createEntraServer(store, inference, auth, options.keyRequired ?? false);
   return createServer((req, res) => observeRequest(req, res, () => {
-    if (guardRequest(runtimeMode, req, res, options.keyRequired ?? true)) return;
+    if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res, options.keyRequired ?? true)) return;
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
     const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
     serveStoredRequest(target, req, res, (database, response) => handle(database, req, response, inference, tender !== undefined, actor(req)),
@@ -716,7 +718,7 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
   const oidc = new EntraOidc(config);
   const throttle = new SignInThrottle();
   return createServer((req, res) => observeRequest(req, res, () => {
-    if (guardRequest(runtimeMode, req, res, keyRequired)) return;
+    if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res, keyRequired)) return;
     stripHarnessHeaders(req);
     const url = new URL(req.url ?? "/", "http://localhost");
     if (url.pathname === "/login" || url.pathname.startsWith("/campaign/") || url.pathname.startsWith("/gateway/")) {

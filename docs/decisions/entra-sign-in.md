@@ -32,7 +32,7 @@
 - **Multifactor for privileged roles.** With `ENTRA_PRIVILEGED_MFA=require-amr` (the default), platform and institution administrators are refused unless the ID token's `amr` claim shows multifactor. `tenant-policy` defers to Conditional Access instead.
 - **Mock identities stay local.** `AUTH_MODE=mock` is the local, test and harness mode and is refused together with `NODE_ENV=production`. In Entra mode `/login`, `/campaign/*` and `/gateway/*` return 404 on the public port, and synthetic, mock and `authorization` headers are stripped.
 - **Jobs use an internal harness port.** In Entra mode the container exposes a second listener on port 3100 (`HARNESS_PORT`), mapped internally only (`additionalPortMappings` with `external: false`). It serves the same store with the existing fixture identities and still requires the synthetic access key. The journey and campaign jobs target `http://ca-<name>:3100`. Front Door reaches only port 3000.
-- **Health probe stays open.** `/healthz` is answered before any sign-in logic and keeps the [Front Door origin contract](front-door-origin-handoff.md).
+- **Health probe stays open.** `/healthz` is answered before any sign-in logic and keeps the [Front Door origin contract](front-door-origin-handoff.md). The `X-Azure-FDID` check from #132 runs first on both listeners, so a request stamped by another Front Door profile is refused before sign-in.
 - **Opt-in deployment.** `infrastructure/main.bicep` takes `authMode`, `entraClientId`, `publicBaseUrl`, `entraBootstrapPlatformAdminOid` and `entraPrivilegedMfa`. Entra mode fails the deployment without a client id and an `https` public base URL.
 
 ## Runbook

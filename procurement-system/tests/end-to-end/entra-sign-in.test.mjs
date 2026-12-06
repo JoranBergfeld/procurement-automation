@@ -299,6 +299,17 @@ test("sign-in attempts are throttled per client", async () => {
   }
 });
 
+test("the Entra listener refuses requests stamped by another Front Door profile", async () => {
+  const frontDoorId = "abcdef01-2345-4678-89ab-cdef01234567";
+  const server = await start({ ...entraEnv(), FRONT_DOOR_ORIGIN_MODE: "enabled", FRONT_DOOR_ID: frontDoorId });
+  try {
+    assert.equal((await server.get("/auth/login", { "x-azure-fdid": "00000000-0000-4000-8000-000000000000" })).status, 403);
+    assert.equal((await server.get("/auth/login", { "x-azure-fdid": frontDoorId })).status, 302);
+  } finally {
+    await server.stop();
+  }
+});
+
 test("each environment's app registration declares exactly the roles the app enforces, as member-only user roles", async () => {
   const { ENTRA_ROLES } = await import("../../src/identity/config.ts");
   const { appRoles, registrationPlan, roleId } = await import("../../scripts/entra-app-registration.mjs");

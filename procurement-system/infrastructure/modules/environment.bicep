@@ -7,6 +7,7 @@ param registryLoginServer string
 param agentVersion string
 param minReplicas int
 param frontDoorOriginMode string
+param frontDoorId string
 param deployApplication bool
 param runtimeIdentityId string
 param runtimePrincipalId string
@@ -143,6 +144,7 @@ module regions 'region.bicep' = [
       agentVersion: agentVersion
       minReplicas: minReplicas
       frontDoorOriginMode: frontDoorOriginMode
+      frontDoorId: frontDoorId
       deployApplication: deployApplication
       syntheticAccessKey: syntheticAccessKey
       auth: auth

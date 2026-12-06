@@ -86,6 +86,13 @@ test("Front Door origin ingress is opt-in and environments and vaults stay priva
     "[parameters('frontDoorOriginMode')]",
   ]);
   assert.deepEqual(moduleParameterValues(template, "ingressExternal"), ["[equals(parameters('frontDoorOriginMode'), 'enabled')]"]);
+  assert.equal(template.parameters.frontDoorId.defaultValue, "");
+  assert.equal(parameters.frontDoorId.value, "${PROCUREMENT_FRONT_DOOR_ID=}");
+  const compiled = JSON.stringify(template);
+  assert.match(compiled, /"frontDoorId":"\[if\(and\(equals\(parameters\('frontDoorOriginMode'\), 'enabled'\), empty\(parameters\('frontDoorId'\)\)\), createObject\('value', fail\(/);
+  // The origin restriction reaches the app only with the opt-in, so a disabled deployment keeps the revision unchanged.
+  assert.match(compiled, /"frontDoorOriginEnv":"\[if\(equals\(parameters\('frontDoorOriginMode'\), 'enabled'\), createArray\(createObject\('name', 'FRONT_DOOR_ORIGIN_MODE', 'value', 'enabled'\), createObject\('name', 'FRONT_DOOR_ID', 'value', parameters\('frontDoorId'\)\)\), createArray\(\)\)\]"/);
+  assert.match(compiled, /concat\(variables\('runtimeEnv'\), variables\('authEnv'\), variables\('frontDoorOriginEnv'\)\)/);
   assert.deepEqual(moduleParameterValues(template, "internal"), [true]);
   assert.deepEqual(moduleParameterValues(template, "publicNetworkAccess"), ["Disabled", "Disabled"]);
   assert.deepEqual(moduleParameterValues(template, "enableRbacAuthorization"), [true]);

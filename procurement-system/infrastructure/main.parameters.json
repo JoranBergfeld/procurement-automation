@@ -14,6 +14,7 @@
     "authMode": { "value": "${PROCUREMENT_AUTH_MODE=mock}" },
     "entraClientId": { "value": "${PROCUREMENT_ENTRA_CLIENT_ID=}" },
     "publicBaseUrl": { "value": "${PROCUREMENT_PUBLIC_BASE_URL=}" },
-    "entraBootstrapPlatformAdminOid": { "value": "${PROCUREMENT_ENTRA_BOOTSTRAP_ADMIN_OID=}" }
+    "entraBootstrapPlatformAdminOid": { "value": "${PROCUREMENT_ENTRA_BOOTSTRAP_ADMIN_OID=}" },
+    "frontDoorId": { "value": "${PROCUREMENT_FRONT_DOOR_ID=}" }
   }
 }
