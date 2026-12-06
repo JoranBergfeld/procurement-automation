@@ -320,6 +320,16 @@ class CampaignEvaluationTests(unittest.TestCase):
         self.assertEqual(visible, [])
         self.assertEqual(report["not_judged"][0]["reason"], "several scenarios are bound to this contract in this campaign")
 
+    def test_a_revision_timeout_cannot_be_arranged_against_the_real_fence_so_rev_002_is_not_judged_there(self):
+        declared = json.loads((Path(__file__).resolve().parents[1] / "profiles.json").read_text(encoding="utf-8"))
+        for identifier in ("REV-001", "REV-002"):
+            self.evidence.real_contract(identifier)
+            self.evidence.run(identifier, "scripted", values={}, profile="deployed", environment="prod-sim")
+        visible, report = evaluate_campaign(self.evidence.root, "CAMP1", contracts_dir=self.evidence.root / "contracts",
+                                            approvals_dir=self.evidence.root / "approvals", profiles=declared)
+        self.assertEqual([item["scenario_id"] for item in visible], ["REV-001"])
+        self.assertEqual([item["contract_id"] for item in report["not_judged"]], ["REV-002"])
+        self.assertIn("timeout", report["not_judged"][0]["reason"])
     def test_command_writes_both_files_and_a_completed_process_is_not_a_pass(self):
         self.evidence.approve("CASE-900")
         self.evidence.run("CASE-900", "scripted", values={"requirements.status": "draft", "escalation.blocking_scope": "case-limit"})
