@@ -53,7 +53,40 @@ export function initEffort(db: DatabaseSync): void {
       started_at TEXT NOT NULL, submitted_at TEXT, recorded_at TEXT NOT NULL, source TEXT NOT NULL,
       PRIMARY KEY (case_reference, subject)
     );
+    -- Recorded measurement facts. Without them, initiation is the case creation, publication applicability is
+    -- inferred only from a recorded publication, and the started-response population is not known to be complete.
+    CREATE TABLE IF NOT EXISTS case_initiation_unobserved (
+      case_reference TEXT PRIMARY KEY REFERENCES cases(reference), basis TEXT NOT NULL, actor TEXT NOT NULL, recorded_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS case_publication_applicability (
+      case_reference TEXT PRIMARY KEY REFERENCES cases(reference), applicable INTEGER NOT NULL CHECK (applicable IN (0, 1)),
+      basis TEXT NOT NULL, actor TEXT NOT NULL, recorded_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS case_response_population (
+      case_reference TEXT PRIMARY KEY REFERENCES cases(reference), complete_at TEXT NOT NULL,
+      basis TEXT NOT NULL, actor TEXT NOT NULL, recorded_at TEXT NOT NULL
+    );
   `);
+}
+
+export type CaseMeasurementFact =
+  | { kind: "initiation-unobserved"; caseReference: string; basis: string; actor: string; recordedAt: string }
+  | { kind: "publication-applicability"; caseReference: string; applicable: boolean; basis: string; actor: string; recordedAt: string }
+  | { kind: "response-population-complete"; caseReference: string; completeAt: string; basis: string; actor: string; recordedAt: string };
+
+/** Records a measurement fact once; an existing fact for the case is never overwritten. */
+export function recordCaseMeasurementFact(db: DatabaseSync, fact: CaseMeasurementFact): boolean {
+  if (!db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(fact.caseReference) || !fact.basis.trim() || !fact.actor.trim())
+    return false;
+  const result = fact.kind === "initiation-unobserved"
+    ? db.prepare("INSERT OR IGNORE INTO case_initiation_unobserved VALUES (?, ?, ?, ?)")
+      .run(fact.caseReference, fact.basis, fact.actor, fact.recordedAt)
+    : fact.kind === "publication-applicability"
+      ? db.prepare("INSERT OR IGNORE INTO case_publication_applicability VALUES (?, ?, ?, ?, ?)")
+        .run(fact.caseReference, fact.applicable ? 1 : 0, fact.basis, fact.actor, fact.recordedAt)
+      : db.prepare("INSERT OR IGNORE INTO case_response_population VALUES (?, ?, ?, ?, ?)")
+        .run(fact.caseReference, fact.completeAt, fact.basis, fact.actor, fact.recordedAt);
+  return result.changes > 0;
 }
 
 export type ReportingPermission = "reporting-kpis" | "reporting-outcomes" | "reporting-business-case" |

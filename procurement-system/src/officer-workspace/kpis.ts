@@ -7,7 +7,9 @@ export type Response = { id: string; startedAt: string; submittedAt: string | nu
 export type Unit = { id: string; workflow: string; unit: "procedure" | "call-off" | "unknown"; createdAt: string;
   buyerEffortCompleteAt: string | null; signatureCompleteAt: string | null; publicationApplicable: boolean | null;
   initiation: Instant[]; publications: Instant[]; signatures: Instant[];
-  responses: Response[]; effort: Effort[] };
+  responses: Response[]; effort: Effort[];
+  /** When the started-response population was recorded as complete; absent means it may still be incomplete. */
+  responsePopulationCompleteAt?: string | null };
 
 export function isKpiTimestamp(value: string): boolean {
   return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value));
@@ -98,7 +100,9 @@ export function calculateKpis(evidence: Unit[], asOf: string) {
       latestObservedSignature, signatureCompleteAt: signature ? u.signatureCompleteAt : null,
       publicationApplicable: u.publicationApplicable,
       buyer: effortFor(reports, "buyer", u.buyerEffortCompleteAt !== null && timestamp(u.buyerEffortCompleteAt) <= cutoff),
-      responses, fullFlow: elapsed(initiation, signature, true),
+      responses, responsePopulationComplete: !!u.responsePopulationCompleteAt &&
+        timestamp(u.responsePopulationCompleteAt) <= cutoff,
+      fullFlow: elapsed(initiation, signature, true),
       publicationToSignature: elapsed(publication, signature, u.publicationApplicable) };
   });
   const groups: Record<string, typeof units> = {};
@@ -123,7 +127,8 @@ export function calculateKpis(evidence: Unit[], asOf: string) {
     const full = group.map((u) => u.fullFlow), pub = group.map((u) => u.publicationToSignature);
     return [key, { unit: group[0].unit, units: group.length, buyer: aggregate(buyer),
       supplier: { ...aggregate(responses.map((r) => r.effort)), started: responses.length,
-        submitted: responses.filter((r) => r.submitted).length, unsubmitted: responses.filter((r) => !r.submitted).length },
+        submitted: responses.filter((r) => r.submitted).length, unsubmitted: responses.filter((r) => !r.submitted).length,
+        populationComplete: group.every((u) => u.responsePopulationComplete) },
       fullFlow: { ...stats(full.flatMap((x) => x.hours === null ? [] : [x.hours])),
         eligibleSigned: group.filter((u) => u.signature).length,
         missingInitiation: full.filter((x) => x.status === "missing-start").length,

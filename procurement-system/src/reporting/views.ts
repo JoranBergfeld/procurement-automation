@@ -23,7 +23,8 @@ export function kpiReportingViews(evidence: Unit[], asOf: string): ReportingView
         coverage: ratio(w.supplier.coverage), total_active_hours: w.supplier.totalHours,
         reported_total_hours: w.supplier.totalHours, mean_observed_hours: w.supplier.meanHours,
         submitted_count: w.supplier.submitted, unsubmitted_started_responses: w.supplier.unsubmitted,
-        unsubmitted_started_count: w.supplier.unsubmitted, ...(w.supplier.started === 0 ? { status: "unknown" } : {}) },
+        unsubmitted_started_count: w.supplier.unsubmitted, ...(w.supplier.started === 0
+          ? { status: w.supplier.populationComplete ? "not-applicable" : "unknown" } : {}) },
       full_flow_hours: { applicable_signed_procedures: w.fullFlow.eligibleSigned, eligible_signed_procedures: w.fullFlow.eligibleSigned,
         observed_count: w.fullFlow.observed, ...(w.fullFlow.missingInitiation ? { unavailable_missing_initiation: w.fullFlow.missingInitiation } : {}),
         mean: w.fullFlow.mean, median: w.fullFlow.median, durations: w.fullFlow.durations },
