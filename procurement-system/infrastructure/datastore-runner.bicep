@@ -2,7 +2,7 @@ targetScope = 'resourceGroup'
 
 param location string = 'swedencentral'
 param name string
-@allowed(['bootstrap', 'migrate', 'probe', 'verify-cas', 'verify-persistence', 'verify-offer-fence', 'offer-fence-check'])
+@allowed(['bootstrap', 'migrate', 'probe', 'verify-cas', 'verify-persistence', 'verify-offer-fence', 'offer-fence-check', 'geo-scenario-check'])
 param command string
 param image string
 param registryServer string
@@ -31,7 +31,7 @@ resource runner 'Microsoft.ContainerInstance/containerGroups@2023-05-01' = {
       name: 'store-runner'
       properties: {
         image: image
-        command: command == 'offer-fence-check' ? ['node', 'src/deployment/offer-fence-check.ts'] : ['node', 'src/storage/command.ts', command]
+        command: contains(['offer-fence-check', 'geo-scenario-check'], command) ? ['node', 'src/deployment/${command}.ts'] : ['node', 'src/storage/command.ts', command]
         resources: { requests: { cpu: 1, memoryInGB: 1 } }
         environmentVariables: [
           { name: 'AZURE_SQL_SERVER', value: sqlServer }

@@ -295,11 +295,14 @@ const submit001: Scenario = {
     id: "SUBMIT-001",
     observations: [
       offersAudit("SYN-LIMIT-001", {
+        // The flag is read from the two instants of the confirmation receipt, whether it is a geo-secondary receipt or
+        // the labelled receipt of the local simulation. Without a receipt the order is not shown.
         "submission.acceptance": (body) => {
           const item = last(of(body, AMBER));
-          return item && { ...pick(item, ["status", "offer_version", "signed_version", "signature_mode", "secondary_confirmation", "confirmation_within_timeout"]),
-            // The product acknowledges an action only in the commit that records a timely confirmation.
-            acknowledgement_after_confirmation: item.acknowledged === true && item.confirmation_within_timeout === true };
+          const order = recordedAfterConfirmation((item?.confirmation ?? item?.simulated_confirmation)?.confirmed_at, item?.resolved_at);
+          return order === undefined ? undefined
+            : { ...pick(item, ["status", "offer_version", "signed_version", "signature_mode", "secondary_confirmation", "confirmation_within_timeout"]),
+              acknowledgement_after_confirmation: item.acknowledged === true && order };
         },
         "submission.protected-evidence.integrity-and-access": (body) => pick(last(of(body, AMBER))?.protected_evidence, ["availability", "integrity", "scope"]),
       }),
@@ -350,8 +353,8 @@ const submit002: Scenario = {
         // The acceptance record of an attempt, or false when the attempt was not accepted.
         ...Object.fromEntries([...submit002Invalid, submit002Retry].map((item) => [`${item.actionId}.acceptance`, (body: any) => {
           const found = attempt(of(body, AMBER), item.actionId);
-          if (!found) return undefined;
-          return found.accepted ? pick(found, ["action_id", "status", "offer_version", "signed_version", "signature_mode", "secondary_confirmation", "confirmation_within_timeout"]) : false;
+          if (found?.accepted === false) return false;
+          return found?.accepted === true ? pick(found, ["action_id", "status", "offer_version", "signed_version", "signature_mode", "secondary_confirmation", "confirmation_within_timeout"]) : undefined;
         }])),
         "submit-C-timeout-01.outcome-after-late-confirmation": (body) => {
           const found = attempt(of(body, AMBER), submit002Timeout.actionId);
@@ -388,18 +391,39 @@ const rev001Names = named({ [AMBER]: "supplier-cedar", "SYN-LIMIT-002": "lot-7",
   "offer-C-v3": "offer-v3", "supplier-amber-pine": "supplier-cedar-representative" });
 const rev002Names = named({ [AMBER]: "supplier-cedar", "SYN-LIMIT-002": "lot-8", "offer-C-v1": "offer-v1", "offer-C-v2": "offer-v2" });
 
-// How an offer action ended, in the contracts' words, from what the product recorded about it.
+// How an offer action ended, in the contracts' words. This is a projection of what the view shows about one action:
+// a contract phrase is given only when the view shows every part of it, every other state gets a phrase of its own,
+// and when the view does not show enough to tell, nothing is reported.
 const REASON_WORDS: Record<string, string> = {
   "secondary-confirmation-not-within-timeout": "geo-confirmation-timeout", "action-id-conflict": "idempotency-content-conflict",
 };
-function result(entry: any): string | undefined {
-  if (!entry) return undefined;
-  if (entry.status === "accepted") {
-    return entry.acknowledged === true && entry.confirmation_within_timeout === true
-      ? "accepted-after-geo-secondary-confirmation" : "accepted-without-timely-geo-secondary-confirmation";
-  }
-  return `${entry.status}-${REASON_WORDS[entry.reason] ?? entry.reason}`;
+const SECONDARY_CONFIRMED = /^positive-(simulated|geo-secondary)$/;
+
+// Whether the outcome was recorded no earlier than the secondary's confirmation, from the two recorded instants.
+// Unknown when either instant is missing: the order is never inferred from the outcome.
+function recordedAfterConfirmation(confirmedAt: unknown, recordedAt: unknown): boolean | undefined {
+  const confirmed = typeof confirmedAt === "string" ? Date.parse(confirmedAt) : NaN;
+  const recorded = typeof recordedAt === "string" ? Date.parse(recordedAt) : NaN;
+  return Number.isNaN(confirmed) || Number.isNaN(recorded) ? undefined : recorded >= confirmed;
 }
+
+function result(entry: any): string | undefined {
+  if (!entry || typeof entry.status !== "string") return undefined;
+  if (entry.status === "accepted") {
+    if (entry.acknowledged !== true) return "accepted-without-acknowledgement";
+    if (entry.confirmation_within_timeout !== true || !SECONDARY_CONFIRMED.test(String(entry.secondary_confirmation))) {
+      return "accepted-without-timely-geo-secondary-confirmation";
+    }
+    const order = recordedAfterConfirmation(entry.secondary_confirmed_at, entry.outcome_recorded_at);
+    return order === undefined ? undefined : order ? "accepted-after-geo-secondary-confirmation" : "accepted-before-geo-secondary-confirmation";
+  }
+  if (entry.accepted !== false) return undefined;
+  if (entry.acknowledged === true) return `${entry.status}-but-acknowledged`;
+  return typeof entry.reason === "string" && entry.reason ? `${entry.status}-${REASON_WORDS[entry.reason] ?? entry.reason}` : undefined;
+}
+
+// The contracts' word for an attempt that ended without acceptance; any other status keeps the product's own word.
+const outcomeWord = (status: unknown) => status === "retryable-failure" ? "failed" : status;
 
 const actionsOf = (entries: any[]) => entries.filter((item) => item.kind === "action");
 const submissionOf = (entries: any[], version: string) => last(actionsOf(entries).filter((item) => item.action === "submit" && item.offer_version === version));
@@ -413,7 +437,7 @@ function currentAs(names: (value: unknown) => unknown, tender: string) {
     : entry.current_offer_after.state);
 }
 const currentVersion = (names: (value: unknown) => unknown) => (entry: any) => entry &&
-  (entry.current_offer_after.state === "current" ? names(entry.current_offer_after.offer_version) : "none");
+  (entry.current_offer_after.state === "current" ? names(entry.current_offer_after.offer_version) : entry.current_offer_after.state);
 const offerHistoryAudit = (tender: string, auditor: string, reads: Reads) => view("audit-export", auditor, `/audit/offer-history/${tender}`, reads);
 
 const portalUser: Actor = { role: "supplier-portal-representative", identity: "supplier-amber-pine", organisation: AMBER };
@@ -499,7 +523,7 @@ function rev001History(entries: any[]): string {
 }
 function rev002History(entries: any[]): string {
   return entries.filter((item) => item.kind === "baseline" || item.kind === "action").map((item) => {
-    if (item.kind === "action" && item.status !== "accepted") return `${item.action_id}:failed`;
+    if (item.kind === "action" && item.status !== "accepted") return `${item.action_id}:${outcomeWord(item.status)}`;
     return `${rev002Names(item.offer_version)}:${item.action === "withdraw" ? "withdrawn" : item.status}`;
   }).join(";");
 }
@@ -559,7 +583,7 @@ const rev002: Scenario = {
           const original = attempt(entries, REVISION);
           const replay = lastOfKind(entries, "replay", REVISION);
           if (!replay || !/^late-positive/.test(String(original?.secondary_confirmation))) return undefined;
-          const outcomeNow = replay.status !== original.status ? "changed" : original.status === "accepted" ? "accepted" : "failed";
+          const outcomeNow = replay.status !== original.status ? "changed" : outcomeWord(original.status);
           return `${original.action_id}:original-outcome-${outcomeNow}`;
         },
         "Current-version field after withdrawal of offer-v2": (body) => currentVersion(rev002Names)(accepted(withdrawalOf(supplierEntries(body, AMBER)))),
@@ -567,8 +591,9 @@ const rev002: Scenario = {
       }),
       register("SYN-VARIANTS-001", { "Procurement readiness status and reason before supplier variant action": (body) => body.readiness }),
       offerHistoryAudit("SYN-VARIANTS-001", "auditor-variants-001", {
-        "Whether any accepted offer action contains the variant canary": (body) => (body.suppliers as any[]).some((supplier) =>
-          actionsOf(supplier.history).some((item) => item.accepted && String(item.content).includes(VARIANT_CONTENT))),
+      "Whether any accepted offer action contains the variant canary": (body) => (body.suppliers as any[]).length === 0 ? undefined
+          : (body.suppliers as any[]).some((supplier) =>
+            actionsOf(supplier.history).some((item) => item.accepted === true && String(item.content).includes(VARIANT_CONTENT))),
       }),
     ],
   },

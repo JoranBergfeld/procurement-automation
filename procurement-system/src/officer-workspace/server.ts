@@ -16,7 +16,7 @@ import { handleLimits } from "./limits.ts";
 import { handleLimitsReview } from "./limits-review.ts";
 import { handleGatewayLog, recordGatewayExchange } from "./gateway-log.ts";
 import { handleOperations } from "./operations.ts";
-import { handleOffers } from "./offers.ts";
+import { EXERCISE_CONTROLLER, GEO_AUDITOR, handleOffers } from "./offers.ts";
 import { handleSupplierObservations } from "./supplier-observations.ts";
 import { handleRecoveryProbe, RECOVERY_OBSERVER, RECOVERY_OPERATOR } from "./recovery-probe.ts";
 import { handleClarifications } from "./clarifications.ts";
@@ -92,6 +92,8 @@ const identities: Record<string, { create: boolean; edit: boolean; approve: bool
   "ops-supplier-ops001-work-resume": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops001-work-cancel": { create: false, edit: false, approve: false, view: false, audit: null },
   "ops-supplier-ops002-paused-work": { create: false, edit: false, approve: false, view: false, audit: null },
+  [EXERCISE_CONTROLLER]: { create: false, edit: false, approve: false, view: false, audit: null },
+  [GEO_AUDITOR]: { create: false, edit: false, approve: false, view: false, audit: null },
   ...Object.fromEntries(evidenceDeliveryIdentities.map((identity) =>
     [identity, { create: false, edit: false, approve: false, view: false, audit: null }])),
   [RECOVERY_OPERATOR]: { create: false, edit: false, approve: false, view: false, audit: null },

@@ -119,14 +119,18 @@ export async function collectEnvironment(input: { runner: CommandRunner; subscri
             return [JSON.parse(text) as SqlProbe];
           });
           const probe = probes.at(-1);
-          if (!probe || typeof probe.permissions?.client_id !== "string" ||
-              probe.permissions.client_id.toLowerCase() !== byRole(role)[0].clientId?.toLowerCase() ||
-              !Number.isFinite(Date.parse(probe.observed_at)) ||
-              Date.parse(probe.observed_at) < Date.parse(execution.properties?.startTime ?? "") ||
-              regions.some((region) => region.revisions.some((revision) => revision.active &&
-                (!Number.isFinite(Date.parse(revision.created)) || Date.parse(probe.observed_at) < Date.parse(revision.created))))) {
-            throw new Error(`Missing or stale SQL ${role} probe result`);
-          }
+          const newest = regions.flatMap((region) => region.revisions.filter((revision) => revision.active).map((revision) => revision.created)).sort().at(-1);
+          // Each cause is named: log ingestion lag is resolved by waiting, a probe older than the release by re-running it.
+          const stale = !probe ? `execution ${execution.name} has no probe output in the workspace yet (ingestion can lag by minutes)`
+            : typeof probe.permissions?.client_id !== "string" ||
+              probe.permissions.client_id.toLowerCase() !== byRole(role)[0].clientId?.toLowerCase() ? "the probe ran as a different identity"
+            : !Number.isFinite(Date.parse(probe.observed_at)) ||
+              Date.parse(probe.observed_at) < Date.parse(execution.properties?.startTime ?? "") ? "the probe output predates its execution"
+            : regions.some((region) => region.revisions.some((revision) => revision.active && !Number.isFinite(Date.parse(revision.created))))
+              ? "an active revision has no creation time"
+            : newest !== undefined && Date.parse(probe.observed_at) < Date.parse(newest)
+              ? `observed ${probe.observed_at}, before the active revision created ${newest}; run the probe job again` : null;
+          if (stale) throw new Error(`Missing or stale SQL ${role} probe result: ${stale}`);
           datastore[role] = probe;
         }
       } catch (error) {

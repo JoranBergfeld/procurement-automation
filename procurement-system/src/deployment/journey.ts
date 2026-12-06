@@ -102,10 +102,19 @@ export async function runJourney(options: JourneyOptions): Promise<{ status: "su
   if (readBack.status !== 200) throw new Error(`case read-back returned ${readBack.status}`);
   let offer: Details;
   try { offer = await offerRecovery(); } catch (error) { offer = { status: "unavailable", reason: (error as Error).message }; }
+  // Whether the decisions this region can read still have the supporting evidence they refer to.
+  let consistency: Details;
+  try {
+    const checked = await call("/recovery/exercise/evidence-consistency", {}, MARKER_OPERATOR);
+    const body = checked.status === 200 ? await checked.json() as Details : null;
+    consistency = body ? { status: body.status, decisions_checked: body.decisions_checked, checked_at: body.checked_at,
+      inconsistencies: (body.inconsistencies as unknown[]).slice(0, SHOWN), inconsistency_count: (body.inconsistencies as unknown[]).length }
+      : { status: "unavailable", reason: `evidence check returned ${checked.status}` };
+  } catch (error) { consistency = { status: "unavailable", reason: (error as Error).message }; }
   const details = {
     case_reference: reference, case_created_at: createdAt, release,
     journey_cases_readable_before: earlier ? { total: earlier.length, latest: earlier.slice(-SHOWN) } : null,
-    offer_recovery: offer,
+    offer_recovery: offer, evidence_consistency: consistency,
   };
   // The offer boundary is reported on every run but decides the outcome only when the caller requires it.
   if (options.requireOfferConfirmation && offer.status !== "accepted") {

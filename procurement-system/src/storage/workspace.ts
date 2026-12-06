@@ -18,6 +18,10 @@ export type SecondaryConfirmation = {
   elapsed_ms: number;
   timeout_ms: number;
   failure: string | null;
+  // Set only by a synthetic exercise schedule: how long the start of the real fence was held, and, when it was
+  // held past the timeout, what the real fence observed afterwards. A late confirmation never changes the outcome.
+  held_ms?: number;
+  late_confirmation?: SecondaryConfirmation | null;
 };
 
 export interface WorkspaceStore {

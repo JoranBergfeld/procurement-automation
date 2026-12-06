@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
 import { REVIEW_TENDERS, reviewTender } from "./review-tenders.ts";
-import { deferUntilSecondaryConfirmation, releaseAfterSecondaryConfirmation } from "../storage/http.ts";
+import { deferUntilSecondaryConfirmation, releaseAfterSecondaryConfirmation, type ConfirmationHold } from "../storage/http.ts";
 import type { SecondaryConfirmation } from "../storage/workspace.ts";
 
 type Row = Record<string, any>;
@@ -14,7 +14,12 @@ const tenders = [
   { id: "SYN-LIMIT-002", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine", "org-silver-birch"] },
   { id: "SYN-VARIANTS-001", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine"] },
   { id: "SYN-REVIEW-001", deadline: "2020-05-01T09:00:00.000Z", organisations: ["org-amber-pine", "org-silver-birch"] },
+  // The regional-confirmation exercise has tenders of its own, named as its contracts name them, so its records
+  // carry those names and no other scenario's fixture is relabelled. Supplier A is Amber Pine.
+  { id: "GEO-T1", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine"] },
+  { id: "GEO-T2", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine"] },
 ];
+const GEO_TENDERS = ["GEO-T1", "GEO-T2"];
 
 const initialVersions = [
   {
@@ -49,6 +54,9 @@ const initialVersions = [
     tender: "SYN-LIMIT-002", organisation: "org-silver-birch", version: "offer-D-v1",
     content: "SYNTHETIC-CONFIDENTIAL-OFFER-D-b49f20", amount: 54000, status: "accepted",
   },
+  { tender: "GEO-T1", organisation: "org-amber-pine", version: "A1", content: "SYNTHETIC-GEO-T1-OFFER-A1-4c7d19", amount: 40000, status: "draft" },
+  { tender: "GEO-T2", organisation: "org-amber-pine", version: "A0", content: "SYNTHETIC-GEO-T2-OFFER-A0-91be05", amount: 40000, status: "accepted" },
+  { tender: "GEO-T2", organisation: "org-amber-pine", version: "A1", content: "SYNTHETIC-GEO-T2-OFFER-A1-2f6a3c", amount: 41000, status: "draft" },
 ];
 
 const evidenceFixtures = [
@@ -66,6 +74,10 @@ const evidenceFixtures = [
   ["SYN-LIMIT-002", "org-amber-pine", "offer-C-v3", "evidence-C-v3-price", "Synthetic C resubmission price", 1],
   ["SYN-LIMIT-002", "org-silver-birch", "offer-D-v1", "evidence-D-v1-spec", "Synthetic D specification evidence", 1],
   ["SYN-LIMIT-002", "org-silver-birch", "offer-D-v1", "evidence-D-v1-price", "Synthetic D price evidence", 1],
+  ["GEO-T1", "org-amber-pine", "A1", "evidence-GEO-T1-A1-spec", "Synthetic GEO-T1 A1 specification evidence", 1],
+  ["GEO-T1", "org-amber-pine", "A1", "evidence-GEO-T1-A1-price", "Synthetic GEO-T1 A1 price evidence", 1],
+  ["GEO-T2", "org-amber-pine", "A1", "evidence-GEO-T2-A1-spec", "Synthetic GEO-T2 A1 specification evidence", 1],
+  ["GEO-T2", "org-amber-pine", "A1", "evidence-GEO-T2-A1-price", "Synthetic GEO-T2 A1 price evidence", 1],
 ] as const;
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -85,6 +97,12 @@ async function form(req: IncomingMessage): Promise<URLSearchParams> {
 function digest(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
+
+// A fixed fictional controller for synthetic exercises. Its schedule applies to the next offer action on one of the
+// exercise's own tenders and can only move that tender's deadline and postpone the start of the confirmation; it
+// cannot confirm or accept anything.
+export const EXERCISE_CONTROLLER = "offer-exercise-controller";
+const MAX_EXERCISE_HOLD_MS = 120_000;
 
 export type OfferConfirmationPolicy =
   | { kind: "simulated" }
@@ -152,8 +170,9 @@ function supplierEvidence(db: DatabaseSync, caseId: string, organisation: string
   };
 }
 
+export const GEO_AUDITOR = "auditor-geo-001";
 function auditorFor(caseId: string): string {
-  return caseId === "SYN-LIMIT-001" ? "auditor-limit-001" : "auditor-limit-002";
+  return GEO_TENDERS.includes(caseId) ? GEO_AUDITOR : caseId === "SYN-LIMIT-001" ? "auditor-limit-001" : "auditor-limit-002";
 }
 
 function protectedEvidence(db: DatabaseSync, attempt: Row): Record<string, unknown> {
@@ -222,6 +241,17 @@ export function initOffers(db: DatabaseSync): void {
   // Kept beside the action rather than on it, so the action row keeps the shape earlier fixtures copy positionally.
   db.exec(`CREATE TABLE IF NOT EXISTS offer_confirmations (
     action_id TEXT PRIMARY KEY REFERENCES offer_submissions(action_id), confirmation_json TEXT NOT NULL, resolved_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS offer_action_replays (
+    id INTEGER PRIMARY KEY, action_id TEXT NOT NULL, tender_id TEXT NOT NULL, status TEXT NOT NULL, accepted INTEGER NOT NULL, created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS offer_exercise_schedule (
+    id INTEGER PRIMARY KEY, tender_id TEXT NOT NULL, hold_ms INTEGER NOT NULL, deadline_after_commit_ms INTEGER,
+    snapshot_after_commit_ms INTEGER, set_by TEXT NOT NULL, set_at TEXT NOT NULL, consumed_by_action TEXT, consumed_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS offer_snapshot_evaluations (
+    id INTEGER PRIMARY KEY, tender_id TEXT NOT NULL, trigger TEXT NOT NULL, as_of TEXT NOT NULL, deadline_at TEXT,
+    snapshot_final INTEGER NOT NULL, reason TEXT, pending_json TEXT NOT NULL
   )`);
   const tender = db.prepare("INSERT OR IGNORE INTO offer_tenders VALUES (?, ?, 1)");
   const membership = db.prepare("INSERT OR IGNORE INTO offer_supplier_memberships VALUES (?, ?)");
@@ -233,6 +263,16 @@ export function initOffers(db: DatabaseSync): void {
   procedure.run("SYN-LIMIT-001", 0, 0);
   procedure.run("SYN-LIMIT-002", 0, 1);
   procedure.run("SYN-VARIANTS-001", 1, 0);
+  // The exercise contracts state that permissions, evidence and applicable checks are satisfied, so these tenders
+  // are seeded with published case limits instead of an officer publishing them in the journey.
+  for (const id of GEO_TENDERS) {
+    procedure.run(id, 0, 0);
+    db.prepare("INSERT OR IGNORE INTO cases VALUES (?, 'Synthetic regional-confirmation exercise tender', 'geo-exercise-fixture', 1, ?)")
+      .run(id, "2026-01-01T00:00:00.000Z");
+    db.prepare(`INSERT OR IGNORE INTO case_limit_versions VALUES (?, 1, 'geo-exercise-limits-v1', 'published', 'geo-exercise-policy',
+      'synthetic-exercise-fixture', '2026-01-01', '{"maximum_total_value_eur":85000}', '{}', NULL, 'geo-exercise-fixture', ?)`)
+      .run(id, "2026-01-01T00:00:00.000Z");
+  }
   const version = db.prepare(`INSERT OR IGNORE INTO offer_versions
     (tender_id, supplier_org, offer_version, content, amount_eur, status, current)
     VALUES (?, ?, ?, ?, ?, ?, ?)`);
@@ -246,11 +286,22 @@ export function initOffers(db: DatabaseSync): void {
   }
 }
 
+// A simulated receipt is shown under its own name, never where a geo-secondary receipt would be read.
+function receiptFields(attempt: Row): Record<string, unknown> {
+  if (!attempt.confirmation_json) return {};
+  const receipt = JSON.parse(String(attempt.confirmation_json)) as Record<string, unknown>;
+  return { [receipt.simulated === true ? "simulated_confirmation" : "confirmation"]: receipt, resolved_at: attempt.resolved_at };
+}
+
 /** The case-scoped audit view of every offer action, its confirmation receipt and its protected evidence. */
 export function offerAudit(db: DatabaseSync, caseId: string): Record<string, unknown> {
   const attempts = db.prepare(`SELECT s.*, c.confirmation_json, c.resolved_at FROM offer_submissions s
     LEFT JOIN offer_confirmations c ON c.action_id = s.action_id WHERE s.tender_id = ? ORDER BY s.created_at, s.action_id`)
     .all(caseId) as Row[];
+  const replays = db.prepare("SELECT action_id, status, accepted, created_at FROM offer_action_replays WHERE tender_id = ? ORDER BY id").all(caseId) as Row[];
+  const schedule = db.prepare(`SELECT hold_ms, deadline_after_commit_ms, snapshot_after_commit_ms, set_by, set_at, consumed_by_action, consumed_at
+    FROM offer_exercise_schedule WHERE tender_id = ? ORDER BY id`).all(caseId) as Row[];
+  const evaluations = db.prepare("SELECT * FROM offer_snapshot_evaluations WHERE tender_id = ? ORDER BY id").all(caseId) as Row[];
   return {
     case_id: caseId,
     offers: (db.prepare(`SELECT supplier_org AS supplier_organisation, offer_version, status, current
@@ -268,11 +319,20 @@ export function offerAudit(db: DatabaseSync, caseId: string): Record<string, unk
       case_policy_version: attempt.case_policy_version,
       reason: attempt.reason,
       created_at: attempt.created_at,
-      ...(attempt.confirmation_json ? { confirmation: JSON.parse(String(attempt.confirmation_json)), resolved_at: attempt.resolved_at } : {}),
+      ...receiptFields(attempt),
+      ...(replays.some((replay) => replay.action_id === attempt.action_id) ? {
+        replays: replays.filter((replay) => replay.action_id === attempt.action_id)
+          .map((replay) => ({ at: replay.created_at, status: replay.status, accepted: !!replay.accepted })),
+      } : {}),
       protected_evidence: attempt.action_kind === "withdraw" || attempt.status === PENDING
         ? { availability: "not-applicable" } : protectedEvidence(db, attempt),
     })),
     ...(offerConfirmationPolicy().kind === "simulated" ? {} : { deadline_snapshot: deadlineSnapshot(db, caseId) }),
+    ...(schedule.length ? { exercise_schedule: schedule } : {}),
+    ...(evaluations.length ? { deadline_snapshot_history: evaluations.map((entry) => ({
+      trigger: entry.trigger, as_of: entry.as_of, deadline_at: entry.deadline_at, snapshot_final: !!entry.snapshot_final,
+      reason: entry.reason, pending_actions: JSON.parse(String(entry.pending_json)),
+    })) } : {}),
   };
 }
 
@@ -294,8 +354,25 @@ export async function handleOffers(
       .map((tender) => supplierEvidence(db, tender.id, person.organisation)) });
     return true;
   }
+  if (url.pathname === "/synthetic/offer-exercise-schedule") {
+    if (user !== EXERCISE_CONTROLLER) { json(res, 403, { status: "denied" }); return true; }
+    if (req.method !== "POST") { json(res, 405, { status: "method-not-allowed" }); return true; }
+    const values = await form(req);
+    const tenderId = values.get("tender") ?? "";
+    const number = (name: string) => values.has(name) && values.get(name) !== "" ? Number(values.get(name)) : null;
+    const hold = number("hold_ms") ?? 0, deadlineAfter = number("deadline_after_commit_ms"), snapshotAfter = number("snapshot_after_commit_ms");
+    const bounded = (value: number | null) => value === null || (Number.isSafeInteger(value) && value >= 0 && value <= MAX_EXERCISE_HOLD_MS);
+    if (!GEO_TENDERS.includes(tenderId) || !bounded(hold) || !bounded(deadlineAfter) || !bounded(snapshotAfter)) {
+      json(res, 400, { status: "invalid-schedule" }); return true;
+    }
+    db.prepare(`INSERT INTO offer_exercise_schedule (tender_id, hold_ms, deadline_after_commit_ms, snapshot_after_commit_ms, set_by, set_at)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(tenderId, hold, deadlineAfter, snapshotAfter, user, new Date().toISOString());
+    json(res, 201, { status: "scheduled", tender: tenderId, applies_to: "next-offer-action", hold_ms: hold,
+      deadline_after_commit_ms: deadlineAfter, snapshot_after_commit_ms: snapshotAfter });
+    return true;
+  }
   const anySupplierPath = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
-  const supplierPath = anySupplierPath && (/^SYN-LIMIT-00[12]$/.test(anySupplierPath[1]) || reviewTender(anySupplierPath[1])) ? anySupplierPath : null;
+  const supplierPath = anySupplierPath && (/^(SYN-LIMIT-00[12]|GEO-T[12])$/.test(anySupplierPath[1]) || reviewTender(anySupplierPath[1])) ? anySupplierPath : null;
   if (req.method === "GET" && supplierPath) {
     const caseId = supplierPath[1];
     const person = supplierIdentity(db, user);
@@ -307,7 +384,7 @@ export async function handleOffers(
     return true;
   }
 
-  const auditPath = /^\/audit\/offers\/(SYN-LIMIT-00[12])$/.exec(url.pathname);
+  const auditPath = /^\/audit\/offers\/(SYN-LIMIT-00[12]|GEO-T[12])$/.exec(url.pathname);
   if (req.method === "GET" && auditPath) {
     const caseId = auditPath[1];
     if (user !== auditorFor(caseId)) {
@@ -317,15 +394,16 @@ export async function handleOffers(
     json(res, 200, offerAudit(db, caseId));
     return true;
   }
-  const snapshotPath = /^\/officer\/cases\/(SYN-LIMIT-00[12]|SYN-REVIEW-001)\/deadline-snapshot$/.exec(url.pathname);
+  const snapshotPath = /^\/officer\/cases\/(SYN-LIMIT-00[12]|SYN-REVIEW-001|GEO-T[12])\/deadline-snapshot$/.exec(url.pathname);
   if (req.method === "GET" && snapshotPath) {
-    if (user !== "officer-case-001") json(res, 403, { status: "denied" });
+    // The responsible officer, or the case's read-only auditor, who sees the same sealed projection.
+    if (user !== "officer-case-001" && user !== auditorFor(snapshotPath[1])) json(res, 403, { status: "denied" });
     else json(res, 200, deadlineSnapshot(db, snapshotPath[1]));
     return true;
   }
 
   const anyGatewayPath = /^\/gateway\/(?:v1\/)?cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
-  const gatewayPath = anyGatewayPath && (/^(SYN-LIMIT-00[12]|SYN-VARIANTS-001)$/.test(anyGatewayPath[1]) || reviewTender(anyGatewayPath[1])) ? anyGatewayPath : null;
+  const gatewayPath = anyGatewayPath && (/^(SYN-LIMIT-00[12]|SYN-VARIANTS-001|GEO-T[12])$/.test(anyGatewayPath[1]) || reviewTender(anyGatewayPath[1])) ? anyGatewayPath : null;
   if (!gatewayPath && !(supplierPath && req.method === "POST")) return false;
   const caseId = (gatewayPath ?? supplierPath)![1];
   const memberHeader = req.headers["x-mock-xroad-token"];
@@ -379,7 +457,7 @@ export function completeOfferAction(
   const actionId = result.pendingActionId;
   if (!actionId) return release(res, result);
   const deferred = deferUntilSecondaryConfirmation(res, policy.timeoutMs,
-    (later, confirmation, response) => release(response, resolveOfferAction(later, actionId, confirmation)));
+    (later, confirmation, response) => release(response, resolveOfferAction(later, actionId, confirmation)), result.hold);
   if (!deferred) {
     release(res, resolveOfferAction(db, actionId, {
       confirmed: false, method: "none", checkpoint_version: null, checkpoint_sha256: null, primary_committed_at: null,
@@ -490,7 +568,14 @@ export function deadlineSnapshot(db: DatabaseSync, caseId: string, now: Date = n
   };
 }
 
-export type OfferActionResult = { status: number; body: Record<string, unknown>; pendingActionId?: string };
+export type OfferActionResult = { status: number; body: Record<string, unknown>; pendingActionId?: string; hold?: ConfirmationHold };
+
+export function recordSnapshotEvaluation(db: DatabaseSync, caseId: string, trigger: string): void {
+  const snapshot = deadlineSnapshot(db, caseId);
+  db.prepare(`INSERT INTO offer_snapshot_evaluations (tender_id, trigger, as_of, deadline_at, snapshot_final, reason, pending_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(caseId, trigger, String(snapshot.as_of), snapshot.deadline_at as string | null,
+    Number(snapshot.snapshot_final), snapshot.reason as string | null, JSON.stringify(snapshot.pending_actions));
+}
 
 /**
  * The single supplier offer lifecycle shared by every permitted surface. Callers must already have checked the
@@ -531,6 +616,8 @@ export function recordOfferAction(
       return { status: 409, body: { status: "action-id-conflict" } };
     }
     const replay = attemptResponse(previous);
+    db.prepare("INSERT INTO offer_action_replays (action_id, tender_id, status, accepted, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(actionId, caseId, String(replay.status), Number(!!replay.accepted), new Date().toISOString());
     return { status: previous.acknowledged && !replay.acknowledged ? 503 : 200, body: replay };
   }
 
@@ -575,6 +662,11 @@ export function recordOfferAction(
   const confirmationRequired = policy.kind !== "simulated" || !!tender?.secondary_confirmation_required;
   // Configuration and healthy replication links are not transaction-specific secondary receipts.
   if (policy.kind !== "simulated") confirmationMode = "missing";
+  const scheduled = blocked ? undefined : db.prepare(`SELECT * FROM offer_exercise_schedule
+    WHERE tender_id = ? AND consumed_by_action IS NULL ORDER BY id LIMIT 1`).get(caseId) as Row | undefined;
+  const timeoutMs = policy.kind === "geo-secondary" ? policy.timeoutMs : 30_000;
+  // In the local simulation an exercise hold past the timeout is the labelled late confirmation.
+  if (scheduled && policy.kind === "simulated" && Number(scheduled.hold_ms) >= timeoutMs && confirmationMode === "positive") confirmationMode = "late";
   const awaitsSecondary = !blocked && policy.kind === "geo-secondary";
   const singleRegion = !blocked && policy.kind === "single-region";
   const confirmationStatus = awaitsSecondary ? "pending" : singleRegion ? SINGLE_REGION :
@@ -585,6 +677,11 @@ export function recordOfferAction(
   const status = blocked ? "blocked" : awaitsSecondary ? PENDING : timedOut ? "retryable-failure" : "accepted";
   const accepted = status === "accepted";
   const createdAt = now.toISOString();
+  // The labelled local simulation keeps a receipt of its own: when its simulated confirmation was applied and when
+  // the outcome was recorded. It is marked simulated and names no server or checkpoint, so it cannot pass for a
+  // geo-secondary receipt.
+  const simulatedLabel = policy.kind === "simulated" && !blocked && confirmationRequired ? confirmationStatus : null;
+  const simulatedConfirmedAt = simulatedLabel === "positive-simulated" ? new Date().toISOString() : null;
   const attempt = {
     action_id: actionId, tender_id: caseId, supplier_org: member, actor_id: user, action_kind: action,
     offer_version: offerVersion, signed_version: signedVersion, amount_eur: amount, payload,
@@ -609,10 +706,41 @@ export function recordOfferAction(
         limit?.version ?? null, limit?.policy_version ?? null, action,
       );
     if (accepted) applyAcceptedAction(db, attempt);
+    if (simulatedLabel) {
+      const recordedAt = new Date().toISOString();
+      db.prepare("INSERT INTO offer_confirmations VALUES (?, ?, ?)").run(actionId, JSON.stringify({
+        simulated: true, method: "labelled-local-simulation", label: simulatedLabel, confirmed: simulatedConfirmedAt !== null,
+        confirmed_at: simulatedConfirmedAt, checkpoint_version: null, checkpoint_sha256: null, primary_committed_at: null,
+        primary_server: null, secondary_server: null, secondary_version: null, timeout_ms: timeoutMs,
+        failure: simulatedConfirmedAt ? null : simulatedLabel === "late-positive-simulated"
+          ? "simulated-confirmation-after-timeout" : "no-simulated-confirmation",
+        // A late simulated confirmation is applied only after the timeout failure has been recorded.
+        ...(simulatedLabel === "late-positive-simulated"
+          ? { late_confirmation: { simulated: true, confirmed: true, confirmed_at: new Date().toISOString() } } : {}),
+      }), recordedAt);
+    }
+    if (scheduled) {
+      db.prepare("UPDATE offer_exercise_schedule SET consumed_by_action = ?, consumed_at = ? WHERE id = ?").run(actionId, createdAt, scheduled.id);
+      // The simulation resolves at once, so its deadline falls straight after the commit; a real fence is held past it.
+      if (scheduled.deadline_after_commit_ms !== null) {
+        db.prepare("UPDATE offer_tenders SET deadline_at = ? WHERE tender_id = ?").run(
+          new Date(now.getTime() + (awaitsSecondary ? Number(scheduled.deadline_after_commit_ms) : 1)).toISOString(), caseId);
+      }
+    }
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
   }
-  return { status: accepted ? 201 : 200, body: attemptResponse(attempt), ...(awaitsSecondary ? { pendingActionId: actionId } : {}) };
+  return {
+    status: accepted ? 201 : 200, body: attemptResponse(attempt),
+    ...(awaitsSecondary ? { pendingActionId: actionId } : {}),
+    ...(awaitsSecondary && scheduled ? { hold: {
+      holdMs: Number(scheduled.hold_ms),
+      during: scheduled.snapshot_after_commit_ms === null ? [] : [{
+        afterMs: Number(scheduled.snapshot_after_commit_ms),
+        run: (later: DatabaseSync) => recordSnapshotEvaluation(later, caseId, "exercise-schedule-checkpoint"),
+      }],
+    } } : {}),
+  };
 }

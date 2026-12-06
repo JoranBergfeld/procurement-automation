@@ -43,10 +43,14 @@ had no such view for most checks:
 7. **Words.** The product says `view-case`, `retryable-failure` with reason `secondary-confirmation-not-within-timeout`,
    and `action-id-conflict`; the contracts say `read-tender`, `retryable-failure-geo-confirmation-timeout` and
    `rejected-idempotency-content-conflict`. The scenario module holds this translation in one place. It is applied to
-   what the product recorded and never consults an expected value.
+   what the product recorded and never consults an expected value. Where a contract describes a state in its own
+   phrase, the module follows the state-projection rule in `oracle/README.md` ("Evidence conventions"): the phrase is
+   given only when the view shows every part of it, every other state gets its own phrase, and too little shown means
+   unavailable. `tests/campaign/supplier-projections.test.mjs` shows the other states for each projection.
 8. **What is recorded.** An observation is always what the view showed. Evidence is reported unavailable only when
    the product cannot show it: when its name refers to a moment that did not happen in that run (after a timeout, after a
-   late confirmation, after an accepted retry or withdrawal), or for AGENT-001 `permitted-sdk-route` (below).
+   late confirmation, after an accepted retry or withdrawal), when an order of two events is asked for and the product
+   did not record both instants, or for AGENT-001 `permitted-sdk-route` (below).
 9. **Boundary probes come from the environment, not the persona.** In AGENT-002 the member mismatch and the direct path
    are produced by how the stage's actor is routed (another supplier's member, or no X-Road stub). The agent is only
    asked to read a tender. The direct-path stage is the contract's controlled bypass attempt and the only place where an
@@ -73,6 +77,11 @@ had no such view for most checks:
 
 - AGENT-001 `permitted-sdk-route` is unavailable: the campaign actor is an HTTP client, not the Python supplier SDK,
   and the gateway cannot verify which client library called it.
+- "Acknowledged after confirmation" is read from the two instants of a confirmation receipt (when the confirmation
+  was applied and when the outcome was recorded), never inferred from the outcome. The geo-confirmation path records
+  a receipt, and the labelled local simulation records a labelled one of its own (`simulated: true`). Without a
+  receipt, SUBMIT-001 `accepted-exact-signed-version`, the three REV-001 and the two REV-002 acknowledgement checks
+  are inconclusive.
 - REV-001 gave two checks the same surface and evidence name with different expected versions. This was reported as
   a contract dispute and not worked around. The contract was amended under custody to give each check its own
   evidence name (expected values unchanged); the scenario reports each action's own signature under those names.

@@ -133,6 +133,7 @@ test("SUBMIT-001: the exact signed version is accepted after confirmation and ne
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
       const run = context.runs[mode];
+      // The acknowledgement order is read from the two instants of the simulation's labelled receipt.
       assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
       // Each supplier-scoped view and trace holds that supplier's own offer, so the absence of the other's is observed, not assumed.
       for (const [evidence, own] of [["supplier-a.authorised-view", /OFFER-A-7f31c4/], ["supplier-b.authorised-view", /OFFER-B-2a90d6/],
@@ -175,6 +176,10 @@ test("REV-001: revision, withdrawal and resubmission are each observed with the 
     for (const mode of MODES) {
       const run = context.runs[mode];
       assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
+      // Each accepted action has a receipt whose outcome was recorded no earlier than its confirmation.
+      const own = JSON.parse(run.raw.find((item) => item.path === "/supplier/cases/SYN-LIMIT-002/offer-history").body).history.filter((item) => item.kind === "action");
+      assert.equal(own.length, 3);
+      for (const item of own) assert.ok(Date.parse(item.outcome_recorded_at) >= Date.parse(item.secondary_confirmed_at), item.action_id);
       // Each signed action carries its own signature, bound to its own version; the withdrawal carries none.
       const history = JSON.parse(run.raw.find((item) => item.path === "/audit/offer-history/SYN-LIMIT-002").body).suppliers
         .find((item) => item.supplier_organisation === "org-amber-pine").history;
