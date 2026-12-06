@@ -44,6 +44,50 @@ or units remain labelled as different; never infer missing bid counts, SME
 status, review applications or human effort as zero. Public notice dates
 without time precision do not become fabricated elapsed hours.
 
+Candidates never populate the baseline column. Calculation version
+`external-baseline-v2` reports the candidate mean and coverage in separate
+`candidate_*` fields; these cover every matched public record, reviewed or not.
+A `baseline_*` value for a KPI comes only from records that are **reviewed
+no-agent comparators** for that KPI: sourced `agentUse: "none"`, a known
+initiation date on or after 1 November 2026, and a `cohortReview` made under an
+**agreed review method**. The review must name the method id and version,
+confirm every criterion of that method (no-agent status, original start,
+comparable measures), list the KPIs judged comparable, and be made no earlier
+than the method's agreement and no later than the snapshot as-of.
+
+No review method is agreed. `agreedCohortReviewMethods` in
+`src/reporting/external-baseline.ts` is empty, so no record is admitted and
+the baseline stays empty even when a review is present. Adding a method is an
+owner decision: record it in `docs/decisions/` first and reference that record
+from the method entry. A review is a recorded measurement input, not data-use,
+legal or owner approval. TED ingestion never sets one. Residual confounding is
+still reported.
+
+`assessBaselineReportEvidence` (CLI:
+`scripts/check-external-baseline-evidence.mjs`) checks an exporter evidence
+file mechanically for the report criterion:
+
+- the workspace and report are live and non-synthetic, with non-empty
+  identifiers;
+- external records are published and reconciled at the current calculation
+  version;
+- the published comparison rows were read back and reconciled;
+- every reconciled row is either a real row (non-empty dataset and case ID) or,
+  only when no system data exists, the `NO-SYSTEM-DATA` placeholder with no
+  case ID. Malformed or duplicate identities, and placeholders beside real
+  rows, fail the check;
+- system cases exist and every KPI is accounted for: each row is compared,
+  missing a baseline, missing a system value or missing both. A row at another
+  version, with an unknown KPI, or with a baseline value lacking positive
+  observed and admitted-comparator counts is invalid and fails the check;
+- at least one row pairs a system value with a reviewed baseline value;
+- both baseline visuals and the stored definition match;
+- a rendered export exists.
+
+Matched comparison evidence comes from the reconciled comparison rows, not
+from the snapshot-wide count of reviewed records. Passing the check does not
+settle the owner gates below.
+
 The existing campaign and fixture KPIs remain synthetic. Supplemental matching
 context is a declared input, not a product record; product procedure and buyer
 categories are not automatically equated to public-source codes. The later
@@ -76,9 +120,11 @@ and the authoritative ledger to [#153](https://github.com/JoranBergfeld/procurem
 
 - Owner: product owner. Trigger: review this delegated decision and ratify or
   change the matching bands, quarter and source treatment.
-- Owner: unknown. Trigger: before claiming a real no-agent comparison, establish
-  agent use, original publication/start and endpoint equivalence for the
-  proposed cohort; evaluate residual confounding.
+- Owner: unknown. Trigger: before claiming a real no-agent comparison, agree
+  and record a cohort review method (criteria, reviewer role, evidence retention
+  outside this repository), add it to `agreedCohortReviewMethods`, then record
+  named reviews that establish agent use, original publication/start and
+  endpoint equivalence per KPI; evaluate residual confounding.
 - Owner: data owner. Trigger: before reusing register data, reconcile the
   conflicting RHR licence statements and verify access and linkage.
 - Owner: deployment owner. Trigger: publish and inspect the Fabric report only

@@ -131,6 +131,30 @@ async function signIn(server, subject, roles, { amr = ["pwd"], returnTo, shape =
   return { response: callback, session: cookie(callback, SESSION), location: callback.headers.get("location") };
 }
 
+test("self flow probes run only against a bound mock listener, never the Entra sign-in listener", async () => {
+  const { startSelfFlowProbes, FLOWS } = await import("../../src/monitoring/probe.ts");
+  const probing = { HEALTH_PROBE_SELF_FLOWS: "true", SYNTHETIC_ACCESS_KEY: accessKey, DEPLOYMENT_ENVIRONMENT: "test" };
+  const unprotected = await start({ ...entraEnv(), ...probing, HARNESS_PORT: undefined });
+  try {
+    assert.ok(unprotected.started, unprotected.stderr);
+    assert.equal(unprotected.started.self_flow_probes, "skipped:no-mock-listener");
+  } finally { await unprotected.stop(); }
+
+  const ephemeral = await start({ ...entraEnv(), ...probing, HARNESS_PORT: "0" });
+  try {
+    assert.ok(ephemeral.started, ephemeral.stderr);
+    const harness = `http://127.0.0.1:${ephemeral.started.harness_port}`;
+    assert.ok(ephemeral.started.harness_port > 0);
+    assert.equal(ephemeral.started.self_flow_probes, harness, "HARNESS_PORT=0 probes the resolved harness port");
+    const emitted = [];
+    await new Promise((done) => {
+      const stop = startSelfFlowProbes({ environment: "test", target: ephemeral.started.self_flow_probes, accessKey, firstDelayMs: 0,
+        intervalMs: 60_000, emit: (result) => { emitted.push(result); if (emitted.length === Object.keys(FLOWS).length) { stop(); done(); } } });
+    });
+    assert.deepEqual(emitted.map((r) => [r.name, r.outcome]), Object.keys(FLOWS).map((f) => [f, "completed"]));
+  } finally { await ephemeral.stop(); }
+});
+
 test("Entra mode refuses to start without complete, safe configuration", async () => {
   for (const [override, message] of [
     [{ ENTRA_CLIENT_ID: undefined }, /ENTRA_CLIENT_ID/],

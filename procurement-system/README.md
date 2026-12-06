@@ -2424,6 +2424,23 @@ deployment if the plan changed, an existing target would be recreated, an
 unexpected resource would be affected, or a Foundry deployment is unmanaged.
 Deployments are incremental and do not write role assignments.
 
+For a separate fresh subscription, the owner can select a reviewed JSON
+basename with the `shared-manifest` dispatch input. That manifest must explicitly
+declare `bootstrap.subscription`, fresh four-character names and absent expected
+resources, with no grants or retirements. The default adoption manifest and
+application promotion remain unchanged. Bootstrap inventories each pre-existing
+group, refuses present targets or incomplete/unresolved Create predictions, and
+binds the full Create configuration to the repeated approved plan. It is not a
+hash-only review: allowlisted network/authentication/identity/model settings are
+shown, required fields cannot be omitted, and repeated account/project IDs must
+have identical full predictions across model targets. Predictions must match
+reviewed model/SKU/capacity and other parameters and the templates' fixed
+authentication, identity, network, model-policy and tag values. It is not a
+retry path for partially created resources. See the
+[bootstrap contract and owner prerequisites](../docs/decisions/shared-resource-deployment.md#explicit-fresh-resource-bootstrap-157).
+Second-subscription access, available names/quota, scoped grants and all live
+execution remain owner-gated under #192; no Azure bootstrap has been verified.
+
 The owner must first set up `shared-preview` and `shared`, their separate OIDC
 identities and the exact scoped grants in the
 [shared-resource decision](../docs/decisions/shared-resource-deployment.md).
@@ -3077,7 +3094,22 @@ These are supplemental synthetic declarations, not product fields. Missing or
 conflicting dimensions do not match. The report shows the external candidate
 mean beside each system KPI, both definitions, observed/eligible counts,
 unknown applicability, source terms, as-of and match limitations. Empty cells
-are not zero. Publication needs both an approved data-handling decision and an
+are not zero. `candidate_*` columns cover every matched public record, whether
+reviewed or not, and are not a no-agent baseline. `baseline_*` for a KPI is
+filled only from records with sourced no-agent status, a known post-reform
+initiation date and a `cohortReview` under an agreed method that confirms every
+criterion and lists that KPI. No method is agreed (`agreedCohortReviewMethods`
+is empty) and TED ingestion never sets a review, so the baseline stays empty.
+Check an exporter evidence file against the report criterion without
+contacting Fabric. The check derives matched-comparison and per-KPI coverage
+evidence from the reconciled comparison rows:
+
+```powershell
+node scripts\check-external-baseline-evidence.mjs C:\evidence\fabric-kpi-evidence.json
+```
+
+It exits non-zero until every check passes and always lists the owner gates
+that it cannot settle. Publication needs both an approved data-handling decision and an
 authorised gated promotion path; the current application-promotion workflow
 does not run this exporter. Local fake-port and Parquet checks are not a live
 Fabric deployment. See the

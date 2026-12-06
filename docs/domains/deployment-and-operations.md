@@ -175,7 +175,7 @@ Every step appends a `PromotionRecord` (`recorded_by: "promotion-pipeline"`, env
 
 Telemetry is hand-built from a closed vocabulary in [telemetry.ts](../../procurement-system/src/monitoring/telemetry.ts): no automatic HTTP, database, console or generative-AI instrumentation; request labels reduced to a known top-level category; root trace contexts only; fixed outcomes instead of exception messages. Signals are `workload.heartbeat`, `agent.started`, `agent.timeout`, `monitoring.drill`, `component.probe` and `flow.probe`, plus the `agent.run` and `model.dependency` operations ([application-insights-and-alerts.md](../decisions/application-insights-and-alerts.md)).
 
-The health-probe job ([probe.ts](../../procurement-system/src/monitoring/probe.ts)) runs every five minutes per region. It checks eight components (`container-app`, `sql`, `sql-failover-group`, `key-vault`, `evidence-registry`, `x-road`, `fabric-refresh`, `foundry`) and, where the app is always on, reads each core flow once as a fixture identity. Probes only read. A scale-to-zero app is not woken by the schedule.
+The health-probe job ([probe.ts](../../procurement-system/src/monitoring/probe.ts)) runs every five minutes per region. It checks eight components (`container-app`, `sql`, `sql-failover-group`, `key-vault`, `evidence-registry`, `x-road`, `fabric-refresh`, `foundry`) and, where the app is always on, reads each core flow once as a fixture identity. Probes only read. A scale-to-zero app is not woken by the schedule; while awake it reads its own flows over loopback.
 
 [health-model.kql](../../procurement-system/infrastructure/modules/health-model.kql) turns these signals into states per region, ignoring drill-marked telemetry and `/healthz`:
 

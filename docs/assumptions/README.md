@@ -32,7 +32,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [AI Act classification and logging](ai-act-classification.md) - assumed in lieu of legal/operational review; conservative high-risk planning, not approval.
 - [Agent autonomy and meaningful oversight](agent-autonomy.md) - assumed in lieu of legal/operational review; human approval alone has not established effective oversight.
 - [Business case and counterfactual](business-case-and-counterfactual.md)
-- [Public-data no-agent baseline](public-data-no-agent-baseline.md) - conditional matching bands, quarter and post-reform publication proxy; comparability remains unverified.
+- [Public-data no-agent baseline](public-data-no-agent-baseline.md) - conditional matching bands, quarter, post-reform publication proxy and the agreed-review-method gate; comparability remains unverified.
 - [Successor platform sequencing](successor-platform-sequencing.md) - conditional sequencing premises; real-use approval and benefits remain unverified.
 - [Campaign measurement](campaign-measurement.md)
 - [Observed-effort monitoring](observed-effort-monitoring.md) - capture defaults off; synthetic active time is a limited signal; lawful basis and privacy notice are assumed in lieu of DPO/legal review, not approved.
@@ -40,7 +40,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [eForms notice validation](eforms-notice-validation.md)
 - [Foundry inference](foundry-inference.md) - conditional data boundary, served model and separate deployment quota assumptions.
 - [Model successor](model-successor.md) - conditional; gpt-5.4-mini determinism with reasoning off, campaign coverage, name-based parameter rules, list-price cost and retained rollback await owner validation.
-- [Shared synthetic resource deployment](shared-resource-deployment.md)
+- [Shared synthetic resource deployment](shared-resource-deployment.md) - conditional preview/retirement permissions, fresh-name/provider/quota availability, group-scoped bootstrap access and complete coherent Create predictions matching the explicit reviewed-value contract; all require owner validation before live promotion.
 - [Buyer clarification disclosure](buyer-clarification-disclosure.md) - conditional; human review, case authority and recipient eligibility need validation before non-synthetic use.
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)

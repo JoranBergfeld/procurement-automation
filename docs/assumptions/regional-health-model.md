@@ -42,7 +42,26 @@ pending owner ratification.
    components show `not-deployed` and their drills prove only the alert path.
    **Validation owner:** procurement application owner. **Trigger:** either
    integration is deployed, or a multi-region drill environment is approved.
-7. Leaving test's flows unknown on the schedule is acceptable to avoid keeping a
-   scale-to-zero app warm. **Impact:** test's region can't roll up to healthy.
-   **Validation owner:** procurement operations owner. **Trigger:** a cost
-   decision on keeping test warm.
+7. Leaving test's flows unknown while its app is asleep is acceptable to avoid
+   keeping a scale-to-zero app warm. **Impact:** test's region can't roll up to
+   healthy while idle. **Validation owner:** procurement operations owner.
+   **Trigger:** a cost decision on keeping test warm.
+8. Loopback self probes are expected not to wake or hold a scale-to-zero
+   replica. This is unverified. **Evidence:** the requests go to `127.0.0.1`
+   inside the replica and don't reach the Container Apps ingress.
+   **Inference:** the HTTP scale rule counts only ingress traffic, so the idle
+   timer should be unaffected. **Impact:** if wrong,
+   test stays warm and costs more. **Validation owner:** unknown (procurement
+   operations owner proposed). **Trigger:** after the next promotion, confirm
+   test replicas drop to zero when idle.
+9. Commit-free probe reads need no dedicated health-probe credential.
+   **Evidence:** a request is served commit-free only for an exact health-flow
+   route as that flow's fixture identity. The read re-checks the checkpoint
+   version and refuses the answer if it changed. The database copy rejects
+   writes. **Inference:** a caller holding the synthetic access key gets the
+   same answer it would get from a committed read, so a separate secret would
+   add Key Vault wiring without narrowing access. **Impact:** if wrong, a
+   holder of the synthetic access key could make commit-free fixture reads.
+   **Validation owner:** unknown (procurement security owner proposed).
+   **Trigger:** a probed route starts returning non-synthetic data, or the
+   commit-free path is extended to other routes.

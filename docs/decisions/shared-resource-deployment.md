@@ -172,9 +172,9 @@ Remove its delete grant after the retirement has succeeded.
   establish actual drift.
 - Preview/deploy role sufficiency, protected-environment access, attestation
   verification in GitHub and an approved live shared promotion remain
-  unverified. Resource-scoped permissions and the adoption guard deliberately
-  do not bootstrap missing registries or accounts. A fresh-subscription
-  creation path remains part of the reviewed naming migration.
+  unverified. The default adoption guard deliberately does not bootstrap
+  missing registries or accounts. The separate offline-tested bootstrap path
+  below still requires owner setup and live qualification.
 - The SBOM describes the compiled archive; it is not proof that every
   transitive source of an Azure Verified Module is represented.
 
@@ -187,3 +187,80 @@ Remove its delete grant after the retirement has succeeded.
   [Azure landing-zone workarounds](azure-landing-zone-workarounds.md)
 - [Azure what-if validation levels and limitations](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/deploy-what-if)
 - [GitHub deployment branch restrictions](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)
+
+## Explicit fresh-resource bootstrap (#157)
+
+**Status:** Code implemented under delegation, pending owner ratification; no
+Azure changes or live verification. This does not delay or alter application
+promotion. The default `shared-resources.json` remains the live adoption
+inventory and is not rewritten to permit recreation.
+
+The owner prepares a separate reviewed JSON file in
+`procurement-system/infrastructure/` and merges it to `main`. It uses the same
+version-1 schema, plus `"bootstrap": { "subscription": "<lowercase UUID>" }`.
+Every expected resource has `mustExist: false`, every name is explicitly pinned
+in template parameters, all role-grant arrays remain empty, and retirements
+must be empty. The three groups must use
+`rg-procurement-shared-<suffix4>`, `rg-procurement-evidence-<suffix4>` and
+`rg-procurement-foundry-<suffix4>`. Registry names use the template conventions
+`crprocurementsyn<suffix4>` and `crprocevid<suffix4>`; the account uses
+`aif-procurement-syn-<suffix4>` and each project/deployment ends in `-<suffix4>`.
+The owner coordinates stable names with #155, checks global availability and
+approves the subscription/scopes. No actual fresh names were chosen here.
+
+Select that filename using the `shared-manifest` dispatch input on the existing
+`shared` target (or the read-only what-if workflow). Only a JSON basename is
+accepted; no external path or URL. The selected manifest, compiled templates
+and planner are included in the same provenance/SBOM-attested archive.
+Preview and apply still verify that archive, signer and source revision and
+use the existing protected owner-controlled environments and distinct
+identities. Scheduled drift and ordinary PR previews keep the adoption default.
+
+Before what-if, bootstrap checks the pinned subscription and explicitly lists
+resources in each pre-existing group. Inventory failure is an error, never
+absence. Any expected resource already present stops bootstrap and requires a
+new adoption manifest/review instead. The absent Foundry account is not queried
+for deployments: its verified absence means its child inventory is empty.
+Each expected what-if result must be `Create` with a complete `after` object;
+empty or partial objects are rejected. Name/type must match the allowlist and
+resource-specific review fields must be present, typed and resolved: registry
+authentication/network settings; account local-auth, identity, network and
+subdomain settings; project identity/metadata; deployment model, SKU/capacity
+and upgrade/RAI settings; and synthetic-only tags on every resource.
+Predicted values must also match the reviewed target parameters (including
+model name/version, EU deployment SKU, capacity, location and account network
+mode) and the templates' explicit fixed settings: disabled registry admin and
+anonymous access, enabled Entra-only account authentication, system-assigned
+identities, registry/network policy values, project metadata, model format and
+upgrade/RAI policy, and template tags. A different typed value is not acceptable
+merely because the owner could see its hash or approve the report. The planner
+mirrors this explicit template contract; a template change requires reviewing
+and updating that contract, not silently accepting new predictions.
+The JSON and human-readable report expose allowlisted non-sensitive Create
+settings and hash the full configuration, including other values omitted from
+the summary. Repeated account/project resource IDs must have identical complete
+Create predictions across all targets; conflicting settings stop planning and
+apply before any write. No provider-field difference is silently ignored.
+Apply repeats inventory and every what-if and compares
+the full plan/bundle digest before any incremental deployment. Unexpected,
+destructive, unsupported or contradictory results still stop the operation.
+
+Resource-group creation, provider registration, name availability, quota,
+access grants and cutover are deliberately not automated here. The existing
+resource-scoped write grants cannot create resources. Under #192 the owner
+must prepare the approved empty groups and assess narrowly group-scoped
+registry/account/project/deployment write actions for the bootstrap deploy
+identity, retaining the no-delete, no-role-assignment, no-data-access boundaries.
+Do not silently broaden either identity or reuse subscription-wide Contributor.
+After successful owner-approved creation, replace the bootstrap selection with
+a reviewed adoption inventory; bootstrap is intentionally not rerunnable
+against present resources. A partial failure also requires inventory and a
+new reviewed adoption/creation plan, not an automatic retry or rollback.
+The plan check is not an Azure transaction or exclusive-write lock.
+Sequential Foundry deployments replay the same predicted parent configuration;
+they are not allowed to change that parent differently for each model target.
+
+Fresh second-subscription deployment, scoped RBAC sufficiency, owner gates,
+live shared promotion, legacy retirement and Fabric exception ratification
+remain #192 items. No acceptance of exclusive pipeline control or real Azure
+behavior is claimed from fake-CLI tests.
