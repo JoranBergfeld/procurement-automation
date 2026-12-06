@@ -31,6 +31,8 @@ param tags object
 
 var abbreviation = { test: 'tst', qualification: 'qual', 'prod-sim': 'psim' }[environmentName]
 var suffix = take(uniqueString(resourceGroup().id), 6)
+// Each environment has its own address space per region, so no two environments overlap.
+var addressSpaces = loadJsonContent('../network-address-plan.json').environments[environmentName]
 
 module workspace 'br/public:avm/res/operational-insights/workspace:0.16.2' = {
   name: 'log'
@@ -49,10 +51,11 @@ module networks 'br/public:avm/res/network/virtual-network:0.10.2' = [
       name: 'vnet-procurement-${abbreviation}-${location}'
       location: location
       tags: tags
-      addressPrefixes: ['10.${40 + i}.0.0/16']
+      addressPrefixes: [addressSpaces[i]]
       subnets: [
-        { name: 'container-apps', addressPrefix: '10.${40 + i}.0.0/23', delegation: 'Microsoft.App/environments' }
-        { name: 'private-endpoints', addressPrefix: '10.${40 + i}.2.0/27' }
+        { name: 'container-apps', addressPrefix: cidrSubnet(addressSpaces[i], 23, 0), delegation: 'Microsoft.App/environments' }
+        // The 17th /27 starts at x.y.2.0, directly after the /23 above.
+        { name: 'private-endpoints', addressPrefix: cidrSubnet(addressSpaces[i], 27, 16) }
       ]
 
     }
