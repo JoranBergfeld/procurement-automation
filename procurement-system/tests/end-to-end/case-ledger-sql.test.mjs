@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import sql from "mssql";
 import { caseKeyShredSchema, caseLedgerSchema } from "../../src/storage/case-ledger-schema.ts";
-import { sqlCaseLedgerBackend, sqlExpiredKeyCount, sqlHeldKeyCount, sqlReplicaState } from "../../src/storage/azure-sql-case-ledger.ts";
+import { sqlCaseLedgerBackend, sqlExpiredKeyCount, sqlHeldKeyCount, sqlReplicaState, sqlShreddedKeyIds } from "../../src/storage/azure-sql-case-ledger.ts";
 import { caseLedgerRepository, openCaseLedgerWorkspace } from "../../src/storage/case-ledger.ts";
 import { ledgerRowIdsWhere, snapshotChange } from "../../src/storage/ledger-store.ts";
 import { verifyDatabaseLedger } from "../../src/storage/ledger.ts";
@@ -108,6 +108,7 @@ test("SQL case ledger encrypts, denies unscoped/cross-case queries and shreds wi
         .recordset.map((row) => row.id.toLowerCase());
       const before = await ids();
       assert.equal(await sqlHeldKeyCount(retentionPool, before), before.length);
+      assert.deepEqual(await sqlShreddedKeyIds(retentionPool), [], "a key whose shred is only requested is not yet shredded");
       const gone = await sqlCaseLedgerBackend(retentionPool).retainKeyIds("2026-07-01T00:00:00.000Z");
       assert.equal(gone.length, 3);
       assert.deepEqual(gone.filter((id) => !before.includes(id)), [], "the deleted ids are the keys that existed");
@@ -115,6 +116,11 @@ test("SQL case ledger encrypts, denies unscoped/cross-case queries and shreds wi
       assert.equal(await sqlHeldKeyCount(retentionPool, before), before.length - 3, "keys not due are still held");
       await assert.rejects(sqlHeldKeyCount(retentionPool, ["not-a-key"]), /Invalid case key id/);
       await assert.rejects(sqlHeldKeyCount(admin, gone), /dedicated retention role/);
+      // The durable anchor a later run confirms against, even when it deletes nothing itself.
+      const shreddedIds = await sqlShreddedKeyIds(retentionPool);
+      assert.equal(shreddedIds.length, 1);
+      assert.ok(gone.includes(shreddedIds[0]), "the shredded key is one the run deleted");
+      await assert.rejects(sqlShreddedKeyIds(admin), /dedicated retention role/);
       assert.equal((await sqlReplicaState(retentionPool)).updateability, "READ_WRITE");
       const shredded = await openCaseLedgerWorkspace(caseLedgerRepository(backend, "CASE-C"));
       try { assert.equal(await shredded.run((db) => db.prepare("SELECT COUNT(*) AS n FROM cases").get().n), 0); }
