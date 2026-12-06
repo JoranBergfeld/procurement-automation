@@ -8,6 +8,11 @@ targetScope = 'resourceGroup'
 
 param location string = 'swedencentral'
 
+@minLength(1)
+param costCenter string = 'procurement-synthetic'
+@minLength(1)
+param owner string = 'JoranBergfeld'
+
 @description('Basic is enough for synthetic evidence. The registry stays reachable by hosted runners and by the private jobs.')
 @allowed(['Basic', 'Standard', 'Premium'])
 param sku string = 'Basic'
@@ -19,6 +24,8 @@ var abbreviation = { test: 'tst', qualification: 'qual', 'prod-sim': 'psim' }
 var acrPush = '8311e382-0749-4cb8-b61a-304f252e45ec'
 var acrPull = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
 var tags = {
+  'cost-center': costCenter
+  owner: owner
   'data-classification': 'synthetic-only'
   'not-production': 'true'
   purpose: 'campaign-evidence'

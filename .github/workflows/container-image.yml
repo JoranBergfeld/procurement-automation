@@ -1,0 +1,43 @@
+name: Container image checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  container-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check Dockerfile image digests
+        run: python3 .github/scripts/check_dockerfile_digests.py
+      - name: Test the digest check
+        run: python3 -m unittest discover -s .github/scripts -p test_check_dockerfile_digests.py
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Install workflow test dependencies
+        working-directory: procurement-system
+        run: npm ci --no-audit --no-fund
+      - name: Verify release workflow contracts
+        working-directory: procurement-system
+        run: node --test tests/end-to-end/deployment-workflow.test.mjs
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build the release image without publishing it
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ./procurement-system
+          file: ./procurement-system/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: procurement-workspace:ci
+          provenance: false
+          sbom: false

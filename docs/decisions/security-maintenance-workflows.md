@@ -22,7 +22,7 @@ The [inventory](../security-maintenance.md#1-what-is-enabled-on-this-repository)
 10. **A human-closed issue is final.** Triage skips any finding that already has an issue, open or closed, and never comments or reopens.
 11. **The setting that lets Actions create pull requests is left to the owner.** It is off today and also allows workflows to approve pull requests. Without it the remediation workflow pushes the branch and fails with a link for opening the pull request by hand.
 12. **Dependabot security updates and CodeQL are recommended but not enabled here.** They are repository settings with their own noise and cost; the owner decides.
-13. **No `dependabot.yml` was added.** It would start version-update pull requests the owner has not asked for.
+13. **Initially no `dependabot.yml` was added.** The later [container-base decision](container-base-and-registry.md) implements #159 with Docker tag and digest updates; it does not enable npm version-update pull requests.
 
 ## Consequences and gaps
 
@@ -39,4 +39,5 @@ The [inventory](../security-maintenance.md#1-what-is-enabled-on-this-repository)
 - [Assumptions: security maintenance](../assumptions/security-maintenance.md)
 - [#106](https://github.com/JoranBergfeld/procurement-automation/issues/106)
 - [CI/CD pipeline and supply-chain decision](cicd-pipeline-and-supply-chain.md), for action pinning and the solo-development profile
+- [Container base image and npm registry decision](container-base-and-registry.md)
 - GitHub documentation: [About AI Scan](https://docs.github.com/en/code-security/concepts/code-scanning/ai-scan), [workflow permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions)
