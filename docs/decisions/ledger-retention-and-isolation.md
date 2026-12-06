@@ -44,6 +44,8 @@ Native Ledger verification still passes after deleting non-ledger keys. This is 
 - Superseded row versions keep live keys until their own expiry.
 - Case-ledger mode has no geo-secondary write fence, so offer submission fails closed rather than claiming geo-confirmation.
 - The Entra-authenticated server still uses only the shared partition; case-scoped Entra roles (#146) are not implemented.
+- A tender partition is seeded with the full synthetic `initializeWorkspace` baseline (many unrelated synthetic cases and offers), as image-mode tenders were. Isolation means no writes from other partitions, not a partition holding only one case. Migration splits only registered tender workspaces. Officer cases in the shared workspace are not split into per-case partitions.
+- Revoking access does not fence an in-flight write that already passed authorization, and does not shred keys.
 - Backup erasure is bounded by a declared window, not observed. Long-term retention being disabled is not verified.
 - Scheduled deployment of the job, authority retention/hold administration, backup/key custody, live Azure qualification and owner ratification remain open.
 

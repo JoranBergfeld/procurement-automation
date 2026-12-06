@@ -1876,6 +1876,15 @@ shared commit after seeding orphans that partition. Offers fail closed because
 this mode has no geo-secondary fence. The Entra server still uses only the
 shared partition until #146's case-scoped roles exist.
 
+Partition contents: a new tender partition is seeded by the same
+`initializeWorkspace` as an image-mode tender. It therefore holds the full
+deterministic synthetic baseline (many synthetic cases and offers) plus that
+tender's own writes. Isolation means a partition receives no writes from the
+shared partition or other tenders. It does not mean a partition holds a single
+case. Migration splits only registered tender workspaces. Officer cases in the
+shared workspace stay together in `shared-synthetic`, and per-case partitioning
+of them is not implemented.
+
 Each record generation has its own AES-256-GCM key, scoped to its partition,
 record type and row identity. Primary-key values are encrypted with the
 payload. Schema, record-type names and integrity hashes remain readable
