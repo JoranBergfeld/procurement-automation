@@ -15,6 +15,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 ## Current records
 
 - [Resource naming migration](resource-naming-migration.md) - conditional; shared Foundry endpoint derivation and public Azure hostnames need validation for a different account or subscription.
+- [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture, billing tags and complete cohorts require validation.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - conditional; billing allocation and subscription-wide anomaly notification need validation.
 - [Personal-data release](personal-data-release.md) - conditional; accountable authority and future approval-verification mechanism remain unknown.
 - [Entra sign-in](entra-sign-in.md)

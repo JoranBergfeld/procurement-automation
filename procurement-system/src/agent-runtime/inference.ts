@@ -22,10 +22,17 @@ export type InferenceRequest = {
   timeoutMs?: number;
 };
 
+export type TokenUsage = {
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens?: number;
+  unmeasuredRetryAttempts?: number;
+};
+
 export type InferenceResult = {
   content: string;
   servedModel: string | null;
-  usage: { inputTokens: number; outputTokens: number } | null;
+  usage: TokenUsage | null;
 };
 
 export interface InferenceClient {
@@ -34,10 +41,43 @@ export interface InferenceClient {
 }
 
 export class InferenceUnavailable extends Error {
-  constructor(message: string) {
+  readonly usage: TokenUsage | null;
+  readonly servedModel: string | null;
+  constructor(message: string, observation?: { usage: TokenUsage | null; servedModel: string | null }) {
     super(message);
     this.name = "InferenceUnavailable";
+    this.usage = observation?.usage ?? null;
+    this.servedModel = observation?.servedModel ?? null;
   }
+}
+
+function object(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function tokenCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function providerUsage(value: unknown, waits: number): TokenUsage | null {
+  const usage = object(value);
+  const input = usage?.prompt_tokens, output = usage?.completion_tokens;
+  if (!tokenCount(input) || !tokenCount(output)) return null;
+  const cached = object(usage?.prompt_tokens_details)?.cached_tokens;
+  return {
+    inputTokens: input, outputTokens: output,
+    ...(tokenCount(cached) && cached <= input ? { cachedInputTokens: cached } : {}),
+    ...(waits ? { unmeasuredRetryAttempts: waits } : {}),
+  };
+}
+
+function recordUsage(span: Span | undefined, usage: TokenUsage | null): void {
+  if (!usage) return;
+  span?.setAttributes({
+    "model.input_tokens": usage.inputTokens, "model.output_tokens": usage.outputTokens,
+    ...(usage.cachedInputTokens === undefined ? {} : { "model.cached_input_tokens": usage.cachedInputTokens }),
+    ...(usage.unmeasuredRetryAttempts === undefined ? {} : { "model.unmeasured_retry_attempts": usage.unmeasuredRetryAttempts }),
+  });
 }
 
 export type FoundryClientOptions = {
@@ -179,39 +219,39 @@ export class FoundryInferenceClient implements InferenceClient {
     span?.setAttribute("dependency.retry_count", waits);
     if (!response.ok) {
       let code: unknown;
+      let observation: { usage: TokenUsage | null; servedModel: string | null } | undefined;
       try {
-        code = ((await response.json()) as any)?.error?.code;
+        const payload = object(await response.json());
+        code = object(payload?.error)?.code;
+        observation = { usage: providerUsage(payload?.usage, waits),
+          servedModel: typeof payload?.model === "string" ? payload.model : null };
+        recordUsage(span, observation.usage);
       } catch {
         code = undefined;
       }
       if (code === "content_filter") {
         span?.setAttribute("dependency.outcome", "refused");
-        throw new InferenceUnavailable("Foundry content filter blocked the request");
+        throw new InferenceUnavailable("Foundry content filter blocked the request", observation);
       }
-      throw new InferenceUnavailable(`Foundry returned HTTP ${response.status}`);
+      throw new InferenceUnavailable(`Foundry returned HTTP ${response.status}`, observation);
     }
-    let payload: any;
+    let payload: Record<string, unknown> | null;
     try {
-      payload = await response.json();
+      payload = object(await response.json());
     } catch {
       throw new InferenceUnavailable("Foundry returned unreadable JSON");
     }
-    const choice = payload?.choices?.[0];
-    if (choice?.finish_reason !== "stop" || typeof choice?.message?.content !== "string") {
-      throw new InferenceUnavailable(`Foundry reply incomplete: ${String(choice?.finish_reason ?? "missing")}`);
+    const usage = providerUsage(payload?.usage, waits);
+    const servedModel = typeof payload?.model === "string" ? payload.model : null;
+    recordUsage(span, usage);
+    const choice = object(Array.isArray(payload?.choices) ? payload.choices[0] : null);
+    const content = object(choice?.message)?.content;
+    if (choice?.finish_reason !== "stop" || typeof content !== "string") {
+      throw new InferenceUnavailable(`Foundry reply incomplete: ${String(choice?.finish_reason ?? "missing")}`, { usage, servedModel });
     }
-    const usage = payload.usage;
     span?.setAttribute("dependency.outcome", "completed");
     setOperationStatus(span, false);
-    if (usage && Number.isFinite(usage.prompt_tokens) && Number.isFinite(usage.completion_tokens)) {
-      span?.setAttributes({ "model.input_tokens": usage.prompt_tokens, "model.output_tokens": usage.completion_tokens });
-    }
-    return {
-      content: choice.message.content,
-      servedModel: typeof payload.model === "string" ? payload.model : null,
-      usage: usage && Number.isFinite(usage.prompt_tokens) && Number.isFinite(usage.completion_tokens)
-        ? { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens } : null,
-    };
+    return { content, servedModel, usage };
   }
 }
 
