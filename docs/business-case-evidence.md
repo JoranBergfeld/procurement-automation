@@ -13,20 +13,30 @@ Evidence pack for the business case of [Case 16](case-study16.md). Each `##` sec
 
 **Headline:** the synthetic controlled implementation produced one observation that bears on the business case, its Azure consumption. Everything else it measured describes the synthetic system, not Estonian procurement. Recorded for [#14](https://github.com/JoranBergfeld/procurement-automation/issues/14); the conclusion is in the [validation record](decisions/business-case-validation.md).
 
+**Source:** one synthetic campaign in the non-production prod-sim environment, campaign `C261206004139`, 2026-12-06: 40 scenarios in two modes, 80 runs completed; six tenders in two modes give 12 measured tender runs. Scripted and model-driven figures are two runs of the same tenders and are not added together. Reports: [evidence folder](evidence/controlled-implementation/README.md).
+
 **Observations**
 
 | Item | Value | Source and coverage | Limits |
 |---|---|---|---|
-| Azure consumption, synthetic procurement resource groups | USD 4.96, 2026-10-01 to 2026-12-05 | Cost Management actual cost, 11 resource groups with cost rows ([file](evidence/controlled-implementation/azure-cost-actuals.json)); reproduce with `npm run costs:azure` | Read before the tender campaign's consumption appeared; data lags usage; the Foundry resource group had no cost rows; excludes labour, licences and the Fabric trial capacity |
-| Synthetic run records | Timestamps, bids, agent runs, human decisions, guardrail and audit records per tender run | Campaign workspace images, read by `npm run report:campaign`; coverage and exclusions are in each report | Describe scripted and model-driven runs of synthetic tenders; not procurement durations or outcomes |
-| Declared effort marked `measured` | Hours per run where a synthetic officer or supplier declared them | Workspace effort store | Self-declared by synthetic actors; not a time study |
-| Fabric KPI report | Live rebuild on the trial capacity passed every contract check, the source-digest and recompute checks, a per-visual query check and a rendered-visual check | `npm run fabric:apply`, then `node scripts/fabric-report-visuals.mjs` | Fixture data and a locally generated fixture export; trial capacity in West Europe |
+| Azure consumption, synthetic procurement resource groups | USD 5.89, 2026-10-01 to 2026-12-06 | Cost Management actual cost, 12 resource groups with cost rows ([file](evidence/controlled-implementation/azure-cost-actuals.json)); reproduce with `npm run costs:azure` | Read within the hour after the campaign, so most of its consumption is missing; data lags usage; the evidence registry group had no cost rows; excludes labour, licences and the Fabric trial capacity |
+| Runs reaching a signed award | 2 of 6 per mode | Workspace images, 12 of 12 runs measured, none excluded | Three scenarios per mode have no award stage; one further run per mode ended without a signed award |
+| Need to signature, signed runs | 14 s and 20 s scripted; 47 s and 59 s model-driven | Case creation and simulated award signature in the images | Run time of synthetic actors; not a procurement duration |
+| Publication to signature, signed runs | 9 s and 13 s scripted; 38 s and 49 s model-driven | Platform-publication event and simulated award signature | Same; publication applied to all 12 runs |
+| Responses | 5 started and 3 submitted per mode | Submission attempts and declared effort | One run per mode has no offer stage, so its submissions are unknown |
+| Competition, open procedure | 1, 0 and 1 bidders in three runs per mode; one run unknown | Accepted submissions per run | Single-bid share unknown; SME status declared unknown; awards used seeded offers |
+| Agent runs | 23 scripted: 20 approved and applied, 3 failed. 24 model-driven: 18 approved and applied, 1 awaiting a decision, 5 failed. No rejection | Agent run, decision and application records | Whether an officer changed a proposal after approving it is not observable |
+| Guardrail checks | 12 of 12 returned results pass per mode; restricted access and disclosure not performed for 6 runs per mode | Record-consistency checks over the images | Not an independent audit; compliance unknown |
+| Audit evidence | 2 of 2 concluded runs complete per mode | Required records present and stored evidence hashes verified | Covers offer evidence snapshots only |
+| Escalations and incidents | 3 mandatory guardrail escalations per mode, all open; 0 incidents recorded | Escalation and incident registers in the images | Incident classification is not recorded |
+| Declared effort marked `measured` | None | Workspace effort store | The campaign declared estimates only |
+| Fabric KPI report | Live rebuild on the trial capacity with the campaign datasets: reconciliation, per-visual query checks and the rendered-visual check | `npm run fabric:apply -- --campaign-manifest=<file>`, then `node scripts/fabric-report-visuals.mjs` | Trial capacity in West Europe; campaign data has no oracle contract |
 
 **Labelled estimates**
 
 | Item | Value | Limits |
 |---|---|---|
-| Declared effort marked `stubbed-estimate` | Hours per run, reported apart from measured hours | The campaign posts most effort this way; it is a placeholder for stubbed steps, not a measurement |
+| Declared effort marked `stubbed-estimate` | Buyer: 34 h per mode over 6 of 6 runs. Supplier: 15 h per mode over 5 of 5 started responses | Fixed scenario inputs posted by the campaign (6 h or 4 h per tender, 3 h per response); full coverage and equal totals in both modes follow from that; not a measurement |
 | Allocation of shared Azure cost to a tender or class | Not made | Any allocation would be an estimate; none is used |
 
 **Assumptions carried forward unchanged**

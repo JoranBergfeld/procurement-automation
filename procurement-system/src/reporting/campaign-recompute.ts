@@ -53,8 +53,9 @@ export function recomputeCampaignKpis(manifestPath: string, asOf: string): Recom
       totals.buyer.eligible += 1;
       add(totals.buyer, "buyer");
       const suppliers = new Map<string, boolean>();
-      for (const row of db.prepare(`SELECT supplier_org, MAX(accepted = 1 AND action_kind = 'submit') AS submitted FROM offer_submissions
-        WHERE tender_id = ? AND julianday(created_at) <= julianday(?) GROUP BY supplier_org`).all(tender, asOf))
+      // A run with no offer stage (limitsTender null) has no observed submissions.
+      if (unit.fixtures?.limitsTender !== null) for (const row of db.prepare(`SELECT supplier_org, MAX(accepted = 1 AND action_kind = 'submit') AS submitted
+        FROM offer_submissions WHERE tender_id = ? AND julianday(created_at) <= julianday(?) GROUP BY supplier_org`).all(tender, asOf))
         suppliers.set(String(row.supplier_org), !!row.submitted);
       if (has("effort_reports")) for (const row of db.prepare(`SELECT DISTINCT subject FROM effort_reports
         WHERE case_reference = ? AND subject <> 'buyer' AND julianday(recorded_at) <= julianday(?)`).all(needCase, asOf))

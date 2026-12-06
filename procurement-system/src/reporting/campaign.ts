@@ -11,9 +11,9 @@ export type CampaignUnit = {
   case: string; workspace?: string; mode?: string; image: string; imageSha256?: string;
   workflow?: string; unit?: "procedure" | "call-off"; buyerContext?: string;
   publicationApplicable?: boolean | null; competitive?: boolean | null; agentAssisted?: boolean | null;
-  fixtures?: { needCase?: string; limitsTender?: string; reviewTender?: string }; tenderId?: string;
+  fixtures?: { needCase?: string; limitsTender?: string | null; reviewTender?: string | null }; tenderId?: string | null;
 };
-export type CampaignManifest = { campaign: string; synthetic: boolean; exportedAt: string; units: CampaignUnit[];
+export type CampaignManifest = { campaign: string; profile?: string; synthetic: boolean; exportedAt: string; units: CampaignUnit[];
   suppliers?: Record<string, { sme?: "yes" | "no" | "unknown" }> };
 
 type Row = Record<string, any>;
@@ -23,6 +23,8 @@ export type AgentRun = { runId: string; agent: string; status: string; decision:
 export type UnitEvidence = {
   id: string; case: string; mode: string; workflow: string; unitType: "procedure" | "call-off"; buyerContext: string;
   competitive: boolean | null; agentAssisted: boolean | null;
+  /** False when the run had no offer stage, so its bids were not part of the run and are unknown, not zero. */
+  bidsObserved: boolean;
   image: { file: string; sha256: string; declaredSha256: string | null };
   excluded: string | null; kpi: Unit | null;
   bidders: string[]; startedResponses: string[]; signed: boolean; agentRuns: AgentRun[]; checks: GuardrailCheck[];
@@ -47,6 +49,7 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
   const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => String(r.name)));
   const all = (table: string, sql: string, ...params: (string | number)[]): Row[] => tables.has(table) ? db.prepare(sql).all(...params) as Row[] : [];
   const needCase = declared.fixtures?.needCase ?? declared.case;
+  const bidsObserved = declared.fixtures?.limitsTender !== null;
   const limitsTender = declared.fixtures?.limitsTender ?? declared.tenderId ?? needCase;
   const reviewTender = declared.fixtures?.reviewTender ?? limitsTender;
   const [caseRow] = all("cases", "SELECT created_at FROM cases WHERE reference = ?", needCase);
@@ -62,9 +65,10 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
   const latest = awards.at(-1);
   const signed = !!latest?.signed_at;
 
-  const attempts = all("offer_submissions", `SELECT supplier_org, MIN(created_at) AS started_at,
+  if (!bidsObserved) limitations.push("A run with no offer stage has unobserved bids and submissions: its competition is unknown, not zero, and a supplier's declared effort counts as a started response with no observed submission.");
+  const attempts = bidsObserved ? all("offer_submissions", `SELECT supplier_org, MIN(created_at) AS started_at,
     MIN(CASE WHEN accepted = 1 AND action_kind = 'submit' THEN created_at END) AS submitted_at
-    FROM offer_submissions WHERE tender_id = ? GROUP BY supplier_org ORDER BY supplier_org`, limitsTender);
+    FROM offer_submissions WHERE tender_id = ? GROUP BY supplier_org ORDER BY supplier_org`, limitsTender) : [];
   if (!tables.has("effort_reports")) limitations.push("The image has no effort store; buyer and supplier effort are missing, not zero.");
   const effort = all("effort_reports", "SELECT * FROM effort_reports WHERE case_reference = ? ORDER BY rowid", needCase);
   const complete = new Map(all("effort_completeness", "SELECT subject, declared_at FROM effort_completeness WHERE case_reference = ?", needCase)
@@ -144,7 +148,7 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
       missing, verified: snapshots.length - mismatched, mismatched };
   }
   return {
-    ...base, excluded: null, kpi, signed, agentRuns, checks, audit,
+    ...base, excluded: null, kpi, signed, agentRuns, checks, audit, bidsObserved,
     bidders: attempts.filter((r) => r.submitted_at).map((r) => String(r.supplier_org)), startedResponses: responses.map((r) => r.id),
     escalations: all("escalations", `SELECT id, kind, status, mandatory_guardrail FROM escalations WHERE case_reference IN (${inCases}) ORDER BY raised_at, id`, ...cases)
       .map((e) => ({ id: String(e.id), kind: String(e.kind), status: String(e.status), mandatoryGuardrail: !!e.mandatory_guardrail })),
@@ -165,7 +169,7 @@ export function loadCampaign(manifestPath: string): Campaign {
     const digest = sha256(readFileSync(path));
     const base = { id, case: declared.case, mode: declared.mode ?? "unspecified-mode", workflow: declared.workflow ?? "unknown-workflow",
       unitType: declared.unit ?? "procedure" as const, buyerContext: declared.buyerContext ?? "unknown-buyer-context",
-      competitive: declared.competitive ?? null, agentAssisted: declared.agentAssisted ?? null,
+      competitive: declared.competitive ?? null, agentAssisted: declared.agentAssisted ?? null, bidsObserved: true,
       image: { file: declared.image, sha256: digest, declaredSha256: declared.imageSha256 ?? null },
       bidders: [], startedResponses: [], signed: false, agentRuns: [], checks: [], audit: null, escalations: [], incidents: [],
       limitations: declared.imageSha256 ? [] : ["The manifest declares no image digest; the image was not verified against one."] };
@@ -243,8 +247,8 @@ export function campaignOutcomes(campaign: Campaign, asOf = campaign.manifest.ex
     const contexts: Record<string, Record<string, unknown>> = {};
     for (const [key, group] of groups) {
       const [workflow, buyer] = JSON.parse(key) as [string, string];
-      const competitive = group.filter((u) => u.competitive === true);
-      const unknownCompetition = group.filter((u) => u.competitive === null).length;
+      const competitive = group.filter((u) => u.competitive === true && u.bidsObserved);
+      const unknownCompetition = group.filter((u) => u.competitive === null || (u.competitive === true && !u.bidsObserved)).length;
       const bidders = competitive.flatMap((u) => u.bidders.map((b) => sme(b)));
       const yes = bidders.filter((s) => s === "yes").length, no = bidders.filter((s) => s === "no").length;
       const knownBidUnits = competitive.filter((u) => u.bidders.some((b) => sme(b) === "yes")).length;
@@ -304,7 +308,7 @@ export function campaignOutcomes(campaign: Campaign, asOf = campaign.manifest.ex
     outcomes, effort, guardrails,
     limitations: ["Zero observed breaches is not proof of compliance; every compliance assessment is unknown.",
       "Guardrail checks are record-consistency checks run by this report over the exported images, not an independent audit.",
-      ...kpiLimitations],
+      ...kpis.limitations],
     provenance: { units: included.map((u) => ({ id: u.id, case: u.case, mode: u.mode, workflow: u.workflow, buyerContext: u.buyerContext,
       image: u.image, competitive: u.competitive, bidders: u.bidders, startedResponses: u.startedResponses,
       agentRuns: u.agentRuns.map(({ runId, agent, status, decision, applied }) => ({ runId, agent, status, decision, applied })),
