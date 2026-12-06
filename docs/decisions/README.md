@@ -7,6 +7,8 @@ Each topic record identifies its status, decision, context, consequences, open q
 ## Current records
 
 - [Regional health model](regional-health-model.md) - partial delegated implementation pending owner ratification; unknown coverage, synthetic probes and agreed 24/7 routing remain open.
+- [Programme cost instrumentation](programme-costs.md) - synthetic allocation and coverage rules under delegation, pending owner ratification; sourced operating data and live reconciliation remain open.
+- [X-Road hosting and signed A2A prototype](xroad-a2a-profile.md) - delegated local-only protocol, hosting and routing candidates pending owner ratification; real registration, qualified signing and operations remain unverified.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - partial delegated implementation pending owner ratification; promotion-safe interim tag defaults and an undeployed email-only anomaly template outside release, with live coverage and monetary alerting open.
 - [Personal-data release gate](personal-data-release-gate.md) - synthetic-only startup gate under delegation, pending owner ratification; DPIA, retention and AI classification remain unapproved.
 - [Microsoft Entra sign-in and accounts](entra-sign-in.md) - implemented for #130, off by default; enabling waits on user creation (User Administrator) and the Front Door host. Role mapping awaits the owner's review.
@@ -18,8 +20,10 @@ Each topic record identifies its status, decision, context, consequences, open q
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md) - synthetic implementation decisions made under delegation; read-only views, contract-named fixtures and two changed incident audit values await the owner's review.
 - [Campaign measurement and reporting](campaign-measurement-and-reporting.md) - implemented for synthetic campaign exports; KPI, outcomes and business-case reports and the reporting contracts' journeys. Run on both deployed campaigns; the final one is current.
 - [Business case validation after the synthetic controlled implementation](business-case-validation.md) - conclusion: further controlled work; neither a national rollout decision nor stopping is supported. Holds the measured values of one synthetic campaign. For the owner to confirm.
+- [Public-data no-agent baseline](public-data-no-agent-baseline.md) - partial implementation under delegation, pending owner ratification; public records are candidates, not verified no-agent comparators.
 - [Successor platform purpose and workflow order](successor-platform-purpose.md) - delegated workflow sequence and partial amendment of the earlier integration exclusion; pending owner ratification.
 - [CI/CD pipeline identity, access control, and supply-chain security](cicd-pipeline-and-supply-chain.md) - design decisions only; not implemented or verified.
+- [Shared synthetic resource deployment](shared-resource-deployment.md) - delegated pipeline design pending owner ratification; scoped identity grants, approval gates and the first live promotion remain open.
 - [Agent autonomy levels](agent-autonomy.md) - per-action pilot and proposed production targets, including the supplier reference boundary and restricted transparency; pending owner ratification and legal review.
 - [Foundry agent runtime](foundry-agent-runtime.md) - shared sandbox runtime, scoped local CLI authentication, human-approved proposals and extractive Audit & Transparency summaries; inference observed in the deployed prod-sim campaigns with managed identity; private networking and production qualification remain open.
 - [Qualification report: protected oracle results](qualification-protected-results.md) - implemented for synthetic data; results stay advisory and unauthenticated, and the product owner's decision is recorded separately.

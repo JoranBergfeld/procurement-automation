@@ -2,8 +2,7 @@
 // One content-addressed OCI artifact per campaign. Each environment's journey identity may push; its release
 // (CI) identity may pull; the product runtime identities have no role here. A storage account cannot serve this
 // purpose in the sandbox: a tenant policy forces storage public network access off, so a hosted runner could not read it.
-//   az deployment group create --subscription <id> --resource-group rg-procurement-evidence-synthetic \
-//     --template-file infrastructure/evidence-registry.bicep
+// The shared-resource pipeline deploys the registry with environments=[]; grants remain an owner action.
 targetScope = 'resourceGroup'
 
 param location string = 'swedencentral'
@@ -41,14 +40,25 @@ resource releases 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' 
   name: 'id-procurement-${environment}-release'
 }]
 
-resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
+resource registry 'Microsoft.ContainerRegistry/registries@2025-06-01-preview' = {
   name: 'crprocevid${take(uniqueString(resourceGroup().id), 8)}'
   location: location
   tags: tags
   sku: { name: sku }
   properties: {
     adminUserEnabled: false
+    anonymousPullEnabled: false
+    dataEndpointEnabled: false
     publicNetworkAccess: 'Enabled'
+    roleAssignmentMode: 'LegacyRegistryPermissions'
+    encryption: {
+      status: 'disabled'
+    }
+    policies: {
+      azureADAuthenticationAsArmPolicy: {
+        status: 'enabled'
+      }
+    }
   }
 }
 

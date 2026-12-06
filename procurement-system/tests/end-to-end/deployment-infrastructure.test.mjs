@@ -161,7 +161,8 @@ test("regional monitoring keeps ingestion controls and local alerts independent 
   assert.match(regions.properties.parameters.workspaceId.value, /workspaces.*copyIndex/);
   assert.match(regions.properties.parameters.applicationInsightsConnectionString.value, /monitoring.*copyIndex/);
   assert.match(regionalMonitoring.properties.parameters.alwaysOnRegions, /minReplicas.*locations.*copyIndex/);
-  assert.match(regionalMonitoring.properties.parameters.otherWorkspaceIds, /sub\(1, copyIndex\(\)\)/);
+  assert.match(regionalMonitoring.properties.parameters.otherWorkspaceIds.value, /take\(variables\('workspaceIds'\), copyIndex\(\)\), skip\(variables\('workspaceIds'\), add\(copyIndex\(\), 1\)\)/);
+  assert.doesNotMatch(regionalMonitoring.properties.parameters.otherWorkspaceIds.value, /reference\(/);
   const resources = Object.values(monitoring.resources);
   const insights = resources.find((resource) => resource.type === "Microsoft.Insights/components");
   assert.equal(insights.properties.DisableLocalAuth, true);
@@ -216,6 +217,34 @@ test("health alerts use the local model and human action group; workbooks includ
   assert.deepEqual(monitoring.variables.healthSeverities.map(({ state, severity }) => [state, severity]), [
     ["unhealthy", 2], ["degraded", 3],
   ]);
+});
+
+// ARM validates every reference() in an unconditional nested template when the deployment starts, even inside a false if().
+// A single-region deployment has only copy index 0, so any other index fails there (promotion run 47642186088).
+test("no unconditional template expression references a regional copy other than its own or the primary", () => {
+  const violations = [];
+  (function scan(scope, path) {
+    const regional = new Set(Object.entries(scope.resources ?? {}).filter(([, resource]) => /length\(parameters\('locations'\)\)/.test(String(resource.copy?.count))).map(([symbol]) => symbol));
+    (function walk(node, at) {
+      if (Array.isArray(node)) return node.forEach((item, i) => walk(item, `${at}[${i}]`));
+      if (typeof node === "string") {
+        for (const [, symbol, index] of node.matchAll(/reference\('(\w+)\[(\d+)\]'/g)) if (regional.has(symbol) && index !== "0") violations.push(`${at}: ${symbol}[${index}]`);
+        for (const [, symbol, index] of node.matchAll(/reference\(format\('(\w+)\[\{0\}\]', ((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g)) {
+          if (regional.has(symbol) && !/^(?:copyIndex\((?:'\w+')?\)|0)$/.test(index)) violations.push(`${at}: ${symbol}[${index}]`);
+        }
+        return;
+      }
+      if (!node || typeof node !== "object") return;
+      if (node.condition !== undefined) return;
+      if (node.type === "Microsoft.Resources/deployments" && node.properties?.template) {
+        const { template: inner, ...rest } = node.properties;
+        walk({ ...node, properties: rest }, at);
+        return scan(inner, `${at}.template`);
+      }
+      for (const [key, value] of Object.entries(node)) walk(value, `${at}.${key}`);
+    })({ resources: scope.resources, outputs: scope.outputs, variables: scope.variables }, path);
+  })(template, "main");
+  assert.deepEqual(violations, []);
 });
 
 test("azd never builds or pushes images by tag and validates the digest before provisioning", async () => {

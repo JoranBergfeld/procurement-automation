@@ -13,6 +13,8 @@ import { checkVisual, publishReconciliation, reconciliationRows, reportDefinitio
 import { loadCampaign } from "../src/reporting/campaign.ts";
 import { recomputeCampaignKpis } from "../src/reporting/campaign-recompute.ts";
 import { campaignFabricDatasets, reconcileCampaignFabric } from "../src/reporting/fabric-campaign.ts";
+import { campaignSystemCases, parseComparisonContexts } from "../src/reporting/baseline-campaign.ts";
+import { baselineFabricTables, publishBaselineTables, reconcileBaselineTable } from "../src/reporting/fabric-baseline.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const env = (name, fallback) => process.env[name] || fallback;
@@ -30,6 +32,8 @@ const config = {
   evidence: env("FABRIC_EVIDENCE_PATH", resolve(process.cwd(), "fabric-kpi-evidence.json")),
   // Optional campaign export (manifest plus one workspace image per tender run), published beside the contract fixtures.
   campaign: process.argv.find((a) => a.startsWith("--campaign-manifest="))?.slice("--campaign-manifest=".length) || env("FABRIC_CAMPAIGN_MANIFEST"),
+  baseline: process.argv.find((a) => a.startsWith("--baseline="))?.slice("--baseline=".length) || env("FABRIC_EXTERNAL_BASELINE"),
+  contexts: process.argv.find((a) => a.startsWith("--comparison-contexts="))?.slice("--comparison-contexts=".length) || env("FABRIC_COMPARISON_CONTEXTS"),
 };
 const FABRIC = "https://api.fabric.microsoft.com/v1";
 const log = (message) => console.log(`[fabric-kpis] ${message}`);
@@ -161,6 +165,13 @@ function onelakePort(ws, lakehouse, query, refresh) {
 }
 
 async function apply() {
+  if (config.baseline) throw new Error("Fabric publication of external baselines is blocked by the synthetic-only data gate (#154); no approval has been established");
+  const campaign = config.campaign ? loadCampaign(resolve(config.campaign)) : null;
+  if (config.contexts && !campaign) throw new Error("Comparison contexts require a campaign manifest");
+  const contexts = config.contexts ? parseComparisonContexts(JSON.parse(readFileSync(resolve(config.contexts), "utf8"))) : {};
+  const baseline = config.baseline ? JSON.parse(readFileSync(resolve(config.baseline), "utf8")) : null;
+  const systems = campaign ? campaignSystemCases(campaign, contexts) : [];
+  const baselineTables = baselineFabricTables(baseline, systems, config.asOf);
   assertTenant();
   let resumed = false;
   try {
@@ -188,11 +199,11 @@ async function apply() {
       };
       const port = onelakePort(ws, lakehouse, query, refresh);
       const datasets = ["KPI-001", "KPI-002"].map((id) => buildFabricKpiDataset(id, syntheticKpiEvidence(id), config.asOf));
-      const campaign = config.campaign ? loadCampaign(resolve(config.campaign)) : null;
       const campaignDatasets = campaign ? campaignFabricDatasets(campaign) : [];
       const fixtureDatasets = datasets.length;
       datasets.push(...campaignDatasets);
       await publishFabricKpis(port, datasets);
+      await publishBaselineTables(port, baselineTables);
       const contracts = { "KPI-001": "kpi-001", "KPI-002": "kpi-002" };
       const results = [];
       for (const d of datasets.slice(0, fixtureDatasets)) {
@@ -202,6 +213,16 @@ async function apply() {
       // Campaign data has no oracle contract: it is reconciled against its source digest and a separate SQL recompute.
       const recompute = campaign ? recomputeCampaignKpis(resolve(config.campaign), campaign.manifest.exportedAt) : {};
       for (const d of campaignDatasets) results.push(reconcileCampaignFabric(d, await readFabricTables(port, d.manifest.dataset), recompute));
+      await refresh();
+      const baselineChecks = [];
+      for (const [table, rows] of Object.entries(baselineTables)) {
+        const check = reconcileBaselineTable(table, rows, await query(`SELECT * FROM dbo.[${table}]`));
+        baselineChecks.push({ id: `fabric-${table}-roundtrip`, kind: "required", ...check });
+      }
+      results.push({ contract: baseline ? "external source; no oracle contract" : "external source not configured",
+        dataset: "EXTERNAL-BASELINE", as_of: baseline?.asOf ?? config.asOf, calculation_version: "external-baseline-v1",
+        source_digest: baselineTables.external_baseline_coverage[0].source_digest, checks: baselineChecks,
+        passed: baselineChecks.every((check) => check.passed) });
       await publishReconciliation(port, results);
       await refresh();
       const columns = await query("SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'dbo'");
@@ -222,7 +243,9 @@ async function apply() {
       }
       // Each visual's own query is run against the refreshed model and its rows compared with the local source tables.
       const source = { workflow_rollups: datasets.flatMap((d) => d.tables.workflow_rollups),
-        kpi_manifest: datasets.flatMap((d) => d.tables.kpi_manifest), kpi_reconciliation: reconciliationRows(results) };
+        kpi_manifest: datasets.flatMap((d) => d.tables.kpi_manifest), kpi_reconciliation: reconciliationRows(results),
+        external_baseline_coverage: baselineTables.external_baseline_coverage,
+        external_baseline_comparisons: baselineTables.external_baseline_comparisons };
       const visualResults = [];
       for (const check of visualChecks(source)) {
         const served = (await json(await call("POST", `${datasetUrl}/executeQueries`, { queries: [{ query: check.dax }] }, pbi))).results[0].tables[0].rows;
@@ -245,13 +268,15 @@ async function apply() {
       log(`${visualResults.filter((v) => v.passed).length}/${visualResults.length} report visuals match the local source; ` +
         `stored report ${dashboard.stored_report_matches_definition ? "matches" : "DOES NOT match"} the definition; ` +
         `render ${rendered.status}`);
-      const evidence = { generated_at: new Date().toISOString(), synthetic: true, tenant: config.tenant,
+      const evidence = { generated_at: new Date().toISOString(), synthetic: !baseline, synthetic_system: true, tenant: config.tenant,
         capacity: { id: capacity.id, sku: capacity.sku, region: capacity.region },
         workspace: { id: ws.id, name: config.workspace }, lakehouse: { id: lakehouse.id, sql_endpoint_id: endpoint.id },
         semantic_model: { id: model.id }, report: { id: report.id, url: `https://app.fabric.microsoft.com/groups/${ws.id}/reports/${report.id}` },
         observed_column_types: Object.fromEntries(Object.keys(fabricSchemas).map((t) => [t, observed[t]])),
         campaign: campaign ? { id: campaign.manifest.campaign, exported_at: campaign.manifest.exportedAt,
           units: campaign.units.map((u) => ({ id: u.id, mode: u.mode, workflow: u.workflow, image_sha256: u.image.sha256, excluded: u.excluded })) } : null,
+        external_baseline: baseline ? { source: baseline.source, as_of: baseline.asOf, records: baseline.records.length,
+          source_digest: baselineTables.external_baseline_coverage[0].source_digest } : null,
         reconciliation: results, dashboard, passed: results.every((r) => r.passed) && dashboard.passed };
       writeFileSync(config.evidence, JSON.stringify(evidence, null, 2) + "\n");
       for (const r of results) log(`${r.dataset}: ${r.checks.filter((c) => c.passed).length}/${r.checks.length} checks passed`);

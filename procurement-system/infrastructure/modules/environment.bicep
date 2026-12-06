@@ -76,6 +76,7 @@ resource interimGroup 'Microsoft.Insights/actionGroups@2023-01-01' = if (empty(m
 }
 var actionGroupId = empty(monitoringActionGroupId) ? interimGroup!.id : monitoringActionGroupId
 var insightsIds = [for (location, i) in locations: resourceId('Microsoft.Insights/components', 'ai-procurement-${abbreviation}-${suffix}${i == 0 ? '' : '-sby'}')]
+// Built from names, not module outputs: ARM rejects a reference to workspaces[1] in a single-region deployment even behind a false condition.
 var workspaceIds = [for (location, i) in locations: resourceId('Microsoft.OperationalInsights/workspaces', 'log-procurement-${abbreviation}-${suffix}${i == 0 ? '' : '-sby'}')]
 
 module monitoring 'monitoring.bicep' = [for (location, i) in locations: {
@@ -85,7 +86,7 @@ module monitoring 'monitoring.bicep' = [for (location, i) in locations: {
     environmentName: environmentName
     namePrefix: 'procurement-${abbreviation}-${suffix}${i == 0 ? '' : '-sby'}'
     workspaceId: workspaces[i].outputs.resourceId
-    otherWorkspaceIds: length(locations) > 1 ? [workspaces[1 - i].outputs.resourceId] : []
+    otherWorkspaceIds: concat(take(workspaceIds, i), skip(workspaceIds, i + 1))
     allWorkspaceIds: workspaceIds
     allLocations: locations
     allInsightsIds: insightsIds
@@ -95,6 +96,7 @@ module monitoring 'monitoring.bicep' = [for (location, i) in locations: {
     primary: i == 0
     tags: tags
   }
+  dependsOn: [workspaces]
 }]
 
 module vaultDns 'br/public:avm/res/network/private-dns-zone:0.8.1' = {
@@ -207,7 +209,7 @@ output monitoringDrillJobNames string[] = [for (location, i) in locations: regio
 output applicationInsightsResourceId string = monitoring[0].outputs.resourceId
 output applicationInsightsResourceIds string[] = [for (location, i) in locations: monitoring[i].outputs.resourceId]
 output monitoringWorkspaceResourceIds string[] = [for (location, i) in locations: workspaces[i].outputs.resourceId]
-output monitoringAlertResourceIds string[] = concat(monitoring[0].outputs.alertResourceIds, length(locations) > 1 ? monitoring[1].outputs.alertResourceIds : [])
+output monitoringAlertResourceIdsByRegion array = [for (location, i) in locations: monitoring[i].outputs.alertResourceIds]
 output monitoringActionGroupResourceId string = actionGroupId
 output monitoringWorkbookResourceId string = monitoring[0].outputs.workbookResourceId
 output monitoringWorkbookResourceIds string[] = [for (location, i) in locations: monitoring[i].outputs.workbookResourceId]
