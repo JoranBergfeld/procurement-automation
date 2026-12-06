@@ -66,7 +66,7 @@ test("private deployment mode refuses to start unless synthetic-only controls ar
 });
 
 test("data handling settings fail closed before startup in loopback and private modes", async () => {
-  for (const mode of [{ SYNTHETIC_PRIVATE_DEPLOYMENT: undefined }, privateMode]) {
+  for (const mode of [{ SYNTHETIC_PRIVATE_DEPLOYMENT: undefined }, { SYNTHETIC_PRIVATE_DEPLOYMENT: undefined, HARNESS_PORT: "0" }, privateMode]) {
     for (const override of [
       { DATA_HANDLING_MODE: "real-data" }, { DATA_HANDLING_MODE: "" }, { DATA_HANDLING_MODE: "synthetic" },
       { SYNTHETIC_ONLY: "false" }, { REAL_RIA_CONNECTION: "true" },
@@ -84,6 +84,18 @@ test("without private deployment configuration the server stays on loopback", as
   const server = await start({ SYNTHETIC_PRIVATE_DEPLOYMENT: undefined, DATA_HANDLING_MODE: "synthetic-only" });
   await server.stop();
   assert.equal(server.started.host, "127.0.0.1");
+});
+
+test("the fixture gateway uses a distinct local harness listener, never the product listener", async () => {
+  const server = await start({ SYNTHETIC_PRIVATE_DEPLOYMENT: undefined, AUTH_MODE: "mock", HARNESS_PORT: "0" });
+  try {
+    assert.notEqual(server.started.port, server.started.harness_port);
+    const path = "/gateway/v1/cases/tender-amber-17";
+    await assert.rejects(fetch(`http://127.0.0.1:${server.started.port}${path}`));
+    assert.equal((await fetch(`http://127.0.0.1:${server.started.harness_port}${path}`)).status, 403);
+  } finally {
+    await server.stop();
+  }
 });
 
 test("private deployment mode requires the access key on every request except health", async () => {

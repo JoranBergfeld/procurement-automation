@@ -46,7 +46,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Qualification report: protected oracle results](qualification-protected-results.md)
 - [Procurement records and retention](records-and-retention.md)
 - [X-Road service scope and registration](xroad-service.md)
-- [X-Road A2A transport](xroad-a2a-transport.md) - conditional Security Server, hosting, supplier trust and evidence assumptions; local stand-in only.
+- [X-Road A2A transport](xroad-a2a-transport.md) - conditional Security Server, intermediary failure, hosting, supplier trust and evidence assumptions; local stand-in only, unsigned fixtures isolated.
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)
 - [Synthetic tender campaign](synthetic-tender-campaign.md)
 - [Review evidence delivery](review-evidence-delivery.md)
