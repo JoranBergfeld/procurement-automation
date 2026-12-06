@@ -25,7 +25,8 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
   const master = await new sql.ConnectionPool(config("master")).connect();
   const pools = [];
   try {
-    await master.request().batch(`CREATE DATABASE [${name}]; CREATE LOGIN [${login}] WITH PASSWORD = '${password}';`);
+    await master.request().batch(`CREATE DATABASE [${name}]; CREATE LOGIN [${login}] WITH PASSWORD = '${password}';
+      CREATE LOGIN [${login}_runtime] WITH PASSWORD = '${password}';`);
     const admin = await new sql.ConnectionPool(config(name)).connect();
     pools.push(admin);
     const [bootstrap, v1, v2] = migrations;
@@ -33,7 +34,7 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
     await admin.request().input("checksum", sql.Char(64), bootstrap.checksum).query(`
       INSERT INTO procurement.schema_migrations (version, checksum, applied_by, applied_at, image)
       VALUES (0, @checksum, USER_NAME(), SYSUTCDATETIME(), 'bootstrap');`);
-    await admin.request().batch(`CREATE USER procurement_runtime WITHOUT LOGIN;
+    await admin.request().batch(`CREATE USER procurement_runtime FOR LOGIN [${login}_runtime];
       CREATE USER procurement_migration FOR LOGIN [${login}];${bootstrapGrants}`);
 
     const migration = await new sql.ConnectionPool(config(name, login, password)).connect();
@@ -71,7 +72,10 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
         HAS_PERMS_BY_NAME('procurement.inference_call_key', 'OBJECT', 'UPDATE', 'expires_at', 'COLUMN') AS can_move_expiry,
         HAS_PERMS_BY_NAME('procurement.inference_call_key', 'OBJECT', 'DELETE') AS can_delete; REVERT;`);
     assert.deepEqual({ ...runtimeCan.recordset[0] }, { can_erase: 1, can_move_expiry: 0, can_delete: 0 });
-    const journal = sqlCallJournal(admin, "sql-test");
+    // The journal runs as the runtime principal, so its lock and query paths are proven under bootstrap's grants alone.
+    const runtime = await new sql.ConnectionPool(config(name, `${login}_runtime`, password)).connect();
+    pools.push(runtime);
+    const journal = sqlCallJournal(runtime, "sql-test");
     const callId = "3f0c8a52-7e43-4b1d-9a2e-5c6d7e8f9a01";
     await journal.begin({ callId, runId: "run", caseReference: "SQL-SEALED-CASE-4410", agentId: "a", agentVersion: "a@1",
       model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" }, startedAt: new Date().toISOString() });
@@ -103,13 +107,13 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
     const retention = await new sql.ConnectionPool(config(name, `${login}_retention`, password)).connect();
     pools.push(retention);
     const past = "2026-01-01T00:00:00.000Z", due = "2026-01-02T00:00:00.000Z";
-    const expiring = sqlCallJournal(admin, "sql-test", () => past);
+    const expiring = sqlCallJournal(runtime, "sql-test", () => past);
     const begin = (id, caseReference) => expiring.begin({ callId: id, runId: "run", caseReference, agentId: "a", agentVersion: "a@1",
       model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" }, startedAt: past });
     for (const id of ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"]) {
       await begin(id, "SQL-EXPIRING-CASE");
     }
-    await sqlCallJournal(admin, "sql-test").begin({ callId: "00000000-0000-4000-8000-000000000004", runId: "run",
+    await sqlCallJournal(runtime, "sql-test").begin({ callId: "00000000-0000-4000-8000-000000000004", runId: "run",
       caseReference: "SQL-SHREDDED-CASE", agentId: "a", agentVersion: "a@1",
       model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" }, startedAt: past });
     await assert.rejects(sqlRetainJournalKeys(migration, due), /dedicated retention role/);
@@ -125,7 +129,7 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
 
     // The case fence: a begin in flight when a shred erases the case's keys either commits first and is erased, or
     // waits for the erasure and is refused. A second connection holds each side's transaction open mid-flight.
-    const holder = await new sql.ConnectionPool(config(name)).connect();
+    const holder = await new sql.ConnectionPool(config(name, `${login}_runtime`, password)).connect();
     pools.push(holder);
     const settled = (promise) => Promise.race([promise.then(() => true, () => true), new Promise((resolve) => setTimeout(() => resolve(false), 750))]);
     const fenceLock = "SELECT 1 FROM procurement.inference_call_case_fence WITH (UPDLOCK, HOLDLOCK) WHERE case_digest = @d";
@@ -143,7 +147,7 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
     await inFlightErase.begin();
     await new sql.Request(inFlightErase).input("d", sql.VarBinary(32), caseFenceDigest("SQL-RACE-CASE-B"))
       .query(`${fenceLock}; INSERT INTO procurement.inference_call_case_fence (case_digest) VALUES (@d);`);
-    const beginB = sqlCallJournal(admin, "sql-test").begin({ callId: "00000000-0000-4000-8000-00000000000b", runId: "run",
+    const beginB = sqlCallJournal(runtime, "sql-test").begin({ callId: "00000000-0000-4000-8000-00000000000b", runId: "run",
       caseReference: "SQL-RACE-CASE-B", agentId: "a", agentVersion: "a@1",
       model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" }, startedAt: past });
     assert.equal(await settled(beginB), false, "the begin waits for the in-flight erasure");
@@ -165,7 +169,8 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
     await master.request().batch(`IF DB_ID('${name}') IS NOT NULL BEGIN
       ALTER DATABASE [${name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${name}]; END;
       IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name='${login}') DROP LOGIN [${login}];
-      IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name='${login}_retention') DROP LOGIN [${login}_retention];`);
+      IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name='${login}_retention') DROP LOGIN [${login}_retention];
+      IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name='${login}_runtime') DROP LOGIN [${login}_runtime];`);
     await master.close();
   }
 });
