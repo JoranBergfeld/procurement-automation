@@ -4,12 +4,13 @@ import type { DatabaseSync } from "node:sqlite";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { evaluationAgent, type EvaluationAssessment } from "../agent-runtime/evaluation.ts";
 import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun } from "../agent-runtime/runtime.ts";
+import { seedReviewTenders, tenderRoute } from "./review-tenders.ts";
 import { hasPendingOfferActions } from "./offers.ts";
 
 type Row = Record<string, any>;
-const caseId = "SYN-REVIEW-001";
-const officer = "officer-case-001";
-const criteriaVersion = "criteria-review-v1";
+const defaultTender = "SYN-REVIEW-001";
+// A record reference an officer may assign instead of a generated identifier; it never changes what the record binds to.
+export const recordReference = /^[A-Za-z][A-Za-z0-9-]{2,79}$/;
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -47,41 +48,25 @@ export function initReviews(db: DatabaseSync): void {
   if (!columns.some((column) => column.name === "agent_run_id")) {
     db.exec("ALTER TABLE offer_reviews ADD COLUMN agent_run_id TEXT");
   }
-  db.prepare(`INSERT OR IGNORE INTO review_procedures VALUES
-    (?, '2020-05-01T09:00:00.000Z', ?, 'Synthetic specification and price criteria',
-     '2020-04-01T00:00:00.000Z', NULL, NULL)`).run(caseId, criteriaVersion);
-  const fixtures = [
-    ["org-amber-pine", "offer-A-v1", "SYNTH-CONFIDENTIAL-A-OLD", 0, "evidence-A-v1"],
-    ["org-amber-pine", "offer-A-v2", "SYNTH-CONFIDENTIAL-A-CURRENT", 1, "evidence-A-v2"],
-    ["org-silver-birch", "offer-B-v1", "SYNTH-CONFIDENTIAL-B-CURRENT", 1, "evidence-B-v1"],
-  ] as const;
-  for (const [supplier, version, content, current, evidence] of fixtures) {
-    db.prepare(`INSERT OR IGNORE INTO offer_versions VALUES (?, ?, ?, ?, 50000, 'accepted', ?)`)
-      .run(caseId, supplier, version, content, current);
-    const actionId = `fixture-${version}`;
-    db.prepare(`INSERT OR IGNORE INTO offer_submissions
-      (action_id, tender_id, supplier_org, actor_id, offer_version, signed_version, amount_eur, payload,
-      evidence_ids_json, request_hash, status, accepted, signature_mode, secondary_confirmation,
-      confirmation_within_timeout, acknowledged, reason, created_at, action_kind)
-      VALUES (?, ?, ?, 'synthetic-supplier', ?, ?, 50000, ?, ?, 'fixture', 'accepted', 1,
-      'simulated', 'positive-simulated', 1, 1, '', '2020-04-30T00:00:00.000Z', 'submit')`)
-      .run(actionId, caseId, supplier, version, version, content, JSON.stringify([evidence]));
-    const snapshot = `Synthetic evidence for ${version}`;
-    db.prepare("INSERT OR IGNORE INTO offer_submission_evidence VALUES (?, ?, ?, ?)")
-      .run(actionId, evidence, snapshot, createHash("sha256").update(snapshot).digest("hex"));
-  }
+  // What each review request was given: nothing while the tender is sealed, a context hash once it is opened.
+  db.exec(`CREATE TABLE IF NOT EXISTS review_context_requests (
+    id INTEGER PRIMARY KEY, tender_id TEXT NOT NULL, supplier_org TEXT NOT NULL, offer_version TEXT NOT NULL,
+    requested_by TEXT NOT NULL, requested_at TEXT NOT NULL, opened INTEGER NOT NULL, outcome TEXT NOT NULL,
+    review_context_sha256 TEXT
+  )`);
+  seedReviewTenders(db);
 }
 
-function currentOffer(db: DatabaseSync, supplier: string, version: string): Row | undefined {
+function currentOffer(db: DatabaseSync, caseId: string, supplier: string, version: string): Row | undefined {
   return db.prepare(`SELECT * FROM offer_versions WHERE tender_id = ? AND supplier_org = ?
     AND offer_version = ? AND current = 1 AND status = 'accepted'`).get(caseId, supplier, version) as Row | undefined;
 }
 
-function evidenceFor(db: DatabaseSync, supplier: string, version: string): Row[] | null {
+function evidenceFor(db: DatabaseSync, caseId: string, supplier: string, version: string): Row[] | null {
   const submission = db.prepare(`SELECT action_id, evidence_ids_json, signed_version, payload, amount_eur FROM offer_submissions WHERE tender_id = ?
     AND supplier_org = ? AND offer_version = ? AND accepted = 1 AND action_kind = 'submit'
     ORDER BY created_at DESC, action_id DESC LIMIT 1`).get(caseId, supplier, version) as Row | undefined;
-  const offer = currentOffer(db, supplier, version);
+  const offer = currentOffer(db, caseId, supplier, version);
   if (!submission || !offer || submission.signed_version !== version ||
     submission.payload !== offer.content || submission.amount_eur !== offer.amount_eur) return null;
   const refs = JSON.parse(String(submission.evidence_ids_json)) as string[];
@@ -100,6 +85,7 @@ function contextHash(offer: Row, procedure: Row, evidence: Row[]): string {
 }
 
 function reviewIsStale(db: DatabaseSync, review: Row): boolean {
+  const caseId = String(review.tender_id);
   const procedure = db.prepare("SELECT * FROM review_procedures WHERE tender_id = ?").get(caseId) as Row;
   const later = db.prepare(`SELECT 1 FROM offer_reviews WHERE tender_id = ? AND supplier_org = ?
     AND offer_version = ? AND criteria_version = ? AND id > ? AND status NOT IN ('pending', 'rejected-stale') LIMIT 1`)
@@ -108,10 +94,10 @@ function reviewIsStale(db: DatabaseSync, review: Row): boolean {
     AND offer_version = ? AND criteria_version = ? AND assessment_type = 'manual' LIMIT 1`)
     .get(caseId, review.supplier_org, review.offer_version, review.criteria_version);
   const officerAssessment = db.prepare(`SELECT 1 FROM award_assessments
-    WHERE supplier_org = ? AND offer_version = ? AND review_cutoff >= ? LIMIT 1`)
-    .get(review.supplier_org, review.offer_version, review.id);
-  const offer = currentOffer(db, review.supplier_org, review.offer_version);
-  const evidence = evidenceFor(db, review.supplier_org, review.offer_version);
+    WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND review_cutoff >= ? LIMIT 1`)
+    .get(caseId, review.supplier_org, review.offer_version, review.id);
+  const offer = currentOffer(db, caseId, review.supplier_org, review.offer_version);
+  const evidence = evidenceFor(db, caseId, review.supplier_org, review.offer_version);
   return !procedure.opened_at || !offer || !evidence || review.criteria_version !== procedure.criteria_version ||
     !!later || !!manual || !!officerAssessment || contextHash(offer, procedure, evidence) !== review.context_hash;
 }
@@ -133,7 +119,7 @@ function publicReview(row: Row, selectedId?: string): Row {
   };
 }
 
-export function reviewState(db: DatabaseSync): Row {
+export function reviewState(db: DatabaseSync, caseId: string = defaultTender): Row {
   const procedure = db.prepare("SELECT * FROM review_procedures WHERE tender_id = ?").get(caseId) as Row;
   const offers = db.prepare(`SELECT * FROM offer_versions
     WHERE tender_id = ? AND status = 'accepted' AND current = 1 ORDER BY supplier_org`).all(caseId) as Row[];
@@ -144,7 +130,7 @@ export function reviewState(db: DatabaseSync): Row {
       r.offer_version === offer.offer_version && r.criteria_version === procedure.criteria_version &&
       !["pending", "rejected-stale"].includes(r.status));
     const latest = matching.at(-1);
-    const evidence = evidenceFor(db, offer.supplier_org, offer.offer_version);
+    const evidence = evidenceFor(db, caseId, offer.supplier_org, offer.offer_version);
     const valid = !!latest && !!evidence && contextHash(offer, procedure, evidence) === latest.context_hash;
     const chosen = valid && ["completed", "manual-assessment-completed"].includes(latest.status) ? latest : undefined;
     if (chosen) selected.add(chosen.review_id);
@@ -167,10 +153,14 @@ export async function handleReviews(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
   inference: InferenceClient = createInferenceClientFromEnv(),
 ): Promise<boolean> {
-  const prefix = `/officer/cases/${caseId}/reviews`;
-  const audit = url.pathname === `/audit/reviews/${caseId}`;
-  if (!audit && url.pathname !== prefix && !url.pathname.startsWith(`${prefix}/`)) return false;
-  if ((audit && user !== "auditor-limit-001") || (!audit && user !== officer)) {
+  const route = tenderRoute(url.pathname, "reviews", "reviews");
+  if (!route) return false;
+  const { tender, prefix, audit } = route;
+  const caseId = tender.id;
+  const officer = tender.officer;
+  // Read-only viewers see the review state; only the tender's officer acts and only its auditors read the export.
+  const viewer = !audit && req.method === "GET" && url.pathname === prefix && tender.viewers.includes(user);
+  if ((audit && !tender.reviewAuditors.includes(user)) || (!audit && user !== officer && !viewer)) {
     json(res, 403, { status: "denied" }); return true;
   }
   const procedure = db.prepare("SELECT * FROM review_procedures WHERE tender_id = ?").get(caseId) as Row;
@@ -185,7 +175,15 @@ export async function handleReviews(
       .run(now, user, caseId);
     json(res, 201, { status: "opened", opened_at: now }); return true;
   }
-  if (!procedure.opened_at) { json(res, 409, { status: "sealed" }); return true; }
+  if (audit && req.method === "GET") { json(res, 200, { ...reviewState(db, caseId), context_requests: contextRequests(db, caseId) }); return true; }
+  if (!procedure.opened_at) {
+    // A review requested before opening is refused and recorded with what the reviewer was given: nothing.
+    if (req.method === "POST" && [`${prefix}/agent`, `${prefix}/start`, `${prefix}/manual`].includes(url.pathname)) {
+      const requested = await form(req);
+      logContextRequest(db, caseId, requested.get("supplier_organisation") ?? "", requested.get("offer_version") ?? "", user, false, "sealed", null);
+    }
+    json(res, 409, { status: "sealed" }); return true;
+  }
   const agentRoute = new RegExp(`^${prefix}/agent/([0-9a-f-]+)(?:/(decision|apply|qualification))?$`).exec(url.pathname);
   const agentReview = agentRoute && db.prepare("SELECT * FROM offer_reviews WHERE agent_run_id = ? AND tender_id = ?")
     .get(agentRoute[1], caseId) as Row | undefined;
@@ -196,7 +194,7 @@ export async function handleReviews(
       output: run.output_json ? JSON.parse(run.output_json) : null }); return true;
   }
   if (req.method === "GET" && (audit || url.pathname === prefix)) {
-    json(res, 200, reviewState(db)); return true;
+    json(res, 200, reviewState(db, caseId)); return true;
   }
   if (req.method !== "POST" || audit) { json(res, 405, { status: "method-not-allowed" }); return true; }
   const values = await form(req);
@@ -234,10 +232,10 @@ export async function handleReviews(
   if (url.pathname === `${prefix}/agent`) {
     const supplier = values.get("supplier_organisation") ?? "";
     const version = values.get("offer_version") ?? "";
-    const offer = currentOffer(db, supplier, version);
-    const evidence = offer && evidenceFor(db, supplier, version);
+    const offer = currentOffer(db, caseId, supplier, version);
+    const evidence = offer && evidenceFor(db, caseId, supplier, version);
     if (!offer || !evidence) { json(res, 409, { status: "current-offer-or-evidence-unavailable" }); return true; }
-    if (procedure.criteria_text !== "Synthetic specification and price criteria" || procedure.criteria_version !== criteriaVersion) {
+    if (procedure.criteria_text !== tender.criteriaText || procedure.criteria_version !== tender.criteriaVersion) {
       json(res, 409, { status: "unsupported-published-criteria" }); return true;
     }
     if (db.prepare(`SELECT 1 FROM offer_reviews WHERE tender_id = ? AND supplier_org = ?
@@ -245,7 +243,9 @@ export async function handleReviews(
       .get(caseId, supplier, version, procedure.criteria_version)) {
       json(res, 409, { status: "manual-assessment-final" }); return true;
     }
-    const id = randomUUID();
+    const id = reference(db, values);
+    if (!id) { json(res, 409, { status: "review-reference-invalid-or-already-used" }); return true; }
+    logContextRequest(db, caseId, supplier, version, user, true, "context-delivered", contextHash(offer, procedure, evidence));
     db.prepare(`INSERT INTO offer_reviews (review_id, tender_id, supplier_org, offer_version, criteria_version,
       evidence_refs_json, assessment_type, status, reviewer_id, started_at, context_hash, started_by)
       VALUES (?, ?, ?, ?, ?, ?, 'automated', 'pending', 'agent:evaluation', ?, ?, ?)`)
@@ -264,8 +264,8 @@ export async function handleReviews(
   if (url.pathname === `${prefix}/start` || url.pathname === `${prefix}/manual`) {
     const supplier = values.get("supplier_organisation") ?? "";
     const version = values.get("offer_version") ?? "";
-    const offer = currentOffer(db, supplier, version);
-    const evidence = offer && evidenceFor(db, supplier, version);
+    const offer = currentOffer(db, caseId, supplier, version);
+    const evidence = offer && evidenceFor(db, caseId, supplier, version);
     if (!offer || !evidence) { json(res, 409, { status: "current-offer-or-evidence-unavailable" }); return true; }
     const previous = db.prepare(`SELECT * FROM offer_reviews WHERE tender_id = ? AND supplier_org = ?
       AND offer_version = ? AND criteria_version = ? ORDER BY id DESC`).all(caseId, supplier, version, procedure.criteria_version) as Row[];
@@ -281,7 +281,9 @@ export async function handleReviews(
       !rationale || JSON.stringify(suppliedRefs) !== JSON.stringify(refs))) {
       json(res, 409, { status: "manual-assessment-not-permitted" }); return true;
     }
-    const id = randomUUID();
+    const id = reference(db, values);
+    if (!id) { json(res, 409, { status: "review-reference-invalid-or-already-used" }); return true; }
+    if (!manual) logContextRequest(db, caseId, supplier, version, user, true, "context-delivered", contextHash(offer, procedure, evidence));
     db.prepare(`INSERT INTO offer_reviews (review_id, tender_id, supplier_org, offer_version, criteria_version,
       evidence_refs_json, assessment_type, status, reviewer_id, started_at, completed_at, rationale_ref, context_hash,
       prior_review_id, prior_review_status, started_by, completed_by)
@@ -297,7 +299,7 @@ export async function handleReviews(
     });
     return true;
   }
-  const completion = new RegExp(`^${prefix}/([0-9a-f-]+)/complete$`).exec(url.pathname);
+  const completion = new RegExp(`^${prefix}/([A-Za-z0-9-]+)/complete$`).exec(url.pathname);
   if (completion) {
     const review = db.prepare("SELECT * FROM offer_reviews WHERE review_id = ? AND tender_id = ?")
       .get(completion[1], caseId) as Row | undefined;
@@ -313,4 +315,28 @@ export async function handleReviews(
     return true;
   }
   json(res, 404, { status: "not-found" }); return true;
+}
+
+/** The identifier of a new review: the officer's own reference when one is given and free, otherwise generated. */
+function reference(db: DatabaseSync, values: URLSearchParams): string | null {
+  const given = values.get("review_reference")?.trim();
+  if (!given) return randomUUID();
+  if (!recordReference.test(given) || db.prepare("SELECT 1 FROM offer_reviews WHERE review_id = ?").get(given)) return null;
+  return given;
+}
+
+function logContextRequest(db: DatabaseSync, caseId: string, supplier: string, version: string, user: string,
+  opened: boolean, outcome: string, contextSha256: string | null): void {
+  db.prepare(`INSERT INTO review_context_requests (tender_id, supplier_org, offer_version, requested_by, requested_at,
+    opened, outcome, review_context_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(caseId, supplier, version, user, new Date().toISOString(), Number(opened), outcome, contextSha256);
+}
+
+function contextRequests(db: DatabaseSync, caseId: string): Row[] {
+  return (db.prepare("SELECT * FROM review_context_requests WHERE tender_id = ? ORDER BY id").all(caseId) as Row[]).map((row) => ({
+    supplier_organisation: row.supplier_org, offer_version: row.offer_version, requested_by: row.requested_by,
+    requested_at: row.requested_at, tender_opened: !!row.opened, outcome: row.outcome,
+    // The offer content, evidence and criteria given to the reviewer are never exported; a sealed request was given none.
+    review_context: row.opened ? { sha256: row.review_context_sha256 } : null,
+  }));
 }

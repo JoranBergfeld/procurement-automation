@@ -1,14 +1,15 @@
 // Read-only DEPLOY-001 evidence: reads ARM state and the promotion ledger, then derives contract selectors.
-import { existsSync, readFileSync } from "node:fs";
-import { collectEnvironment } from "../src/deployment/collector.ts";
+import { existsSync } from "node:fs";
+import { collectEnvironment, readLedgers } from "../src/deployment/collector.ts";
 import { deriveDeploymentEvidence } from "../src/deployment/observer.ts";
 import { PROMOTION_ORDER } from "../src/deployment/promotion.ts";
 import { args, confirmSubscription, fail, runner } from "./cli.mjs";
 
-const options = args({ ledger: { type: "string", default: "promotion-ledger.jsonl" }, environments: { type: "string", default: PROMOTION_ORDER.join(",") } });
+const options = args({ ledger: { type: "string", multiple: true }, environments: { type: "string", default: PROMOTION_ORDER.join(",") } });
 try {
   await confirmSubscription(options.subscription);
-  const ledger = existsSync(options.ledger) ? readFileSync(options.ledger, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+  // --ledger may repeat; named ledgers must exist. Without it, the default ledger is read when present.
+  const ledger = readLedgers(options.ledger ?? (existsSync("promotion-ledger.jsonl") ? ["promotion-ledger.jsonl"] : []));
   const environments = {};
   for (const environment of options.environments.split(",")) environments[environment] = await collectEnvironment({ runner, subscriptionId: options.subscription, environment });
   const evidence = deriveDeploymentEvidence({ ledger, environments });

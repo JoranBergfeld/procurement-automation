@@ -54,7 +54,7 @@ function database() {
   db.exec(`CREATE TABLE cases (reference TEXT PRIMARY KEY, need TEXT, creator TEXT, authorized_at_action INTEGER, created_at TEXT);
     CREATE TABLE versions (id TEXT PRIMARY KEY, case_reference TEXT, number INTEGER, quantity INTEGER, author TEXT, supersedes TEXT, created_at TEXT);
     CREATE TABLE case_limit_versions (case_reference TEXT, version_number INTEGER, version TEXT, status TEXT, policy_version TEXT, limits_json TEXT);
-    CREATE TABLE award_assessments (supplier_org TEXT, offer_version TEXT, review_cutoff INTEGER);`);
+    CREATE TABLE award_assessments (tender_id TEXT, supplier_org TEXT, offer_version TEXT, review_cutoff INTEGER);`);
   access.initAccess(db);
   offers.initOffers(db);
   reviews.initReviews(db);
