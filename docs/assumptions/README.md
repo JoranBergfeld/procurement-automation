@@ -49,6 +49,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [X-Road A2A transport](xroad-a2a-transport.md) - conditional Security Server, hosting, supplier trust and evidence assumptions; local stand-in only.
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)
 - [Synthetic tender campaign](synthetic-tender-campaign.md)
+- [System of record: ledger tables](system-of-record-ledger.md) - snapshot isolation, migration grants, global sequencing and load-test limits for #153; live verification and the agreed-peak load test pending.
 - [Review evidence delivery](review-evidence-delivery.md)
 - [Security maintenance](security-maintenance.md)
 - [Container base image and npm registry](container-base-and-registry.md)

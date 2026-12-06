@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
-import { openLocalWorkspace, type WorkspaceStore } from "../storage/workspace.ts";
+import { DURABLE_SQL_STORAGE, openLocalWorkspace, type WorkspaceStore } from "../storage/workspace.ts";
 import { openCheckpointWorkspace } from "../storage/checkpoint.ts";
 import { initializeWorkspace } from "../storage/initialize.ts";
 import { serveStoredRequest } from "../storage/http.ts";
@@ -839,11 +839,14 @@ function harnessPort(): number | undefined {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await initializeTelemetry();
   const storageMode = process.env.WORKSPACE_STORAGE ?? "sqlite";
-  if (!["sqlite", "azure-sql-checkpoint"].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
+  if (!["sqlite", ...DURABLE_SQL_STORAGE].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
   const harness = harnessPort();
   const store = storageMode === "azure-sql-checkpoint"
     ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env), initializeWorkspace)
-    : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
+    : storageMode === "azure-sql-ledger"
+      ? await (await import("../storage/ledger-store.ts")).openLedgerWorkspace(
+        await (await import("../storage/azure-sql-ledger.ts")).connectLedgerRepository(process.env), initializeWorkspace)
+      : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
   const inference = createInferenceClientFromEnv();
   const server = createOfficerServer(store, inference);
   const xroadConfigPath = process.env.XROAD_ADAPTER_CONFIG;

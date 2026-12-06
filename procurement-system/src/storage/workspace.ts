@@ -24,6 +24,14 @@ export type SecondaryConfirmation = {
   late_confirmation?: SecondaryConfirmation | null;
 };
 
+// Durable SQL storage modes: the whole-file checkpoint, and row changes committed to Azure SQL ledger tables.
+export const DURABLE_SQL_STORAGE = ["azure-sql-checkpoint", "azure-sql-ledger"] as const;
+
+/** Whether the workspace runs on durable Azure SQL storage, where acknowledgements need real evidence. */
+export function durableSqlStorage(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (DURABLE_SQL_STORAGE as readonly (string | undefined)[]).includes(env.WORKSPACE_STORAGE);
+}
+
 export interface WorkspaceStore {
   run<T>(operation: (db: DatabaseSync) => T | Promise<T>): Promise<T>;
   // Only stores with a separately committed checkpoint report what they committed.

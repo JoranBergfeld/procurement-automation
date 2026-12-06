@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { deriveDeploymentEvidence } from "../../src/deployment/observer.ts";
 import { migrations, migrationStatement } from "../../src/storage/migrations.ts";
 
+// Every migration after the bootstrap's v0, which a release applying its own migrations reports as applied.
+const applied = migrations.filter((m) => m.version > 0).map((m) => m.version);
+
 test("identity and migration selectors require SQL observations tied to each deployed managed identity", () => {
   const observed = snapshot();
   for (const [name, env] of Object.entries(observed.environments)) {
@@ -25,7 +28,7 @@ test("identity and migration selectors require SQL observations tied to each dep
   }
   for (const [env, minute] of [["test", 0], ["qualification", 10], ["prod-sim", 20]]) {
     observed.ledger.push(migrationStep(env, minute));
-    observed.environments[env].datastore.migration_runs = [migrationRun(env, minute, [1])];
+    observed.environments[env].datastore.migration_runs = [migrationRun(env, minute, applied)];
   }
   const evidence = deriveDeploymentEvidence(observed);
   assert.deepEqual(evidence["deployment.identity.isolation"], {
@@ -293,7 +296,7 @@ test("a release that applies its own migration must account for exactly those mi
           applied_by: m.version === 0 ? "bootstrap-admin" : "procurement_migration",
           applied_at: m.version === 0 ? "2026-12-03T08:00:00Z" : at(minute, 10),
           replication_confirmed_at: single ? null : at(minute, 18), image })) },
-      migration_runs: [migrationRun(name, minute, [1])],
+      migration_runs: [migrationRun(name, minute, applied)],
     };
     observed.ledger.push(migrationStep(name, minute));
   }
