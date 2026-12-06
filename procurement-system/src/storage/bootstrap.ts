@@ -30,8 +30,14 @@ function sid(clientId: string): string {
 }
 
 // WITH SID/TYPE E maps application identities by client ID, not ARM service-principal object ID.
-export async function bootstrapDatabase(pool: sql.ConnectionPool, runtimeClient: string, migrationClient: string, image: string) {
+export async function bootstrapDatabase(
+  pool: sql.ConnectionPool, runtimeClient: string, migrationClient: string, image: string, retentionClient = "",
+) {
   if (runtimeClient === migrationClient) throw new Error("Runtime and migration identities must differ");
+  if (retentionClient && [runtimeClient, migrationClient].some((client) => client.toLowerCase() === retentionClient.toLowerCase())) {
+    throw new Error("Retention identity must differ from runtime and migration");
+  }
+  if (retentionClient) sid(retentionClient);
   const checksum = createHash("sha256").update(bootstrapSchema).digest("hex");
   const history = await pool.request().query<{ checksum: string }>(
     "IF OBJECT_ID('procurement.schema_migrations') IS NOT NULL SELECT checksum FROM procurement.schema_migrations WHERE version = 0",
@@ -66,13 +72,38 @@ export async function bootstrapDatabase(pool: sql.ConnectionPool, runtimeClient:
     IF (SELECT sid FROM sys.database_principals WHERE name = 'procurement_migration') <> ${sid(migrationClient)}
       THROW 51003, 'Migration principal mismatch', 1;
     GRANT SELECT, UPDATE ON OBJECT::procurement.[checkpoint] TO procurement_runtime;
+    -- Schema-wide so the ledger tables a later migration creates are writable without another bootstrap; nothing in the
+    -- runtime grants deletes, and SQL Ledger rejects updates to the append-only change log.
+    GRANT SELECT, INSERT, UPDATE ON SCHEMA::procurement TO procurement_runtime;
+    DENY INSERT, DELETE ON OBJECT::procurement.[checkpoint] TO procurement_runtime;
+    -- Verification needs only VIEW LEDGER CONTENT; any user may generate a digest. SQL Server 2022 has no separate
+    -- GENERATE LEDGER DIGEST permission, and an unknown permission would fail this whole batch.
+    GRANT VIEW LEDGER CONTENT TO procurement_runtime;
     DENY ALTER, TAKE OWNERSHIP ON SCHEMA::procurement TO procurement_runtime;
     DENY CREATE TABLE, ALTER ANY SCHEMA, ALTER ANY USER, ALTER ANY ROLE TO procurement_runtime;
     DENY SELECT, INSERT, UPDATE, DELETE ON OBJECT::procurement.schema_migrations TO procurement_runtime;
     GRANT CREATE TABLE TO procurement_migration;
+    GRANT CREATE FUNCTION, ALTER ANY SECURITY POLICY TO procurement_migration;
+    GRANT ENABLE LEDGER TO procurement_migration;
     GRANT ALTER ON SCHEMA::procurement TO procurement_migration;
     GRANT SELECT, INSERT, UPDATE ON OBJECT::procurement.schema_migrations TO procurement_migration;
     DENY SELECT, INSERT, UPDATE, DELETE ON OBJECT::procurement.[checkpoint] TO procurement_migration;
+    IF DATABASE_PRINCIPAL_ID('procurement_retention') IS NULL CREATE ROLE procurement_retention;
+    IF OBJECT_ID('procurement.case_data_key') IS NOT NULL
+    BEGIN
+      DENY UPDATE, DELETE ON OBJECT::procurement.case_data_key TO procurement_runtime;
+      GRANT DELETE ON OBJECT::procurement.case_data_key TO procurement_retention;
+      GRANT SELECT ON OBJECT::procurement.case_data_key (expires_at) TO procurement_retention;
+    END;
   `);
+  if (retentionClient) {
+    await pool.request().batch(`
+      IF DATABASE_PRINCIPAL_ID('procurement_retention_job') IS NULL
+        CREATE USER procurement_retention_job WITH SID = ${sid(retentionClient)}, TYPE = E;
+      IF (SELECT sid FROM sys.database_principals WHERE name = 'procurement_retention_job') <> ${sid(retentionClient)}
+        THROW 51024, 'Retention principal mismatch', 1;
+      ALTER ROLE procurement_retention ADD MEMBER procurement_retention_job;
+    `);
+  }
   return { bootstrapped: true, store: "whole-sqlite-checkpoint-in-one-azure-sql-row" };
 }

@@ -16,8 +16,8 @@ describes three separate cases that one journey must cover.
 
 ## Decision
 
-- **A tender catalogue.** The review and award slices serve every tender in
-  `procurement-system/src/officer-workspace/review-tenders.ts`. `SYN-REVIEW-001` is unchanged. Each contract has its own
+- **A tender catalogue.** The review and award slices originally served the fixed tender catalogue; the fixture definitions
+  now live in `procurement-system/src/campaign/fixtures/review-tenders.ts`. `SYN-REVIEW-001` is unchanged. Each contract has its own
   fixture tender (three for AWARD-002) with its own officer, auditors and records. Award records carry a tender
   identifier; existing workspaces get the column with `SYN-REVIEW-001` as its value.
 - **Fixtures are inputs, never results.** A fixture tender seeds only what a contract names as a fixture: accepted offer
@@ -29,8 +29,11 @@ describes three separate cases that one journey must cover.
   not by the product deriving it. For AWARD-001 the contract's "assessment" identifiers name the version-bound review
   of the offer; the officer's eligibility decision and score are a separate record.
 - **Identities outside `server.ts`.** The fixture officers, auditors, viewers and supplier observers are seeded into
-  `access_people`, so parallel work on the identity table in `server.ts` does not conflict. Authority comes from the
-  tender catalogue, not from the kind stored there.
+  `access_people`, so parallel work on the identity table in `server.ts` does not conflict. Under the partial #146
+  amendment, authority also requires an active case-specific assignment and an eligible stored kind; see
+  [Fixture seed boundary](fixture-seed-boundary.md). Missing configured review procedures fail closed, including
+  for grouped audit exports, which require authorization for every configured member. This amendment awaits owner
+  ratification.
 - **Evidence the product can show honestly.** New read-only views: review requests made while sealed (with no context),
   per-offer review and eligibility state, a recommendation state with its blocking reason, rubric results per
   comparison, the deciding officer's role, one export for the AWARD-002 cases, and a supplier's own offers across

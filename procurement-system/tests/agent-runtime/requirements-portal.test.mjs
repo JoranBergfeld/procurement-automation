@@ -103,7 +103,7 @@ async function workspace(run, output = reply) {
       return { content: typeof output === "string" ? output : JSON.stringify(output), servedModel: "fake", usage: null };
     },
   };
-  const server = createOfficerServer(store, inference);
+  const server = createOfficerServer(store, inference, { syntheticHarness: true });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const base = `http://127.0.0.1:${server.address().port}`;

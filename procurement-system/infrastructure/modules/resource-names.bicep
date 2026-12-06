@@ -16,6 +16,7 @@ func environmentResourceNames(environmentName string, locations string[], suffix
     migration: empty(adoption) ? freshResourceName('id', environmentName, 'migration', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-migration'
     journey: empty(adoption) ? freshResourceName('id', environmentName, 'journey', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-journey'
     deployment: empty(adoption) ? freshResourceName('id', environmentName, 'deployment', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-deployment'
+    cost: empty(adoption) ? freshResourceName('id', environmentName, 'cost', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-cost'
   }
   regions: map(range(0, length(locations)), i => {
     network: empty(adoption) ? freshResourceName('vnet', environmentName, locations[i], suffix) : 'vnet-procurement-${environmentAbbreviation(environmentName)}-${locations[i]}'
@@ -29,6 +30,7 @@ func environmentResourceNames(environmentName string, locations string[], suffix
     journeyJob: empty(adoption) ? freshResourceName('job-j', environmentName, i == 0 ? 'pri' : 'sby', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-${i == 0 ? 'pri' : 'sby'}-journey'
     campaignJob: empty(adoption) ? freshResourceName('job-c', environmentName, i == 0 ? 'pri' : 'sby', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-${i == 0 ? 'pri' : 'sby'}-tenders'
     monitoringJob: empty(adoption) ? freshResourceName('job-m', environmentName, i == 0 ? 'pri' : 'sby', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-${i == 0 ? 'pri' : 'sby'}-monitor'
+        healthJob: empty(adoption) ? freshResourceName('job-h', environmentName, i == 0 ? 'pri' : 'sby', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-${i == 0 ? 'pri' : 'sby'}-health'
   })
   sqlServers: map(range(0, length(locations)), i =>
     empty(adoption) ? freshResourceName('sql', environmentName, i == 0 ? 'pri' : 'sby', suffix) : 'sql-procurement-${environmentAbbreviation(environmentName)}-${i == 0 ? 'pri' : 'sby'}-${i == 0 ? adoption.suffix : adoption.secondarySqlSuffix}')
@@ -40,4 +42,5 @@ func environmentResourceNames(environmentName string, locations string[], suffix
     'probe-mig': empty(adoption) ? freshResourceName('job-pm', environmentName, '', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-probe-mig'
   }
   actionGroup: empty(adoption) ? freshResourceName('ag', environmentName, 'owner', suffix) : 'ag-procurement-${environmentAbbreviation(environmentName)}-${adoption.suffix}-owner'
+  costJob: empty(adoption) ? freshResourceName('job-c', environmentName, '', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-cost'
 }

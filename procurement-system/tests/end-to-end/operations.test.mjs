@@ -12,12 +12,12 @@ async function workspace(run) {
   const dir = join(root, `.operations-test-${process.pid}-${Date.now()}`);
   await mkdir(dir);
   const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
-    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: join(dir, "cases.sqlite") },
+    cwd: root, env: { ...process.env, PORT: "0", HARNESS_PORT: "0", CASE_DB: join(dir, "cases.sqlite") },
     stdio: ["ignore", "pipe", "inherit"],
   });
   try {
     const [chunk] = await once(server.stdout, "data");
-    await run(`http://127.0.0.1:${JSON.parse(chunk.toString()).port}`);
+    await run(`http://127.0.0.1:${JSON.parse(chunk.toString()).harness_port}`);
   } finally {
     if (server.exitCode === null) { server.kill(); await once(server, "exit"); }
     await rm(dir, { recursive: true, force: true });

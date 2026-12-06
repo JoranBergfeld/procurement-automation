@@ -25,3 +25,24 @@ pending owner ratification.
    fail to reach an available responder. **Validation owner:** procurement
    operations owner. **Trigger:** agreed 24/7 routing and a receipt/failover
    drill before operational acceptance.
+4. Two failed five-minute probes in ten minutes mean a component or flow is
+   unhealthy, and one means degraded. **Evidence:** the drills show the
+   threshold raises the alert; no outage data calibrates it. **Impact:** a
+   single transient failure pages at severity 3. **Validation owner:**
+   procurement operations owner. **Trigger:** review of probe failure rates
+   after promotion.
+5. A successful authenticated read of a flow's page shows the flow is being
+   served. **Inference:** reads share the app, identity, SQL and vault path with
+   the writes. **Impact:** a write-only fault (for example a constraint or Foundry
+   call failure) isn't seen by the probe. **Validation owner:** procurement
+   application owner. **Trigger:** design of a safe bounded write probe.
+6. X-Road and Fabric refresh aren't deployed, and the single-region test
+   environment has no failover partner. **Evidence:** the X-Road adapter is a
+   local prototype and Fabric refresh is operator-run. **Impact:** these
+   components show `not-deployed` and their drills prove only the alert path.
+   **Validation owner:** procurement application owner. **Trigger:** either
+   integration is deployed, or a multi-region drill environment is approved.
+7. Leaving test's flows unknown on the schedule is acceptable to avoid keeping a
+   scale-to-zero app warm. **Impact:** test's region can't roll up to healthy.
+   **Validation owner:** procurement operations owner. **Trigger:** a cost
+   decision on keeping test warm.

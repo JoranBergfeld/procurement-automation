@@ -1,11 +1,60 @@
 # Negotiation policy
 
+## 2026-12-06: documented assumptions replace legal review as the gate's basis
+
+**Status:** User-directed. Delegated implementation details are pending
+owner ratification. This is not a legal approval and records none.
+
+**Context.** The owner directed, relayed on #142: "Let's not count on any
+legal review to be done. Let's write our assumptions and not have it block
+our work." Until now the code and records treated a pending qualified legal
+review as the precondition for negotiation.
+
+**Decision.** Under `RHS-2026-11-v1`, negotiation in the synthetic workspace
+is permitted on the basis of the legal interpretations written down in the
+[assumptions record](../assumptions/negotiation-policy.md). Each is labelled
+"assumed in lieu of legal review — not legal approval". A legal review is no
+longer awaited before work proceeds. It remains pending, and nothing records
+it as given.
+
+Implementation decisions made under delegation:
+
+1. **Switchable by configuration.** `NEGOTIATION_LEGAL_BASIS` selects the
+   basis. `documented-assumptions` (the default) permits negotiation under the
+   rules. `disabled` blocks every position. Any other value, including an empty
+   string, is treated as `unrecognised` and blocks. No value asserts a legal
+   approval.
+2. **Recorded in policy evidence.** The negotiation evidence shows the
+   current `legal_basis`: mode, configured value, label, assumptions record,
+   `legal_review: pending` and `approval: null`. Every sent position and every
+   blocked attempt stores the basis in force at that moment. The stored
+   policy keeps `review_status: synthetic-policy-pending-legal-review` and
+   positions keep `legal_status` with that value, because the review is in
+   fact still pending. Keeping the stored rules unchanged also avoids
+   invalidating existing envelopes.
+3. **Non-synthetic data stays blocked, for a different reason.** The rule
+   set now blocks non-synthetic use with "non-synthetic data handling is not
+   supported". That boundary belongs to the runtime data-handling controls,
+   which refuse any mode other than `synthetic-only`, not to legal review.
+4. **Uncovered procedures stay blocked as outside the assumptions.**
+   Procedures marked `pending-review` were not analysed well enough to write
+   an assumption (research §15 item 14). The gate reports them as "not covered
+   by the documented assumptions". Covering one needs a new assumption and a
+   new rule version, not a legal sign-off.
+
+**Consequences.** Work on negotiation is no longer blocked by #192.
+Negotiation still needs every recorded fact, buyer rule and envelope check
+it needed before. If an assumption is shown to be wrong, set
+`NEGOTIATION_LEGAL_BASIS=disabled` and amend the rules. Real-procurement use
+still requires the data-handling controls to change, and a legal review is
+still advisable before that.
+
 ## 2026-12-06: live versioned rules for #142
 
 **Status:** Synthetic implementation under delegation, pending owner
-ratification and qualified legal review. This supersedes the fixture-bound
-implementation decisions below, not the legal-review requirement. This is not
-permission for real procurement. The owner-only review is tracked in
+ratification. Its legal-review precondition is superseded by the decision
+above. This is not permission for real procurement. Owner follow-ups are
+tracked in
 [#192](https://github.com/JoranBergfeld/procurement-automation/issues/192).
 
 The rule set in
@@ -234,9 +283,11 @@ These were made within the delegated scope to deliver the decision above.
   an officer asks for.
 - Extending negotiation to another procedure type, another term or free-text
   messages needs a new decision here and a new policy version.
-- Nothing here makes real negotiation lawful. Before any non-synthetic use a
-  qualified lawyer must review the rules and the
-  [assumptions](../assumptions/negotiation-policy.md).
+- Nothing here makes real negotiation lawful. Non-synthetic use is blocked by
+  the data-handling controls. A qualified legal review of the rules and the
+  [assumptions](../assumptions/negotiation-policy.md) is advisable before that
+  boundary changes; it no longer gates the synthetic work (see the top
+  section).
 
 ## Open questions
 

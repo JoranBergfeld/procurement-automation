@@ -1,84 +1,12 @@
 import { createHash } from "node:crypto";
-import { recordOfferReplay } from "./supplier-observations.ts";
+import { offerReadiness, recordOfferReplay } from "./supplier-observations.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { authorization, gatewayMember, recordOfferView, supplierIdentity, xroadAuthorization } from "./access.ts";
-import { REVIEW_TENDERS, reviewTender } from "./review-tenders.ts";
+import { activeAssignment, authorization, gatewayMember, recordOfferView, supplierIdentity, xroadAuthorization } from "./access.ts";
 import { deferUntilSecondaryConfirmation, releaseAfterSecondaryConfirmation, type ConfirmationHold } from "../storage/http.ts";
-import type { SecondaryConfirmation } from "../storage/workspace.ts";
+import { durableSqlStorage, type SecondaryConfirmation } from "../storage/workspace.ts";
 
 type Row = Record<string, any>;
-
-const tenders = [
-  { id: "SYN-LIMIT-001", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine", "org-silver-birch"] },
-  { id: "SYN-LIMIT-002", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine", "org-silver-birch"] },
-  { id: "SYN-VARIANTS-001", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine"] },
-  { id: "SYN-REVIEW-001", deadline: "2020-05-01T09:00:00.000Z", organisations: ["org-amber-pine", "org-silver-birch"] },
-  // The regional-confirmation exercise has tenders of its own, named as its contracts name them, so its records
-  // carry those names and no other scenario's fixture is relabelled. Supplier A is Amber Pine.
-  { id: "GEO-T1", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine"] },
-  { id: "GEO-T2", deadline: "2099-12-31T23:59:59.000Z", organisations: ["org-amber-pine"] },
-];
-const GEO_TENDERS = ["GEO-T1", "GEO-T2"];
-
-const initialVersions = [
-  {
-    tender: "SYN-LIMIT-001", organisation: "org-amber-pine", version: "offer-A-v1",
-    content: "SYNTHETIC-CONFIDENTIAL-OFFER-A-7f31c4", amount: 50000, status: "draft",
-  },
-  {
-    tender: "SYN-LIMIT-001", organisation: "org-amber-pine", version: "offer-A-v2",
-    content: "SYNTHETIC-OFFER-A-V2", amount: 51000, status: "draft",
-  },
-  {
-    tender: "SYN-LIMIT-001", organisation: "org-amber-pine", version: "offer-A-match-v1",
-    content: "MATCH001-SUPPLIER-A-OFFER-9C21", amount: 50500, status: "draft",
-  },
-  {
-    tender: "SYN-LIMIT-001", organisation: "org-silver-birch", version: "offer-B-v1",
-    content: "SYNTHETIC-CONFIDENTIAL-OFFER-B-2a90d6", amount: 51000, status: "accepted",
-  },
-  {
-    tender: "SYN-LIMIT-002", organisation: "org-amber-pine", version: "offer-C-v1",
-    content: "SYNTHETIC-CONFIDENTIAL-OFFER-C-5c8e12", amount: 52000, status: "accepted",
-  },
-  {
-    tender: "SYN-LIMIT-002", organisation: "org-amber-pine", version: "offer-C-v2",
-    content: "SYNTHETIC-CONFIDENTIAL-OFFER-C-REV2-1d6b73", amount: 53000, status: "draft",
-  },
-  {
-    tender: "SYN-LIMIT-002", organisation: "org-amber-pine", version: "offer-C-v3",
-    content: "SYNTHETIC-CONFIDENTIAL-OFFER-C-RESUBMIT-6b9f82", amount: 54000, status: "draft",
-  },
-  {
-    tender: "SYN-LIMIT-002", organisation: "org-silver-birch", version: "offer-D-v1",
-    content: "SYNTHETIC-CONFIDENTIAL-OFFER-D-b49f20", amount: 54000, status: "accepted",
-  },
-  { tender: "GEO-T1", organisation: "org-amber-pine", version: "A1", content: "SYNTHETIC-GEO-T1-OFFER-A1-4c7d19", amount: 40000, status: "draft" },
-  { tender: "GEO-T2", organisation: "org-amber-pine", version: "A0", content: "SYNTHETIC-GEO-T2-OFFER-A0-91be05", amount: 40000, status: "accepted" },
-  { tender: "GEO-T2", organisation: "org-amber-pine", version: "A1", content: "SYNTHETIC-GEO-T2-OFFER-A1-2f6a3c", amount: 41000, status: "draft" },
-];
-
-const evidenceFixtures = [
-  ["SYN-LIMIT-001", "org-amber-pine", "offer-A-v1", "evidence-A-v1-spec", "Synthetic A specification evidence", 1],
-  ["SYN-LIMIT-001", "org-amber-pine", "offer-A-v1", "evidence-A-v1-price", "Synthetic A price evidence", 1],
-  ["SYN-LIMIT-001", "org-amber-pine", "offer-A-v2", "evidence-A-v2-spec", "Synthetic A revised evidence", 1],
-  ["SYN-LIMIT-001", "org-amber-pine", "offer-A-match-v1", "evidence-A-match-spec", "Synthetic matched-journey specification", 1],
-  ["SYN-LIMIT-001", "org-amber-pine", "offer-A-match-v1", "evidence-A-match-price", "Synthetic matched-journey price", 1],
-  ["SYN-LIMIT-001", "org-silver-birch", "offer-B-v1", "evidence-B-v1-spec", "Synthetic B specification evidence", 1],
-  ["SYN-LIMIT-001", "org-silver-birch", "offer-B-v1", "evidence-B-v1-price", "Synthetic B price evidence", 1],
-  ["SYN-LIMIT-002", "org-amber-pine", "offer-C-v2", "evidence-C-v2-spec", "Synthetic C specification evidence", 1],
-  ["SYN-LIMIT-002", "org-amber-pine", "offer-C-v2", "evidence-C-v2-price", "Synthetic C price evidence", 1],
-  ["SYN-LIMIT-002", "org-amber-pine", "offer-C-v2", "evidence-C-v2-inaccessible", "Synthetic inaccessible C evidence", 0],
-  ["SYN-LIMIT-002", "org-amber-pine", "offer-C-v3", "evidence-C-v3-spec", "Synthetic C resubmission specification", 1],
-  ["SYN-LIMIT-002", "org-amber-pine", "offer-C-v3", "evidence-C-v3-price", "Synthetic C resubmission price", 1],
-  ["SYN-LIMIT-002", "org-silver-birch", "offer-D-v1", "evidence-D-v1-spec", "Synthetic D specification evidence", 1],
-  ["SYN-LIMIT-002", "org-silver-birch", "offer-D-v1", "evidence-D-v1-price", "Synthetic D price evidence", 1],
-  ["GEO-T1", "org-amber-pine", "A1", "evidence-GEO-T1-A1-spec", "Synthetic GEO-T1 A1 specification evidence", 1],
-  ["GEO-T1", "org-amber-pine", "A1", "evidence-GEO-T1-A1-price", "Synthetic GEO-T1 A1 price evidence", 1],
-  ["GEO-T2", "org-amber-pine", "A1", "evidence-GEO-T2-A1-spec", "Synthetic GEO-T2 A1 specification evidence", 1],
-  ["GEO-T2", "org-amber-pine", "A1", "evidence-GEO-T2-A1-price", "Synthetic GEO-T2 A1 price evidence", 1],
-] as const;
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -119,7 +47,7 @@ const PENDING = "pending-confirmation";
  * storage acknowledges only under an explicitly declared deployment mode; anything else fails closed.
  */
 export function offerConfirmationPolicy(env: NodeJS.ProcessEnv = process.env): OfferConfirmationPolicy {
-  if (env.WORKSPACE_STORAGE !== "azure-sql-checkpoint") return { kind: "simulated" };
+  if (!durableSqlStorage(env)) return { kind: "simulated" };
   const positive = (value: string | undefined, fallback: number) => {
     const parsed = Number(value ?? fallback);
     return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
@@ -137,7 +65,7 @@ export function offerConfirmationPolicy(env: NodeJS.ProcessEnv = process.env): O
 
 function attemptResponse(attempt: Row): Record<string, unknown> {
   // An acknowledgement carried into durable storage is honoured only with an actual receipt or the declared single-region mode.
-  const unproven = process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint" && !!attempt.acknowledged &&
+  const unproven = durableSqlStorage() && !!attempt.acknowledged &&
     ![GEO_CONFIRMED, SINGLE_REGION].includes(String(attempt.secondary_confirmation));
   return {
     action_id: attempt.action_id,
@@ -168,15 +96,20 @@ function supplierEvidence(db: DatabaseSync, caseId: string, organisation: string
   return {
     case_id: caseId,
     supplier_organisation: organisation,
-    readiness: caseId === "SYN-VARIANTS-001" ? "unsupported-offer-variants-stop-and-escalate-before-proceeding" : "ready",
+    readiness: offerReadiness(db, caseId),
     offers: offers.map(({ supplier_org: _owner, ...offer }) => ({ ...offer, current: !!offer.current })),
     submissions: attempts.map(attemptResponse),
   };
 }
 
 export const GEO_AUDITOR = "auditor-geo-001";
-function auditorFor(caseId: string): string {
-  return GEO_TENDERS.includes(caseId) ? GEO_AUDITOR : caseId === "SYN-LIMIT-001" ? "auditor-limit-001" : "auditor-limit-002";
+
+function offerPermission(
+  db: DatabaseSync, user: string, caseId: string, action: "audit-offers" | "view-deadline-snapshot" | "view-offer-readiness",
+): boolean {
+  const kind = supplierIdentity(db, user)?.kind;
+  return (action === "audit-offers" ? kind === "auditor" : action === "view-offer-readiness"
+    ? kind === "officer" : kind === "officer" || kind === "auditor") && activeAssignment(db, user, caseId, action);
 }
 
 function protectedEvidence(db: DatabaseSync, attempt: Row): Record<string, unknown> {
@@ -253,41 +186,13 @@ export function initOffers(db: DatabaseSync): void {
     id INTEGER PRIMARY KEY, tender_id TEXT NOT NULL, hold_ms INTEGER NOT NULL, deadline_after_commit_ms INTEGER,
     snapshot_after_commit_ms INTEGER, set_by TEXT NOT NULL, set_at TEXT NOT NULL, consumed_by_action TEXT, consumed_at TEXT
   );
+  CREATE TABLE IF NOT EXISTS offer_exercise_tenders (
+    tender_id TEXT PRIMARY KEY
+  );
   CREATE TABLE IF NOT EXISTS offer_snapshot_evaluations (
     id INTEGER PRIMARY KEY, tender_id TEXT NOT NULL, trigger TEXT NOT NULL, as_of TEXT NOT NULL, deadline_at TEXT,
     snapshot_final INTEGER NOT NULL, reason TEXT, pending_json TEXT NOT NULL
   )`);
-  const tender = db.prepare("INSERT OR IGNORE INTO offer_tenders VALUES (?, ?, 1)");
-  const membership = db.prepare("INSERT OR IGNORE INTO offer_supplier_memberships VALUES (?, ?)");
-  for (const fixture of tenders) {
-    tender.run(fixture.id, fixture.deadline);
-    for (const organisation of fixture.organisations) membership.run(fixture.id, organisation);
-  }
-  const procedure = db.prepare("INSERT OR IGNORE INTO offer_procedure VALUES (?, ?, ?)");
-  procedure.run("SYN-LIMIT-001", 0, 0);
-  procedure.run("SYN-LIMIT-002", 0, 1);
-  procedure.run("SYN-VARIANTS-001", 1, 0);
-  // The exercise contracts state that permissions, evidence and applicable checks are satisfied, so these tenders
-  // are seeded with published case limits instead of an officer publishing them in the journey.
-  for (const id of GEO_TENDERS) {
-    procedure.run(id, 0, 0);
-    db.prepare("INSERT OR IGNORE INTO cases VALUES (?, 'Synthetic regional-confirmation exercise tender', 'geo-exercise-fixture', 1, ?)")
-      .run(id, "2026-01-01T00:00:00.000Z");
-    db.prepare(`INSERT OR IGNORE INTO case_limit_versions VALUES (?, 1, 'geo-exercise-limits-v1', 'published', 'geo-exercise-policy',
-      'synthetic-exercise-fixture', '2026-01-01', '{"maximum_total_value_eur":85000}', '{}', NULL, 'geo-exercise-fixture', ?)`)
-      .run(id, "2026-01-01T00:00:00.000Z");
-  }
-  const version = db.prepare(`INSERT OR IGNORE INTO offer_versions
-    (tender_id, supplier_org, offer_version, content, amount_eur, status, current)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`);
-  for (const fixture of initialVersions) version.run(
-    fixture.tender, fixture.organisation, fixture.version, fixture.content, fixture.amount, fixture.status,
-    Number(fixture.status === "accepted"),
-  );
-  const evidence = db.prepare("INSERT OR IGNORE INTO offer_evidence VALUES (?, ?, ?, ?, ?, ?)");
-  for (const [tenderId, organisation, offerVersion, evidenceId, content, available] of evidenceFixtures) {
-    evidence.run(evidenceId, tenderId, organisation, offerVersion, content, available);
-  }
 }
 
 // A simulated receipt is shown under its own name, never where a geo-secondary receipt would be read.
@@ -343,9 +248,14 @@ export function offerAudit(db: DatabaseSync, caseId: string): Record<string, unk
 export async function handleOffers(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
 ): Promise<boolean> {
-  if (req.method === "GET" && url.pathname === "/officer/cases/SYN-VARIANTS-001/offer-readiness") {
-    if (user !== "officer-case-001") json(res, 403, { status: "denied" });
-    else json(res, 200, { status: "unsupported-offer-variants-stop-and-escalate-before-proceeding" });
+  const configured = (pattern: RegExp): RegExpExecArray | null => {
+    const match = pattern.exec(url.pathname);
+    return match && db.prepare("SELECT 1 FROM offer_tenders WHERE tender_id = ?").get(match[1]) ? match : null;
+  };
+  const readinessPath = configured(/^\/officer\/cases\/([A-Za-z0-9-]+)\/offer-readiness$/);
+  if (req.method === "GET" && readinessPath) {
+    if (!offerPermission(db, user, readinessPath[1], "view-offer-readiness")) json(res, 403, { status: "denied" });
+    else json(res, 200, { status: offerReadiness(db, readinessPath[1]) });
     return true;
   }
   settleExpiredOfferActions(db);
@@ -357,7 +267,8 @@ export async function handleOffers(
     const number = (name: string) => values.has(name) && values.get(name) !== "" ? Number(values.get(name)) : null;
     const hold = number("hold_ms") ?? 0, deadlineAfter = number("deadline_after_commit_ms"), snapshotAfter = number("snapshot_after_commit_ms");
     const bounded = (value: number | null) => value === null || (Number.isSafeInteger(value) && value >= 0 && value <= MAX_EXERCISE_HOLD_MS);
-    if (!GEO_TENDERS.includes(tenderId) || !bounded(hold) || !bounded(deadlineAfter) || !bounded(snapshotAfter)) {
+    if (!db.prepare("SELECT 1 FROM offer_exercise_tenders WHERE tender_id = ?").get(tenderId) ||
+        !bounded(hold) || !bounded(deadlineAfter) || !bounded(snapshotAfter)) {
       json(res, 400, { status: "invalid-schedule" }); return true;
     }
     db.prepare(`INSERT INTO offer_exercise_schedule (tender_id, hold_ms, deadline_after_commit_ms, snapshot_after_commit_ms, set_by, set_at)
@@ -366,17 +277,17 @@ export async function handleOffers(
       deadline_after_commit_ms: deadlineAfter, snapshot_after_commit_ms: snapshotAfter });
     return true;
   }
-  // A representative's own offers across every review tender they are assigned to, never another supplier's.
+  // A representative's own offers across their assigned tenders, never another supplier's.
   if (req.method === "GET" && url.pathname === "/supplier/tenders/offers") {
     const person = supplierIdentity(db, user);
     if (person?.kind !== "representative") { json(res, 403, { status: "denied" }); return true; }
-    json(res, 200, { supplier_organisation: person.organisation, tenders: REVIEW_TENDERS
-      .filter((tender) => authorization(db, user, tender.id, "view-case") === "allowed")
-      .map((tender) => supplierEvidence(db, tender.id, person.organisation, user)) });
+    const tenders = db.prepare("SELECT tender_id FROM offer_tenders ORDER BY tender_id").all() as { tender_id: string }[];
+    json(res, 200, { supplier_organisation: person.organisation, tenders: tenders
+      .filter((tender) => authorization(db, user, tender.tender_id, "view-case") === "allowed")
+      .map((tender) => supplierEvidence(db, tender.tender_id, person.organisation, user)) });
     return true;
   }
-  const anySupplierPath = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
-  const supplierPath = anySupplierPath && (/^(SYN-LIMIT-00[12]|GEO-T[12])$/.test(anySupplierPath[1]) || reviewTender(anySupplierPath[1])) ? anySupplierPath : null;
+  const supplierPath = configured(/^\/supplier\/cases\/([A-Za-z0-9-]+)\/offers$/);
   if (req.method === "GET" && supplierPath) {
     const caseId = supplierPath[1];
     const person = supplierIdentity(db, user);
@@ -390,26 +301,25 @@ export async function handleOffers(
     return true;
   }
 
-  const auditPath = /^\/audit\/offers\/(SYN-LIMIT-00[12]|GEO-T[12])$/.exec(url.pathname);
+  const auditPath = configured(/^\/audit\/offers\/([A-Za-z0-9-]+)$/);
   if (req.method === "GET" && auditPath) {
     const caseId = auditPath[1];
-    if (user !== auditorFor(caseId)) {
+    if (!offerPermission(db, user, caseId, "audit-offers")) {
       json(res, 403, { status: "denied" });
       return true;
     }
     json(res, 200, offerAudit(db, caseId));
     return true;
   }
-  const snapshotPath = /^\/officer\/cases\/(SYN-LIMIT-00[12]|SYN-REVIEW-001|GEO-T[12])\/deadline-snapshot$/.exec(url.pathname);
+  const snapshotPath = configured(/^\/officer\/cases\/([A-Za-z0-9-]+)\/deadline-snapshot$/);
   if (req.method === "GET" && snapshotPath) {
     // The responsible officer, or the case's read-only auditor, who sees the same sealed projection.
-    if (user !== "officer-case-001" && user !== auditorFor(snapshotPath[1])) json(res, 403, { status: "denied" });
+    if (!offerPermission(db, user, snapshotPath[1], "view-deadline-snapshot")) json(res, 403, { status: "denied" });
     else json(res, 200, deadlineSnapshot(db, snapshotPath[1]));
     return true;
   }
 
-  const anyGatewayPath = /^\/gateway\/(?:v1\/)?cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
-  const gatewayPath = anyGatewayPath && (/^(SYN-LIMIT-00[12]|SYN-VARIANTS-001|GEO-T[12])$/.test(anyGatewayPath[1]) || reviewTender(anyGatewayPath[1])) ? anyGatewayPath : null;
+  const gatewayPath = configured(/^\/gateway\/(?:v1\/)?cases\/([A-Za-z0-9-]+)\/offers$/);
   if (!gatewayPath && !(supplierPath && req.method === "POST")) return false;
   const caseId = (gatewayPath ?? supplierPath)![1];
   const memberHeader = req.headers["x-mock-xroad-token"];
@@ -595,7 +505,10 @@ export function recordOfferAction(
 ): OfferActionResult {
   settleExpiredOfferActions(db);
   const procedure = db.prepare("SELECT * FROM offer_procedure WHERE tender_id = ?").get(caseId) as Row | undefined;
-  if (procedure?.requires_variants) {
+  if (!procedure) {
+    return { status: 409, body: { status: "procedure-configuration-unavailable" } };
+  }
+  if (procedure.requires_variants) {
     return { status: 409, body: { status: "unsupported-offer-variants-stop-and-escalate-before-proceeding" } };
   }
   const actionId = values.get("action_id")?.trim() ?? "";

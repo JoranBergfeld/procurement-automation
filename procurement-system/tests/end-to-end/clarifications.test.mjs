@@ -6,15 +6,16 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const commonText = "Question: What is the delivery window? Answer: Ten working days.";
 
 async function workspace(run) {
   const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
-    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:" },
+    cwd: root, env: { ...process.env, PORT: "0", HARNESS_PORT: "0", CASE_DB: ":memory:" },
     stdio: ["ignore", "pipe", "inherit"],
   });
   try {
     const [chunk] = await once(server.stdout, "data");
-    await run(`http://127.0.0.1:${JSON.parse(chunk.toString()).port}`);
+    await run(`http://127.0.0.1:${JSON.parse(chunk.toString()).harness_port}`);
   } finally {
     server.kill();
     await once(server, "exit");
@@ -31,6 +32,22 @@ async function request(base, path, identity, data) {
     redirect: "manual",
   });
 }
+
+async function clearDisclosure(base, id, questionId, text = commonText) {
+  return request(base, `/cases/${id}/clarification-clearances`, "officer-case-001", {
+    question_id: questionId, clarification: text, case_limits_version: "case-limits-v1", confirm_review: "yes",
+  });
+}
+
+test("seeded clarification identities retain their existing mock login destinations", async () => {
+  await workspace(async (base) => {
+    for (const identity of ["officer-case-001", "auditor-limit-001", "auditor-limit-002"]) {
+      const login = await fetch(`${base}/login?identity=${identity}`, { redirect: "manual" });
+      assert.equal(login.status, 303);
+      assert.equal(login.headers.get("location"), "/cases");
+    }
+  });
+});
 
 test("a reviewed common clarification reaches eligible suppliers without disclosing the original request", async () => {
   await workspace(async (base) => {
@@ -53,8 +70,9 @@ test("a reviewed common clarification reaches eligible suppliers without disclos
 
     assert.equal(question.status, 201);
     const { question_id } = await question.json();
+    assert.equal((await clearDisclosure(base, id, question_id)).status, 201);
     const approved = await request(base, `/cases/${id}/clarifications`, "officer-case-001", {
-      question_id, clarification: "Question: What is the delivery window? Answer: Ten working days.",
+      question_id, clarification: commonText,
       case_limits_version: "case-limits-v1",
     });
     assert.equal(approved.status, 201);
@@ -66,7 +84,9 @@ test("a reviewed common clarification reaches eligible suppliers without disclos
       assert.doesNotMatch(body, /PRIVATE-ORIGIN-7c91|supplier-amber-pine|org-amber-pine/);
     }
     const audit = await (await request(base, `/audit/clarifications/${id}`, "auditor-limit-001")).json();
-    assert.equal(audit.clarifications[0].approval_basis, "synthetic-fixed-clarification-v1");
+    assert.equal(audit.clarifications[0].approval_basis, "officer-reviewed-disclosure");
+    assert.equal(audit.clarifications[0].disclosure_clearance_id, audit.clearances[0].id);
+    assert.equal(audit.clearances[0].approved_by, "officer-case-001");
     assert.equal(audit.clarifications[0].policy_effective_from, "2026-01-01");
     assert.deepEqual(audit.recipients.map((item) => item.organisation).sort(), ["org-amber-pine", "org-silver-birch"]);
   });
@@ -107,8 +127,9 @@ test("unreviewed disclosure is blocked and escalated while separate safe work co
     assert.equal(evidence.attempts[0].policy_version, "policy-limits-v3");
     assert.equal((await request(base, `/audit/clarifications/${id}`, "auditor-limit-002")).status, 403);
     assert.equal((await request(base, `/cases/${id}/steps/administrative-check/complete`, "officer-case-001", {})).status, 303);
+    assert.equal((await clearDisclosure(base, id, question_id)).status, 201);
     assert.equal((await request(base, `/cases/${id}/clarifications`, "officer-case-001", {
-      question_id, clarification: "Question: What is the delivery window? Answer: Ten working days.",
+      question_id, clarification: commonText,
       case_limits_version: "case-limits-v1",
     })).status, 201);
   });
@@ -129,10 +150,11 @@ test("supplier agents only read eligible common correspondence through the scope
     });
     const { question_id } = await (await request(base, `/supplier/cases/${id}/questions`, "supplier-amber-pine",
       { text: "What is the delivery window? PRIVATE-ORIGIN" })).json();
-    await request(base, `/cases/${id}/clarifications`, "officer-case-001", {
-      question_id, clarification: "Question: What is the delivery window? Answer: Ten working days.",
+    assert.equal((await clearDisclosure(base, id, question_id)).status, 201);
+    assert.equal((await request(base, `/cases/${id}/clarifications`, "officer-case-001", {
+      question_id, clarification: commonText,
       case_limits_version: "case-limits-v1",
-    });
+    })).status, 201);
     const login = await fetch(`${base}/login?identity=agent-silver-birch-01`, { redirect: "manual" });
     const cookie = login.headers.get("set-cookie").split(";")[0];
     const token = (await (await fetch(`${base}/mock/xroad-token?member=org-silver-birch`, { headers: { cookie } })).json()).token;
@@ -149,6 +171,38 @@ test("supplier agents only read eligible common correspondence through the scope
       subject: "agent-silver-birch-01", organisation: "org-silver-birch", case: id, action: "view-case",
     });
     assert.equal((await fetch(base + path, { headers })).status, 403);
+  });
+});
+
+test("only an assigned human can explicitly review a disclosure for the current case and question", async () => {
+  await workspace(async (base) => {
+    const id = "SYN-LIMIT-001";
+    await request(base, `/limits/${id}/publish`, "officer-case-001", {
+      policy_version: "policy-limits-v3", maximum_total_value_eur: "85000", maximum_negotiation_adjustment_eur: "12000",
+    });
+    await request(base, "/access/grants", "admin-amber-pine", {
+      subject: "supplier-amber-pine", organisation: "org-amber-pine", case: id, action: "view-case",
+    });
+    const { question_id } = await (await request(base, `/supplier/cases/${id}/questions`, "supplier-amber-pine",
+      { text: "Can samples be returned?" })).json();
+    const path = `/cases/${id}/clarification-clearances`;
+    const data = { question_id, clarification: "Yes, after evaluation.", case_limits_version: "case-limits-v1" };
+    assert.equal((await request(base, path, "officer-case-001", data)).status, 400);
+    assert.equal((await request(base, path, "supplier-amber-pine", { ...data, confirm_review: "yes" })).status, 403);
+    assert.equal((await request(base, path, "officer-case-001", { ...data, case_limits_version: "stale", confirm_review: "yes" })).status, 409);
+    assert.equal((await request(base, path, "officer-case-001", { ...data, question_id: "missing", confirm_review: "yes" })).status, 409);
+    assert.equal((await request(base, path, "officer-case-001", { ...data, confirm_review: "yes" })).status, 201);
+    assert.equal((await request(base, `/cases/${id}/clarifications`, "officer-case-001", data)).status, 201);
+    const longText = "\u00e4".repeat(5000);
+    const longData = { ...data, clarification: longText };
+    assert.equal((await request(base, path, "officer-case-001", { ...longData, confirm_review: "yes" })).status, 201);
+    assert.equal((await request(base, `/cases/${id}/clarifications`, "officer-case-001", longData)).status, 201);
+    const received = await (await request(base, `/supplier/cases/${id}/clarifications`, "supplier-amber-pine")).json();
+    assert.ok(received.clarifications.some((item) => item.text === longText));
+    assert.equal((await request(base, path, "officer-case-001",
+      { ...data, clarification: "x".repeat(5001), confirm_review: "yes" })).status, 400);
+    assert.equal((await request(base, path, "officer-case-001",
+      { ...data, clarification: "x".repeat(60001), confirm_review: "yes" })).status, 413);
   });
 });
 
