@@ -45,6 +45,7 @@ const words = {
     smeResponse: "Kinnita VKE staatus selle pakkumuse jaoks", smeChoose: "Vali staatus",
     smeYes: "Jah", smeNo: "Ei", smeUnknown: "Teadmata", smeSave: "Salvesta VKE deklaratsioon",
     smeInvalid: "Vali kehtiv VKE staatus.", smeConflict: "Selle toimingu VKE kinnitus on juba salvestatud.",
+    reviews: "Vaidlustuste register",
   },
   en: {
     name: "Procurement review centre", local: "Local demonstration with fictional data, not a real procurement.",
@@ -74,6 +75,7 @@ const words = {
     smeResponse: "Reconfirm SME status for this offer", smeChoose: "Choose a status",
     smeYes: "Yes", smeNo: "No", smeUnknown: "Unknown", smeSave: "Save SME declaration",
     smeInvalid: "Choose a valid SME status.", smeConflict: "SME confirmation for this action has already been recorded.",
+    reviews: "Review-application register",
   },
 } as const;
 
@@ -109,7 +111,7 @@ function redirect(res: ServerResponse, path: string): void {
 }
 
 // `back` is where the language selector returns to. A refused POST has no page of its own, so its caller names one.
-function page(req: IncomingMessage, res: ServerResponse, status: number, title: string, content: string, role: "officer" | "supplier" | "visitor", back?: string): void {
+export function page(req: IncomingMessage, res: ServerResponse, status: number, title: string, content: string, role: "officer" | "supplier" | "visitor", back?: string): void {
   const lang = locale(req), t = words[lang];
   const path = back ?? (req.method === "GET" ? new URL(req.url ?? "/", "http://localhost").pathname : "/workspace");
   // Someone who has not entered in a role is offered only the way back to the start, never a page that would refuse them.
@@ -216,7 +218,8 @@ export async function handleWorkspace(
       <p>${t.need}: ${escape(item.need)}</p><p>${t.version}: ${escape(version.id)}</p><p>${t.quantity}: ${escape(version.quantity)}</p>
       <p role="status"${focusOutcome(req, "saved", "approved")}>${t.status}: ${approved ? t.approved : t.draft}</p>
       ${permissions.edit ? `<form method="post" action="/cases/${reference}/edit">${hidden}<label>${t.correct} <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label><button>${t.save}</button></form>` : ""}
-      ${permissions.approve && !approved ? `<form method="post" action="/cases/${reference}/approve">${hidden}<button>${t.approve}</button></form>` : ""}</section>`, "officer"); return true;
+      ${permissions.approve && !approved ? `<form method="post" action="/cases/${reference}/approve">${hidden}<button>${t.approve}</button></form>` : ""}</section>
+      ${user === "officer-case-001" ? `<p><a href="/review-applications/page?case=${encodeURIComponent(reference)}">${t.reviews}</a></p>` : ""}`, "officer"); return true;
   }
   const supplier = /^\/workspace\/supplier(?:\/(SYN-LIMIT-00[12])\/([A-Za-z0-9-]+)(\/sign|\/submit)?)?$/.exec(url.pathname);
   if (supplier) {

@@ -50,7 +50,7 @@ Effort hours are posted by the campaign's synthetic officers and suppliers, most
 
 **Status:** Unverified; declared by the campaign.
 
-Publication applicability, agent assistance, run status and fixture joins come from the manifest; unit type can fall back to it. Later synthetic product records supply workflow, buyer context, competitiveness and response-specific SME status when available; missing fields remain unknown, not manifest defaults. See the [product measurement decision](../decisions/product-measurement-context.md).
+Publication applicability, run status and fixture joins come from the manifest; unit type can fall back to it. The external-baseline adapter still accepts declared agent assistance, while the campaign agent-arm comparison uses recorded assignments. Later synthetic product records supply workflow, buyer context, competitiveness and response-specific SME status when available; missing fields remain unknown, not manifest defaults. See the [product measurement decision](../decisions/product-measurement-context.md).
 
 **Evidence:** The manifest names the remaining inputs; the reporting adapter does not independently verify their business meaning. **Inference:** They correctly describe each synthetic run.
 
