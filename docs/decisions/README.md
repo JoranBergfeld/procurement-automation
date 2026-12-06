@@ -6,6 +6,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 
 ## Current records
 
+- [Personal-data release gate](personal-data-release-gate.md) - synthetic-only startup gate under delegation, pending owner ratification; DPIA, retention and AI classification remain unapproved.
 - [Microsoft Entra sign-in and accounts](entra-sign-in.md) - implemented for #130, off by default; enabling waits on user creation (User Administrator) and the Front Door host. Role mapping awaits the owner's review.
 - [Application Insights and application alerts](application-insights-and-alerts.md) - delegated implementation; Entra-only sanitized telemetry, interim owner-email routing and provisional thresholds; first promotion blocked by deployer RBAC, with partial deployment and routing retry tracked in the runbook.
 - [Front Door private-origin hand-off](front-door-origin-handoff.md) - conditional app/platform contract, deployed test edge inventory and the origin FDID control; public exposure remains gated on #130.
