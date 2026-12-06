@@ -1308,6 +1308,56 @@ on this branch when tested and were not changed; acceptance remains
 inconclusive. The fixture is not a general procurement engine, and no Azure or
 live X-Road was used.
 
+### Review and award fixture tenders (#96, #99)
+
+The review and award slices serve every tender in
+`src/officer-workspace/review-tenders.ts`, not only `SYN-REVIEW-001`. The other
+tenders are the fixtures of the approved REVIEW and AWARD scenario contracts.
+Each has its own fictional officer, auditors, offers and records, and its
+routes take the tender identifier (`/officer/cases/<tender>/reviews`,
+`/officer/cases/<tender>/award`, `/audit/reviews/<tender>`,
+`/audit/awards/<tender>`).
+
+| Tender | Contract | Officer | Auditor |
+|---|---|---|---|
+| `SYN-REVIEW-001` | none (demonstration) | `officer-case-001` | `auditor-limit-001` (reviews), `auditor-award-001` (awards) |
+| `SYNTH-TENDER-R1` | REVIEW-001 | `fictional-officer-01` | `auditor-review-001` |
+| `SYNTH-TENDER-R2` | REVIEW-002 | `fictional-officer-01` | `auditor-review-002` |
+| `TENDER-SYN-001` | AWARD-001 | `officer-syn-001` | `auditor-award-syn-001` |
+| `CASE-MISSING-ASSESSMENT`, `CASE-MATERIAL-UNCERTAINTY`, `CASE-NO-ELIGIBLE-OFFERS` | AWARD-002 | `officer-syn-002` | `auditor-award-syn-002` |
+
+What the fixture tenders add:
+
+- **Fixture inputs only.** Offer versions, evidence references, criteria
+  versions, organisations and identities are seeded as the contracts' fixtures
+  describe. Their submission windows are closed, so their accepted offers are
+  fixture records. Reviews, assessments, comparisons, awards, signatures and
+  all timestamps are recorded only when a synthetic person acts.
+- **Record references.** An officer may pass `review_reference`,
+  `comparison_reference` or `award_reference` to name a new record instead of
+  receiving a generated identifier. A malformed or used reference is refused.
+- **Sealed review requests.** A review requested before opening is refused and
+  recorded with the context the reviewer was given, which is none. The review
+  audit export lists these under `context_requests`; a request made after
+  opening is listed with a hash of its context, never the content.
+- **Read-only views.** `viewer-review-001`/`-002` may read the review state of
+  their tender and nothing else. `GET /audit/award-cases/AWARD-002` exports the
+  three AWARD-002 cases together. `GET /supplier/tenders/offers` shows a
+  representative their own organisation's offers across the tenders they are
+  assigned to.
+- **Audit-only derived state.** The award audit export adds each current
+  offer's review and eligibility state, a `recommendation_state` that says what
+  blocks a recommendation, the rubric results of each comparison, the deciding
+  officer's role and the tender's escalations. The officer's own `GET .../award`
+  keeps the record view.
+- **Correction reason.** An assessment that corrects an earlier one may carry
+  `correction_reason`.
+
+The Evaluation agent proposes findings, not scores or eligibility flags, so the
+product has no "original AI score" or "AI eligibility flag" to retain. The
+identities are fictional and impersonable, and the exports are
+application-managed, not independently protected evidence.
+
 ## Deployment and recovery implementation for ticket #86
 
 Ticket #86 adds a deployable azd/Bicep environment and executable deployment and
@@ -1355,6 +1405,9 @@ Executable paths (dry run unless `--execute`; every Azure call names `--subscrip
   stops at the first failure.
 - `npm run deploy:collect -- --subscription <id>` reads ARM state read-only and
   the ledger and prints DEPLOY-001 selectors. Unobserved values stay `null`.
+  `--ledger <file>` may be repeated; files are read in the given order (earlier
+  runs first) and a named file that is missing is an error. Earlier runs'
+  ledgers are needed when stale inactive revisions from those runs still exist.
   `observation_gaps` reports missing or incomplete required stages (`test`,
   `qualification`, `prod-sim`), including stages omitted by `--environments`.
 - `npm run deploy:recovery -- --sql-failover ...` fails the SQL failover group
@@ -1373,11 +1426,12 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 - Provisioning currently creates the application revision before running its
   migration job. The journey is gated on successful migration, but
   `replication_wait_completed_before_deploy` must not be reported true for that
-  revision. A staged expand/migrate/deploy rollout is not implemented. Closing
-  this needs three coupled changes that were judged too risky to make without a
-  live promotion to test them: provision the jobs before the application
-  revision, record a per-release migration-and-replication fence in SQL, and
-  compare each release's fence with that release's first revision in the observer.
+  revision. A staged expand/migrate/deploy rollout is not implemented. The
+  collector reports true only when, per environment, the active release's own
+  successful `schema-migration` step (which also states "nothing new" for a
+  release adding no migration) precedes that release's first revision, and
+  every applied migration, whichever release applied it, confirmed replication
+  before that revision.
 - `deployment.identity.isolation`, `deployment.migration.evidence` and
   `deployment.datastore` are all-or-nothing: one environment without a current
   SQL probe from each identity makes all three `null`. A read-only collection
@@ -1388,7 +1442,7 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
   clear: wait for ingestion or run the probe job again.
 - Offer actions are now confirmed on the geo-secondary (see "Offer
   geo-confirmation" below). A planned SQL failover and failback was exercised
-  once in the isolated datastore group, not in qualification. Recovery point in
+  twice in the isolated datastore group, not in qualification. Recovery point in
   an unplanned outage and ledger-digest evidence remain unavailable.
 - A GitHub OIDC promotion completed all stages after trust and grants were
   bootstrapped. Earlier DEPLOY-001 evidence had null identity-isolation,
@@ -1405,9 +1459,9 @@ Bootstrap order (only after an approved target subscription):
    reviewed ref. It builds once and promotes the same digest through all stages.
    Each stage waits for SQL bootstrap, migration and both permission probes
    before running the private journey.
-4. Download the three promotion ledger artifacts, concatenate their JSONL
-   records in promotion order, then use `deploy:collect` against all environments
-   with that ledger to observe the real resources. A successful workflow alone
+4. Download the three promotion ledger artifacts and pass them to
+   `deploy:collect` as repeated `--ledger` options in promotion order (earlier
+   runs' ledgers first) to observe the real resources in all environments. A successful workflow alone
    does not approve the contracts or establish qualification.
 
 Registry pull grants are created before the Container Apps environment and its
@@ -2000,7 +2054,8 @@ mock member token. Membership and authority are checked on every request.
 These are mock identities and credentials, not production access controls.
 
 The fixed `case-a` fixture contains attributed observations, a self-report, a
-failed action with a permitted reason, and linked original and correction.
+failed action with a permitted reason, and linked original and correction
+(value, time and link only).
 Its `verified`/`complete` result is confined to the fixed fixture manifest,
 whose digest is checked by the same application; it is not independent
 verification or proof of a real complete case. The `case-t` fixture has
@@ -2013,15 +2068,44 @@ are `unknown`, and unreviewed failure reasons and protected evidence are not
 exported. Each export states its snapshot as-of time. A supplier report is
 labelled as such, not verified as a platform observation.
 
-The separate mock reviewers `reviewer-trans-a` and `reviewer-trans-t` can
-read their respective fixture's `/audit/transparency/<case>` protected
-evidence; the existing `/audit/offers/<case>` is the case-scoped offer evidence
-seam. No external tenant access or delivery is created or asserted; fixture
-delivery is explicitly `not-observed`. On `case-t` only, the mock
+The separate mock reviewers `reviewer-trans-a`, `reviewer-trans-c` and
+`reviewer-trans-t` can read their respective fixture's
+`/audit/transparency/<case>` protected evidence; the fixture identity
+`scoped-reviewer` is scoped to `case-a` only. The existing
+`/audit/offers/<case>` is the case-scoped offer evidence seam. No external
+tenant access is created or asserted. Every protected-evidence request is
+logged with its outcome and the body that was sent; a successful retrieval is
+the recorded delivery. `case-a` has one synthetic review request, raised when
+the workspace is seeded with a deadline five days later; the audit export
+compares the recorded delivery time with that deadline. On `case-t` only, the mock
 `disclosure-officer` can exercise the exact `synthetic-disclosure-v1` rule at
 `/officer/transparency/case-t/disclosure`: it discloses only Birch's fictional
 name to Aspen and records the basis. Other policy inputs are blocked and
-escalated. This is a hypothetical test rule, not legal approval or advice.
+escalated; the escalation records the policy input it was raised for, and
+`disclosure_before_decision` is true only when a disclosure was made under that
+same input. This is a hypothetical test rule, not legal approval or advice.
+
+Every response to a supplier record request (portal view, timeline page,
+download and gateway, allowed or refused) is written to a delivery log with the
+case, organisation, identity, channel, status, the number of authorised
+disclosures to that organisation in force at the time, and the exact body that
+was sent. `GET /audit/transparency/<case>/trace` exports that log, the
+protected-evidence requests, the review request and deliveries, and the
+disclosures and escalations of the case, read only, to the case's scoped
+auditor (`auditor-trans-a` for `case-a` and `case-c`, `auditor-trans-t` for
+`case-t`). The log is evidence of what this application sent; it shares the
+application's trust boundary and is not independent verification. The
+officer-side read-only identity `supervisor-trans` can read
+`GET /officer/transparency/<case>/evidence-access` (who asked for a case's
+protected evidence and the outcome, never the evidence) and the escalation
+queue at `GET /officer/transparency/case-t/disclosure`. These fictional
+identities are seeded into `access_people` with kinds that grant nothing else.
+Supplier record routes accept `?as_of=<UTC instant>` to read the record as it
+stood at an earlier instant. The record states its own as-of (the fixture's
+as-of, or when its latest included entry was recorded), never the instant asked
+for. A future or malformed instant is refused, and a
+partial snapshot of the fixed `case-a` fixture is `unknown` because its
+manifest covers the whole fixture only.
 
 The TRANS contracts were unapproved when these tests ran; no ticket closure is
 claimed.

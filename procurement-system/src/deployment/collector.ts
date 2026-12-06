@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CommandRunner } from "./promotion.ts";
+import type { CommandRunner, PromotionRecord } from "./promotion.ts";
 import type { ObservedDatastore, ObservedEnvironment, ObservedRegion, SqlProbe } from "./observer.ts";
 
 type ArmApp = {
@@ -11,6 +11,14 @@ type ArmApp = {
   properties?: { template?: { containers?: { env?: { name: string; value?: string }[] }[] } };
 };
 type ArmRevision = { name: string; properties?: { template?: { containers?: { image?: string }[] }; createdTime?: string; active?: boolean } };
+
+// Concatenates promotion ledgers in the given order, e.g. earlier runs' ledgers before the current one.
+export function readLedgers(paths: string[]): PromotionRecord[] {
+  return paths.flatMap((path) => {
+    if (!existsSync(path)) throw new Error(`Promotion ledger not found: ${path}`);
+    return readFileSync(path, "utf8").split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line) as PromotionRecord);
+  });
+}
 
 export type CollectedEnvironment = ObservedEnvironment & { error?: string };
 
