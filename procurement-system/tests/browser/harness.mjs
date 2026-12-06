@@ -91,7 +91,11 @@ async function launch(executable, root) {
     const pause = () => new Promise((r) => setTimeout(r, 100));
     let port = "";
     for (let i = 0; i < 300 && !/^\d+$/.test(port) && browser.exitCode === null && browser.signalCode === null; i++) {
-      if (existsSync(portFile)) port = readFileSync(portFile, "utf8").split("\n")[0].trim();
+      // On Windows the browser can still hold the file while it writes it; a busy file is read again on the next turn.
+      if (existsSync(portFile)) {
+        try { port = readFileSync(portFile, "utf8").split("\n")[0].trim(); }
+        catch (error) { if (error.code !== "EBUSY") throw error; }
+      }
       if (!/^\d+$/.test(port)) await pause();
     }
     if (!/^\d+$/.test(port)) {
