@@ -64,7 +64,8 @@ try {
   const mode = process.argv[2];
   if (mode === "bootstrap") {
     if (process.env.ALLOW_SQL_BOOTSTRAP !== "true") throw new Error("Explicit ALLOW_SQL_BOOTSTRAP is required");
-    console.log(JSON.stringify(await bootstrapDatabase(pool, process.env.RUNTIME_CLIENT_ID ?? "", process.env.MIGRATION_CLIENT_ID ?? "", process.env.RELEASE_IMAGE ?? "")));
+    console.log(JSON.stringify(await bootstrapDatabase(pool, process.env.RUNTIME_CLIENT_ID ?? "", process.env.MIGRATION_CLIENT_ID ?? "",
+      process.env.RELEASE_IMAGE ?? "", process.env.RETENTION_CLIENT_ID ?? "")));
   } else if (mode === "migrate") {
     const image = process.env.RELEASE_IMAGE ?? "";
     const result = await migrateDatabase(pool, image);
@@ -129,8 +130,8 @@ try {
       result.migrations = (await pool.request().query("SELECT version, checksum, applied_by, applied_at, image, replication_confirmed_at FROM procurement.schema_migrations ORDER BY version")).recordset;
     }
     console.log(JSON.stringify(result));
-  } else if (mode === "verify-ledger") {
-    console.log(JSON.stringify(await verifyDatabaseLedger(pool, sql.NVarChar(sql.MAX))));
+  } else if (mode === "verify-ledger" || mode === "verify-case-ledger") {
+    console.log(JSON.stringify(await verifyDatabaseLedger(pool, sql.NVarChar(sql.MAX), mode === "verify-case-ledger" ? "case" : "workspace")));
   } else if (mode === "verify-ledger-chain") {
     const chain = await verifyLedgerChain(pool);
     console.log(JSON.stringify({ source: "azure-sql", check: "ledger-hash-chain", observed_at: new Date().toISOString(), ...chain }));
@@ -176,7 +177,7 @@ try {
         reference, recovered_existing: before, persisted: true }));
     } finally { await store.close(); }
   } else {
-    throw new Error("Use bootstrap, migrate, probe, verify-ledger, verify-ledger-chain, verify-cas, verify-offer-fence, " +
+    throw new Error("Use bootstrap, migrate, probe, verify-ledger, verify-case-ledger, verify-ledger-chain, verify-cas, verify-offer-fence, " +
       "verify-persistence, import-checkpoint or export-ledger-to-checkpoint");
   }
 } finally {

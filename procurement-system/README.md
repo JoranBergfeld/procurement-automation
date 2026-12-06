@@ -1825,6 +1825,66 @@ export path against a real SQL Server when `LEDGER_SQL_TEST_SERVER`,
 `LEDGER_SQL_TEST_PORT`, `LEDGER_SQL_TEST_USER` and `LEDGER_SQL_TEST_PASSWORD`
 are set; otherwise it is skipped.
 
+### Case-scoped crypto-shredding (#202)
+
+Additive migration v3 creates `case_change` (append-only Ledger), `case_row`
+(updatable Ledger with encrypted history), and deletable, **non-ledger**
+`case_data_key`. This requires a database with table-level Ledger, not a
+Ledger-only database that automatically makes the key table immutable.
+RLS filters current rows, history, change metadata and keys using
+`SESSION_CONTEXT('case_id')`, and blocks cross-partition inserts/updates.
+Each partition must uniquely identify a tenant and case.
+
+This is a **separate synthetic opt-in API**, not a switch of the existing
+`WORKSPACE_STORAGE=azure-sql-ledger` server. Use
+`connectCaseLedgerRepository(env, trustedPartition, retention)` from
+`src/storage/azure-sql-case-ledger.ts`, then `openCaseLedgerWorkspace` from
+`case-ledger.ts`. Start with an explicitly case-scoped synthetic snapshot;
+do not import the global checkpoint or reuse a fixture initializer that
+reseeds deleted content. Both case routing and the partition identifier
+must come from trusted authorization, not request headers. Production
+Entra routing, scope mapping for existing global rows, migration/cutover and
+the case-scoped offer geo-fence are not implemented.
+
+Each record generation has its own AES-256-GCM key, scoped to its partition,
+record type and row identity. Primary-key values are encrypted with the
+payload. Schema, record-type names and integrity hashes remain readable
+metadata: schema must contain code-owned DDL, not private record literals.
+Supply an explicit expiry callback; unknown schedules default to no expiry.
+`assumedRetentionExpiry` implements the conditional synthetic six-calendar-month
+AI-log and three-calendar-year post-award document examples, with unknown
+triggers and held records unexpired. These minimum-based examples are not
+approved deletion deadlines; see [the assumptions](../docs/assumptions/records-and-retention.md).
+
+The cache is an in-memory SQLite database, rebuilt from current primary
+rows/keys before each operation and closed after every operation, including
+failures. No persistent plaintext cache or cached key survives an operation.
+A changed key set rejects an in-flight result or write instead of resurrecting
+expired content. SQL requests set/reset the context on one connection; any
+request error drops the pool to avoid reusing a possibly scoped connection.
+Previously exported plaintext, process-memory forensic erasure, SQL backups
+and lagging geo-secondary keys are not covered.
+
+The administrator's bootstrap creates the `procurement_retention` role.
+Rerun bootstrap after v3 to grant only key deletion and expiry-column reads,
+and optionally supply a distinct `RETENTION_CLIENT_ID` to provision its
+contained job identity. Runtime key update/deletion is explicitly denied.
+No live identities or deployment resources are changed by this PR.
+Using that job identity's managed-identity SQL settings, run
+`node src\storage\case-retention-job.ts` to delete due keys and emit counts;
+failures propagate. The job refuses real-data/production mode before connecting.
+It is not scheduled or deployed by this change.
+
+`case-ledger.test.mjs` exercises store/domain isolation, expiry, minimum-based
+schedules and in-flight revocation. `case-ledger-sql.test.mjs` uses the same
+disposable-server environment variables as `ledger-sql.test.mjs`, verifies
+RLS/keys/ciphertext/history and native Ledger after shredding, and otherwise
+skips explicitly. The [decision](../docs/decisions/ledger-retention-and-isolation.md)
+remains pending ratification. Real-data startup remains refused, including
+until #146's case-scoped Entra roles and the remaining release gates are met.
+
+### Managed-identity storage commands
+
 `src/storage/command.ts` provides explicit managed-identity jobs:
 
 - `bootstrap`: the separate deployment administrator creates the SQL checkpoint
@@ -1839,11 +1899,15 @@ are set; otherwise it is skipped.
   statement of what it applied (see below). It has `CREATE TABLE` and `ALTER`
   only within the `procurement` schema, plus DML on the migration ledger.
   Checkpoint DML is explicitly denied to it; it also holds `ENABLE LEDGER`
-  for the ledger tables. The runtime has `SELECT`/`UPDATE` on the checkpoint,
+  for the ledger tables. Migration v3 additionally needs `CREATE FUNCTION`
+  and database-level `ALTER ANY SECURITY POLICY`; bootstrap grants these for
+  the case-scoped RLS functions and policy. The runtime has `SELECT`/`UPDATE` on the checkpoint,
   `SELECT`/`INSERT`/`UPDATE` (no `DELETE`) on the `procurement` schema for the
   ledger tables, `VIEW LEDGER CONTENT` and `GENERATE LEDGER DIGEST`, no schema
   DDL, and no access to the migration ledger.
   These intended grants are not live evidence until probed.
+- `verify-case-ledger`: verifies the v3 case ledger tables using the same
+  native Ledger verification path; a generated digest remains non-independent.
 - `verify-ledger`: runs `sp_verify_database_ledger_from_digest_storage` when
   external digest locations are configured, otherwise verifies against a
   freshly generated digest and reports `independent_digest: false`. Requires
