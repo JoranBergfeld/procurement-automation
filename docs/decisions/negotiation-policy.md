@@ -1,29 +1,62 @@
 # Negotiation policy
 
-## 2026-12-06: candidate rules for #142
+## 2026-12-06: live versioned rules for #142
 
-**Status:** Partial synthetic implementation under delegation, pending owner
-ratification and qualified legal review. The existing operational policy below
-is unchanged. This is not permission for real procurement.
+**Status:** Synthetic implementation under delegation, pending owner
+ratification and qualified legal review. This supersedes the fixture-bound
+implementation decisions below, not the legal-review requirement. This is not
+permission for real procurement. The owner-only review is tracked in
+[#192](https://github.com/JoranBergfeld/procurement-automation/issues/192).
 
-The candidate rule set in
+The rule set in
 `procurement-system/src/officer-workspace/negotiation-rules.ts` records the
 researched procedure classifications, source citations, conditions and period
-information as versioned data. It evaluates ordinary supplies, services and
+information as versioned data. The live routes and Buyer agent consume the
+same `RHS-2026-11-v1` version. It evaluates ordinary supplies, services and
 works against the recorded 2026 threshold bands, requires buyer and published
 term restrictions, and models a multi-term envelope including price. Price
 has no law-derived numeric cap in this model; each case supplies its own
 commercial bounds. Amendments may remove terms or narrow bounds, not add terms,
 widen bounds or change their meaning.
 
-This is a candidate evaluator, **not the live negotiation gate**. It does not
-change the policy versions or fixture bindings described below, and it cannot
-yet control the routes, agent, stored records or published messages. The
-existing synthetic gate still accepts only its fixture-specific delivery term
-and does not check values, buyer rules or periods. Integrating the candidate
-requires case facts and versioned buyer-policy records, migration of existing
-records, and coordination with #146's fixture decoupling. #143 owns the
-autonomy-level decision. No other procedure has been enabled.
+### Integration decisions and consequences
+
+- **One authoritative version.** The gate verifies the stored version's rules
+  and metadata against the compiled version. Editing a database review flag
+  cannot establish legal approval. No fixture identifier selects rules.
+- **Explicit, locked context.** An authorized case creator or recorded officer
+  grant can record procedure start, ordinary contract kind, buyer type,
+  estimated net EUR value, tender deadline, a versioned holiday calendar,
+  buyer restrictions, published terms and their definitions. The server derives
+  synthetic mode and final-offer closure; requests cannot assert them.
+  Officer-recorded facts are not independent legal verification.
+- **Generic cases.** Runtime-created cases use the same gate as fixtures.
+  Synthetic case membership, officer/auditor grants and compatibility receipts
+  live in `src/campaign/fixtures/negotiation.ts`, outside the rule engine.
+  Broader fixture decoupling remains #146's scope; autonomy policy remains #143's.
+- **Backward-compatible receipts, not rules.** The approved NEG-001/NEG-002
+  `SIM-NEG-001`/`SYS-001` and `SIM-NEG-002`/`SYS-002` basis identifiers remain
+  receipt aliases explicitly mapped to `RHS-2026-11-v1`. New positions and
+  blocked attempts separately record `governing_rules_version`; runtime cases
+  without an alias expose the canonical legal source and version. The approved
+  oracle contracts are unchanged and no new approval is claimed.
+- **Conservative periods.** The synthetic tender floor excludes the recorded
+  start day, adds 15 calendar days (supplies/services) or 25 (works), and rolls
+  the last day forward over weekends and supplied holidays. Negotiation waits
+  until the recorded tender deadline. A separate helper holds seven working
+  days after notification through the end of the last working day. It does not
+  authorize award or signature and is not wired to those routes.
+- **No inferred migration.** Additive nullable columns preserve historical
+  records. Context-less records block; an officer can record missing context
+  once. Historical envelopes on old policy versions or without term semantics
+  remain blocked, and cannot be silently relabelled by a narrowing amendment.
+  Recovery of such envelopes needs a separately reviewed migration. Existing
+  receipts are retained without claiming a newly governing version.
+- **Public term semantics, private limits.** Labels, units and baselines are
+  officer-recorded definitions, never model-supplied text. An amendment cannot
+  change their meaning or baseline. Suppliers receive only a deterministic
+  proposal, equally distributed; buyer bounds stay internal. Exact-output and
+  message-hash approval and send-time revalidation remain mandatory.
 
 The rules block all non-synthetic use, all unreviewed procedures, unknown
 legal versions and missing facts. Framework and DPS call-off bargaining is
@@ -31,8 +64,8 @@ prohibited; an electronic auction is a separate, unimplemented mechanism.
 The threshold data is restricted to the researched 1 November–31 December
 2026 RHS edition. Social/special services, utilities, defence, concessions,
 transitional procedures and later editions are not assessed by the threshold
-calculator. The published period descriptions are not deadline calculations:
-counting, holidays, exceptions and transitional treatment remain unresolved.
+calculator. Period counting, calendar authority, exceptions and transitional
+treatment remain unverified despite the conservative synthetic calculations.
 Term classification, published conditions and buyer rules require reliable
 evidence; an officer's assertion alone is not legal verification.
 
@@ -40,6 +73,11 @@ Sources: [#142](https://github.com/JoranBergfeld/procurement-automation/issues/1
 [#11](https://github.com/JoranBergfeld/procurement-automation/issues/11),
 [#56](https://github.com/JoranBergfeld/procurement-automation/issues/56), the
 research and the official legal text cited below.
+
+## Historical 2026-12-05 policy and fixture implementation
+
+The following records the earlier implementation. Its single-term bounds and
+fixture-selected policy versions are superseded by the integration above.
 
 **Status:** Synthetic-implementation policy, decided 2026-12-05 under the
 repository owner's delegation. It is pending qualified legal review. It is not

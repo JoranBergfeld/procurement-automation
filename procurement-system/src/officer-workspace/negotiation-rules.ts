@@ -1,5 +1,5 @@
 // Research-backed synthetic rules, not a legal opinion or an authorisation to negotiate.
-// The live workspace does not yet consume this rule set; see the decision record for its limitations.
+// The live workspace consumes this version; non-synthetic use remains blocked pending qualified legal review.
 
 export type Procedure =
   | "below-simple-threshold" | "simple-procedure" | "open-procedure" | "restricted-procedure"
@@ -36,6 +36,8 @@ export const negotiationRules = {
   validFrom: "2026-11-01",
   validThrough: "2026-12-31",
   legalReview: "pending",
+  simpleTenderDays: { supplies: 15, services: 15, works: 25 },
+  simpleStandstillWorkingDays: 7,
   procedures: {
     "below-simple-threshold": {
       disposition: "pending-review", source: "RHS §§ 3, 9, 14–15",
@@ -193,12 +195,13 @@ export function valueBand(facts: ValueFacts): ValueBand | undefined {
 export type EnvelopeTerm = {
   kind: "price" | "commercial" | "minimum-requirement" | "award-criterion" | "final-offer";
   unit: string;
+  label: string;
   baseline: number;
   minimum: number;
   maximum: number;
 };
 export type Envelope = Record<string, EnvelopeTerm>;
-export type BuyerRules = { version: string; permitsNegotiation: boolean; allowedTerms: string[] };
+export type BuyerRules = { version: string; permitsNegotiation: boolean; allowedTerms: string[]; bounds?: Record<string, { minimum: number; maximum: number }> };
 export type RuleFacts = ValueFacts & {
   procedure: Procedure;
   documentsPublished: boolean;
@@ -208,6 +211,9 @@ export type RuleFacts = ValueFacts & {
   publishedTerms: string[];
   finalOffersInvited: boolean;
   synthetic: boolean;
+  tenderDeadline: string;
+  calendar: { version: string; holidays: string[] };
+  termDefinitions: Record<string, { kind: EnvelopeTerm["kind"]; unit: string; label: string }>;
 };
 export type RuleResult = { allowed: true; band: ValueBand } | { allowed: false; reason: string };
 
@@ -230,7 +236,49 @@ export function evaluateNegotiation(facts: RuleFacts): RuleResult {
     return { allowed: false, reason: "buyer rules or published terms missing or restrictive" };
   }
   if (facts.finalOffersInvited !== false) return { allowed: false, reason: "final offers may not be negotiated" };
+  const earliest = minimumTenderDate(facts);
+  if (!earliest || !validDate(facts.tenderDeadline) || facts.tenderDeadline < earliest) {
+    return { allowed: false, reason: "tender period or calendar is missing or too short" };
+  }
   return { allowed: true, band };
+}
+
+function validDate(date: string): boolean {
+  return typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+    Number.isFinite(Date.parse(`${date}T00:00:00Z`)) &&
+    new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) === date;
+}
+
+function validCalendar(calendar: RuleFacts["calendar"]): boolean {
+  return !!calendar && typeof calendar.version === "string" && !!calendar.version.trim() &&
+    Array.isArray(calendar.holidays) && calendar.holidays.every(validDate);
+}
+
+function workingDay(date: Date, holidays: string[]): boolean {
+  return date.getUTCDay() !== 0 && date.getUTCDay() !== 6 && !holidays.includes(date.toISOString().slice(0, 10));
+}
+
+// Conservative synthetic counting: exclude the event day and roll the last day forward.
+// A supplied calendar and this interpretation are not a qualified legal determination.
+export function minimumTenderDate(facts: ValueFacts & { calendar: RuleFacts["calendar"] }): string | undefined {
+  if (!valueBand(facts) || !validCalendar(facts.calendar)) return undefined;
+  const date = new Date(`${facts.procedureStart}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + negotiationRules.simpleTenderDays[facts.contractKind]);
+  while (!workingDay(date, facts.calendar.holidays)) date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+}
+
+export function simpleStandstillDate(notificationDate: string, calendar: RuleFacts["calendar"]): string | undefined {
+  if (!validDate(notificationDate) || !validCalendar(calendar)) return undefined;
+  const date = new Date(`${notificationDate}T00:00:00Z`);
+  let days = 0;
+  while (days < negotiationRules.simpleStandstillWorkingDays) {
+    date.setUTCDate(date.getUTCDate() + 1);
+    if (workingDay(date, calendar.holidays)) days++;
+  }
+  // Consent is held through the entire last working day.
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
 }
 
 export function validateEnvelope(facts: RuleFacts, envelope: Envelope, previous?: Envelope): RuleResult {
@@ -239,16 +287,23 @@ export function validateEnvelope(facts: RuleFacts, envelope: Envelope, previous?
   const entries = Object.entries(envelope);
   if (!entries.length) return { allowed: false, reason: "empty envelope" };
   for (const [id, term] of entries) {
+    const definition = Object.hasOwn(facts.termDefinitions, id) ? facts.termDefinitions[id] : undefined;
     if (!/^[a-z0-9][a-z0-9-]{0,99}$/.test(id) || !term || !["price", "commercial"].includes(term.kind) ||
         ["minimum-requirements", "award-criteria", "final-offers"].includes(id) ||
-        !term.unit?.trim() || !facts.publishedTerms.includes(id) || !facts.buyerRules.allowedTerms.includes(id) ||
+        !definition || definition.kind !== term.kind || definition.unit !== term.unit || definition.label !== term.label ||
+        !term.unit?.trim() || !term.label?.trim() || !facts.publishedTerms.includes(id) || !facts.buyerRules.allowedTerms.includes(id) ||
         ![term.baseline, term.minimum, term.maximum].every(Number.isSafeInteger) ||
         term.minimum < 0 || term.minimum > term.maximum) {
       return { allowed: false, reason: `invalid or unauthorised term: ${id}` };
     }
+    const buyerBounds = facts.buyerRules.bounds?.[id];
+    if (buyerBounds && (!Number.isSafeInteger(buyerBounds.minimum) || !Number.isSafeInteger(buyerBounds.maximum) ||
+        term.minimum < buyerBounds.minimum || term.maximum > buyerBounds.maximum)) {
+      return { allowed: false, reason: `buyer limit exceeded: ${id}` };
+    }
     if (previous) {
       const old = Object.hasOwn(previous, id) ? previous[id] : undefined;
-      if (!old || old.kind !== term.kind || old.unit !== term.unit || old.baseline !== term.baseline ||
+      if (!old || old.kind !== term.kind || old.unit !== term.unit || old.label !== term.label || old.baseline !== term.baseline ||
           term.minimum < old.minimum || term.maximum > old.maximum) {
         return { allowed: false, reason: `envelope amendment widens or changes term: ${id}` };
       }
