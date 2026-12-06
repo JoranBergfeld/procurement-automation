@@ -2,11 +2,16 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { isAgentActor } from "../agent-runtime/runtime.ts";
+import { assignedEntraCaseRole, type Session } from "../identity/accounts.ts";
 import { authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
 import { raisePolicyEscalation } from "./escalation.ts";
 
 type Row = Record<string, any>;
 type DisclosureClearance = { id: number; text: string };
+export type PartitionedClarificationAccess = {
+  caseReference: string; principal: string; role: Session["role"];
+  supplierOrganisation?: string; recipientOrganisations?: readonly string[];
+};
 
 function withWriteTransaction<T>(db: DatabaseSync, run: () => T): T {
   db.exec("BEGIN IMMEDIATE");
@@ -26,15 +31,25 @@ function hasClarificationAssignment(db: DatabaseSync, caseId: string, user: stri
     .get(user, organisation, caseId, action));
 }
 
-export function canManageClarifications(db: DatabaseSync, caseId: string, user: string): boolean {
+export function canManageClarifications(
+  db: DatabaseSync, caseId: string, user: string, scope?: PartitionedClarificationAccess,
+): boolean {
   if (isAgentActor(user)) return false;
+  if (scope) return scope.caseReference === caseId && scope.principal === user && scope.role === "Procurement.Officer";
+  const assigned = assignedEntraCaseRole(db, user, caseId, "Procurement.Officer");
+  if (assigned !== undefined) return assigned;
   const person = supplierIdentity(db, user);
   if (person?.kind !== "officer") return false;
   return hasClarificationAssignment(db, caseId, user, "clarify-case", person.organisation);
 }
 
-function canAuditClarifications(db: DatabaseSync, caseId: string, user: string): boolean {
+function canAuditClarifications(
+  db: DatabaseSync, caseId: string, user: string, scope?: PartitionedClarificationAccess,
+): boolean {
   if (isAgentActor(user)) return false;
+  if (scope) return scope.caseReference === caseId && scope.principal === user && scope.role === "Procurement.Auditor";
+  const assigned = assignedEntraCaseRole(db, user, caseId, "Procurement.Auditor");
+  if (assigned !== undefined) return assigned;
   const person = supplierIdentity(db, user);
   if (!person || !["officer", "auditor"].includes(person.kind)) return false;
   return hasClarificationAssignment(db, caseId, user, "audit-clarifications", person.organisation);
@@ -68,9 +83,9 @@ export function currentDisclosureClearance(
 
 export function recordDisclosureClearance(db: DatabaseSync, request: {
   caseReference: string; questionId: string; caseLimitsVersion: string; text: string; actor: string; revoke?: boolean;
-}): { status: number; body: Record<string, unknown> } {
+}, scope?: PartitionedClarificationAccess): { status: number; body: Record<string, unknown> } {
   return withWriteTransaction(db, () => {
-    if (!canManageClarifications(db, request.caseReference, request.actor)) return { status: 403, body: { status: "denied" } };
+    if (!canManageClarifications(db, request.caseReference, request.actor, scope)) return { status: 403, body: { status: "denied" } };
     const question = db.prepare("SELECT 1 FROM supplier_questions WHERE id = ? AND case_reference = ?")
       .get(request.questionId, request.caseReference);
     if (!question) return { status: 409, body: { status: "blocked", reason: "question unavailable" } };
@@ -133,10 +148,10 @@ export function recordQuestion(
 
 export function publishCommonClarification(db: DatabaseSync, request: {
   caseReference: string; questionId: string; caseLimitsVersion: string; text: string; actor: string; approvalBasis: string;
-}): { status: number; body: Record<string, unknown> } {
+}, scope?: PartitionedClarificationAccess): { status: number; body: Record<string, unknown> } {
   return withWriteTransaction(db, () => {
     const { caseReference: caseId, questionId, actor } = request;
-    if (!canManageClarifications(db, caseId, actor)) return { status: 403, body: { status: "denied" } };
+    if (!canManageClarifications(db, caseId, actor, scope)) return { status: 403, body: { status: "denied" } };
     const question = db.prepare("SELECT * FROM supplier_questions WHERE id = ? AND case_reference = ?")
       .get(questionId, caseId) as Row | undefined;
     const version = currentPolicy(db, caseId);
@@ -148,7 +163,7 @@ export function publishCommonClarification(db: DatabaseSync, request: {
       const attemptId = randomUUID();
       const escalationId = raisePolicyEscalation(db, caseId, actor, reason, version?.policy_version ?? "unavailable",
         "distribute-clarification", { attempt_id: attemptId, question_id: questionId, applied: false },
-        ["proposed disclosure and dependent work"]);
+        ["proposed disclosure and dependent work"], scope);
       db.prepare("INSERT INTO clarification_attempts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .run(attemptId, caseId, questionId, request.text, actor, reason,
           version?.version ?? null, version?.policy_version ?? null, version?.policy_source ?? null,
@@ -162,8 +177,14 @@ export function publishCommonClarification(db: DatabaseSync, request: {
        policy_source, policy_effective_from, approval_basis, disclosure_clearance_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, caseId, questionId, request.text, actor, new Date().toISOString(),
         version.version, version.policy_version, version.policy_source, version.policy_effective_from, request.approvalBasis, clearance.id);
-    db.prepare(`INSERT INTO clarification_recipients SELECT ?, supplier_org
-      FROM offer_supplier_memberships WHERE tender_id = ?`).run(id, caseId);
+    if (scope) {
+      if (!scope.recipientOrganisations) throw new Error("Missing shared clarification recipients");
+      const insert = db.prepare("INSERT INTO clarification_recipients VALUES (?, ?)");
+      for (const organisation of scope.recipientOrganisations) insert.run(id, organisation);
+    } else {
+      db.prepare(`INSERT INTO clarification_recipients SELECT ?, supplier_org
+        FROM offer_supplier_memberships WHERE tender_id = ?`).run(id, caseId);
+    }
     return { status: 201, body: { clarification_id: id, status: "distributed" } };
   });
 }
@@ -212,6 +233,7 @@ export function initClarifications(db: DatabaseSync): void {
 
 export async function handleClarifications(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
+  scope?: PartitionedClarificationAccess,
 ): Promise<boolean> {
   const gatewayPath = /^\/gateway\/(?:v1\/)?cases\/([A-Za-z0-9-]+)\/(clarifications|questions)$/.exec(url.pathname);
   if (gatewayPath) {
@@ -237,7 +259,7 @@ export async function handleClarifications(
   const auditPath = /^\/audit\/clarifications\/([A-Za-z0-9-]+)$/.exec(url.pathname);
   if (auditPath && req.method === "GET") {
     const caseId = auditPath[1];
-    if (!canAuditClarifications(db, caseId, user)) {
+    if (!canAuditClarifications(db, caseId, user, scope)) {
       json(res, 403, { status: "denied" });
       return true;
     }
@@ -255,10 +277,13 @@ export async function handleClarifications(
   const supplierPath = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/(questions|clarifications)$/.exec(url.pathname);
   if (supplierPath) {
     const [, caseId, resource] = supplierPath;
-    const person = supplierIdentity(db, user);
-    const member = person && db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
+    const person = scope
+      ? scope.caseReference === caseId && scope.principal === user && scope.role === "Supplier.Representative" && scope.supplierOrganisation
+        ? { organisation: scope.supplierOrganisation, kind: "representative" } : undefined
+      : supplierIdentity(db, user);
+    const member = scope ? !!person : person && db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
       .get(caseId, person.organisation);
-    if (person?.kind !== "representative" || !member || authorization(db, user, caseId, "view-case") !== "allowed") {
+    if (person?.kind !== "representative" || !member || (!scope && authorization(db, user, caseId, "view-case") !== "allowed")) {
       json(res, 403, { status: "denied" });
       return true;
     }
@@ -283,7 +308,7 @@ export async function handleClarifications(
   }
   const officerPath = /^\/cases\/([A-Za-z0-9-]+)\/(clarifications|clarification-clearances)$/.exec(url.pathname);
   if (!officerPath) return false;
-  if (!canManageClarifications(db, officerPath[1], user)) {
+  if (!canManageClarifications(db, officerPath[1], user, scope)) {
     json(res, 403, { status: "denied" });
     return true;
   }
@@ -306,7 +331,7 @@ export async function handleClarifications(
     }
     const result = recordDisclosureClearance(db, { caseReference: caseId,
       questionId: values.get("question_id") ?? "", caseLimitsVersion: values.get("case_limits_version") ?? "",
-      text: values.get("clarification") ?? "", actor: user, revoke: operation === "revoke" });
+      text: values.get("clarification") ?? "", actor: user, revoke: operation === "revoke" }, scope);
     json(res, result.status, result.body);
     return true;
   }
@@ -325,7 +350,7 @@ export async function handleClarifications(
   const questionId = values.get("question_id") ?? "";
   const result = publishCommonClarification(db, { caseReference: caseId, questionId,
     caseLimitsVersion: values.get("case_limits_version") ?? "", text: values.get("clarification") ?? "",
-    actor: user, approvalBasis: "officer-reviewed-disclosure" });
+    actor: user, approvalBasis: "officer-reviewed-disclosure" }, scope);
   json(res, result.status, result.body);
   return true;
 }

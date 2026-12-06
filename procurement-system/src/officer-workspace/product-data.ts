@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import type { NoticeContext } from "../eforms/notice-xml.ts";
-import { authorization, supplierIdentity } from "./access.ts";
+import { authorization, partitionedSupplierIdentity, supplierIdentity, type PartitionedSupplierAccess } from "./access.ts";
 
 type SmeStatus = "yes" | "no" | "unknown";
 type RegisterCheck =
@@ -91,7 +91,7 @@ export function recordResponseSme(
   if (!/^[A-Za-z0-9][A-Za-z0-9-]{2,100}$/.test(actionId) || !["yes", "no", "unknown"].includes(status)) return "invalid";
   const prior = responseSme(db, tender, organisation, actionId);
   if (prior) return prior.status === status && prior.provenance.actor === actor ? "same" : "conflict";
-  if (db.prepare("SELECT 1 FROM offer_submissions WHERE action_id = ?").get(actionId)) return "conflict";
+  if (db.prepare("SELECT 1 FROM offer_submissions WHERE tender_id = ? AND action_id = ?").get(tender, actionId)) return "conflict";
   db.prepare(`INSERT INTO response_sme_confirmations
     (tender_id, organisation, action_id, status, source, method, actor, recorded_at)
     VALUES (?, ?, ?, ?, 'supplier-self-declaration', 'response-reconfirmation', ?, ?)`)
@@ -195,6 +195,8 @@ export async function handleProductData(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
   roles: { buyerOfficer: boolean; reader: boolean },
   register: BusinessRegisterAdapter = unavailableBusinessRegister,
+  mayReadCase?: (reference: string) => boolean,
+  access?: PartitionedSupplierAccess,
 ): Promise<boolean> {
   const checkRegister = url.pathname === "/supplier/organisation/sme/register-check";
   const responsePath = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/sme$/.exec(url.pathname);
@@ -202,7 +204,7 @@ export async function handleProductData(
   const casePath = /^\/measurement\/cases\/([A-Z0-9-]+)\/context$/.exec(url.pathname);
   if (url.pathname !== "/supplier/organisation/sme" && !checkRegister && !responsePath && !buyerPath && !casePath) return false;
   if (casePath) {
-    if (!roles.buyerOfficer && !roles.reader) json(res, 403, { status: "denied" });
+    if (!(mayReadCase ? mayReadCase(casePath[1]) : roles.buyerOfficer || roles.reader)) json(res, 403, { status: "denied" });
     else if (req.method !== "GET") json(res, 405, { status: "method-not-allowed" });
     else {
       const context = readCaseProductContext(db, casePath[1]);
@@ -235,14 +237,14 @@ export async function handleProductData(
     json(res, 201, buyerProfile(db, user));
     return true;
   }
-  const person = supplierIdentity(db, user);
+  const person = access ? partitionedSupplierIdentity(access, user, responsePath?.[1] ?? "") : supplierIdentity(db, user);
   if (!person || !["representative", "administrator"].includes(person.kind)) {
     json(res, 403, { status: "denied" });
     return true;
   }
   if (responsePath) {
     const tender = responsePath[1];
-    if (person.kind !== "representative" || authorization(db, user, tender, "submit-offer") !== "allowed") {
+    if (person.kind !== "representative" || (!access && authorization(db, user, tender, "submit-offer") !== "allowed")) {
       json(res, 403, { status: "denied" });
       return true;
     }

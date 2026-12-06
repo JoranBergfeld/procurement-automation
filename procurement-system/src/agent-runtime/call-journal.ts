@@ -11,8 +11,13 @@ import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, 
 import { DatabaseSync } from "node:sqlite";
 import type { InferenceClient, ModelBinding, TokenUsage } from "./inference.ts";
 import type { WorkspaceStore } from "../storage/workspace.ts";
-import { casePartitionId, casePartitionOf, casePartitionsRequired, isCaseReference } from "../storage/case-partition-map.ts";
-import { isTenderPartition, validTenderWorkspaceId } from "../storage/tender-workspaces.ts";
+import {
+  IncompleteCasePartition, UnknownCasePartition, casePartitionId, casePartitionOf, casePartitionsRequired, isCaseReference,
+  listCasePartitions,
+} from "../storage/case-partition-map.ts";
+import {
+  UnknownTenderWorkspace, isTenderPartition, listTenderWorkspaces, validTenderWorkspaceId,
+} from "../storage/tender-workspaces.ts";
 import { recoverJournaledCall } from "./runtime.ts";
 
 /**
@@ -454,9 +459,7 @@ export const RECONCILE_STALE_AFTER_MS = 15 * 60 * 1000;
 
 /**
  * Writes journaled calls that no committed operation recorded into `store`, marked as recovered after a process
- * interruption, then erases their keys and marks them reconciled. A call this process started is reconciled as soon as
- * the store is idle, because the store serialises operations; another process's call waits until it is older than
- * `staleAfterMs`.
+ * interruption, then erases their keys and marks them reconciled.
  *
  * The journal is read one case at a time, bound to that case alone, for each case the store holds: a reconciler never
  * reads another case's calls, and a call of a case the store does not hold is never visited. `self` is the store's own
@@ -464,8 +467,19 @@ export const RECONCILE_STALE_AFTER_MS = 15 * 60 * 1000;
  * registry, and is required for any other store. Every call is routed by its authenticated store locator against that
  * authority (`journaledCallRoute`), never by its case reference. A call located in `self` is recovered while its case
  * still belongs there; one located in a released case partition is erased without being recorded; any other call is
- * left open and sealed (`unrouted`) until its case is shredded or its key expires, as is a call whose key row does
- * not authenticate its entry. An unlocated call is never written, routed or erased here.
+ * left open and sealed until its case is shredded or its key expires, as is a call whose key row does not
+ * authenticate its entry. An unlocated call is never written, routed or erased here.
+ *
+ * The shared store serialises its operations, so there routing and recovery happen in one operation and a call this
+ * process started is reconciled as soon as the store is idle. A partition store does not serialise operations within
+ * this process, so routing is decided in its own operation on the authority before the partition is opened (the two
+ * stores are never nested), and every call, this process's included, waits for the `staleAfterMs` lease. The map can
+ * change between routing and recovery; the release fence and the shredder's key erasure cover that window, and a
+ * partition that becomes unavailable before recovery leaves its calls open for the next pass.
+ *
+ * `unrouted` counts the calls this store's reconciler leaves open that no reconciler will take: unlocated, mismatched,
+ * unreadable and unknown-store calls everywhere, and, in the shared store (which runs last), calls located elsewhere.
+ * A partition does not count a call located in another store, whose own reconciler takes it.
  */
 export async function reconcileInferenceCallJournal(
   store: WorkspaceStore, journal: InferenceCallJournal,
@@ -479,41 +493,107 @@ export async function reconcileInferenceCallJournal(
   const self = options.self ?? { kind: "shared" } as JournalStoreLocator;
   if (self.kind !== "shared" && !options.authority) throw new Error("Reconciling a partition needs its shared authority");
   const authority = options.authority ?? store;
+  const serialised = self.kind === "shared" && authority === store;
   const totals = { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 };
   const cases = await store.run((db) =>
     (db.prepare("SELECT reference FROM cases ORDER BY reference").all() as { reference: string }[]).map((row) => row.reference));
+  const fresh = (call: JournaledCall) =>
+    (!serialised || call.instance !== journal.instance) && now() - Date.parse(call.startedAt) < staleAfterMs;
+  const uncounted = (route: JournaledCallRoute) => self.kind !== "shared" && route.route === "defer" && route.reason === "other-store";
   for (const caseReference of cases) {
     let after = "";
     for (;;) {
-      const page = await store.run(async (db) => {
-        const calls = await journal.open(caseReference, limit, after);
-        const readable = calls.filter((call): call is JournaledCall => !isErasedCall(call) && !isUnreadableCall(call));
-        // A partition's routes are decided against the authority's current map and registry, then applied here; the
-        // map can change between the two, which the release fence and the shredder's key erasure cover.
-        const routes = self.kind === "shared" && authority === store
-          ? readable.map((call) => journaledCallRoute(db, call, self))
-          : await authority.run((root) => readable.map((call) => journaledCallRoute(root, call, self)));
-        const done: string[] = [];
-        let recovered = 0, deferred = 0, erased = 0, unrouted = calls.length - readable.length;
-        readable.forEach((call, index) => {
-          if (call.instance !== journal.instance && now() - Date.parse(call.startedAt) < staleAfterMs) { deferred++; return; }
+      const calls = await journal.open(caseReference, limit, after);
+      const readable = calls.filter((call): call is JournaledCall => !isErasedCall(call) && !isUnreadableCall(call));
+      const due = readable.filter((call) => !fresh(call));
+      const page = { done: [] as string[], recovered: 0, erased: 0, unrouted: calls.length - readable.length };
+      const settle = (routes: JournaledCallRoute[]) => {
+        const recover: JournaledCall[] = [];
+        due.forEach((call, index) => {
           const route = routes[index];
-          if (route.route === "erase") { erased++; done.push(call.callId); return; }
-          if (route.route === "defer") { unrouted++; return; }
-          if (recoverJournaledCall(db, call)) recovered++;
-          done.push(call.callId);
+          if (route.route === "erase") { page.erased++; page.done.push(call.callId); return; }
+          if (route.route === "defer") { if (!uncounted(route)) page.unrouted++; return; }
+          recover.push(call);
         });
-        return { last: calls.at(-1)?.callId, full: calls.length >= limit, done, recovered, deferred, erased, unrouted };
-      });
+        return recover;
+      };
+      if (serialised) {
+        await store.run((db) => {
+          for (const call of settle(due.map((call) => journaledCallRoute(db, call, self)))) {
+            if (recoverJournaledCall(db, call)) page.recovered++;
+            page.done.push(call.callId);
+          }
+        });
+      } else {
+        const recover = settle(await authority.run((root) => due.map((call) => journaledCallRoute(root, call, self))));
+        if (recover.length) {
+          try {
+            page.recovered += await store.run((db) => {
+              let count = 0;
+              for (const call of recover) if (recoverJournaledCall(db, call)) count++;
+              return count;
+            });
+            page.done.push(...recover.map((call) => call.callId));
+          } catch (error) {
+            if (!(error instanceof UnknownCasePartition || error instanceof IncompleteCasePartition
+              || error instanceof UnknownTenderWorkspace)) throw error;
+            page.unrouted += recover.length;
+          }
+        }
+      }
       if (page.done.length) await journal.reconciled(caseReference, page.done);
       totals.recovered += page.recovered;
       totals.confirmed += page.done.length - page.recovered - page.erased;
-      totals.deferred += page.deferred;
+      totals.deferred += readable.length - due.length;
       totals.erased += page.erased;
       totals.unrouted += page.unrouted;
-      if (!page.full || !page.last) break;
-      after = page.last;
+      if (calls.length < limit || !calls.at(-1)) break;
+      after = calls.at(-1)!.callId;
     }
   }
   return totals;
+}
+
+/**
+ * Reconciles the calls located in one partition store, `self`, opened as `store`: a registered tender partition or an
+ * active case partition, routed against `root`, the shared workspace holding the case map and tender registry.
+ */
+export async function reconcileLocatedInferenceCallJournal(
+  root: WorkspaceStore, store: WorkspaceStore, self: JournalStoreLocator, journal: InferenceCallJournal,
+  options: { staleAfterMs?: number; now?: () => number; limit?: number } = {},
+): Promise<{ recovered: number; confirmed: number; deferred: number; erased: number; unrouted: number }> {
+  if (self.kind === "shared") throw new Error("Use reconcileInferenceCallJournal for the shared store");
+  return reconcileInferenceCallJournal(store, journal, { ...options, self, authority: root });
+}
+
+/**
+ * One reconciler per store: every registered tender partition and every routable case partition, each recovering only
+ * the calls sealed as located in it, then the shared workspace. `stores` opens a partition's store.
+ */
+export async function reconcileInferenceCallJournalByStore(
+  shared: WorkspaceStore, journal: InferenceCallJournal,
+  stores: { tender?: (workspaceId: string) => WorkspaceStore; casePartition?: (reference: string) => WorkspaceStore },
+  options: { staleAfterMs?: number; now?: () => number; limit?: number } = {},
+): Promise<{ store: JournalStoreLocator; unrouted: number }[]> {
+  const results: { store: JournalStoreLocator; unrouted: number }[] = [];
+  const { tenders, cases } = await shared.run((db) => ({
+    tenders: stores.tender ? listTenderWorkspaces(db).map((row) => String(row.workspace_id))
+      .filter((id) => isTenderPartition(db, id)) : [],
+    cases: stores.casePartition ? listCasePartitions(db).filter((entry) => entry.routable) : [],
+  }));
+  for (const workspaceId of tenders) {
+    const self: JournalStoreLocator = { kind: "tender-partition", workspaceId };
+    const outcome = await reconcileLocatedInferenceCallJournal(shared, stores.tender!(workspaceId), self, journal, options);
+    results.push({ store: self, unrouted: outcome.unrouted });
+  }
+  for (const entry of cases) {
+    const self: JournalStoreLocator = { kind: "case-partition", partitionId: entry.partition_id };
+    const outcome = await reconcileLocatedInferenceCallJournal(
+      shared, stores.casePartition!(entry.case_reference), self, journal, options);
+    results.push({ store: self, unrouted: outcome.unrouted });
+  }
+  // Last, so a call already recovered into its partition is not counted as unrouted here.
+  const own = await reconcileInferenceCallJournal(shared, journal, options);
+  results.push({ store: { kind: "shared" }, unrouted: own.unrouted });
+  return results;
 }

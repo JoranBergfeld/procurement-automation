@@ -1,11 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { changedRows } from "../../src/storage/changeset.ts";
 import {
   createMemoryLedgerRepository, openLedgerWorkspace, snapshotChange, verifyChain,
 } from "../../src/storage/ledger-store.ts";
 import { initializeWorkspace } from "../../src/storage/initialize.ts";
+import { openLocalWorkspace } from "../../src/storage/workspace.ts";
+import { createMemoryCaseLedger, openCaseLedgerWorkspace } from "../../src/storage/case-ledger.ts";
+import { offerAudit } from "../../src/officer-workspace/offers.ts";
 import {
   applyPrivacyRetention, beginPrivacyAccess, finishPrivacyAccess, resolvePrivacyAuditPolicy,
 } from "../../src/identity/privacy-audit.ts";
@@ -15,6 +21,45 @@ const fixture = (db) => {
     CREATE TABLE IF NOT EXISTS item_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, item INTEGER, kind TEXT);
     CREATE TRIGGER IF NOT EXISTS item_inserted AFTER INSERT ON items BEGIN INSERT INTO item_events (item, kind) VALUES (NEW.id, 'inserted'); END;`);
 };
+
+function legacyOfferWorkspace(db) {
+  initializeWorkspace(db);
+  db.prepare(`INSERT INTO offer_confirmations (action_id, confirmation_json, resolved_at, tender_id)
+    VALUES ('fixture-offer-A-v2', '{"confirmed":true}', '2020-04-30T00:00:01.000Z', 'SYN-REVIEW-001')`).run();
+  // Legacy evidence and confirmations had no tender column, so objects that read it are not recreated.
+  const objects = db.prepare(`SELECT sql FROM sqlite_master WHERE tbl_name IN
+    ('offer_submissions', 'offer_submission_evidence', 'offer_confirmations')
+    AND type IN ('index', 'trigger') AND sql IS NOT NULL
+    AND NOT (tbl_name <> 'offer_submissions' AND instr(sql, 'tender_id') > 0) ORDER BY type, name`).all();
+  db.exec(`PRAGMA foreign_keys = OFF;
+    CREATE TABLE offer_submissions_legacy (
+      action_id TEXT PRIMARY KEY, tender_id TEXT NOT NULL, supplier_org TEXT NOT NULL, actor_id TEXT NOT NULL,
+      offer_version TEXT NOT NULL, signed_version TEXT NOT NULL, amount_eur INTEGER NOT NULL, payload TEXT NOT NULL,
+      evidence_ids_json TEXT NOT NULL, request_hash TEXT NOT NULL, status TEXT NOT NULL, accepted INTEGER NOT NULL,
+      signature_mode TEXT NOT NULL, secondary_confirmation TEXT NOT NULL, confirmation_within_timeout INTEGER NOT NULL,
+      acknowledged INTEGER NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL,
+      case_limits_version TEXT, case_policy_version TEXT, action_kind TEXT NOT NULL DEFAULT 'submit'
+    );
+    INSERT INTO offer_submissions_legacy SELECT * FROM offer_submissions;
+    CREATE TABLE offer_submission_evidence_legacy (
+      action_id TEXT NOT NULL REFERENCES offer_submissions_legacy(action_id), evidence_id TEXT NOT NULL,
+      content_snapshot TEXT NOT NULL, content_sha256 TEXT NOT NULL, PRIMARY KEY (action_id, evidence_id)
+    );
+    INSERT INTO offer_submission_evidence_legacy SELECT action_id, evidence_id, content_snapshot, content_sha256
+      FROM offer_submission_evidence;
+    CREATE TABLE offer_confirmations_legacy (
+      action_id TEXT PRIMARY KEY REFERENCES offer_submissions_legacy(action_id), confirmation_json TEXT NOT NULL, resolved_at TEXT NOT NULL
+    );
+    INSERT INTO offer_confirmations_legacy SELECT action_id, confirmation_json, resolved_at FROM offer_confirmations;
+    DROP TABLE offer_submission_evidence;
+    DROP TABLE offer_confirmations;
+    DROP TABLE offer_submissions;
+    ALTER TABLE offer_submissions_legacy RENAME TO offer_submissions;
+    ALTER TABLE offer_submission_evidence_legacy RENAME TO offer_submission_evidence;
+    ALTER TABLE offer_confirmations_legacy RENAME TO offer_confirmations;`);
+  for (const object of objects) db.exec(object.sql);
+  db.exec("PRAGMA foreign_keys = ON");
+}
 
 async function seeded(initialize, options) {
   const repository = createMemoryLedgerRepository(options);
@@ -149,6 +194,118 @@ test("the real workspace schema replicates between replicas", async () => {
   } finally {
     await a.close();
     await b.close();
+  }
+});
+
+test("legacy offer actions migrate without losing evidence, confirmations or observation history", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "legacy-offer-actions-"));
+  const path = join(directory, "workspace.sqlite");
+  const db = new DatabaseSync(path);
+  legacyOfferWorkspace(db);
+  const originalEvents = db.prepare("SELECT COUNT(*) AS n FROM offer_events").get().n;
+  db.close();
+  let store;
+  try {
+    store = await openLocalWorkspace(path, initializeWorkspace);
+    await store.run((workspace) => {
+      const original = offerAudit(workspace, "SYN-REVIEW-001").submissions.find((entry) => entry.action_id === "fixture-offer-A-v2");
+      assert.equal(original.confirmation.confirmed, true);
+      assert.equal(original.protected_evidence.integrity, "verified");
+      assert.equal(workspace.prepare("SELECT COUNT(*) AS n FROM offer_events").get().n, originalEvents);
+      assert.deepEqual(workspace.prepare("PRAGMA foreign_key_check").all(), []);
+      workspace.exec(`INSERT INTO offer_submissions
+        SELECT action_id, 'SYN-LIMIT-001', supplier_org, actor_id, offer_version, signed_version, amount_eur, payload,
+          evidence_ids_json, request_hash, status, accepted, signature_mode, secondary_confirmation,
+          confirmation_within_timeout, acknowledged, reason, created_at, case_limits_version, case_policy_version, action_kind
+        FROM offer_submissions WHERE tender_id = 'SYN-REVIEW-001' AND action_id = 'fixture-offer-A-v2'`);
+      assert.equal(workspace.prepare("SELECT COUNT(*) AS n FROM offer_events").get().n, originalEvents + 1);
+      assert.throws(() => workspace.prepare(`INSERT INTO offer_submission_evidence
+        (action_id, evidence_id, content_snapshot, content_sha256, tender_id) VALUES (?, ?, ?, ?, ?)`)
+        .run("fixture-offer-A-v2", "invalid", "x", "x", "NO-SUCH-CASE"), /FOREIGN KEY/);
+    });
+    await store.close();
+    store = await openLocalWorkspace(path, initializeWorkspace);
+    await store.run((workspace) => {
+      assert.equal(workspace.prepare("SELECT COUNT(*) AS n FROM offer_events").get().n, originalEvents + 1);
+      assert.equal(offerAudit(workspace, "SYN-REVIEW-001").submissions
+        .find((entry) => entry.action_id === "fixture-offer-A-v2").protected_evidence.integrity, "verified");
+      assert.deepEqual(workspace.prepare("PRAGMA foreign_key_check").all(), []);
+    });
+  } finally {
+    await store?.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("legacy offer migration rejects orphaned evidence without replacing or dropping the original records", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "legacy-offer-invalid-"));
+  const path = join(directory, "workspace.sqlite");
+  const db = new DatabaseSync(path);
+  legacyOfferWorkspace(db);
+  db.exec("PRAGMA foreign_keys = OFF");
+  db.prepare("INSERT INTO offer_submission_evidence VALUES (?, ?, ?, ?)")
+    .run("missing-action", "orphan-evidence", "unmatched", "unmatched");
+  const originalCount = db.prepare("SELECT COUNT(*) AS n FROM offer_submission_evidence").get().n;
+  db.close();
+  try {
+    await assert.rejects(openLocalWorkspace(path, initializeWorkspace), /Cannot migrate orphaned offer evidence or confirmations/);
+    const unchanged = new DatabaseSync(path);
+    try {
+      assert.equal(unchanged.prepare("SELECT COUNT(*) AS n FROM offer_submission_evidence").get().n, originalCount);
+      assert.equal(unchanged.prepare("SELECT content_snapshot FROM offer_submission_evidence WHERE evidence_id = ?")
+        .get("orphan-evidence").content_snapshot, "unmatched");
+      assert.equal(unchanged.prepare("SELECT pk FROM pragma_table_info('offer_submissions') WHERE name = 'action_id'").get().pk, 1);
+      assert.equal(unchanged.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name LIKE '%_scoped'").get().n, 0);
+    } finally { unchanged.close(); }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("legacy offer actions migrate through the workspace ledger and replicate their composite identities", async () => {
+  const repository = await seeded(legacyOfferWorkspace);
+  const a = await replica(repository, initializeWorkspace);
+  const b = await replica(repository, initializeWorkspace);
+  try {
+    const original = await b.run((db) => offerAudit(db, "SYN-REVIEW-001").submissions
+      .find((entry) => entry.action_id === "fixture-offer-A-v2"));
+    assert.equal(original.confirmation.confirmed, true);
+    assert.equal(original.protected_evidence.integrity, "verified");
+    await a.run((db) => db.exec(`INSERT INTO offer_submissions
+      SELECT action_id, 'SYN-LIMIT-001', supplier_org, actor_id, offer_version, signed_version, amount_eur, payload,
+        evidence_ids_json, request_hash, status, accepted, signature_mode, secondary_confirmation,
+        confirmation_within_timeout, acknowledged, reason, created_at, case_limits_version, case_policy_version, action_kind
+      FROM offer_submissions WHERE tender_id = 'SYN-REVIEW-001' AND action_id = 'fixture-offer-A-v2'`));
+    assert.equal(await b.run((db) => db.prepare("SELECT COUNT(*) AS n FROM offer_submissions WHERE action_id = ?")
+      .get("fixture-offer-A-v2").n), 2);
+    assert.equal(verifyChain(repository.changes).verified, true);
+  } finally {
+    await a.close();
+    await b.close();
+  }
+});
+
+test("legacy offer actions migrate in the encrypted case ledger without losing their receipts", async () => {
+  const ledger = createMemoryCaseLedger();
+  const repository = ledger.forCase("shared-synthetic");
+  const db = new DatabaseSync(":memory:");
+  legacyOfferWorkspace(db);
+  await repository.append(snapshotChange(db, "legacy-offer-test"));
+  db.close();
+  const store = await openCaseLedgerWorkspace(repository, initializeWorkspace);
+  try {
+    const original = await store.run((workspace) => offerAudit(workspace, "SYN-REVIEW-001").submissions
+      .find((entry) => entry.action_id === "fixture-offer-A-v2"));
+    assert.equal(original.confirmation.confirmed, true);
+    assert.equal(original.protected_evidence.integrity, "verified");
+    await store.run((workspace) => workspace.exec(`INSERT INTO offer_submissions
+      SELECT action_id, 'SYN-LIMIT-001', supplier_org, actor_id, offer_version, signed_version, amount_eur, payload,
+        evidence_ids_json, request_hash, status, accepted, signature_mode, secondary_confirmation,
+        confirmation_within_timeout, acknowledged, reason, created_at, case_limits_version, case_policy_version, action_kind
+      FROM offer_submissions WHERE tender_id = 'SYN-REVIEW-001' AND action_id = 'fixture-offer-A-v2'`));
+    assert.equal(await store.run((workspace) => workspace.prepare("SELECT COUNT(*) AS n FROM offer_submissions WHERE action_id = ?")
+      .get("fixture-offer-A-v2").n), 2);
+    assert.equal((await ledger.evidence("shared-synthetic")).chain.verified, true);
+  } finally {
+    await store.close();
   }
 });
 

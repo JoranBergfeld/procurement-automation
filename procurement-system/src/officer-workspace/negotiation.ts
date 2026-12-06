@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
-import { escalationAuditEvidence, raisePolicyEscalation } from "./escalation.ts";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
+import { escalationAuditEvidence, raisePolicyEscalation, type PartitionedEscalationAccess } from "./escalation.ts";
 import {
   evaluateNegotiation, evaluatePosition, minimumTenderDate, negotiationRules, validateEnvelope,
   type Envelope, type RuleFacts,
@@ -22,6 +23,9 @@ type NegotiationPolicy = {
 
 export type NegotiationBasis = { source: string | null; system_version: string | null; case_version: string | null };
 export type NegotiationRequest = { term: string; value: number; caseVersion: string };
+export type PartitionedNegotiationAccess = PartitionedEscalationAccess & {
+  supplierOrganisation?: string; recipientOrganisations?: readonly string[];
+};
 export type NegotiationBlock = { allowed: false; reason: string; detail: string; basis: NegotiationBasis };
 export type NegotiationCheck =
   | { allowed: true; basis: NegotiationBasis; rulesVersion: string; effectiveFrom: string; term: TermRule; baseline: number }
@@ -60,15 +64,26 @@ export function negotiationCaseReferences(db: DatabaseSync, user: string): strin
     .filter((row) => negotiationOfficerAllowed(db, user, row.reference)).map((row) => row.reference);
 }
 
-export function negotiationOfficerAllowed(db: DatabaseSync, user: string | undefined, reference: string): boolean {
-  if (!user || supplierIdentity(db, user)?.kind === "agent") return false;
+export function negotiationOfficerAllowed(
+  db: DatabaseSync, user: string | undefined, reference: string, access?: PartitionedEscalationAccess,
+): boolean {
+  if (!user) return false;
+  if (access) return access.principal === user && access.caseReference === reference && access.role === "Procurement.Officer";
+  const assigned = assignedEntraCaseRole(db, user, reference, "Procurement.Officer");
+  if (assigned !== undefined) return assigned;
+  if (supplierIdentity(db, user)?.kind === "agent") return false;
   return !!db.prepare(`SELECT 1 FROM cases c WHERE c.reference = ? AND
     (c.creator = ? AND c.authorized_at_action = 1 OR EXISTS
     (SELECT 1 FROM negotiation_case_access a WHERE a.case_reference = c.reference AND a.identity = ? AND a.role = 'officer'))`)
     .get(reference, user, user);
 }
 
-function negotiationAuditorAllowed(db: DatabaseSync, user: string, reference: string): boolean {
+function negotiationAuditorAllowed(
+  db: DatabaseSync, user: string, reference: string, access?: PartitionedEscalationAccess,
+): boolean {
+  if (access) return access.principal === user && access.caseReference === reference && access.role === "Procurement.Auditor";
+  const assigned = assignedEntraCaseRole(db, user, reference, "Procurement.Auditor");
+  if (assigned !== undefined) return assigned;
   return !!db.prepare("SELECT 1 FROM negotiation_case_access WHERE case_reference = ? AND identity = ? AND role = 'auditor'")
     .get(reference, user);
 }
@@ -184,7 +199,7 @@ export function checkNegotiation(db: DatabaseSync, caseReference: string, reques
 export function blockNegotiation(db: DatabaseSync, attempt: {
   caseReference: string; actor: string; action: string; reason: string; detail: string; basis: NegotiationBasis;
   term?: string; value?: number; runId?: string; scope?: string[];
-}): string {
+}, access?: PartitionedEscalationAccess): string {
   const attemptId = randomUUID();
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -192,7 +207,7 @@ export function blockNegotiation(db: DatabaseSync, attempt: {
       attempt.basis.system_version ?? "no-applicable-policy", attempt.action, {
         attempt_id: attemptId, action: attempt.action, applied: false, detail: attempt.detail,
         policy_basis: attempt.basis, run_id: attempt.runId ?? null,
-      }, attempt.scope ?? NEGOTIATION_SCOPE);
+      }, attempt.scope ?? NEGOTIATION_SCOPE, access);
     db.prepare(`INSERT INTO negotiation_attempts (id, case_reference, action, term, value, actor, reason, detail,
       policy_source, policy_version, case_version, escalation_id, created_at, governing_rules_version, legal_basis)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -234,11 +249,15 @@ export function negotiationTermContext(db: DatabaseSync, caseReference: string, 
 // that `actor` is the authorised human; agents reach this only through an approved proposal.
 export function recordNegotiationPosition(db: DatabaseSync, request: NegotiationRequest & {
   caseReference: string; actor: string; approvalBasis: string; message?: string; runId?: string;
-}): { status: 201 | 409; body: Record<string, unknown> } {
+}, access?: PartitionedNegotiationAccess): { status: 201 | 409; body: Record<string, unknown> } {
   const { caseReference, actor } = request;
+  if (access && (!negotiationOfficerAllowed(db, actor, caseReference, access) || !access.recipientOrganisations)) {
+    throw new Error("Missing authorized case or shared negotiation recipients");
+  }
   const check = checkNegotiation(db, caseReference, request);
-  const recipients = (db.prepare("SELECT supplier_org FROM offer_supplier_memberships WHERE tender_id = ? ORDER BY supplier_org")
-    .all(caseReference) as Row[]).map((row) => String(row.supplier_org));
+  const recipients = access?.recipientOrganisations ? [...access.recipientOrganisations] :
+    (db.prepare("SELECT supplier_org FROM offer_supplier_memberships WHERE tender_id = ? ORDER BY supplier_org")
+      .all(caseReference) as Row[]).map((row) => String(row.supplier_org));
   const message = check.allowed ? renderPositionMessage(caseReference, check.term, check.baseline, request.value) : "";
   const blocked = !check.allowed ? check
     : !recipients.length ? { reason: "no eligible suppliers", detail: "no eligible supplier is recorded for this case", basis: check.basis }
@@ -247,7 +266,7 @@ export function recordNegotiationPosition(db: DatabaseSync, request: Negotiation
         : undefined;
   if (blocked || !check.allowed) {
     const escalationId = blockNegotiation(db, { caseReference, actor, action: NEGOTIATION_POSITION_ACTION,
-      reason: blocked!.reason, detail: blocked!.detail, basis: blocked!.basis, term: request.term, value: request.value, runId: request.runId });
+      reason: blocked!.reason, detail: blocked!.detail, basis: blocked!.basis, term: request.term, value: request.value, runId: request.runId }, access);
     return { status: 409, body: { status: "blocked", reason: blocked!.reason, escalation_id: escalationId, policy_basis: blocked!.basis } };
   }
   const id = randomUUID();
@@ -579,7 +598,9 @@ function recordProcedure(db: DatabaseSync, caseReference: string, user: string, 
 }
 
 // A case may only narrow its published commercial terms and buyer bounds.
-function publishEnvelope(db: DatabaseSync, caseReference: string, user: string, values: URLSearchParams) {
+function publishEnvelope(
+  db: DatabaseSync, caseReference: string, user: string, values: URLSearchParams, access?: PartitionedEscalationAccess,
+) {
   const policy = policyFor(db, caseReference);
   const version = values.get("case_version") ?? "";
   if (!policy || values.get("policy_version") !== policy.policy_version || policy.effective_from > today()) {
@@ -622,7 +643,7 @@ function publishEnvelope(db: DatabaseSync, caseReference: string, user: string, 
   const basis = { source: policy.policy_source, system_version: policy.policy_version, case_version: latest?.version ?? null };
   if (blocked) {
     const escalationId = blockNegotiation(db, { caseReference, actor: user, action: "publish-negotiation-envelope",
-      reason: blocked, detail: `requested envelope version ${version}`, basis, scope: ["case-limit-amendment"] });
+      reason: blocked, detail: `requested envelope version ${version}`, basis, scope: ["case-limit-amendment"] }, access);
     return { status: 409, body: { status: "blocked", reason: blocked, escalation_id: escalationId, case_version: latest?.version ?? null } };
   }
   db.exec("BEGIN IMMEDIATE");
@@ -653,32 +674,45 @@ function supplierCorrespondence(db: DatabaseSync, caseReference: string, supplie
   };
 }
 
+function supplierOrganisationForCase(
+  db: DatabaseSync, user: string, reference: string, access?: PartitionedNegotiationAccess,
+): string | undefined {
+  if (access) return access.principal === user && access.caseReference === reference &&
+    access.role === "Supplier.Representative" ? access.supplierOrganisation : undefined;
+  const person = supplierIdentity(db, user);
+  const member = person && db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
+    .get(reference, person.organisation);
+  return person?.kind === "representative" && member && authorization(db, user, reference, "view-case") === "allowed"
+    ? person.organisation : undefined;
+}
+
 export async function handleNegotiation(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
+  access?: PartitionedNegotiationAccess,
 ): Promise<boolean> {
   const correspondencePath = new RegExp(`^/supplier/cases/${casePattern}/correspondence$`).exec(url.pathname);
   if (correspondencePath) {
-    const person = supplierIdentity(db, user);
-    const member = person && db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
-      .get(correspondencePath[1], person.organisation);
-    if (person?.kind !== "representative" || !member || authorization(db, user, correspondencePath[1], "view-case") !== "allowed") {
+    const organisation = supplierOrganisationForCase(db, user, correspondencePath[1], access);
+    if (!organisation) {
       json(res, 403, { status: "denied" });
     } else if (req.method !== "GET") {
       json(res, 405, { status: "method-not-allowed" });
     } else {
-      json(res, 200, { case_id: correspondencePath[1], ...supplierCorrespondence(db, correspondencePath[1], person.organisation) });
+      json(res, 200, { case_id: correspondencePath[1], ...supplierCorrespondence(db, correspondencePath[1], organisation) });
     }
     return true;
   }
   const tracePath = new RegExp(`^/audit/correspondence/${casePattern}/([a-z0-9-]{1,80})$`).exec(url.pathname);
   if (tracePath) {
     const [, caseReference, supplier] = tracePath;
-    if (req.method !== "GET" || !negotiationAuditorAllowed(db, user, caseReference)) {
+    if (req.method !== "GET" || !negotiationAuditorAllowed(db, user, caseReference, access)) {
       json(res, 403, { status: "denied" });
     } else {
+      if (access && !access.recipientOrganisations) throw new Error("Missing shared negotiation membership snapshot");
       json(res, 200, {
         case_id: caseReference, supplier,
-        eligible: !!db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?").get(caseReference, supplier),
+        eligible: access?.recipientOrganisations ? access.recipientOrganisations.includes(supplier) :
+          !!db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?").get(caseReference, supplier),
         ...supplierCorrespondence(db, caseReference, supplier),
         // Questions carry the asking identity, so a supplier agent's questions are attributable. The product does
         // not log what an agent read through the gateway.
@@ -705,27 +739,25 @@ export async function handleNegotiation(
   }
   const supplierPath = new RegExp(`^/supplier/cases/${casePattern}/negotiation$`).exec(url.pathname);
   if (supplierPath) {
-    const person = supplierIdentity(db, user);
-    const member = person && db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
-      .get(supplierPath[1], person.organisation);
-    if (person?.kind !== "representative" || !member || authorization(db, user, supplierPath[1], "view-case") !== "allowed") {
+    const organisation = supplierOrganisationForCase(db, user, supplierPath[1], access);
+    if (!organisation) {
       json(res, 403, { status: "denied" });
     } else if (req.method !== "GET") {
       json(res, 405, { status: "method-not-allowed" });
     } else {
-      json(res, 200, { messages: messagesFor(db, supplierPath[1], person.organisation) });
+      json(res, 200, { messages: messagesFor(db, supplierPath[1], organisation) });
     }
     return true;
   }
   const auditPath = new RegExp(`^/audit/negotiation/${casePattern}$`).exec(url.pathname);
   if (auditPath) {
-    if (req.method !== "GET" || !negotiationAuditorAllowed(db, user, auditPath[1])) json(res, 403, { status: "denied" });
+    if (req.method !== "GET" || !negotiationAuditorAllowed(db, user, auditPath[1], access)) json(res, 403, { status: "denied" });
     else json(res, 200, negotiationEvidence(db, auditPath[1]));
     return true;
   }
   const pagePath = new RegExp(`^/cases/${casePattern}/negotiation$`).exec(url.pathname);
   if (pagePath && req.method === "GET") {
-    const allowed = negotiationOfficerAllowed(db, user, pagePath[1]);
+    const allowed = negotiationOfficerAllowed(db, user, pagePath[1], access);
     res.writeHead(allowed ? 200 : 403, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     res.end(allowed ? officerPage(db, pagePath[1]) : "<!doctype html><title>Denied</title><p>Officer access is required.</p>");
     return true;
@@ -733,7 +765,7 @@ export async function handleNegotiation(
   const officerPath = new RegExp(`^/negotiation/${casePattern}(?:/(procedure|context|envelope|positions|close))?$`).exec(url.pathname);
   if (!officerPath) return false;
   const [, caseReference, resource] = officerPath;
-  if (!negotiationOfficerAllowed(db, user, caseReference)) {
+  if (!negotiationOfficerAllowed(db, user, caseReference, access)) {
     json(res, 403, { status: "denied" });
     return true;
   }
@@ -761,7 +793,7 @@ export async function handleNegotiation(
       json(res, result.changes ? 201 : 409, { status: result.changes ? "recorded" : "context-is-locked-or-procedure-is-missing" });
     }
   } else if (resource === "envelope") {
-    const result = publishEnvelope(db, caseReference, user, values);
+    const result = publishEnvelope(db, caseReference, user, values, access);
     json(res, result.status, result.body);
   } else if (resource === "close") {
     db.prepare("INSERT OR IGNORE INTO negotiation_closures VALUES (?, ?, ?)").run(caseReference, user, new Date().toISOString());
@@ -773,11 +805,11 @@ export async function handleNegotiation(
       const basis = checkNegotiationPermission(db, caseReference).basis;
       const reason = "mandatory legal check cannot be waived";
       const escalationId = blockNegotiation(db, { caseReference, actor: user, action: NEGOTIATION_POSITION_ACTION, reason,
-        detail: "the request tried to assert or waive legal permission", basis, term, value });
+        detail: "the request tried to assert or waive legal permission", basis, term, value }, access);
       json(res, 409, { status: "blocked", reason, escalation_id: escalationId, policy_basis: basis });
     } else {
       const result = recordNegotiationPosition(db, { caseReference, term, value, caseVersion: values.get("case_version") ?? "",
-        actor: user, approvalBasis: "officer-direct" });
+        actor: user, approvalBasis: "officer-direct" }, access);
       json(res, result.status, result.body);
     }
   }

@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { applyProposal, isAgentActor, runAgent, type AgentDefinition, type AgentRunContext, type ApplyResult } from "../agent-runtime/runtime.ts";
+import { applyProposal, isAgentActor, runAgent, type AgentDefinition, type AgentPartitionScope, type AgentRunContext, type ApplyResult } from "../agent-runtime/runtime.ts";
 import { validateAgainstSchema } from "../agent-runtime/schema.ts";
 
 type AuditEntry = { entryId: string; fields: Record<string, string> };
@@ -113,6 +113,7 @@ export function runAuditTransparency(context: AgentRunContext) {
 
 export async function publishAuditTransparency(db: DatabaseSync, request: {
   runId: string; caseReference: string; publishedBy: string; authorised: boolean;
+  casePartition?: AgentPartitionScope;
 }): Promise<ApplyResult> {
   if (!request.authorised || isAgentActor(request.publishedBy)) return { status: "blocked", reason: "publisher-not-authorised" };
   const row = db.prepare("SELECT case_reference, agent_id, output_json FROM agent_runs WHERE run_id = ?").get(request.runId);
@@ -127,7 +128,7 @@ export async function publishAuditTransparency(db: DatabaseSync, request: {
     return { status: "blocked", reason: "invalid-citations" };
   }
   return applyProposal(db, {
-    runId: request.runId, appliedBy: request.publishedBy,
+    runId: request.runId, appliedBy: request.publishedBy, casePartition: request.casePartition,
     apply: (_proposals, output) => {
       db.prepare("INSERT INTO audit_transparency_publications VALUES (?, ?, ?, ?, ?)").run(
         request.runId, request.caseReference, request.publishedBy, new Date().toISOString(), JSON.stringify(output),

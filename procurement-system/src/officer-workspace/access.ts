@@ -32,6 +32,33 @@ export function supplierIdentity(db: DatabaseSync, subject: string): { organisat
   return account ? { organisation: String(account.organisation), kind: "representative" } : undefined;
 }
 
+export type PartitionedSupplierAccess = {
+  caseReference: string;
+  principal: string;
+  role: string;
+  supplierOrganisation?: string;
+  recordView?: (result: "allowed" | "denied", detail: string) => void;
+};
+
+export function partitionedSupplierIdentity(
+  access: PartitionedSupplierAccess, subject: string, caseId: string,
+): { organisation: string; kind: "representative" } | undefined {
+  return access.principal === subject && access.caseReference === caseId &&
+    access.role === "Supplier.Representative" && access.supplierOrganisation
+    ? { organisation: access.supplierOrganisation, kind: "representative" } : undefined;
+}
+
+export function recordScopedOfferView(
+  db: DatabaseSync, access: PartitionedSupplierAccess | undefined, actor: string, organisation: string,
+  caseId: string, result: "allowed" | "denied", detail: string,
+): void {
+  if (!access) return recordOfferView(db, actor, organisation, caseId, result, detail);
+  if (partitionedSupplierIdentity(access, actor, caseId)?.organisation !== organisation || !access.recordView) {
+    throw new Error("Missing shared supplier offer-view audit boundary");
+  }
+  access.recordView(result, detail);
+}
+
 export function knownAccessIdentity(db: DatabaseSync, identity: string): boolean {
   return !!lookup(db, identity);
 }

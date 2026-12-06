@@ -1,7 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { activeAssignment, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
-import { raisePolicyEscalation } from "./escalation.ts";
+import { activeAssignment, authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
+import { raisePolicyEscalation, type PartitionedEscalationAccess } from "./escalation.ts";
 import {
   blockNegotiation, checkNegotiation, checkNegotiationPermission, NEGOTIATION_POSITION_ACTION, type NegotiationRequest,
 } from "./negotiation.ts";
@@ -16,6 +17,7 @@ type Policy = {
   indeterminate_actions: string[];
 };
 type Row = Record<string, any>;
+type LimitsAction = "manage-limits" | "audit-limits" | "view-limits";
 
 function casePolicyVersion(db: DatabaseSync, reference: string): string | undefined {
   const row = db.prepare("SELECT policy_version FROM case_limit_configuration WHERE case_reference = ?").get(reference);
@@ -23,8 +25,14 @@ function casePolicyVersion(db: DatabaseSync, reference: string): string | undefi
 }
 
 function permitted(
-  db: DatabaseSync, reference: string, subject: string, action: "manage-limits" | "audit-limits" | "view-limits",
+  db: DatabaseSync, reference: string, subject: string, action: LimitsAction,
 ): boolean {
+  const role = action === "manage-limits" ? "Procurement.Officer"
+    : action === "audit-limits" ? "Procurement.Auditor" : "Supplier.Representative";
+  const assigned = assignedEntraCaseRole(db, subject, reference, role);
+  if (assigned !== undefined) {
+    return assigned && (action !== "view-limits" || authorization(db, subject, reference, "view-case") === "allowed");
+  }
   const kind = supplierIdentity(db, subject)?.kind;
   const expected = action === "manage-limits" ? "officer" : action === "audit-limits" ? "auditor" : "representative";
   return kind === expected && activeAssignment(db, subject, reference, action);
@@ -111,13 +119,14 @@ function recordAttempt(
 function policyBlock(
   db: DatabaseSync, reference: string, actor: string, action: string, reason: string,
   policyVersion: string, version: string | null, details: unknown,
+  access?: PartitionedEscalationAccess,
 ): string {
   db.exec("BEGIN IMMEDIATE");
   try {
     const attemptId = recordAttempt(db, reference, action, "blocked", reason, actor, policyVersion, version, details);
     const escalationId = raisePolicyEscalation(db, reference, actor, reason, policyVersion, action, {
       attempt_id: attemptId, action, applied: false, requested: details,
-    });
+    }, undefined, access);
     db.prepare("UPDATE case_limit_attempts SET escalation_id = ? WHERE id = ?").run(escalationId, attemptId);
     db.exec("COMMIT");
     return escalationId;
@@ -286,7 +295,11 @@ export function initLimits(db: DatabaseSync): void {
 
 export async function handleLimits(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
+  authorizeCase?: (reference: string, action: LimitsAction) => boolean,
+  access?: PartitionedEscalationAccess,
 ): Promise<boolean> {
+  const may = (reference: string, action: LimitsAction) =>
+    authorizeCase ? authorizeCase(reference, action) : permitted(db, reference, user, action);
   const configured = (pattern: RegExp): RegExpExecArray | null => {
     const match = pattern.exec(url.pathname);
     return match && casePolicyVersion(db, match[1]) ? match : null;
@@ -299,7 +312,7 @@ export async function handleLimits(
   const auditPath = configured(/^\/audit\/cases\/([A-Za-z0-9-]+)$/);
 
   if (req.method === "GET" && statePath) {
-    if (!permitted(db, statePath[1], user, "manage-limits")) {
+    if (!may(statePath[1], "manage-limits")) {
       sendJson(res, 403, { status: "denied" });
       return true;
     }
@@ -312,7 +325,7 @@ export async function handleLimits(
     return true;
   }
   if (req.method === "GET" && pagePath) {
-    if (!permitted(db, pagePath[1], user, "manage-limits")) {
+    if (!may(pagePath[1], "manage-limits")) {
       sendPage(res, 403, "Denied", "Officer access is required.");
       return true;
     }
@@ -336,12 +349,12 @@ export async function handleLimits(
     return true;
   }
   if (req.method === "GET" && supplierPath) {
-    const view = permitted(db, supplierPath[1], user, "view-limits") ? supplierView(db, supplierPath[1]) : undefined;
+    const view = may(supplierPath[1], "view-limits") ? supplierView(db, supplierPath[1]) : undefined;
     sendJson(res, view ? 200 : 403, view ?? { status: "denied" });
     return true;
   }
   if (req.method === "GET" && supplierPagePath) {
-    const view = permitted(db, supplierPagePath[1], user, "view-limits") ? supplierView(db, supplierPagePath[1]) : undefined;
+    const view = may(supplierPagePath[1], "view-limits") ? supplierView(db, supplierPagePath[1]) : undefined;
     if (!view) {
       sendPage(res, 403, "Not available", "No published case limits are available for this supplier.");
       return true;
@@ -366,7 +379,7 @@ export async function handleLimits(
     return true;
   }
   if (req.method === "GET" && auditPath) {
-    if (!permitted(db, auditPath[1], user, "audit-limits")) {
+    if (!may(auditPath[1], "audit-limits")) {
       sendJson(res, 403, { status: "denied" });
       return true;
     }
@@ -385,7 +398,7 @@ export async function handleLimits(
   const actionPath = configured(/^\/limits\/([A-Za-z0-9-]+)\/actions$/);
   if (req.method === "POST" && (publishPath || amendmentPath || actionPath)) {
     const reference = publishPath?.[1] ?? amendmentPath?.[1] ?? actionPath?.[1]!;
-    if (!permitted(db, reference, user, "manage-limits")) {
+    if (!may(reference, "manage-limits")) {
       sendJson(res, 403, { status: "denied" });
       return true;
     }
@@ -406,7 +419,7 @@ export async function handleLimits(
       }
       if (!allowedBySystem(limits, policy)) {
         const reason = "case-limit-exceeds-system-limit";
-        policyBlock(db, reference, user, "publish-case-limits", reason, policy.policy_version, null, limits);
+        policyBlock(db, reference, user, "publish-case-limits", reason, policy.policy_version, null, limits, access);
         sendJson(res, 409, { status: "blocked", reason });
         return true;
       }
@@ -439,7 +452,7 @@ export async function handleLimits(
           !allowedBySystem(limits, policy)) {
         const reasonCode = !allowedBySystem(limits, policy)
           ? "case-limit-exceeds-system-limit" : "case-limit-widening-prohibited";
-        policyBlock(db, reference, user, "amend-case-limits", reasonCode, policy.policy_version, latest.version, limits);
+        policyBlock(db, reference, user, "amend-case-limits", reasonCode, policy.policy_version, latest.version, limits, access);
         sendJson(res, 409, { status: "blocked", reason: reasonCode, case_limits_version: latest.version });
         return true;
       }
@@ -472,7 +485,7 @@ export async function handleLimits(
     if (!latest || latest.status !== "published" || submittedVersion !== latest.version || !policy) {
       const policyVersion = latest?.policy_version ?? configuredPolicy;
       const blockedReason = submittedVersion !== latest?.version ? "stale-case-limits-version" : "policy-indeterminate";
-      policyBlock(db, reference, user, action || "consequential-action", blockedReason, policyVersion, latest?.version ?? null, requested);
+      policyBlock(db, reference, user, action || "consequential-action", blockedReason, policyVersion, latest?.version ?? null, requested, access);
       sendJson(res, 409, { status: "blocked", reason: blockedReason, action });
       return true;
     }
@@ -486,7 +499,7 @@ export async function handleLimits(
         : indeterminate ? "policy-indeterminate"
           : valueCommitmentReason(policy, JSON.parse(latest.limits_json) as Limits, numericValue);
     if (reason) {
-      policyBlock(db, reference, user, action, reason, policy.policy_version, latest.version, requested);
+      policyBlock(db, reference, user, action, reason, policy.policy_version, latest.version, requested, access);
       sendJson(res, 409, { status: "blocked", reason, action });
       return true;
     }

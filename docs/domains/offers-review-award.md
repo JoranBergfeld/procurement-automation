@@ -302,7 +302,7 @@ flowchart TB
 **Export and survey.**
 
 - The auditor export `GET /audit/award-cases/:group` groups the rubric results, the recommendation state and the current submissions, including their gateway exchanges.
-- After the administrative case close, the award portal page shows a buyer effort survey, which feeds [measurement and business case](./measurement-and-business-case.md). For a person signed in with Entra, signing alone does not show it. The synthetic persona workflow (mock identities) also shows it after a simulated signature, as its stand-in prompt point. Entra accounts reach the award routes, including `award/close`, only once case-scoped routing (#241) admits them; until then those routes fail closed.
+- After the administrative case close, the award portal page shows a buyer effort survey, which feeds [measurement and business case](./measurement-and-business-case.md). For a person signed in with Entra, signing alone does not show it. The synthetic persona workflow (mock identities) also shows it after a simulated signature, as its stand-in prompt point. Entra officers reach the award routes, including `award/close`, through case-scoped routing (#241), which checks the current case grant and records the close in the case partition.
 
 **Recorded results.** These come from the [review/award decision](../decisions/review-award-contract-tenders.md), which is pending owner ratification.
 

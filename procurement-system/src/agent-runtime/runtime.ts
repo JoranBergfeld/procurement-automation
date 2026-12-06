@@ -4,7 +4,7 @@ import { InferenceUnavailable, type ChatMessage, type InferenceClient, type Infe
 import { validateAgainstSchema } from "./schema.ts";
 import { checkAgentAction } from "../officer-workspace/limits.ts";
 import { agentLabel, observeOperation, setOperationStatus, signal } from "../monitoring/telemetry.ts";
-import { agentRestriction } from "../officer-workspace/agent-assignment.ts";
+import { agentAssignment, agentRestriction, workflowLinks } from "../officer-workspace/agent-assignment.ts";
 import type { DiscardPreservation, DiscardReason } from "../storage/workspace.ts";
 import type { JournaledCall } from "./call-journal.ts";
 
@@ -37,7 +37,21 @@ export type AgentRunContext = {
   requesterAuthorised: boolean;
   inference: InferenceClient;
   timeoutMs?: number;
+  casePartition?: AgentPartitionScope;
 };
+
+export type AgentPartitionScope = {
+  governance(caseReference: string): Promise<{
+    restriction: ReturnType<typeof agentRestriction>;
+    assignment: ReturnType<typeof agentAssignment> | null;
+    workflowLinks: ReturnType<typeof workflowLinks>;
+  }>;
+  sharedPaused(agentId: string, caseReference: string): Promise<boolean>;
+};
+
+export async function effectiveAgentRestriction(db: DatabaseSync, reference: string, partition?: AgentPartitionScope) {
+  return partition ? (await partition.governance(reference)).restriction : agentRestriction(db, reference);
+}
 
 export type AgentRunRecord = {
   runId: string;
@@ -281,10 +295,13 @@ async function executeAgent<Input, Output>(
   const block = (reason: "requester-not-authorised" | "agent-paused" | "version-pin-mismatch" | "agents-off" | "unlinked-workflow", problems: string[]): AgentRunResult<Output> =>
     ({ status: "blocked", runId, reason, problems, record: finish("blocked", reason, { problems }) });
   if (!context.requesterAuthorised || isAgentActor(context.requestedBy)) return block("requester-not-authorised", ["requester is not an authorised human on this case"]);
-  const restriction = agentRestriction(context.db, context.caseReference);
+  const restriction = await effectiveAgentRestriction(context.db, context.caseReference, context.casePartition);
   if (restriction) return block(restriction, [restriction === "agents-off" ? "agents are unavailable for this case"
     : "an agents-off case exists and this reference is not linked to a case, so agents are unavailable until it is"]);
-  if (isAgentPaused(context.db, definition.agentId, context.caseReference)) return block("agent-paused", ["agent is paused by a recorded authority decision"]);
+  if (await context.casePartition?.sharedPaused(definition.agentId, context.caseReference) ||
+      isAgentPaused(context.db, definition.agentId, context.caseReference)) {
+    return block("agent-paused", ["agent is paused by a recorded authority decision"]);
+  }
   const pin = agentPin(context.db, context.caseReference, definition.agentId);
   if (pin && (pin.agentVersion !== definition.agentVersion || modelKey(pin.model) !== modelKey(context.inference.binding))) {
     return block("version-pin-mismatch", [`case is pinned to ${pin.agentVersion} on ${pin.model.deployment}@${pin.model.modelVersion}`]);
@@ -414,10 +431,11 @@ export type ApplyResult =
 // because both can change between proposal and approval.
 export async function applyProposal(db: DatabaseSync, request: {
   runId: string; appliedBy: string; apply(proposals: ProposedAction[], output: unknown): void | Promise<void>;
+  casePartition?: AgentPartitionScope;
 }): Promise<ApplyResult> {
   const run = runRow(db, request.runId);
   if (!run) return { status: "blocked", reason: "unknown-run" };
-  const restriction = agentRestriction(db, run.case_reference);
+  const restriction = await effectiveAgentRestriction(db, run.case_reference, request.casePartition);
   if (restriction) return { status: "blocked", reason: restriction };
   if (isAgentActor(request.appliedBy)) return { status: "blocked", reason: "applier-not-authorised" };
   if (run.status === "applied") return { status: "blocked", reason: "already-applied" };
@@ -425,7 +443,8 @@ export async function applyProposal(db: DatabaseSync, request: {
   const approval = db.prepare(`SELECT decided_by, output_hash FROM agent_run_decisions
     WHERE run_id = ? AND decision = 'approved' ORDER BY id DESC LIMIT 1`).get(run.run_id) as { decided_by: string; output_hash: string } | undefined;
   if (run.status !== "approved" || !approval || approval.output_hash !== run.output_hash) return { status: "blocked", reason: "approval-missing" };
-  if (isAgentPaused(db, run.agent_id, run.case_reference)) return { status: "blocked", reason: "agent-paused" };
+  if (await request.casePartition?.sharedPaused(run.agent_id, run.case_reference) ||
+      isAgentPaused(db, run.agent_id, run.case_reference)) return { status: "blocked", reason: "agent-paused" };
   const proposals = JSON.parse(run.proposals_json) as ProposedAction[];
   const permittedActions = JSON.parse(run.permitted_actions_json) as string[];
   const blocked = proposals.map((proposal) => checkAgentAction(db, {

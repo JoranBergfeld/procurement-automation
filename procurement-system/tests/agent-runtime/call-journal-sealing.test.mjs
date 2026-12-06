@@ -574,11 +574,16 @@ test("a tender or case partition recovers its own calls only, validated against 
     await bindJournalToStore(journal, { kind: "shared" }).begin(start(sharedCall, TENDER_CASE));
     await bindJournalToStore(journal, caseSelf).begin(start(caseCall, MAPPED));
     await assert.rejects(reconcileInferenceCallJournal(tenderStore.store, journal, { self: tenderSelf }), /shared authority/);
-
+    // A partition waits the lease for every call, this instance's included.
     assert.deepEqual(await reconcileInferenceCallJournal(tenderStore.store, journal, { self: tenderSelf, authority }),
-      { recovered: 1, confirmed: 0, deferred: 0, erased: 0, unrouted: 1 });
+      { recovered: 0, confirmed: 0, deferred: 2, erased: 0, unrouted: 0 });
+    const lapsed = { staleAfterMs: 0 };
+
+    // The shared-located call is left to the shared reconciler, so the tender reconciler does not count it unrouted.
+    assert.deepEqual(await reconcileInferenceCallJournal(tenderStore.store, journal, { ...lapsed, self: tenderSelf, authority }),
+      { recovered: 1, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 });
     assert.deepEqual(tenderStore.db.prepare("SELECT call_id FROM inference_calls").all().map((row) => row.call_id), [tenderCall]);
-    assert.deepEqual(await reconcileInferenceCallJournal(caseStore.store, journal, { self: caseSelf, authority }),
+    assert.deepEqual(await reconcileInferenceCallJournal(caseStore.store, journal, { ...lapsed, self: caseSelf, authority }),
       { recovered: 1, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 });
     assert.deepEqual(caseStore.db.prepare("SELECT call_id FROM inference_calls").all().map((row) => row.call_id), [caseCall]);
     assert.equal(root.prepare("SELECT count(*) AS n FROM inference_calls").get().n, 0, "nothing falls back to the shared workspace");
@@ -586,7 +591,7 @@ test("a tender or case partition recovers its own calls only, validated against 
     // A call in flight when its partition is released is erased, not recovered, and can no longer settle.
     await bindJournalToStore(journal, caseSelf).begin(start(inFlight, MAPPED));
     assert.ok(releaseCasePartition(root, MAPPED));
-    assert.deepEqual(await reconcileInferenceCallJournal(caseStore.store, journal, { self: caseSelf, authority }),
+    assert.deepEqual(await reconcileInferenceCallJournal(caseStore.store, journal, { ...lapsed, self: caseSelf, authority }),
       { recovered: 0, confirmed: 0, deferred: 0, erased: 1, unrouted: 0 });
     await assert.rejects(journal.settle(ref(inFlight, MAPPED), outcome), /erased/);
     assert.equal(caseStore.db.prepare("SELECT count(*) AS n FROM inference_calls").get().n, 1);
@@ -595,8 +600,8 @@ test("a tender or case partition recovers its own calls only, validated against 
     const late = randomUUID();
     await bindJournalToStore(journal, tenderSelf).begin(start(late, TENDER_CASE));
     releaseTenderWorkspace(root, TENDER);
-    assert.deepEqual(await reconcileInferenceCallJournal(tenderStore.store, journal, { self: tenderSelf, authority }),
-      { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 2 });
+    assert.deepEqual(await reconcileInferenceCallJournal(tenderStore.store, journal, { ...lapsed, self: tenderSelf, authority }),
+      { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 1 });
     const check = raw();
     try { assert.equal(check.prepare("SELECT count(*) AS n FROM inference_call_key WHERE call_id = ?").get(late).n, 1); } finally { check.close(); }
   } finally { tenderStore.db.close(); caseStore.db.close(); await cleanup(); }
