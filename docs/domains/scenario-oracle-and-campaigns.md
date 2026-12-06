@@ -1,6 +1,6 @@
 # Scenario oracle and synthetic campaigns
 
-> **Status:** this domain serves synthetic mode (campaigns and testing); [real mode](../../README.md#operating-modes) is a separate, still-refused target. The oracle harness, custody checks, campaign runner, campaign judging, held-out runner, seeded-defect lane and advisory qualification evaluation are implemented and unit-tested. The deployed campaign job, hosted-runner evidence retrieval and the held-out workflow on `main` have not yet produced a real run. Most decisions here were taken under delegation and are **pending owner ratification**. Nothing in this domain reports an agent as qualified.
+> **Status:** this domain serves synthetic mode (campaigns and testing); [real mode](../../README.md#operating-modes) is a separate target that is refused at startup. The oracle harness, custody checks, campaign runner, campaign judging, held-out runner, seeded-defect lane and advisory qualification evaluation are implemented and unit-tested. The deployed campaign job, hosted-runner evidence retrieval and the held-out workflow on `main` have not yet produced a real run. Most decisions here were taken under delegation and are **pending owner ratification**. Nothing in this domain reports an agent as qualified.
 
 ## Why this domain
 
