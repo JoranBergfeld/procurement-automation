@@ -5,7 +5,10 @@ Applies the versioned data-plane configuration of the procurement SRE Agent (iss
 .DESCRIPTION
 Deploy sre-agent.bicep first. This script then sets the monthly active-flow limit,
 tool permissions, the safety prompt, the PreToolUse guard hook, the investigator
-subagent and the code repository. It is idempotent.
+subagent and the code repository. It is idempotent. Before uploading the hook it
+resolves the App Insights appIds and Log Analytics workspace IDs in the monitored
+resource groups and writes them into the hook's query allowlist; rerun it after the
+monitoring is redeployed.
 
 -ConnectGitHub prompts for a fine-grained GitHub token limited to
 JoranBergfeld/procurement-automation (Issues read/write, Contents read,
@@ -97,6 +100,27 @@ function Set-Extended([string] $kind, [string] $name, [string] $type, $propertie
     Write-Host "Applied $kind/$name"
 }
 
+# The guard denies queries by appId or workspace ID unless the ID belongs to a
+# monitored group. The IDs change with each deployment, so they are resolved here
+# rather than committed; re-run this script after monitoring is redeployed.
+$queryIdsLine = 'QUERY_IDS = set()  # apply-config.ps1 replaces this line at upload time.'
+function Get-QueryIdsLine {
+    $parameters = Get-Content (Join-Path $configDir '..' 'sre-agent.parameters.json') -Raw | ConvertFrom-Json
+    $ids = foreach ($group in $parameters.parameters.monitoredResourceGroups.value) {
+        $base = "/subscriptions/$SubscriptionId/resourceGroups/$group/providers"
+        try {
+            (Invoke-Arm GET "$base/Microsoft.Insights/components" $null '2020-02-02').value.properties.AppId
+            (Invoke-Arm GET "$base/Microsoft.OperationalInsights/workspaces" $null '2022-10-01').value.properties.customerId
+        } catch {
+            Write-Host "No query IDs from $group ($($_.Exception.Response.StatusCode))"
+        }
+    }
+    $ids = @($ids | Where-Object { $_ -match '^[0-9a-fA-F-]{36}$' } | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique)
+    Write-Host "Guard query IDs: $($ids.Count) App Insights and Log Analytics IDs in the monitored groups"
+    if (-not $ids) { return 'QUERY_IDS = set()' }
+    return 'QUERY_IDS = {' + (($ids | ForEach-Object { "`"$_`"" }) -join ', ') + '}'
+}
+
 # Active-flow budget. The 2026-07-01 API does not expose this property yet.
 Invoke-Arm PATCH $agentId @{ properties = @{ monthlyAgentUnitLimit = [int] $config.monthlyAgentUnitLimit } } | Out-Null
 Write-Host "Monthly agent unit limit: $($config.monthlyAgentUnitLimit)"
@@ -123,6 +147,9 @@ foreach ($hook in $config.hooks) {
     $props = $hook.properties | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
     $props.hook.script = Get-Content (Join-Path $configDir $props.hook.scriptFile) -Raw
     $props.hook.Remove('scriptFile')
+    if ($props.hook.script.Contains($queryIdsLine)) {
+        $props.hook.script = $props.hook.script.Replace($queryIdsLine, (Get-QueryIdsLine))
+    }
     Set-Extended 'hooks' $hook.name 'GlobalHook' $props
 }
 

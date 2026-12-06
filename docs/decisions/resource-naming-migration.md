@@ -137,6 +137,16 @@ so they are not renames. No modified resource changes its `name`. The
 unsupported entries are principal-reference role assignments that what-if
 cannot evaluate, as in test; this is not complete RBAC assurance.
 
+These previews and nested validation did not reach the `sql-datastore`
+module. After merge, promotion run 47649629079 failed in single-region test:
+selected SQL names are always passed, so `last(serverNameOverrides)` made the
+inactive secondary database resolve to the primary database's ID, and ARM
+preflight rejected the self-dependency. The secondary now uses the selected
+standby name only with two regions. The opt-in Azure template test validates
+`datastore.bicep` directly with adopted and fresh names for test,
+qualification and prod-sim. Without the fix, the single-region test cases
+reproduce the error; with it, all cases pass.
+
 ## Sources
 
 - [#155](https://github.com/JoranBergfeld/procurement-automation/issues/155),
