@@ -179,8 +179,11 @@ export function journaledCall(
 
 export const isErasedCall = (call: OpenJournaledCall): call is ErasedJournaledCall => "erased" in call;
 
-/** A shredded case's fence holds this digest, not its reference, so the fence keeps no case identifier in clear. */
-export const caseFenceDigest = (caseReference: string) => createHash("sha256").update(caseReference, "utf8").digest();
+/**
+ * A shredded case's fence holds this digest, not its reference, so the fence keeps no case identifier in clear.
+ * It hashes the UTF-16LE form so SQL row-level security can recompute it from the bound nvarchar case reference.
+ */
+export const caseFenceDigest = (caseReference: string) => createHash("sha256").update(caseReference, "utf16le").digest();
 export const CASE_FENCED = "The case of this call is shredded; its calls cannot be journaled";
 
 /** A local SQLite journal for single-process workspaces, flushed to disk before each call is made. */
@@ -302,10 +305,18 @@ export const RECONCILE_STALE_AFTER_MS = 15 * 60 * 1000;
  * workspace and may not write that case's rows, and, once case partitions are required, one for an unmapped case,
  * because the shared workspace has no retention schedule for it. Each pass pages through every open call, so calls
  * left open never hold back newer ones.
+ *
+ * Recovery into this store, and the same-process shortcut, are sound only when every call for a case without a
+ * partition runs through this store (`sharedStoreHoldsUnmappedCases`). Case-ledger tender partitions run on their own
+ * stores and share this process's journal, and the journal does not record which store a call ran in, so this store
+ * can neither tell that such a call has settled nor that it belongs elsewhere. Unless the caller asserts the store is
+ * exclusive, an unmapped call is therefore left open and unrouted, never recovered here and never erased early.
  */
 export async function reconcileInferenceCallJournal(
-  store: WorkspaceStore, journal: InferenceCallJournal, options: { staleAfterMs?: number; now?: () => number; limit?: number } = {},
+  store: WorkspaceStore, journal: InferenceCallJournal,
+  options: { staleAfterMs?: number; now?: () => number; limit?: number; sharedStoreHoldsUnmappedCases?: boolean } = {},
 ): Promise<{ recovered: number; confirmed: number; deferred: number; erased: number; unrouted: number }> {
+  const exclusive = options.sharedStoreHoldsUnmappedCases === true;
   const staleAfterMs = options.staleAfterMs ?? RECONCILE_STALE_AFTER_MS;
   const now = options.now ?? Date.now;
   const limit = options.limit ?? RECONCILE_BATCH;
@@ -321,7 +332,7 @@ export async function reconcileInferenceCallJournal(
         if (call.instance !== journal.instance && now() - Date.parse(call.startedAt) < staleAfterMs) { deferred++; continue; }
         const partition = casePartitionOf(db, call.caseReference);
         if (partition?.status === "released") { erased++; done.push(call.callId); continue; }
-        if (partition || casePartitionsRequired(db)) { unrouted++; continue; }
+        if (partition || !exclusive || casePartitionsRequired(db)) { unrouted++; continue; }
         if (recoverJournaledCall(db, call)) recovered++;
         done.push(call.callId);
       }

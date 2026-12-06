@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createMemoryCaseLedger, openCaseLedgerWorkspace } from "../../src/storage/case-ledger.ts";
 import { buildChange, snapshotChange } from "../../src/storage/ledger-store.ts";
 import { assumedRetentionExpiry } from "../../src/storage/case-retention.ts";
-import { runCaseRetention } from "../../src/storage/case-retention-job.ts";
+import { runCaseRetention, secondaryRole } from "../../src/storage/case-retention-job.ts";
 
 const fixture = (db) => db.exec("CREATE TABLE IF NOT EXISTS cases (reference TEXT PRIMARY KEY, need TEXT)");
 const seed = async (repository) => {
@@ -70,12 +70,13 @@ test("the retention report confirms erasure on the geo-secondary and states the 
   await seed(ledger.forCase("tenant-b", () => expiry));
   const lagging = ledger.replica();
   let polls = 0;
-  const secondary = { async expiredKeys(now) { if (++polls === 2) lagging.catchUp(); return lagging.expiredKeys(now); } };
+  const secondary = { ...lagging, async expiredKeys(now) { if (++polls === 2) lagging.catchUp(); return lagging.expiredKeys(now); } };
   const report = await runCaseRetention(ledger, { SQL_BACKUP_RETENTION_DAYS: "7" }, expiry, { secondary, pollMs: 1, timeoutMs: 1000 });
   assert.equal(report.keys_deleted, 2);
   assert.equal(report.primary_expired_keys_remaining, 0);
   assert.deepEqual({ ...report.secondary_erasure, elapsed_ms: undefined }, {
-    confirmed: true, remaining: 0, polls: 2, elapsed_ms: undefined, method: "secondary-expired-key-count",
+    confirmed: true, remaining: 0, keys_deleted_on_primary: 2, deleted_keys_held_on_secondary: 0, polls: 2,
+    elapsed_ms: undefined, method: "secondary-key-absence",
   });
   assert.deepEqual(report.backup_erasure, {
     basis: "SQL_BACKUP_RETENTION_DAYS", backup_retention_days: 7, recoverable_until: "2026-07-08T00:00:00.000Z",
@@ -92,6 +93,82 @@ test("the retention report confirms erasure on the geo-secondary and states the 
   });
   const single = await runCaseRetention(ledger, {}, expiry);
   assert.deepEqual(single.secondary_erasure, { confirmed: null, reason: "no-geo-secondary-configured" });
+});
+
+test("a shredded case key is confirmed erased on the secondary only once that copy no longer holds it", async () => {
+  const ledger = createMemoryCaseLedger();
+  const future = "2027-01-01T00:00:00.000Z", now = "2026-07-01T00:00:00.000Z";
+  const repo = ledger.forCase("tenant-a", () => future);
+  await seed(repo);
+  const rowIds = (await ledger.evidence("tenant-a")).rows.map((row) => row.rowId);
+  // The replica predates the shred request: it holds the keys and has no marker for them.
+  const replica = ledger.replica();
+  assert.equal(await ledger.shred("tenant-a", rowIds), 1);
+  let polls = 0;
+  const lagging = (stage) => ({ ...replica, async expiredKeys(at) { if (++polls === stage) replica.catchUp(); return replica.expiredKeys(at); } });
+  const first = await runCaseRetention(ledger, {}, now, { secondary: lagging(3), pollMs: 1, timeoutMs: 1000 });
+  assert.equal(first.keys_deleted, 1);
+  assert.equal(first.secondary_erasure.confirmed, true);
+  assert.equal(first.secondary_erasure.polls, 3, "not confirmed while the replica lacked the shred marker and held the key");
+
+  // The marker has replicated but the deletion has not: the copy still holds the key and counts it as due.
+  await seed(ledger.forCase("tenant-b", () => future));
+  const markedOnly = ledger.replica();
+  await ledger.shred("tenant-b", (await ledger.evidence("tenant-b")).rows.map((row) => row.rowId));
+  markedOnly.catchUpMarkers();
+  const stuck = await runCaseRetention(ledger, {}, now, { secondary: markedOnly, pollMs: 1, timeoutMs: 10 });
+  assert.equal(stuck.secondary_erasure.confirmed, false);
+  assert.equal(stuck.secondary_erasure.deleted_keys_held_on_secondary, 1);
+
+  // Neither lagging copy confirms on its first poll even when its own due count reads zero.
+  await seed(ledger.forCase("tenant-c", () => future));
+  const unmarked = ledger.replica();
+  await ledger.shred("tenant-c", (await ledger.evidence("tenant-c")).rows.map((row) => row.rowId));
+  assert.equal(await unmarked.expiredKeys(now), 0);
+  const blind = await runCaseRetention(ledger, {}, now, { secondary: unmarked, pollMs: 1, timeoutMs: 10 });
+  assert.equal(blind.secondary_erasure.confirmed, false);
+  assert.equal(blind.secondary_erasure.remaining, 0);
+  assert.equal(blind.secondary_erasure.deleted_keys_held_on_secondary, 1);
+
+  // A backend that cannot name the keys it deleted cannot be fenced, so its erasure is never confirmed.
+  const counted = await runCaseRetention({ retain: ledger.retain }, {}, now, { secondary: ledger.replica(), pollMs: 1, timeoutMs: 10 });
+  assert.deepEqual(counted.secondary_erasure, { confirmed: false, reason: "deleted-key-fence-unavailable", keys_deleted_on_primary: 0 });
+});
+
+test("with a failover group configured, erasure is confirmed only by a reader that is still the geo-secondary", async () => {
+  const ledger = createMemoryCaseLedger();
+  const expiry = "2026-07-01T00:00:00.000Z";
+  const geo = { AZURE_SQL_GEO_PARTNERS: "primary,secondary" };
+  await seed(ledger.forCase("tenant-a", () => expiry));
+  const missing = await runCaseRetention(ledger, geo, expiry, {});
+  assert.deepEqual(missing.secondary_erasure, { confirmed: false, reason: "geo-secondary-reader-missing" });
+
+  const { role: _, ...roleless } = ledger.replica();
+  const unverifiable = await runCaseRetention(ledger, geo, expiry, { secondary: roleless, pollMs: 1, timeoutMs: 10 });
+  assert.deepEqual(unverifiable.secondary_erasure, { confirmed: false, reason: "secondary-role-unverifiable" });
+
+  // A failover promotes the reader after its counts are read but before they are accepted.
+  await seed(ledger.forCase("tenant-b", () => expiry));
+  const promoted = ledger.replica();
+  let reads = 0;
+  const switching = {
+    ...promoted, async role() { if (++reads === 2) promoted.promote(); return promoted.role(); },
+    async expiredKeys(now) { promoted.catchUp(); return promoted.expiredKeys(now); },
+  };
+  const switched = await runCaseRetention(ledger, geo, expiry, { secondary: switching, pollMs: 1, timeoutMs: 1000 });
+  assert.equal(switched.secondary_erasure.confirmed, false);
+  assert.equal(switched.secondary_erasure.reason, "secondary-role-not-geo-secondary");
+  assert.equal(switched.secondary_erasure.role, "primary");
+  assert.equal(switched.secondary_erasure.remaining, 0, "the promoted copy's zero count is not accepted");
+
+  const s = (server, updateability) => ({ server, updateability });
+  const partners = ["primary", "secondary"];
+  assert.equal(secondaryRole(s("primary", "READ_WRITE"), s("secondary", "READ_ONLY"), partners), "geo-secondary");
+  assert.equal(secondaryRole(s("secondary", "READ_WRITE"), s("secondary", "READ_WRITE"), partners), "primary");
+  assert.equal(secondaryRole(s("primary", "READ_ONLY"), s("secondary", "READ_ONLY"), partners), "unknown");
+  assert.equal(secondaryRole(s("primary", "READ_WRITE"), s("primary", "READ_ONLY"), partners), "unknown");
+  assert.equal(secondaryRole(s("primary", "READ_WRITE"), s("elsewhere", "READ_ONLY"), partners), "unknown");
+  assert.equal(secondaryRole(s("primary", "READ_WRITE"), s("secondary", "READ_ONLY"), []), "geo-secondary");
 });
 
 test("conditional schedules use calendar minimums and never invent an award or a held-record expiry", () => {

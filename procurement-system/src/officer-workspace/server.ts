@@ -998,7 +998,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       await (await import("../storage/azure-sql.ts")).connectSql(process.env), undefined, journalKeyExpiry)
     : sqliteCallJournal(process.env.CASE_DB === ":memory:" ? ":memory:" : `${process.env.CASE_DB ?? "cases.sqlite"}.calls.sqlite`,
       undefined, journalKeyExpiry);
-  const reconcileCalls = () => reconcileInferenceCallJournal(store, inferenceCallJournal)
+  // Case-ledger tender partitions run on their own stores, so the shared store cannot recover or close their calls.
+  const reconcileCalls = () => reconcileInferenceCallJournal(store, inferenceCallJournal, { sharedStoreHoldsUnmappedCases: !caseLedger })
     .then(({ unrouted }) => {
       if (unrouted) console.error(JSON.stringify({ event: "inference.journal.reconcile_unrouted", calls: unrouted }));
     })

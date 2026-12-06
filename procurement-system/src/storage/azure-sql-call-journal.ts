@@ -17,6 +17,26 @@ const FENCED = 51029;
 // an eraseCase for the same case serialise on it: whichever locks first commits before the other reads the fence.
 const FENCE_LOCK = "procurement.inference_call_case_fence WITH (UPDLOCK, HOLDLOCK) WHERE case_digest = @case_digest";
 
+/**
+ * Binds the session to @case_reference for one transaction, so row-level security exposes only that case's fence
+ * (call_journal_fence_isolation), and always unbinds it before the pooled connection is reused.
+ */
+function caseBound(body: string, afterCommit = "") {
+  return `SET XACT_ABORT ON;
+    BEGIN TRY
+      BEGIN TRANSACTION;
+      EXEC sys.sp_set_session_context @key=N'journal_case_reference', @value=@case_reference;
+      ${body}
+      EXEC sys.sp_set_session_context @key=N'journal_case_reference', @value=NULL;
+      COMMIT;
+      ${afterCommit}
+    END TRY BEGIN CATCH
+      IF @@TRANCOUNT > 0 ROLLBACK;
+      EXEC sys.sp_set_session_context @key=N'journal_case_reference', @value=NULL;
+      THROW;
+    END CATCH;`;
+}
+
 export function sqlCallJournal(
   pool: sql.ConnectionPool, instance = PROCESS_INSTANCE, keyExpiry: JournalKeyExpiry = NO_KEY_EXPIRY,
 ): InferenceCallJournal {
@@ -32,12 +52,11 @@ export function sqlCallJournal(
           .input("case_digest", sql.VarBinary(32), caseFenceDigest(start.caseReference))
           .input("expires_at", sql.DateTime2, expiresAt === null ? null : new Date(expiresAt))
           .input("entry_json", sql.NVarChar(sql.MAX), sealed)
-          .query(`SET XACT_ABORT ON; BEGIN TRANSACTION;
+          .query(caseBound(`
             IF EXISTS (SELECT 1 FROM ${FENCE_LOCK}) THROW ${FENCED}, '${CASE_FENCED}', 1;
             INSERT INTO procurement.inference_call_key (call_id, secret, case_reference, expires_at)
               VALUES (@call_id, @secret, @case_reference, @expires_at);
-            INSERT INTO procurement.inference_call_journal (call_id, event, entry_json) VALUES (@call_id, 'started', @entry_json);
-            COMMIT;`);
+            INSERT INTO procurement.inference_call_journal (call_id, event, entry_json) VALUES (@call_id, 'started', @entry_json);`));
       } catch (error) {
         if ((error as { number?: number }).number === FENCED) throw new Error(CASE_FENCED, { cause: error });
         throw error;
@@ -88,13 +107,12 @@ export function sqlCallJournal(
     async eraseCase(caseReference) {
       const result = await pool.request().input("case_reference", sql.NVarChar(256), caseReference)
         .input("case_digest", sql.VarBinary(32), caseFenceDigest(caseReference))
-        .query(`SET XACT_ABORT ON; BEGIN TRANSACTION;
+        .query(`DECLARE @erased int;
+          ${caseBound(`
           IF NOT EXISTS (SELECT 1 FROM ${FENCE_LOCK})
             INSERT INTO procurement.inference_call_case_fence (case_digest) VALUES (@case_digest);
           UPDATE procurement.inference_call_key SET ${ERASE} WHERE case_reference = @case_reference AND erased_at IS NULL;
-          DECLARE @erased int = @@ROWCOUNT;
-          COMMIT;
-          SELECT @erased AS erased;`);
+          SET @erased = @@ROWCOUNT;`, "SELECT @erased AS erased;")}`);
       return Number(result.recordset[0].erased);
     },
     retainKeys: (now) => sqlRetainJournalKeys(pool, now),

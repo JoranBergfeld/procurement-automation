@@ -1970,6 +1970,9 @@ Its report states `primary_expired_keys_remaining`; `secondary_erasure`, polled
 on `AZURE_SQL_SECONDARY_SERVER` or `no-geo-secondary-configured`; and
 `backup_erasure`, the declared `SQL_BACKUP_RETENTION_DAYS` window (1-35,
 otherwise `unknown`) with long-term retention `must-be-disabled-unverified`.
+A secondary confirms only while it is still the read-only geo-secondary and no
+longer holds any key the primary deleted in that run; a missing reader with
+`AZURE_SQL_GEO_PARTNERS` set is unconfirmed (`geo-secondary-reader-missing`).
 It exits non-zero while keys remain or erasure is unconfirmed. Backup erasure
 is a declared bound, not an observation. Setting the data-scope parameter
 `caseRetentionSchedule` (a five-field cron, empty by default) deploys the

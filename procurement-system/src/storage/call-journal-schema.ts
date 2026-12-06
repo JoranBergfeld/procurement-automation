@@ -52,4 +52,13 @@ EXEC(N'CREATE TRIGGER procurement.TR_inference_call_case_fence_final ON procurem
 BEGIN
   SET NOCOUNT ON;
   IF EXISTS (SELECT 1 FROM deleted) THROW 51028, ''A case journal fence is permanent'', 1;
-END');`;
+END');
+-- Case-bound like the case ledger: a fence row is visible and insertable only while the session is bound to that
+-- case's reference, so a runtime working on one case can neither list fenced cases nor fence another case.
+EXEC(N'CREATE FUNCTION procurement_security.case_fence_access(@case_digest binary(32)) RETURNS TABLE WITH SCHEMABINDING AS
+  RETURN SELECT 1 AS allowed
+    WHERE @case_digest = HASHBYTES(''SHA2_256'', CONVERT(nvarchar(256), SESSION_CONTEXT(N''journal_case_reference'')));');
+EXEC(N'CREATE SECURITY POLICY procurement.call_journal_fence_isolation
+  ADD FILTER PREDICATE procurement_security.case_fence_access(case_digest) ON procurement.inference_call_case_fence,
+  ADD BLOCK PREDICATE procurement_security.case_fence_access(case_digest) ON procurement.inference_call_case_fence AFTER INSERT
+  WITH (STATE = ON, SCHEMABINDING = ON);');`;

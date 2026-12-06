@@ -133,9 +133,11 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
     pools.push(holder);
     const settled = (promise) => Promise.race([promise.then(() => true, () => true), new Promise((resolve) => setTimeout(() => resolve(false), 750))]);
     const fenceLock = "SELECT 1 FROM procurement.inference_call_case_fence WITH (UPDLOCK, HOLDLOCK) WHERE case_digest = @d";
+    const bindCase = (reference) => `EXEC sys.sp_set_session_context @key=N'journal_case_reference', @value=N'${reference}';`;
     const inFlightBegin = new sql.Transaction(holder);
     await inFlightBegin.begin();
-    await new sql.Request(inFlightBegin).input("d", sql.VarBinary(32), caseFenceDigest("SQL-RACE-CASE-A")).query(`${fenceLock};
+    await new sql.Request(inFlightBegin).input("d", sql.VarBinary(32), caseFenceDigest("SQL-RACE-CASE-A")).query(`${bindCase("SQL-RACE-CASE-A")}
+      ${fenceLock};
       INSERT INTO procurement.inference_call_key (call_id, secret, case_reference)
       VALUES ('00000000-0000-4000-8000-00000000000a', CRYPT_GEN_RANDOM(32), N'SQL-RACE-CASE-A');`);
     const eraseA = journal.eraseCase("SQL-RACE-CASE-A");
@@ -146,7 +148,7 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
     const inFlightErase = new sql.Transaction(holder);
     await inFlightErase.begin();
     await new sql.Request(inFlightErase).input("d", sql.VarBinary(32), caseFenceDigest("SQL-RACE-CASE-B"))
-      .query(`${fenceLock}; INSERT INTO procurement.inference_call_case_fence (case_digest) VALUES (@d);`);
+      .query(`${bindCase("SQL-RACE-CASE-B")} ${fenceLock}; INSERT INTO procurement.inference_call_case_fence (case_digest) VALUES (@d);`);
     const beginB = sqlCallJournal(runtime, "sql-test").begin({ callId: "00000000-0000-4000-8000-00000000000b", runId: "run",
       caseReference: "SQL-RACE-CASE-B", agentId: "a", agentVersion: "a@1",
       model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" }, startedAt: past });
@@ -158,12 +160,41 @@ test("the migration identity applies v3-v6 over an existing v2 database with onl
       (SELECT COUNT(*) FROM procurement.inference_call_journal WHERE call_id = '00000000-0000-4000-8000-00000000000b') AS entries`);
     assert.deepEqual({ ...raced.recordset[0] }, { readable: 0, entries: 0 });
     // Fences are permanent, the runtime may only add them, and they hold digests rather than case references.
-    await assert.rejects(admin.request().query("DELETE FROM procurement.inference_call_case_fence"), /permanent/);
+    await assert.rejects(admin.request().batch(`BEGIN TRY ${bindCase("SQL-RACE-CASE-B")}
+        DELETE FROM procurement.inference_call_case_fence;
+      END TRY BEGIN CATCH EXEC sys.sp_set_session_context @key=N'journal_case_reference', @value=NULL; THROW; END CATCH`), /permanent/);
     const fenceCan = await admin.request().query(`EXECUTE AS USER = 'procurement_runtime';
       SELECT HAS_PERMS_BY_NAME('procurement.inference_call_case_fence', 'OBJECT', 'INSERT') AS can_fence,
         HAS_PERMS_BY_NAME('procurement.inference_call_case_fence', 'OBJECT', 'DELETE') AS can_unfence,
         HAS_PERMS_BY_NAME('procurement.inference_call_case_fence', 'OBJECT', 'UPDATE') AS can_alter; REVERT;`);
     assert.deepEqual({ ...fenceCan.recordset[0] }, { can_fence: 1, can_unfence: 0, can_alter: 0 });
+
+    // Cross-case denial, as the runtime principal: the fence is visible and insertable only for the bound case.
+    const fenced = await admin.request().query(`SELECT SUM(rows) AS n FROM sys.partitions
+      WHERE object_id = OBJECT_ID('procurement.inference_call_case_fence') AND index_id IN (0, 1)`);
+    assert.equal(Number(fenced.recordset[0].n), 3, "three cases are fenced");
+    const single = await new sql.ConnectionPool({ ...config(name, `${login}_runtime`, password), pool: { max: 1 } }).connect();
+    pools.push(single);
+    const visible = async (bound) => Number((await single.request().batch(`${bound ? bindCase(bound) : ""}
+      SELECT COUNT(*) AS n FROM procurement.inference_call_case_fence;
+      EXEC sys.sp_set_session_context @key=N'journal_case_reference', @value=NULL;`)).recordset[0].n);
+    assert.equal(await visible(null), 0, "an unbound runtime cannot list fenced cases");
+    assert.equal(await visible("SQL-RACE-CASE-A"), 1, "a runtime bound to case A sees only case A's fence");
+    assert.equal(await visible("SQL-UNFENCED-CASE"), 0, "a runtime bound to an unfenced case sees no fence");
+    const fenceAs = (bound, target) => single.request().input("d", sql.VarBinary(32), caseFenceDigest(target)).query(`BEGIN TRY
+        ${bound ? bindCase(bound) : ""} INSERT INTO procurement.inference_call_case_fence (case_digest) VALUES (@d);
+        EXEC sys.sp_set_session_context @key=N'journal_case_reference', @value=NULL;
+      END TRY BEGIN CATCH EXEC sys.sp_set_session_context @key=N'journal_case_reference', @value=NULL; THROW; END CATCH`);
+    await assert.rejects(fenceAs("SQL-RACE-CASE-A", "SQL-VICTIM-CASE"), /block predicate/, "case A cannot fence case B");
+    await assert.rejects(fenceAs(null, "SQL-VICTIM-CASE"), /block predicate/, "an unbound runtime cannot fence any case");
+    await sqlCallJournal(single, "sql-test").begin({ callId: "00000000-0000-4000-8000-00000000000c", runId: "run",
+      caseReference: "SQL-VICTIM-CASE", agentId: "a", agentVersion: "a@1",
+      model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" }, startedAt: past });
+    await assert.rejects(sqlCallJournal(single, "sql-test").begin({ callId: "00000000-0000-4000-8000-00000000000d", runId: "run",
+      caseReference: "SQL-RACE-CASE-A", agentId: "a", agentVersion: "a@1",
+      model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" }, startedAt: past }), /shredded/);
+    const unbound = await single.request().query("SELECT CONVERT(nvarchar(256), SESSION_CONTEXT(N'journal_case_reference')) AS bound");
+    assert.equal(unbound.recordset[0].bound, null, "journal operations unbind the case, even after a refusal");
   } finally {
     for (const pool of pools) await pool.close();
     await master.request().batch(`IF DB_ID('${name}') IS NOT NULL BEGIN

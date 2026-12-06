@@ -257,12 +257,12 @@ test("a model call is attributed to its case when the process stops before its c
     const restarted = await openCheckpointWorkspace(repository, initializeWorkspace);
     try {
       const startedAt = Date.now();
-      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal),
+      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal, { sharedStoreHoldsUnmappedCases: true }),
         { recovered: 0, confirmed: 0, deferred: 1, erased: 0, unrouted: 0 }, "another process's recent call may still be in flight");
       await restarted.run((db) => runAgent(agent, {}, context(db, journaledInference(model, restartedJournal))));
-      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal, { now: () => startedAt + 16 * 60 * 1000 }),
+      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal, { now: () => startedAt + 16 * 60 * 1000, sharedStoreHoldsUnmappedCases: true }),
         { recovered: 1, confirmed: 1, deferred: 0, erased: 0, unrouted: 0 });
-      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 });
+      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal, { sharedStoreHoldsUnmappedCases: true }), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 });
       const rows = await restarted.run((db) => db.prepare(`SELECT case_reference, outcome, served_model, usage_json, recovery_reason
         FROM inference_calls ORDER BY recovery_reason IS NULL, started_at`).all().map((row) => ({ ...row })));
       assert.deepEqual(rows, [

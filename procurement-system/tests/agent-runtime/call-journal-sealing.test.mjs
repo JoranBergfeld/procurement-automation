@@ -14,6 +14,8 @@ import {
 } from "../../src/agent-runtime/call-journal.ts";
 
 const CASE = "SEALED-JOURNAL-CASE-7731";
+// A store that every call for an unmapped case runs through, as outside case-ledger mode.
+const exclusive = { sharedStoreHoldsUnmappedCases: true };
 const start = (callId, caseReference = CASE, startedAt = new Date().toISOString()) => ({
   callId, runId: randomUUID(), caseReference, agentId: "sealing-agent-x", agentVersion: "sealing-agent-x@1",
   model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" },
@@ -48,7 +50,7 @@ test("journal entries are sealed, and reconciliation still attributes the call b
       assert.equal(check0.prepare("SELECT case_reference FROM inference_call_key").get().case_reference, CASE);
     } finally { check0.close(); }
 
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 1, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 });
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 1, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 });
     const bytes = (await files()).toString("latin1");
     for (const secret of [CASE, "sealing-agent-x", "served-model-x", "987654"]) assert.ok(!bytes.includes(secret), `${secret} is gone from disk`);
     assert.deepEqual({ ...db.prepare("SELECT case_reference, agent_id, served_model, outcome FROM inference_calls").get() },
@@ -67,7 +69,7 @@ test("a call whose key was erased before it was closed is closed without being r
     const check = raw();
     try { check.prepare("DELETE FROM inference_call_key WHERE call_id = ?").run(callId); } finally { check.close(); }
     assert.deepEqual(await journal.open(10), [{ callId, erased: true }]);
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 0, confirmed: 0, deferred: 0, erased: 1, unrouted: 0 });
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 0, confirmed: 0, deferred: 0, erased: 1, unrouted: 0 });
     assert.equal(db.prepare("SELECT count(*) AS n FROM inference_calls").get().n, 0);
     assert.deepEqual(await journal.open(10), []);
   } finally { await cleanup(); }
@@ -82,7 +84,7 @@ test("a legacy plaintext journal entry still reconciles", async () => {
       check.prepare("INSERT INTO inference_call_journal VALUES (?, 'started', ?, ?)")
         .run(callId, JSON.stringify({ ...start(callId), instance: "this-process" }), new Date().toISOString());
     } finally { check.close(); }
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 1, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 });
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 1, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 });
     assert.equal(db.prepare("SELECT outcome FROM inference_calls WHERE call_id = ?").get(callId).outcome, "interrupted");
   } finally { await cleanup(); }
 });
@@ -93,11 +95,11 @@ test("a released case partition erases its calls unrecorded; an active one leave
     registerCasePartition(db, CASE, "officer-case-001");
     const callId = randomUUID();
     await journal.begin(start(callId));
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 1 });
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 1 });
     assert.equal((await journal.open(10)).length, 1, "the call stays open while its partition is active");
 
     assert.ok(releaseCasePartition(db, CASE));
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 0, confirmed: 0, deferred: 0, erased: 1, unrouted: 0 });
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 0, confirmed: 0, deferred: 0, erased: 1, unrouted: 0 });
     assert.equal(db.prepare("SELECT count(*) AS n FROM inference_calls").get().n, 0);
     const check = raw();
     try { assert.equal(check.prepare("SELECT count(*) AS n FROM inference_call_key").get().n, 0); } finally { check.close(); }
@@ -141,7 +143,7 @@ test("a shred erases the case's journal keys and references with the reconciler 
     await assert.rejects(journal.settle(shredded[1], outcome), /erased/, "an in-flight call can no longer settle");
 
     // Whenever reconciliation runs again, the shredded calls close unread; the other case's call still recovers.
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 1, confirmed: 0, deferred: 0, erased: 2, unrouted: 0 });
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 1, confirmed: 0, deferred: 0, erased: 2, unrouted: 0 });
     assert.deepEqual(db.prepare("SELECT case_reference FROM inference_calls").all().map((row) => row.case_reference), ["KEPT-JOURNAL-CASE-1"]);
   } finally { await cleanup(); }
 });
@@ -161,11 +163,33 @@ test("reconciliation pages past more open calls than one batch, so unrouted call
     await journal.begin(start("ffffffff-ffff-4fff-8fff-fffffffffffe", released));
     await journal.begin(start("ffffffff-ffff-4fff-8fff-ffffffffffff", recoverable));
 
-    const options = { limit: 2 };
+    const options = { limit: 2, ...exclusive };
     assert.deepEqual(await reconcileInferenceCallJournal(store, journal, options), { recovered: 1, confirmed: 0, deferred: 0, erased: 1, unrouted: 5 });
     assert.deepEqual(db.prepare("SELECT case_reference FROM inference_calls").all().map((row) => row.case_reference), [recoverable]);
     assert.deepEqual(await reconcileInferenceCallJournal(store, journal, options), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 5 });
     assert.equal((await journal.open(2, "00000000-0000-4000-8000-000000000004")).length, 1, "open pages after a call id");
+  } finally { await cleanup(); }
+});
+
+test("a live call in a separate tender store is neither copied into the shared workspace nor erased by the shared reconciler", async () => {
+  const { db, store, journal, raw, cleanup } = await setup();
+  try {
+    // Same process, same journal; the call runs in a tender partition's own store and its case is not in the shared map.
+    const callId = randomUUID();
+    await journal.begin(start(callId, "TENDER-CASE-SYNTHETIC"));
+    const keys = () => { const check = raw(); try { return check.prepare("SELECT count(*) AS n FROM inference_call_key").get().n; } finally { check.close(); } };
+
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 1 });
+    assert.equal(db.prepare("SELECT count(*) AS n FROM inference_calls").get().n, 0, "no interrupted copy in the shared workspace");
+    assert.equal(keys(), 1, "the key is not erased while the call may still be live");
+
+    // The call then settles in its tender store; the shared reconciler still leaves it alone.
+    await journal.settle(callId, outcome);
+    const [settled] = await journal.open(10);
+    assert.equal(settled.outcome.outcome, "answered");
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 1 });
+    assert.equal(db.prepare("SELECT count(*) AS n FROM inference_calls").get().n, 0);
+    assert.equal(keys(), 1);
   } finally { await cleanup(); }
 });
 
@@ -175,7 +199,7 @@ test("once partitions are required, an unmapped case's call stays sealed rather 
     requireCasePartitions(db, "synthetic-test");
     const callId = randomUUID();
     await journal.begin(start(callId));
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 1 });
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 1 });
     assert.equal(db.prepare("SELECT count(*) AS n FROM inference_calls").get().n, 0);
     const check = raw();
     try { assert.equal(check.prepare("SELECT count(*) AS n FROM inference_call_key").get().n, 1); } finally { check.close(); }
@@ -198,6 +222,7 @@ test("retention expiry erases an active mapped case's journal keys without the r
     const ledger = createMemoryCaseLedger();
     let replicated = await journal.expiredKeys(due), polls = 0;
     const secondary = {
+      async role() { return "geo-secondary"; }, async heldKeys() { return 0; },
       async expiredKeys(now) { if (++polls === 2) replicated = await journal.expiredKeys(now); return replicated; },
       async erasedJournalKeys() { return 1; },
     };
@@ -217,7 +242,7 @@ test("retention expiry erases an active mapped case's journal keys without the r
     assert.deepEqual(unconfigured.journal_keys, { covered: false, reason: "no-call-journal-configured" });
 
     // When reconciliation resumes, the expired call closes unread and the case's other call stays open.
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 0, confirmed: 0, deferred: 0, erased: 1, unrouted: 1 });
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 0, confirmed: 0, deferred: 0, erased: 1, unrouted: 1 });
   } finally { await cleanup(); }
 });
 
@@ -253,7 +278,12 @@ test("journal entries can hold only call metadata, never case content", async ()
 test("retention erases journal and case keys independently in one run, and confirms shredded journal keys on the secondary", async () => {
   const due = "2026-03-02T09:00:00.000Z";
   const calls = [];
-  const ledger = (fail) => ({ async retain() { calls.push("cases"); if (fail) throw new Error("case keys unavailable"); return 2; }, async expiredKeys() { return 0; } });
+  const ledger = (fail) => ({
+    async retain() { throw new Error("the deleted key ids are used"); },
+    async retainKeyIds() { calls.push("cases"); if (fail) throw new Error("case keys unavailable"); return [randomUUID(), randomUUID()]; },
+    async expiredKeys() { return 0; },
+  });
+  const verified = { async role() { return "geo-secondary"; }, async heldKeys() { return 0; } };
   const journal = (fail) => ({
     async retainKeys() { calls.push("journal"); if (fail) throw new Error("journal keys unavailable"); return 1; },
     async expiredKeys() { return 0; }, async erasedKeys() { return 7; },
@@ -266,25 +296,27 @@ test("retention erases journal and case keys independently in one run, and confi
 
   // Shredded and reconciled journal keys carry no expiry; the secondary confirms them by its erased-key count.
   let seen = 5;
-  const secondary = { async expiredKeys() { return 0; }, async erasedJournalKeys() { return seen++; } };
+  const secondary = { ...verified, async expiredKeys() { return 0; }, async erasedJournalKeys() { return seen++; } };
   const report = await runCaseRetention(ledger(false), {}, due, { journal: journal(false), secondary, pollMs: 1, timeoutMs: 1000 });
   assert.deepEqual({ ...report.secondary_erasure, elapsed_ms: undefined }, {
-    confirmed: true, remaining: 0, polls: 3, elapsed_ms: undefined, method: "secondary-expired-key-count",
+    confirmed: true, remaining: 0, keys_deleted_on_primary: 2, deleted_keys_held_on_secondary: 0, polls: 3,
+    elapsed_ms: undefined, method: "secondary-key-absence",
     journal_keys_erased_on_primary: 7, journal_keys_erased_on_secondary: 7,
   });
-  const stuck = { async expiredKeys() { return 0; }, async erasedJournalKeys() { return 6; } };
+  const stuck = { ...verified, async expiredKeys() { return 0; }, async erasedJournalKeys() { return 6; } };
   const unconfirmed = await runCaseRetention(ledger(false), {}, due, { journal: journal(false), secondary: stuck, pollMs: 1, timeoutMs: 10 });
   assert.equal(unconfirmed.secondary_erasure.confirmed, false);
 });
 
 test("with journal retention configured, missing erased-key counts report the secondary as unconfirmed, never confirmed", async () => {
   const due = "2026-03-02T09:00:00.000Z";
-  const ledger = { async retain() { return 0; }, async expiredKeys() { return 0; } };
+  const ledger = { async retain() { return 0; }, async retainKeyIds() { return []; }, async expiredKeys() { return 0; } };
+  const verified = { async role() { return "geo-secondary"; }, async heldKeys() { return 0; } };
   const counted = { async retainKeys() { return 0; }, async expiredKeys() { return 0; }, async erasedKeys() { return 3; } };
   const { erasedKeys: _, ...uncounted } = counted;
   // The secondary sees no due keys, which alone would have read as confirmed, but nothing proves shredded keys replicated.
-  const secondaryCounted = { async expiredKeys() { return 0; }, async erasedJournalKeys() { return 3; } };
-  const secondaryUncounted = { async expiredKeys() { return 0; } };
+  const secondaryCounted = { ...verified, async expiredKeys() { return 0; }, async erasedJournalKeys() { return 3; } };
+  const secondaryUncounted = { ...verified, async expiredKeys() { return 0; } };
   for (const [journal, secondary] of [[uncounted, secondaryCounted], [counted, secondaryUncounted], [uncounted, secondaryUncounted]]) {
     const report = await runCaseRetention(ledger, {}, due, { journal, secondary, pollMs: 1, timeoutMs: 10 });
     assert.equal(report.secondary_erasure.confirmed, false);
