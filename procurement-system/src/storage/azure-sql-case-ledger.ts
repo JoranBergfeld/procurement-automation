@@ -58,6 +58,7 @@ export async function connectCaseLedgerWorkspaces(env: NodeJS.ProcessEnv, initia
   const backend = sqlCaseLedgerBackend(pool);
   const partitions: CasePartitions = {
     repository: (id) => caseLedgerRepository(backend, id, syntheticPartitionRetention(env, id)),
+    shred: (id, rowIds) => backend.requestShred!(id, rowIds),
   };
   try {
     const shared = partitions.repository(SHARED_CASE_PARTITION);
@@ -181,9 +182,27 @@ export function sqlCaseLedgerBackend(pool: sql.ConnectionPool): CaseLedgerBacken
           .query(scopedBatch(`
             IF COALESCE(IS_MEMBER(N'procurement_retention'),0) <> 1
               THROW 51023, 'Retention requires the dedicated retention role', 1;
-            DELETE FROM procurement.case_data_key WHERE expires_at<=@now;
+            DELETE FROM procurement.case_data_key WHERE expires_at<=@now
+              OR key_id IN (SELECT key_id FROM procurement.case_key_shred);
             SELECT @@ROWCOUNT AS removed;`, "SERIALIZABLE"));
         return Number(result.recordset[0].removed);
+      });
+    },
+    requestShred(caseId, rowIds) {
+      validateCaseId(caseId);
+      if (rowIds.some((rowId) => !/^[0-9a-f]{64}$/.test(rowId))) return Promise.reject(new Error("Invalid ledger row id"));
+      return execute(async () => {
+        const result = await pool.request().input("case", sql.NVarChar(128), caseId)
+          .input("rows", sql.NVarChar(sql.MAX), JSON.stringify(rowIds))
+          .query(scopedBatch(`
+            DECLARE @held TABLE (key_id uniqueidentifier PRIMARY KEY);
+            INSERT INTO @held SELECT key_id FROM procurement.case_data_key
+              WHERE case_id=@case AND row_id IN (SELECT CONVERT(char(64),value) FROM OPENJSON(@rows));
+            INSERT INTO procurement.case_key_shred (case_id,key_id)
+              SELECT @case,h.key_id FROM @held h WHERE NOT EXISTS (SELECT 1 FROM procurement.case_key_shred s
+                WHERE s.case_id=@case AND s.key_id=h.key_id);
+            SELECT COUNT(*) AS held FROM @held;`, "SERIALIZABLE"));
+        return Number(result.recordset[0].held);
       });
     },
     expiredKeys(now) {
@@ -202,6 +221,7 @@ export async function sqlExpiredKeyCount(pool: sql.ConnectionPool, now: string):
   const result = await pool.request().input("now", sql.DateTime2, new Date(now)).query<{ n: number }>(`
     IF COALESCE(IS_MEMBER(N'procurement_retention'),0) <> 1
       THROW 51023, 'Retention requires the dedicated retention role', 1;
-    SELECT COUNT(expires_at) AS n FROM procurement.case_data_key WHERE expires_at<=@now;`);
+    SELECT COUNT(key_id) AS n FROM procurement.case_data_key WHERE expires_at<=@now
+      OR key_id IN (SELECT key_id FROM procurement.case_key_shred);`);
   return Number(result.recordset[0].n);
 }

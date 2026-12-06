@@ -8,7 +8,7 @@ import { migrateDatabase, migrations } from "../../src/storage/migrations.ts";
 // Bootstrap's Entra users (WITH SID, TYPE = E) cannot exist on a local server, so the same grants are applied to a
 // SQL-login migration user and a loginless runtime user; the migration then runs as that login alone.
 const configured = Boolean(process.env.LEDGER_SQL_TEST_SERVER && process.env.LEDGER_SQL_TEST_PASSWORD);
-test("the migration identity applies v3 over an existing v2 database with only bootstrap's grants", {
+test("the migration identity applies v3-v5 over an existing v2 database with only bootstrap's grants", {
   skip: !configured && "no SQL test server configured",
 }, async () => {
   const name = `migration_${Date.now()}`;
@@ -42,7 +42,7 @@ test("the migration identity applies v3 over an existing v2 database with only b
           VALUES (@version, @checksum, USER_NAME(), SYSUTCDATETIME(), 'earlier')`);
     }
 
-    assert.deepEqual((await migrateDatabase(migration, "image")).applied, [3]);
+    assert.deepEqual((await migrateDatabase(migration, "image")).applied, [3, 4, 5]);
     assert.deepEqual((await migrateDatabase(migration, "image")).applied, []);
     const policy = await admin.request().query(`SELECT is_enabled, is_schema_bound FROM sys.security_policies
       WHERE object_id = OBJECT_ID('procurement.case_isolation')`);
@@ -51,6 +51,15 @@ test("the migration identity applies v3 over an existing v2 database with only b
 
     await assert.rejects(migration.request().query("SELECT COUNT(*) FROM procurement.[checkpoint]"), /SELECT permission was denied/);
     await assert.rejects(migration.request().query("SELECT COUNT(*) FROM procurement.case_data_key"), /SELECT permission was denied/);
+    // Rerunning bootstrap after v5 lets retention read only key ids of shred requests, and the runtime cannot withdraw one.
+    const shredGrants = await admin.request().query(`SELECT USER_NAME(p.grantee_principal_id) AS principal, p.permission_name AS permission,
+        p.state_desc AS state, COL_NAME(p.major_id, p.minor_id) AS column_name FROM sys.database_permissions p
+      WHERE p.major_id = OBJECT_ID('procurement.case_key_shred') ORDER BY principal, permission`);
+    assert.deepEqual(shredGrants.recordset.map((row) => ({ ...row })), [
+      { principal: "procurement_retention", permission: "SELECT", state: "GRANT", column_name: "key_id" },
+      { principal: "procurement_runtime", permission: "DELETE", state: "DENY", column_name: null },
+      { principal: "procurement_runtime", permission: "UPDATE", state: "DENY", column_name: null },
+    ]);
   } finally {
     for (const pool of pools) await pool.close();
     await master.request().batch(`IF DB_ID('${name}') IS NOT NULL BEGIN

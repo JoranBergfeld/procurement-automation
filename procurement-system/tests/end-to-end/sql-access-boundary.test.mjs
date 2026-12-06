@@ -170,11 +170,13 @@ test("the release scope deploys no SQL and no SQL-capable identity, so its ident
 test("SQL and every SQL-capable identity and workload live only in the data scope", async () => {
   const types = deployedTypes(data);
   for (const type of ["Microsoft.Sql/servers", "Microsoft.Sql/servers/databases", "Microsoft.App/containerApps", "Microsoft.App/jobs"]) assert.ok(types.has(type), type);
-  assert.deepEqual(createdIdentities(data), ["id-bootstrap", "id-migration", "id-runtime"]);
+  // id-retention deploys only when caseRetentionSchedule is set; it too lives only in the data scope.
+  assert.deepEqual(createdIdentities(data), ["id-bootstrap", "id-migration", "id-retention", "id-runtime"]);
 
   // The health probe carries the runtime identity (to read SQL health) and the journey identity (to pull its image);
-  // the job lives here so the release role can neither change nor start it.
-  assert.deepEqual([...workloadIdentities(data)].sort(), ["[parameters('journeyIdentityId')]", "[parameters('runtimeIdentityId')]", "[variables('configurations')[copyIndex()].identity]"]);
+  // the job lives here so the release role can neither change nor start it. The opt-in retention job carries only
+  // the retention identity.
+  assert.deepEqual([...workloadIdentities(data)].sort(), ["[parameters('journeyIdentityId')]", "[parameters('retentionIdentityId')]", "[parameters('runtimeIdentityId')]", "[variables('configurations')[copyIndex()].identity]"]);
   // The data template can only be deployed to its own -data group, never the release group.
   assert.match(JSON.stringify(data), /-data/);
   const bootstrap = await readFile(resolve(root, "src", "storage", "bootstrap.ts"), "utf8");

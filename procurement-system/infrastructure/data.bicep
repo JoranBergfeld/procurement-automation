@@ -68,6 +68,9 @@ param entraBootstrapPlatformAdminOid string = ''
 @allowed(['require-amr', 'tenant-policy'])
 param entraPrivilegedMfa string = 'require-amr'
 
+@description('Five-field cron for the synthetic-only case-ledger retention job (for example 17 3 * * *). Empty deploys no retention identity or job.')
+param caseRetentionSchedule string = ''
+var deployRetention = !empty(caseRetentionSchedule)
 var dataResourceGroupName = '${releaseResourceGroupName}-data'
 var scopeGuard = toLower(resourceGroup().name) == toLower(dataResourceGroupName) ? true : fail('The data scope must be deployed into <releaseResourceGroupName>-data')
 
@@ -128,7 +131,7 @@ var tags = {
 
 module identities 'modules/sql-identities.bicep' = {
   name: 'procurement-${environmentName}-sql-identities'
-  params: { location: primaryLocation, resourceNames: names.identities, tags: tags }
+  params: { location: primaryLocation, resourceNames: names.identities, tags: tags, deployRetention: deployRetention }
 }
 
 module registryAccess 'modules/registry-access.bicep' = {
@@ -136,7 +139,8 @@ module registryAccess 'modules/registry-access.bicep' = {
   scope: resourceGroup(registrySubscription, registryResourceGroup)
   params: {
     registryName: registryName
-    pullPrincipalIds: [identities.outputs.runtimePrincipalId, identities.outputs.bootstrapPrincipalId, identities.outputs.migrationPrincipalId]
+    pullPrincipalIds: concat([identities.outputs.runtimePrincipalId, identities.outputs.bootstrapPrincipalId, identities.outputs.migrationPrincipalId],
+      deployRetention ? [identities.outputs.retentionPrincipalId] : [])
   }
 }
 
@@ -184,6 +188,9 @@ module storageJobs 'modules/storage-jobs.bicep' = {
     migrationClientId: identities.outputs.migrationClientId
     bootstrapIdentityId: identities.outputs.bootstrapIdentityId
     bootstrapClientId: identities.outputs.bootstrapClientId
+    retentionSchedule: caseRetentionSchedule
+    retentionIdentityId: identities.outputs.retentionIdentityId
+    retentionClientId: identities.outputs.retentionClientId
     tags: tags
   }
 }
@@ -243,6 +250,7 @@ output SQL_BOOTSTRAP_JOB_NAME string = storageJobs.outputs.names[0]
 output SQL_MIGRATION_JOB_NAME string = storageJobs.outputs.names[1]
 output SQL_RUNTIME_PROBE_JOB_NAME string = storageJobs.outputs.names[2]
 output SQL_MIGRATION_PROBE_JOB_NAME string = storageJobs.outputs.names[3]
+output CASE_RETENTION_JOB_NAME string = storageJobs.outputs.retentionJobName
 output PRIMARY_APP_NAME string = names.regions[0].app
 output STANDBY_APP_NAME string = deployStandby ? names.regions[1].app : ''
 output HEALTH_PROBE_JOB_NAMES string[] = [for (location, i) in locations: names.regions[i].healthJob]

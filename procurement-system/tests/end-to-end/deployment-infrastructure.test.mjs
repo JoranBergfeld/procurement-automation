@@ -153,7 +153,7 @@ test("compiled SQL and job identities stay in the data scope and grant no deploy
   };
   assert.deepEqual(pulls(template, "[format('procurement-{0}-registry-access', parameters('environmentName'))]"), ["journeyPrincipalId", "costPrincipalId"]);
   assert.deepEqual(pulls(data, "[format('procurement-{0}-data-registry-access', parameters('environmentName'))]"),
-    ["runtimePrincipalId", "bootstrapPrincipalId", "migrationPrincipalId"]);
+    ["runtimePrincipalId", "bootstrapPrincipalId", "migrationPrincipalId", "retentionPrincipalId"]);
   const datastore = find(data, "sql-datastore");
   assert.equal(datastore.properties.parameters.administratorPrincipalId.value, "[parameters('sqlAdminGroupId')]");
   const server = Object.values(datastore.properties.template.resources).find((resource) => resource.type === "Microsoft.Sql/servers");
@@ -163,6 +163,15 @@ test("compiled SQL and job identities stay in the data scope and grant no deploy
   assert.equal(jobs.find((job) => job.command === "bootstrap").identity, "[parameters('bootstrapIdentityId')]");
   assert.equal(jobs.find((job) => job.command === "migrate").identity, "[parameters('migrationIdentityId')]");
   assert.ok(jobs.every((job) => !/deployment|journey/i.test(job.identity)));
+  // Case-key retention is opt-in: no schedule deploys no identity or job, and the job holds only the retention identity.
+  const storageJobs = find(data, "sql-jobs").properties.template;
+  assert.equal(storageJobs.resources.retentionJob.condition, "[and(variables('retentionEnabled'), variables('retentionIdentityGuard'))]");
+  const retention = storageJobs.resources.retentionJob.properties.parameters;
+  assert.deepEqual(retention.managedIdentities.value.userAssignedResourceIds, ["[parameters('retentionIdentityId')]"]);
+  assert.equal(retention.containers.value[0].command.at(-1), "src/storage/case-retention-job.ts");
+  assert.ok(retention.containers.value[0].env.some((entry) => entry.name === "DATA_HANDLING_MODE" && entry.value === "synthetic-only"));
+  assert.equal(find(data, "[format('procurement-{0}-sql-identities', parameters('environmentName'))]").properties.parameters.deployRetention.value, "[variables('deployRetention')]");
+  assert.equal(data.parameters.caseRetentionSchedule.defaultValue, "");
   const parameters = await readFile(resolve(root, "infrastructure", "data.bicepparam"), "utf8");
   assert.match(parameters, /param sqlAdminGroupId = readEnvironmentVariable\('PROCUREMENT_SQL_ADMIN_GROUP_ID'\)/);
   assert.match(parameters, /param sqlAdminGroupName = readEnvironmentVariable\('PROCUREMENT_SQL_ADMIN_GROUP_NAME'\)/);
@@ -405,7 +414,7 @@ test("the private journey and storage jobs pass container cpu as the string the 
       JSON.stringify(node.properties.template ?? {}).includes('"Microsoft.App/jobs"')) jobs.push(node.properties.parameters.containers.value);
     Object.values(node).forEach(walk);
   })([template, data]);
-  assert.equal(jobs.length, 6, "expected journey, campaign, test monitoring drill and gated cost collector (release) plus health probe and looped storage (data) job deployments");
+  assert.equal(jobs.length, 7, "expected journey, campaign, test monitoring drill and gated cost collector (release) plus health probe, looped storage and opt-in retention (data) job deployments");
   // A json() expression compiles to "[json('0.25')]" and reaches ARM as a Float, which the job module rejects.
   for (const containers of jobs) for (const container of containers) assert.match(container.resources.cpu, /^\d+(\.\d+)?$/);
 });
