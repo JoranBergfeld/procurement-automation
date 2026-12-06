@@ -16,6 +16,7 @@ import {
   CASE_PARTITION_STUB, IncompleteCasePartition, UnknownCasePartition, casePartitionId, casePartitionOf, casePartitionedCases,
   casePartitionsRequired, listCasePartitions, requireCasePartitions, shredCaseAuthorization,
 } from "../../src/storage/case-partitions.ts";
+import { agentRestriction, linkWorkflow } from "../../src/officer-workspace/agent-assignment.ts";
 
 const HEADER = "x-synthetic-tender-workspace";
 const A = "TENDER-ALPHA-SCRIPTED-SYNTHETIC";
@@ -558,6 +559,115 @@ test("a legacy split moves clarification recipients with their clarification and
   }), partitionsOf(strict), "synthetic-legacy", { cases: [SPLIT] })).cases;
   assert.deepEqual(held.unassigned_tables, ["synthetic_undeclared_links"]);
   await restored(strict, SHARED_CASE_PARTITION, (db) => assert.equal(casePartitionOf(db, SPLIT).routable, false));
+});
+
+test("a legacy split copies offer history exactly, without the history triggers recording the copy again", async () => {
+  const offers = (db, reference) => {
+    db.prepare(`INSERT INTO offer_versions (tender_id, supplier_org, offer_version, content, amount_eur, status, current)
+      VALUES (?, 'supplier-org-a', 'v1', 'Synthetic offer', 1000, 'submitted', 1)`).run(reference);
+    db.prepare(`INSERT INTO offer_submissions (action_id, tender_id, supplier_org, actor_id, offer_version, signed_version, amount_eur,
+      payload, evidence_ids_json, request_hash, status, accepted, signature_mode, secondary_confirmation, confirmation_within_timeout,
+      acknowledged, reason, created_at) VALUES (?, ?, 'supplier-org-a', 'supplier-user-a', 'v1', 'v1', 1000, '{}', '[]', 'hash',
+      'pending', 1, 'synthetic', 'none', 1, 1, '', '2025-06-01T00:00:00Z')`).run(`action-${reference}`, reference);
+    db.prepare("UPDATE offer_submissions SET status = 'accepted' WHERE action_id = ?").run(`action-${reference}`);
+    db.prepare(`INSERT INTO offer_action_conflicts (action_id, tender_id, supplier_org, actor_id, reason, created_at)
+      VALUES (?, ?, 'supplier-org-a', 'supplier-user-a', 'action-id-reused', '2025-06-02T00:00:00Z')`).run(`action-${reference}`, reference);
+  };
+  const history = (db, reference) => db.prepare("SELECT * FROM offer_events WHERE tender_id = ? ORDER BY id").all(reference)
+    .map((row) => ({ ...row }));
+  let before;
+  const ledger = createMemoryCaseLedger();
+  const [moved] = (await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => {
+    offers(db, SPLIT); offers(db, KEPT);
+    db.prepare("UPDATE offer_events SET created_at = '2025-06-03T00:00:00Z' WHERE tender_id IN (?, ?)").run(SPLIT, KEPT);
+    before = { [SPLIT]: history(db, SPLIT), [KEPT]: history(db, KEPT) };
+  }), partitionsOf(ledger), "synthetic-legacy", { cases: [SPLIT] })).cases;
+  assert.deepEqual(before[SPLIT].map((row) => row.kind), ["current-set", "action", "action-outcome", "action-id-conflict"]);
+  assert.equal(moved.moved.offer_events, 4);
+  assert.deepEqual(moved.unassigned_tables, []);
+  await restored(ledger, casePartitionId(SPLIT), (db) => {
+    assert.deepEqual(history(db, SPLIT), before[SPLIT]);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM offer_action_conflicts").get().n, 1);
+    // The history triggers are back in force for new writes in the partition.
+    db.prepare("UPDATE offer_submissions SET status = 'withdrawn' WHERE action_id = ?").run(`action-${SPLIT}`);
+    assert.equal(history(db, SPLIT).at(-1).kind, "action-outcome");
+  });
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+    assert.deepEqual(history(db, KEPT), before[KEPT]);
+    assert.deepEqual(history(db, SPLIT), []);
+  });
+});
+
+test("a legacy split moves award signatures with their decision and shared refuses signatures for moved awards", async () => {
+  const AWARD = { [SPLIT]: ["6f1c2b0e-0000-4000-8000-00000000a1a1", "AWARD-SPLIT-CUSTOM"], [KEPT]: ["6f1c2b0e-0000-4000-8000-00000000a1a2"] };
+  const decide = (db, reference, award) => db.prepare(`INSERT INTO award_decisions (tender_id, award_id, comparison_id, supplier_org,
+    reason, officer, created_at) VALUES (?, ?, 'comparison-1', 'supplier-org-a', 'Synthetic award', 'officer-case-001',
+    '2026-01-01T00:00:00Z')`).run(reference, award);
+  const sign = (db, award) => db.prepare("INSERT INTO award_signatures VALUES (?, 'officer-case-001', '2026-01-02T00:00:00Z')").run(award);
+  const ledger = createMemoryCaseLedger();
+  const [moved] = (await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => {
+    for (const reference of [SPLIT, KEPT]) for (const award of AWARD[reference]) { decide(db, reference, award); sign(db, award); }
+  }), partitionsOf(ledger), "synthetic-legacy", { cases: [SPLIT] })).cases;
+  assert.equal(moved.moved.award_signatures, 2);
+  assert.deepEqual(moved.unassigned_tables, []);
+  await restored(ledger, casePartitionId(SPLIT), (db) => assert.deepEqual(
+    db.prepare("SELECT award_id FROM award_signatures ORDER BY award_id").all().map((row) => row.award_id), [...AWARD[SPLIT]].sort()));
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+    assert.deepEqual(db.prepare("SELECT award_id FROM award_signatures WHERE award_id IN (SELECT value FROM json_each(?)) ORDER BY award_id")
+      .all(JSON.stringify([...AWARD[SPLIT], ...AWARD[KEPT]])).map((row) => row.award_id), AWARD[KEPT]);
+    assert.equal(casePartitionOf(db, SPLIT).routable, true);
+    db.prepare("DELETE FROM award_signatures WHERE award_id = ?").run(AWARD[KEPT][0]);
+    for (const award of AWARD[SPLIT]) assert.throws(() => sign(db, award), /undeclared-parent-missing/);
+    sign(db, AWARD[KEPT][0]);
+    assert.throws(() => db.prepare("UPDATE award_signatures SET award_id = ? WHERE award_id = ?").run(AWARD[SPLIT][1], AWARD[KEPT][0]),
+      /undeclared-parent-missing/);
+  });
+});
+
+test("a legacy split moves case-scoped agent pauses with the case and keeps global and agent pauses shared", async () => {
+  const pause = (db, scope, target) => db.prepare(`INSERT INTO agent_pauses (scope, target, paused_by, reason, paused_at)
+    VALUES (?, ?, 'officer-case-001', 'Synthetic pause reason', '2026-01-01T00:00:00Z')`).run(scope, target);
+  const pauses = (db) => db.prepare("SELECT scope, target FROM agent_pauses ORDER BY scope, target").all().map((row) => ({ ...row }));
+  const ledger = createMemoryCaseLedger();
+  const [moved] = (await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => {
+    pause(db, "global", "*"); pause(db, "agent", "synthetic-agent"); pause(db, "case", SPLIT); pause(db, "case", KEPT);
+  }), partitionsOf(ledger), "synthetic-legacy", { cases: [SPLIT] })).cases;
+  assert.equal(moved.moved.agent_pauses, 1);
+  assert.deepEqual(moved.unassigned_tables, []);
+  await restored(ledger, casePartitionId(SPLIT), (db) => assert.deepEqual(pauses(db), [{ scope: "case", target: SPLIT }]));
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+    assert.deepEqual(pauses(db), [{ scope: "agent", target: "synthetic-agent" }, { scope: "case", target: KEPT }, { scope: "global", target: "*" }]);
+    assert.equal(casePartitionOf(db, SPLIT).routable, true);
+    assert.throws(() => pause(db, "case", SPLIT), /case-partition-not-routed/);
+    assert.throws(() => db.prepare("UPDATE agent_pauses SET target = ? WHERE scope = 'case'").run(SPLIT), /case-partition-not-routed/);
+    pause(db, "case", KEPT); pause(db, "agent", "another-agent"); pause(db, "global", "*");
+  });
+});
+
+test("a legacy split keeps agent assignments and workflow links shared so linked workflows stay governed", async () => {
+  const WORKFLOW = "TENDER-LINKED-SYNTHETIC";
+  const ledger = createMemoryCaseLedger();
+  const [moved] = (await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => {
+    db.prepare("DELETE FROM case_agent_assignments WHERE case_reference IN (?, ?)").run(SPLIT, KEPT);
+    db.prepare(`INSERT INTO case_agent_assignments VALUES (?, 'off', 'synthetic', 'Synthetic reason', 'officer-case-001',
+      '2026-01-01T00:00:00Z'), (?, 'assisted', 'synthetic', 'Synthetic reason', 'officer-case-001', '2026-01-01T00:00:00Z')`).run(SPLIT, KEPT);
+    assert.equal(linkWorkflow(db, SPLIT, WORKFLOW, "Synthetic link", "officer-case-001"), "linked");
+  }), partitionsOf(ledger), "synthetic-legacy", { cases: [SPLIT] })).cases;
+  assert.equal(moved.moved.case_agent_assignments, undefined);
+  assert.equal(moved.moved.case_workflow_links, undefined);
+  assert.deepEqual(moved.unassigned_tables, []);
+  assert.ok(moved.authorization_tables.includes("case_agent_assignments") && moved.authorization_tables.includes("case_workflow_links"));
+  await restored(ledger, casePartitionId(SPLIT), (db) => {
+    assert.equal(db.prepare("SELECT count(*) AS n FROM case_agent_assignments").get().n, 0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM case_workflow_links").get().n, 0);
+  });
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+    assert.equal(casePartitionOf(db, SPLIT).routable, true);
+    assert.equal(agentRestriction(db, WORKFLOW), "agents-off");
+    assert.equal(agentRestriction(db, SPLIT), "agents-off");
+    assert.equal(linkWorkflow(db, KEPT, WORKFLOW, "Synthetic link", "officer-case-001"), "linked-elsewhere");
+    assert.equal(linkWorkflow(db, KEPT, SPLIT, "Synthetic link", "officer-case-001"), "own-assignment");
+  });
 });
 
 test("synthetic partition retention is an explicit opt-in and never applies to the shared partition", () => {
