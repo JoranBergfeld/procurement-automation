@@ -2341,7 +2341,7 @@ Configuration is read from environment variables:
 | `FABRIC_WORKSPACE_ADMIN_OBJECT_IDS` | Comma-separated Entra object IDs to grant workspace Admin. |
 | `FABRIC_AZURE_CAPACITY_RESOURCE_ID` | Set this to use the paid F2 capacity from `infrastructure/fabric-capacity.bicep`. The script resumes it and always suspends it again. Creating or resizing that capacity needs a cost approval. |
 
-Fabric holds rebuildable synthetic analytics only. It is not the authoritative store. See [the decision](../docs/decisions/fabric-kpi-reporting.md) and [the assumptions](../docs/assumptions/fabric-kpi-reporting.md).
+Fabric holds rebuildable analytics, not the authoritative store. System and campaign data are synthetic; an optional public-source baseline is labelled separately. See [the decision](../docs/decisions/fabric-kpi-reporting.md) and [the assumptions](../docs/assumptions/fabric-kpi-reporting.md).
 
 `fabric:apply` also publishes a tender campaign export when given `--campaign-manifest=<file>` or `FABRIC_CAMPAIGN_MANIFEST`. Each run mode becomes its own dataset. Campaign data has no oracle contract, so it is reconciled against its source digest, the round-trip recompute and a separately written SQL recompute over the workspace images. That SQL recompute is a second implementation by the same session over the same images; it is not independent evidence.
 
@@ -2353,6 +2353,60 @@ node scripts/fabric-report-visuals.mjs --evidence=fabric-kpi-evidence.json
 ```
 
 This renders the report in headless Edge, exports what each visual shows (card values, table row counts) and saves a screenshot next to the evidence file. The tenant disables the Power BI export-to-image API, so this is the only render path.
+
+### External public-data baseline (#149)
+
+The [source assessment](../docs/research/issue-149-comparator-sources.md)
+compares the register, TED and the Scoreboard. TED does not establish whether
+agents were used, the original publication or start, last signature, review
+applications or human effort. Its records are **candidates**, not a verified
+no-agent counterfactual. The source's tender count and the system's distinct
+bidder count can have different definitions.
+
+Retrieve Estonian standard TED calls and results into a new snapshot **outside
+the repository**. Node and the locked project dependencies are required:
+
+```powershell
+node scripts\ingest-ted-baseline.mjs --output=C:\baseline\ted-snapshot.json
+# Optional historical publication cutoff: --through=2026-12-06
+```
+
+The output file must not already exist. The job retains only public references,
+matching dimensions, permitted aggregate fields and provenance; it does not
+copy supplier names, bids, audit records or free text. It uses point-in-time
+iteration independently for each notice type, rejects incomplete pagination,
+and paces XML downloads; TED's fair-use limits also apply to other users of
+the same IP. Calls are deduplicated by procedure; only
+unambiguous single-call, single-result, single-lot XML statistics are used.
+The earliest retrieved post-reform call is not necessarily the original.
+
+The Fabric exporter accepts `--baseline=<snapshot>` or
+`FABRIC_EXTERNAL_BASELINE`, plus an optional `--comparison-contexts=<file>` or
+`FABRIC_COMPARISON_CONTEXTS` alongside a campaign manifest. Context is keyed by
+campaign unit ID and declares `procedureType`, `estimatedValueEurExVat`,
+`contractNature` and `buyerType`; the codes must match TED's codes exactly.
+An optional `sourceRecordId` excludes that same TED procedure. For example:
+
+```json
+{
+  "synthetic-unit-id": {
+    "procedureType": "open",
+    "estimatedValueEurExVat": 80000,
+    "contractNature": "services",
+    "buyerType": "body-pl"
+  }
+}
+```
+
+These are supplemental synthetic declarations, not product fields. Missing or
+conflicting dimensions do not match. The report shows the external candidate
+mean beside each system KPI, both definitions, observed/eligible counts,
+unknown applicability, source terms, as-of and match limitations. Empty cells
+are not zero. Publication requires an authorised gated promotion path; the
+current application-promotion workflow does not run this exporter. Local
+fake-port and Parquet checks are not a live Fabric deployment. See the
+[decision](../docs/decisions/public-data-no-agent-baseline.md) and
+[assumptions](../docs/assumptions/public-data-no-agent-baseline.md).
 
 ### Explicit effort and campaign reports (#100, #103, #104)
 
