@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import sql from "mssql";
 import { bootstrapSchema } from "./bootstrap.ts";
 import { rollbackSqlTransaction } from "./transaction.ts";
+import { caseLedgerSchema } from "./case-ledger-schema.ts";
 
 // Ledger tables in the existing database: an append-only change log hash-chained by the application, and the current
 // rows, whose every update and delete SQL Ledger keeps in a history table and covers with its own database digests.
@@ -24,6 +25,7 @@ const changes = [
   { version: 1, sql: "ALTER TABLE procurement.[checkpoint] ADD format_version int NOT NULL CONSTRAINT DF_checkpoint_format DEFAULT 1;" },
   // Additive: the ledger tables stay empty, and the checkpoint stays the system of record, until an owner-run import.
   { version: 2, sql: ledgerSchema },
+  { version: 3, sql: caseLedgerSchema },
 ];
 export const migrations = changes.map((migration) => ({
   ...migration, checksum: createHash("sha256").update(migration.sql).digest("hex"),
