@@ -100,3 +100,26 @@ export function seedOffers(db: DatabaseSync): void {
     evidence.run(evidenceId, tenderId, organisation, offerVersion, content, available);
   }
 }
+
+export function seedOfferAccess(db: DatabaseSync): void {
+  db.prepare("INSERT OR IGNORE INTO access_people VALUES (?, ?, ?)")
+    .run("auditor-geo-001", "synthetic-audit", "auditor");
+  const assign = db.prepare(`INSERT OR IGNORE INTO access_assignments
+    (subject, organisation, case_id, action, status, granted_by) VALUES (?, ?, ?, ?, 'active', 'synthetic-seed')`);
+  for (const [reference, auditor, organisation] of [
+    ["SYN-LIMIT-001", "auditor-limit-001", "synthetic-authority"],
+    ["SYN-LIMIT-002", "auditor-limit-002", "synthetic-authority"],
+    ["GEO-T1", "auditor-geo-001", "synthetic-audit"],
+    ["GEO-T2", "auditor-geo-001", "synthetic-audit"],
+  ]) {
+    assign.run(auditor, organisation, reference, "audit-offers");
+    assign.run(auditor, organisation, reference, "view-deadline-snapshot");
+  }
+  for (const reference of ["SYN-LIMIT-001", "SYN-LIMIT-002", "SYN-REVIEW-001", ...geoTenders]) {
+    assign.run("officer-case-001", "synthetic-authority", reference, "view-deadline-snapshot");
+  }
+  assign.run("auditor-limit-002", "synthetic-authority", "SYN-REVIEW-001", "view-deadline-snapshot");
+  assign.run("officer-case-001", "synthetic-authority", "SYN-VARIANTS-001", "view-offer-readiness");
+  const exercise = db.prepare("INSERT OR IGNORE INTO offer_exercise_tenders VALUES (?)");
+  for (const reference of geoTenders) exercise.run(reference);
+}

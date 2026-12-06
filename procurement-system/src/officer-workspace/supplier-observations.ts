@@ -163,7 +163,7 @@ function organisations(db: DatabaseSync, tender: string): string[] {
     .map((row) => String(row.supplier_org));
 }
 
-function readiness(db: DatabaseSync, tender: string): string {
+export function offerReadiness(db: DatabaseSync, tender: string): string {
   const procedure = db.prepare("SELECT requires_variants FROM offer_procedure WHERE tender_id = ?").get(tender) as Row | undefined;
   return procedure?.requires_variants ? UNSUPPORTED_VARIANTS : "ready";
 }
@@ -209,7 +209,7 @@ export async function handleSupplierObservations(
     const only = url.searchParams.get("supplier");
     const scope = organisations(db, tender).filter((organisation) => only === null || organisation === only);
     json(res, 200, {
-      case_id: tender, scope: only === null ? "case-authorised" : "supplier-scoped", readiness: readiness(db, tender), synthetic_only: true,
+      case_id: tender, scope: only === null ? "case-authorised" : "supplier-scoped", readiness: offerReadiness(db, tender), synthetic_only: true,
       suppliers: scope.map((organisation) => ({
         supplier_organisation: organisation, ...offerHistory(db, tender, organisation, "audit"),
         // Drafts are a supplier's unsent work and are not part of the case record.
@@ -220,9 +220,9 @@ export async function handleSupplierObservations(
     return true;
   }
   if (registerTender) {
-    if (!permitted(db, user, "*", "view-offer-register")) { json(res, 403, { status: "denied" }); return true; }
+    if (!permitted(db, user, tender, "view-offer-register")) { json(res, 403, { status: "denied" }); return true; }
     json(res, 200, {
-      case_id: tender, readiness: readiness(db, tender), synthetic_only: true,
+      case_id: tender, readiness: offerReadiness(db, tender), synthetic_only: true,
       disclosure: "Offer version identifiers and status only; offer content, prices and evidence stay sealed.",
       suppliers: organisations(db, tender).map((organisation) => ({ supplier_organisation: organisation, ...offerHistory(db, tender, organisation, "register") })),
     });

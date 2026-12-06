@@ -67,6 +67,8 @@ test("extracted seeds preserve existing changes and do not restore deleted fixtu
       .run("SYN-LIMIT-001", "org-amber-pine");
     db.prepare("DELETE FROM negotiation_case_access WHERE case_reference = ? AND identity = ?")
       .run("SYN-LIMIT-001", "officer-case-001");
+    db.prepare("DELETE FROM access_assignments WHERE subject = ? AND case_id = ? AND action = ?")
+      .run("officer-case-001", "SYN-LIMIT-001", "view-offer-register");
     initializeWorkspace(db);
     assert.equal(db.prepare("SELECT private_content FROM access_case_resources WHERE case_id = ?").get("tender-amber-17").private_content, "updated");
     assert.equal(db.prepare("SELECT status FROM access_assignments WHERE subject = ? AND case_id = ? AND action = ?")
@@ -78,6 +80,8 @@ test("extracted seeds preserve existing changes and do not restore deleted fixtu
       .get("SYN-LIMIT-001", "org-amber-pine"), undefined);
     assert.equal(db.prepare("SELECT 1 FROM negotiation_case_access WHERE case_reference = ? AND identity = ?")
       .get("SYN-LIMIT-001", "officer-case-001"), undefined);
+    assert.equal(db.prepare("SELECT 1 FROM access_assignments WHERE subject = ? AND case_id = ? AND action = ?")
+      .get("officer-case-001", "SYN-LIMIT-001", "view-offer-register"), undefined);
   } finally { db.close(); }
 });
 
@@ -133,8 +137,15 @@ test("access grants and case actions use configured records for a new case", asy
       db.prepare("INSERT INTO system_limit_policies VALUES (?, ?, ?, ?, '[]', '[]')").run("runtime-policy", "test-policy",
         "2026-01-01", JSON.stringify({ maximum_total_value_eur: 1000, maximum_negotiation_adjustment_eur: 100 }));
       db.prepare("INSERT INTO case_limit_configuration VALUES (?, ?)").run("RUNTIME-42", "runtime-policy");
+      db.prepare("INSERT INTO offer_tenders VALUES (?, ?, 0)").run("RUNTIME-42", "2099-12-31T23:59:59.000Z");
+      db.prepare("INSERT INTO offer_procedure VALUES (?, 0, 0)").run("RUNTIME-42");
       db.prepare("INSERT INTO offer_supplier_memberships VALUES (?, ?)").run("RUNTIME-42", "org-runtime");
       db.prepare("INSERT INTO offer_observation_scopes VALUES (?)").run("RUNTIME-42");
+      db.prepare("INSERT INTO offer_observation_scopes VALUES (?)").run("RUNTIME-OTHER");
+      db.prepare("INSERT INTO offer_versions VALUES (?, ?, ?, ?, ?, 'draft', 0)")
+        .run("RUNTIME-42", "org-runtime", "runtime-offer-1", "Private runtime offer", 500);
+      db.prepare("INSERT INTO offer_evidence VALUES (?, ?, ?, ?, ?, 1)")
+        .run("runtime-evidence-1", "RUNTIME-42", "org-runtime", "runtime-offer-1", "Private runtime evidence");
       db.prepare("INSERT INTO access_people VALUES (?, ?, ?)").run("person-supplier", "org-runtime", "representative");
       db.prepare("INSERT INTO access_people VALUES (?, ?, ?)").run("person-auditor", "org-runtime", "auditor");
       const assign = db.prepare("INSERT INTO access_assignments VALUES (?, ?, ?, ?, 'active', ?)");
@@ -142,10 +153,16 @@ test("access grants and case actions use configured records for a new case", asy
       assign.run("agent-runtime", "org-runtime", "RUNTIME-42", "manage-limits", "admin-runtime");
       assign.run("person-planner", "org-runtime", "RUNTIME-42", "clarify-case", "admin-runtime");
       assign.run("person-auditor", "org-runtime", "RUNTIME-42", "audit-offer-history", "admin-runtime");
+      assign.run("person-auditor", "org-runtime", "RUNTIME-42", "audit-offers", "admin-runtime");
+      assign.run("person-supplier", "org-runtime", "RUNTIME-42", "audit-offers", "admin-runtime");
+      for (const action of ["view-offer-register", "view-offer-readiness", "view-deadline-snapshot"]) {
+        assign.run("person-planner", "org-runtime", "RUNTIME-42", action, "admin-runtime");
+      }
       assign.run("person-planner", "org-runtime", "*", "view-offer-register", "admin-runtime");
       assign.run("person-supplier", "org-runtime", "RUNTIME-42", "view-limits", "admin-runtime");
     });
     assert.equal((await grant("person-supplier", "view-case")).status, 303);
+    assert.equal((await grant("person-supplier", "submit-offer")).status, 303);
     const limits = { policy_version: "runtime-policy", maximum_total_value_eur: "900", maximum_negotiation_adjustment_eur: "50" };
     assert.equal((await request(base, "/limits/RUNTIME-42/publish", "admin-runtime", limits)).status, 403);
     assert.equal((await request(base, "/limits/RUNTIME-42/publish", "person-planner", limits)).status, 403);
@@ -167,19 +184,37 @@ test("access grants and case actions use configured records for a new case", asy
     assert.equal((await request(base, "/cases/RUNTIME-42/clarifications", "person-planner", disclosure)).status, 201);
     const visible = await (await request(base, "/supplier/cases/RUNTIME-42/clarifications", "person-supplier")).json();
     assert.equal(visible.clarifications[0].text, disclosure.clarification);
+    assert.equal((await request(base, "/officer/cases/RUNTIME-42/offer-readiness", "person-planner")).status, 200);
+    assert.equal((await request(base, "/officer/cases/RUNTIME-42/deadline-snapshot", "person-planner")).status, 200);
+    assert.equal((await request(base, "/gateway/v1/cases/RUNTIME-42/offers?member=org-runtime", "agent-runtime")).status, 200);
+    const submission = await request(base, "/supplier/cases/RUNTIME-42/offers", "person-supplier", {
+      action_id: "runtime-submit-1", offer_version: "runtime-offer-1", signed_version: "runtime-offer-1",
+      amount_eur: "500", evidence_ids: "runtime-evidence-1", confidential_content: "Private runtime offer",
+    });
+    assert.equal(submission.status, 201);
+    assert.equal((await submission.json()).status, "accepted");
+    assert.equal((await request(base, "/audit/offers/RUNTIME-42", "person-auditor")).status, 200);
+    assert.equal((await request(base, "/audit/offers/RUNTIME-42", "person-supplier")).status, 403);
     assert.equal((await request(base, "/audit/offer-history/RUNTIME-42", "person-auditor")).status, 200);
     assert.equal((await request(base, "/audit/offer-history/RUNTIME-42", "person-supplier")).status, 403);
     assert.equal((await request(base, "/officer/cases/RUNTIME-42/offer-register", "person-planner")).status, 200);
+    assert.equal((await request(base, "/officer/cases/RUNTIME-OTHER/offer-register", "person-planner")).status, 403);
     assert.equal((await request(base, "/supplier/cases/RUNTIME-42/offer-history", "person-supplier")).status, 200);
     await store.run((db) => {
       db.prepare("UPDATE access_assignments SET status = 'revoked' WHERE subject = ? AND case_id = ? AND action = ?")
         .run("person-planner", "RUNTIME-42", "manage-limits");
       db.prepare("UPDATE access_assignments SET status = 'revoked' WHERE subject = ? AND case_id = ? AND action = ?")
         .run("person-auditor", "RUNTIME-42", "audit-offer-history");
+      db.prepare("UPDATE access_assignments SET status = 'revoked' WHERE subject = ? AND case_id = ? AND action = ?")
+        .run("person-auditor", "RUNTIME-42", "audit-offers");
+      db.prepare("UPDATE access_assignments SET status = 'revoked' WHERE subject = ? AND case_id = ? AND action = ?")
+        .run("person-planner", "RUNTIME-42", "view-offer-register");
       initializeWorkspace(db);
     });
     assert.equal((await request(base, "/limits/RUNTIME-42", "person-planner")).status, 403);
     assert.equal((await request(base, "/audit/offer-history/RUNTIME-42", "person-auditor")).status, 403);
+    assert.equal((await request(base, "/audit/offers/RUNTIME-42", "person-auditor")).status, 403);
+    assert.equal((await request(base, "/officer/cases/RUNTIME-42/offer-register", "person-planner")).status, 403);
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

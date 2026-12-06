@@ -1285,9 +1285,15 @@ version/content mismatch, unpublished limits, exceeded limits, and absent or lat
 confirmation cannot be accepted. Replaying the same action ID and request
 returns its original outcome; a retry uses a distinct action ID. Suppliers can
 read their own offers and attempt statuses through the gateway or their
-organisation-scoped supplier portal. The fixed, case-scoped auditor can read
+organisation-scoped supplier portal. An assigned case-scoped auditor can read
 attempt status, checked case-limit/policy versions, and evidence integrity
 metadata from `/audit/offers/<tender>`.
+
+Offer routes select configured tenders rather than fixture IDs. Readiness,
+deadline snapshots, audits and the sealed offer register require an active
+assignment for that tender and an eligible role. The current seeds supply
+synthetic assignments; product administration of this configuration remains
+open, and other workspace modules still seed fixtures without a separate profile.
 
 All signing and confirmation are simulations. `signature_mode: simulated`
 records a version equality/content check only; it is **not a real or

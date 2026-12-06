@@ -13,7 +13,7 @@ policies, offers and evidence. The existing synthetic workspace initializer
 explicitly calls the corresponding seed modules in `src/campaign/fixtures/`;
 the rest of the workspace still contains and seeds fixtures in product
 modules. Consequently this is **not** yet a workspace-wide synthetic/test
-profile. Offer routing and other behavior still contain fixture-specific branches.
+profile. Other product modules still contain fixture-specific branches.
 
 Access case scope and content, mock members, the case's applicable limits
 policy and limit permissions are read from records rather than fixture-name
@@ -27,6 +27,13 @@ access gateway and offer-register views. These synthetic roles do not establish
 real-world authority. Existing fixture grants and policy bindings are inserted
 by the synthetic seed; creating and administering equivalent configuration
 through the product remains open.
+
+Offer submission, readiness, audit and deadline-snapshot routes select
+configured tender records rather than fixture IDs. Their officer and auditor
+views require active case-scoped assignments. The offer register also requires
+an assignment for the requested case; an older wildcard grant is not sufficient.
+The synthetic confirmation-exercise controller can schedule only tenders
+explicitly listed for that exercise.
 
 Each extracted seed is versioned and applied once per workspace. On an
 existing workspace, the first initialization adds the new configuration
@@ -47,12 +54,13 @@ cannot recognize every possible fictional name or fixture value.
 
 ## Consequences and remaining work
 
-- At this revision, the ratchet records 134 recognized references in 16
+- At this revision, the ratchet records 123 recognized references in 15
   product files. Other fixture values and branches may not match the patterns.
 - A test inserts a non-fixture case and its configuration directly into SQLite
-  and exercises access, limits and a manually reviewed clarification on that
-  case. It does not establish that a user can create all configuration through
-  the interface, or that review, award and all other journeys work on that case.
+  and exercises access, limits, a manually reviewed clarification, offer
+  submission and scoped observations on that case. It does not establish that
+  a user can create all configuration through the interface, or that review,
+  award and all other journeys work on that case.
 - Remaining modules still contain case, policy, identity and text fixtures;
   extract and profile-gate them, remove their fixture-specific authorization
   and routing, and compute reporting from product records. Switch CI to the

@@ -27,13 +27,6 @@
     "SYNTHETIC-BUYER-0001": 1,
     "SYNTHETIC-REVIEW-0001": 1
   },
-  "officer-workspace/offers.ts": {
-    "officer-case-001": 2,
-    "SYN-LIMIT-00": 4,
-    "SYN-LIMIT-001": 1,
-    "SYN-REVIEW-001": 1,
-    "SYN-VARIANTS-001": 3
-  },
   "officer-workspace/outcomes.ts": {
     "SYN-00": 1,
     "SYN-001": 6,

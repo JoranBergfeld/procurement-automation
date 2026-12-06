@@ -1,15 +1,12 @@
 import { createHash } from "node:crypto";
-import { recordOfferReplay } from "./supplier-observations.ts";
+import { offerReadiness, recordOfferReplay } from "./supplier-observations.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { authorization, gatewayMember, recordOfferView, supplierIdentity, xroadAuthorization } from "./access.ts";
-import { REVIEW_TENDERS, reviewTender } from "./review-tenders.ts";
+import { activeAssignment, authorization, gatewayMember, recordOfferView, supplierIdentity, xroadAuthorization } from "./access.ts";
 import { deferUntilSecondaryConfirmation, releaseAfterSecondaryConfirmation, type ConfirmationHold } from "../storage/http.ts";
 import type { SecondaryConfirmation } from "../storage/workspace.ts";
 
 type Row = Record<string, any>;
-
-const GEO_TENDERS = ["GEO-T1", "GEO-T2"];
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -99,15 +96,20 @@ function supplierEvidence(db: DatabaseSync, caseId: string, organisation: string
   return {
     case_id: caseId,
     supplier_organisation: organisation,
-    readiness: caseId === "SYN-VARIANTS-001" ? "unsupported-offer-variants-stop-and-escalate-before-proceeding" : "ready",
+    readiness: offerReadiness(db, caseId),
     offers: offers.map(({ supplier_org: _owner, ...offer }) => ({ ...offer, current: !!offer.current })),
     submissions: attempts.map(attemptResponse),
   };
 }
 
 export const GEO_AUDITOR = "auditor-geo-001";
-function auditorFor(caseId: string): string {
-  return GEO_TENDERS.includes(caseId) ? GEO_AUDITOR : caseId === "SYN-LIMIT-001" ? "auditor-limit-001" : "auditor-limit-002";
+
+function offerPermission(
+  db: DatabaseSync, user: string, caseId: string, action: "audit-offers" | "view-deadline-snapshot" | "view-offer-readiness",
+): boolean {
+  const kind = supplierIdentity(db, user)?.kind;
+  return (action === "audit-offers" ? kind === "auditor" : action === "view-offer-readiness"
+    ? kind === "officer" : kind === "officer" || kind === "auditor") && activeAssignment(db, user, caseId, action);
 }
 
 function protectedEvidence(db: DatabaseSync, attempt: Row): Record<string, unknown> {
@@ -184,6 +186,9 @@ export function initOffers(db: DatabaseSync): void {
     id INTEGER PRIMARY KEY, tender_id TEXT NOT NULL, hold_ms INTEGER NOT NULL, deadline_after_commit_ms INTEGER,
     snapshot_after_commit_ms INTEGER, set_by TEXT NOT NULL, set_at TEXT NOT NULL, consumed_by_action TEXT, consumed_at TEXT
   );
+  CREATE TABLE IF NOT EXISTS offer_exercise_tenders (
+    tender_id TEXT PRIMARY KEY
+  );
   CREATE TABLE IF NOT EXISTS offer_snapshot_evaluations (
     id INTEGER PRIMARY KEY, tender_id TEXT NOT NULL, trigger TEXT NOT NULL, as_of TEXT NOT NULL, deadline_at TEXT,
     snapshot_final INTEGER NOT NULL, reason TEXT, pending_json TEXT NOT NULL
@@ -243,9 +248,14 @@ export function offerAudit(db: DatabaseSync, caseId: string): Record<string, unk
 export async function handleOffers(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
 ): Promise<boolean> {
-  if (req.method === "GET" && url.pathname === "/officer/cases/SYN-VARIANTS-001/offer-readiness") {
-    if (user !== "officer-case-001") json(res, 403, { status: "denied" });
-    else json(res, 200, { status: "unsupported-offer-variants-stop-and-escalate-before-proceeding" });
+  const configured = (pattern: RegExp): RegExpExecArray | null => {
+    const match = pattern.exec(url.pathname);
+    return match && db.prepare("SELECT 1 FROM offer_tenders WHERE tender_id = ?").get(match[1]) ? match : null;
+  };
+  const readinessPath = configured(/^\/officer\/cases\/([A-Za-z0-9-]+)\/offer-readiness$/);
+  if (req.method === "GET" && readinessPath) {
+    if (!offerPermission(db, user, readinessPath[1], "view-offer-readiness")) json(res, 403, { status: "denied" });
+    else json(res, 200, { status: offerReadiness(db, readinessPath[1]) });
     return true;
   }
   settleExpiredOfferActions(db);
@@ -257,7 +267,8 @@ export async function handleOffers(
     const number = (name: string) => values.has(name) && values.get(name) !== "" ? Number(values.get(name)) : null;
     const hold = number("hold_ms") ?? 0, deadlineAfter = number("deadline_after_commit_ms"), snapshotAfter = number("snapshot_after_commit_ms");
     const bounded = (value: number | null) => value === null || (Number.isSafeInteger(value) && value >= 0 && value <= MAX_EXERCISE_HOLD_MS);
-    if (!GEO_TENDERS.includes(tenderId) || !bounded(hold) || !bounded(deadlineAfter) || !bounded(snapshotAfter)) {
+    if (!db.prepare("SELECT 1 FROM offer_exercise_tenders WHERE tender_id = ?").get(tenderId) ||
+        !bounded(hold) || !bounded(deadlineAfter) || !bounded(snapshotAfter)) {
       json(res, 400, { status: "invalid-schedule" }); return true;
     }
     db.prepare(`INSERT INTO offer_exercise_schedule (tender_id, hold_ms, deadline_after_commit_ms, snapshot_after_commit_ms, set_by, set_at)
@@ -266,17 +277,17 @@ export async function handleOffers(
       deadline_after_commit_ms: deadlineAfter, snapshot_after_commit_ms: snapshotAfter });
     return true;
   }
-  // A representative's own offers across every review tender they are assigned to, never another supplier's.
+  // A representative's own offers across their assigned tenders, never another supplier's.
   if (req.method === "GET" && url.pathname === "/supplier/tenders/offers") {
     const person = supplierIdentity(db, user);
     if (person?.kind !== "representative") { json(res, 403, { status: "denied" }); return true; }
-    json(res, 200, { supplier_organisation: person.organisation, tenders: REVIEW_TENDERS
-      .filter((tender) => authorization(db, user, tender.id, "view-case") === "allowed")
-      .map((tender) => supplierEvidence(db, tender.id, person.organisation, user)) });
+    const tenders = db.prepare("SELECT tender_id FROM offer_tenders ORDER BY tender_id").all() as { tender_id: string }[];
+    json(res, 200, { supplier_organisation: person.organisation, tenders: tenders
+      .filter((tender) => authorization(db, user, tender.tender_id, "view-case") === "allowed")
+      .map((tender) => supplierEvidence(db, tender.tender_id, person.organisation, user)) });
     return true;
   }
-  const anySupplierPath = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
-  const supplierPath = anySupplierPath && (/^(SYN-LIMIT-00[12]|GEO-T[12])$/.test(anySupplierPath[1]) || reviewTender(anySupplierPath[1])) ? anySupplierPath : null;
+  const supplierPath = configured(/^\/supplier\/cases\/([A-Za-z0-9-]+)\/offers$/);
   if (req.method === "GET" && supplierPath) {
     const caseId = supplierPath[1];
     const person = supplierIdentity(db, user);
@@ -290,26 +301,25 @@ export async function handleOffers(
     return true;
   }
 
-  const auditPath = /^\/audit\/offers\/(SYN-LIMIT-00[12]|GEO-T[12])$/.exec(url.pathname);
+  const auditPath = configured(/^\/audit\/offers\/([A-Za-z0-9-]+)$/);
   if (req.method === "GET" && auditPath) {
     const caseId = auditPath[1];
-    if (user !== auditorFor(caseId)) {
+    if (!offerPermission(db, user, caseId, "audit-offers")) {
       json(res, 403, { status: "denied" });
       return true;
     }
     json(res, 200, offerAudit(db, caseId));
     return true;
   }
-  const snapshotPath = /^\/officer\/cases\/(SYN-LIMIT-00[12]|SYN-REVIEW-001|GEO-T[12])\/deadline-snapshot$/.exec(url.pathname);
+  const snapshotPath = configured(/^\/officer\/cases\/([A-Za-z0-9-]+)\/deadline-snapshot$/);
   if (req.method === "GET" && snapshotPath) {
     // The responsible officer, or the case's read-only auditor, who sees the same sealed projection.
-    if (user !== "officer-case-001" && user !== auditorFor(snapshotPath[1])) json(res, 403, { status: "denied" });
+    if (!offerPermission(db, user, snapshotPath[1], "view-deadline-snapshot")) json(res, 403, { status: "denied" });
     else json(res, 200, deadlineSnapshot(db, snapshotPath[1]));
     return true;
   }
 
-  const anyGatewayPath = /^\/gateway\/(?:v1\/)?cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
-  const gatewayPath = anyGatewayPath && (/^(SYN-LIMIT-00[12]|SYN-VARIANTS-001|GEO-T[12])$/.test(anyGatewayPath[1]) || reviewTender(anyGatewayPath[1])) ? anyGatewayPath : null;
+  const gatewayPath = configured(/^\/gateway\/(?:v1\/)?cases\/([A-Za-z0-9-]+)\/offers$/);
   if (!gatewayPath && !(supplierPath && req.method === "POST")) return false;
   const caseId = (gatewayPath ?? supplierPath)![1];
   const memberHeader = req.headers["x-mock-xroad-token"];
