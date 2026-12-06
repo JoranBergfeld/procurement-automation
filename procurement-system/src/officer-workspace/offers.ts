@@ -505,7 +505,10 @@ export function recordOfferAction(
 ): OfferActionResult {
   settleExpiredOfferActions(db);
   const procedure = db.prepare("SELECT * FROM offer_procedure WHERE tender_id = ?").get(caseId) as Row | undefined;
-  if (procedure?.requires_variants) {
+  if (!procedure) {
+    return { status: 409, body: { status: "procedure-configuration-unavailable" } };
+  }
+  if (procedure.requires_variants) {
     return { status: 409, body: { status: "unsupported-offer-variants-stop-and-escalate-before-proceeding" } };
   }
   const actionId = values.get("action_id")?.trim() ?? "";

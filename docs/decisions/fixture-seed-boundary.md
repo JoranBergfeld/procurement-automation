@@ -7,9 +7,9 @@ claim that the issue's acceptance criteria are met.
 
 ## Context and decision
 
-The access, case-limits, offer and supplier-observation initializers now
-create their tables separately from their synthetic people, cases, permissions,
-policies, offers and evidence. The existing synthetic workspace initializer
+The access, case-limits, offer, supplier-observation, review and award
+initializers now create their tables separately from their synthetic people,
+cases, permissions, policies, offers and evidence. The existing synthetic workspace initializer
 explicitly calls the corresponding seed modules in `src/campaign/fixtures/`;
 the rest of the workspace still contains and seeds fixtures in product
 modules. Consequently this is **not** yet a workspace-wide synthetic/test
@@ -33,7 +33,19 @@ configured tender records rather than fixture IDs. Their officer and auditor
 views require active case-scoped assignments. The offer register also requires
 an assignment for the requested case; an older wildcard grant is not sufficient.
 The synthetic confirmation-exercise controller can schedule only tenders
-explicitly listed for that exercise.
+explicitly listed for that exercise. A missing offer-procedure record is
+reported as unavailable and prevents submission rather than implying readiness.
+
+Review and award routes use stored tender configuration and active,
+organisation-matched case assignments. Their fixture tenders are seeded from
+`src/campaign/fixtures/review-tenders.ts`, not selected by fixture identifiers
+in product routing. The designated officer remains required for changes, and
+auditors need a separate case assignment. Published criteria and rubrics are
+still checked against the configured versions and text before agent review or
+comparison. This is a synthetic, limited scoring model, not approval of
+arbitrary procurement criteria. Creating this configuration through the
+product remains open. Real Entra account and case-scoped authorization is
+separate work in [#203](https://github.com/JoranBergfeld/procurement-automation/issues/203).
 
 Each extracted seed is versioned and applied once per workspace. On an
 existing workspace, the first initialization adds the new configuration
@@ -54,13 +66,14 @@ cannot recognize every possible fictional name or fixture value.
 
 ## Consequences and remaining work
 
-- At this revision, the ratchet records 123 recognized references in 15
+- At this revision, the ratchet records 87 recognized references in 13
   product files. Other fixture values and branches may not match the patterns.
 - A test inserts a non-fixture case and its configuration directly into SQLite
   and exercises access, limits, a manually reviewed clarification, offer
-  submission and scoped observations on that case. It does not establish that
-  a user can create all configuration through the interface, or that review,
-  award and all other journeys work on that case.
+  submission, scoped observations, scripted review and a simulated signed
+  award on that case. It does not establish that a user can create all
+  configuration through the interface, that agent-assisted review works for
+  arbitrary criteria, or that all other journeys work on that case.
 - Remaining modules still contain case, policy, identity and text fixtures;
   extract and profile-gate them, remove their fixture-specific authorization
   and routing, and compute reporting from product records. Switch CI to the

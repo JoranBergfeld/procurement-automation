@@ -45,35 +45,6 @@
   "officer-workspace/review-applications.ts": {
     "officer-case-001": 1
   },
-  "officer-workspace/review-tenders.ts": {
-    "officer-case-001": 1,
-    "org-amber-pine": 1,
-    "org-silver-birch": 1,
-    "SYN_AWARD001_SUPPLIER_A_CANARY_7C91": 1,
-    "SYN_AWARD001_SUPPLIER_B_CANARY_2D48": 1,
-    "SYN_AWARD002_SUPPLIER_A_CANARY_61E3": 1,
-    "SYN_AWARD002_SUPPLIER_B_CANARY_5F20": 1,
-    "SYN-001": 1,
-    "SYN-REVIEW-001": 4,
-    "SYNTH-CONFIDENTIAL-A-7F3C91": 1,
-    "SYNTH-CONFIDENTIAL-A-CURRENT": 1,
-    "SYNTH-CONFIDENTIAL-A-OLD": 1,
-    "SYNTH-CONFIDENTIAL-B-CURRENT": 1,
-    "SYNTH-CRITERIA-v1": 2,
-    "SYNTH-EVIDENCE-A-v1-01": 2,
-    "SYNTH-EVIDENCE-A-v2-01": 2,
-    "SYNTH-EVIDENCE-B-v1-01": 2,
-    "SYNTH-OFFER-A-v1": 2,
-    "SYNTH-OFFER-A-v2": 2,
-    "SYNTH-OFFER-B-v1": 2,
-    "SYNTH-REVIEW-A-v1": 1,
-    "SYNTH-RUBRIC-v1": 2,
-    "SYNTH-TENDER-R1": 1,
-    "SYNTH-TENDER-R2": 1
-  },
-  "officer-workspace/reviews.ts": {
-    "SYN-REVIEW-001": 1
-  },
   "officer-workspace/server.ts": {
     "admin-amber-pine": 1,
     "admin-cedar": 1,

@@ -10,6 +10,7 @@ import { initSupplierObservations } from "../officer-workspace/supplier-observat
 import { seedOfferRegisterAccess, seedSupplierObservations } from "../campaign/fixtures/supplier-observations.ts";
 import { initReviews } from "../officer-workspace/reviews.ts";
 import { initAward } from "../officer-workspace/award.ts";
+import { seedReviewTenders } from "../campaign/fixtures/review-tenders.ts";
 import { initClarifications } from "../officer-workspace/clarifications.ts";
 import { initTransparency } from "../officer-workspace/transparency.ts";
 import { initOperations } from "../officer-workspace/operations.ts";
@@ -87,6 +88,7 @@ export function initializeWorkspace(db: DatabaseSync): void {
   seedOnce(db, "offer-register-access-v1", seedOfferRegisterAccess);
   initReviews(db);
   initAward(db);
+  seedOnce(db, "review-tenders-v1", seedReviewTenders);
   initClarifications(db);
   initTransparency(db);
   initOperations(db);

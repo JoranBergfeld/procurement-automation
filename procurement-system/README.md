@@ -1294,6 +1294,8 @@ deadline snapshots, audits and the sealed offer register require an active
 assignment for that tender and an eligible role. The current seeds supply
 synthetic assignments; product administration of this configuration remains
 open, and other workspace modules still seed fixtures without a separate profile.
+Without an offer-procedure record, readiness is unavailable and submission is
+refused.
 
 All signing and confirmation are simulations. `signature_mode: simulated`
 records a version equality/content check only; it is **not a real or
@@ -1486,9 +1488,10 @@ live X-Road was used.
 
 ### Review and award fixture tenders (#96, #99)
 
-The review and award slices serve every tender in
-`src/officer-workspace/review-tenders.ts`, not only `SYN-REVIEW-001`. The other
-tenders are the fixtures of the approved REVIEW and AWARD scenario contracts.
+Review and award use stored tender configuration and active, case-scoped
+assignments. Fixture inputs live in `src/campaign/fixtures/review-tenders.ts`;
+they include the approved REVIEW and AWARD scenario contracts, not only
+`SYN-REVIEW-001`. Product administration of this configuration remains open.
 Each has its own fictional officer, auditors, offers and records, and its
 routes take the tender identifier (`/officer/cases/<tender>/reviews`,
 `/officer/cases/<tender>/award`, `/audit/reviews/<tender>`,

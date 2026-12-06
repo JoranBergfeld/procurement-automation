@@ -69,6 +69,11 @@ test("extracted seeds preserve existing changes and do not restore deleted fixtu
       .run("SYN-LIMIT-001", "officer-case-001");
     db.prepare("DELETE FROM access_assignments WHERE subject = ? AND case_id = ? AND action = ?")
       .run("officer-case-001", "SYN-LIMIT-001", "view-offer-register");
+    db.prepare("UPDATE access_assignments SET status = 'revoked' WHERE subject = ? AND case_id = ? AND action = ?")
+      .run("fictional-officer-01", "SYNTH-TENDER-R1", "manage-reviews");
+    db.prepare("DELETE FROM review_tender_configuration WHERE tender_id = ?").run("SYNTH-TENDER-R1");
+    db.prepare("DELETE FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
+      .run("SYNTH-TENDER-R1", "org-amber-pine");
     initializeWorkspace(db);
     assert.equal(db.prepare("SELECT private_content FROM access_case_resources WHERE case_id = ?").get("tender-amber-17").private_content, "updated");
     assert.equal(db.prepare("SELECT status FROM access_assignments WHERE subject = ? AND case_id = ? AND action = ?")
@@ -82,6 +87,11 @@ test("extracted seeds preserve existing changes and do not restore deleted fixtu
       .get("SYN-LIMIT-001", "officer-case-001"), undefined);
     assert.equal(db.prepare("SELECT 1 FROM access_assignments WHERE subject = ? AND case_id = ? AND action = ?")
       .get("officer-case-001", "SYN-LIMIT-001", "view-offer-register"), undefined);
+    assert.equal(db.prepare("SELECT status FROM access_assignments WHERE subject = ? AND case_id = ? AND action = ?")
+      .get("fictional-officer-01", "SYNTH-TENDER-R1", "manage-reviews").status, "revoked");
+    assert.equal(db.prepare("SELECT 1 FROM review_tender_configuration WHERE tender_id = ?").get("SYNTH-TENDER-R1"), undefined);
+    assert.equal(db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
+      .get("SYNTH-TENDER-R1", "org-amber-pine"), undefined);
   } finally { db.close(); }
 });
 
@@ -155,6 +165,10 @@ test("access grants and case actions use configured records for a new case", asy
       assign.run("person-auditor", "org-runtime", "RUNTIME-42", "audit-offer-history", "admin-runtime");
       assign.run("person-auditor", "org-runtime", "RUNTIME-42", "audit-offers", "admin-runtime");
       assign.run("person-supplier", "org-runtime", "RUNTIME-42", "audit-offers", "admin-runtime");
+      assign.run("person-planner", "other-org", "RUNTIME-42", "manage-reviews", "admin-runtime");
+      assign.run("person-supplier", "org-runtime", "RUNTIME-42", "manage-reviews", "admin-runtime");
+      assign.run("person-auditor", "org-runtime", "RUNTIME-42", "audit-reviews", "admin-runtime");
+      assign.run("person-auditor", "org-runtime", "RUNTIME-42", "audit-award", "admin-runtime");
       for (const action of ["view-offer-register", "view-offer-readiness", "view-deadline-snapshot"]) {
         assign.run("person-planner", "org-runtime", "RUNTIME-42", action, "admin-runtime");
       }
@@ -200,6 +214,82 @@ test("access grants and case actions use configured records for a new case", asy
     assert.equal((await request(base, "/officer/cases/RUNTIME-42/offer-register", "person-planner")).status, 200);
     assert.equal((await request(base, "/officer/cases/RUNTIME-OTHER/offer-register", "person-planner")).status, 403);
     assert.equal((await request(base, "/supplier/cases/RUNTIME-42/offer-history", "person-supplier")).status, 200);
+    const deadline = new Date(Date.now() + 1000).toISOString();
+    await store.run((db) => {
+      db.prepare("UPDATE offer_tenders SET deadline_at = ? WHERE tender_id = ?").run(deadline, "RUNTIME-42");
+      db.prepare("INSERT INTO review_procedures VALUES (?, ?, ?, ?, ?, NULL, NULL)")
+        .run("RUNTIME-42", deadline, "criteria-runtime-v1", "Specification and price", "2020-01-01T00:00:00.000Z");
+      db.prepare("INSERT INTO review_tender_configuration VALUES (?, ?, NULL, 0, ?, ?, ?, ?)")
+        .run("RUNTIME-42", "person-planner", "criteria-runtime-v1", "Specification and price",
+          "rubric-runtime-v1", "C1 eligibility and C2 price score 0 to 5");
+      db.prepare("INSERT INTO award_rubrics VALUES (?, ?, ?, ?, ?)")
+        .run("RUNTIME-42", "rubric-runtime-v1", "criteria-runtime-v1",
+          "C1 eligibility and C2 price score 0 to 5", "2020-01-01T00:00:00.000Z");
+    });
+    const reviewPath = "/officer/cases/RUNTIME-42/reviews";
+    const awardPath = "/officer/cases/RUNTIME-42/award";
+    assert.equal((await request(base, reviewPath, "person-planner")).status, 403);
+    assert.equal((await request(base, reviewPath, "person-supplier")).status, 403);
+    await store.run((db) => {
+      for (const action of ["manage-reviews", "manage-award"]) {
+        db.prepare("INSERT INTO access_assignments VALUES (?, ?, ?, ?, 'active', ?)")
+          .run("person-planner", "org-runtime", "RUNTIME-42", action, "admin-runtime");
+      }
+    });
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, Date.parse(deadline) - Date.now() + 20)));
+    assert.equal((await request(base, `${reviewPath}/open`, "person-planner", {})).status, 201);
+    const fields = { supplier_organisation: "org-runtime", offer_version: "runtime-offer-1" };
+    await store.run((db) => db.prepare("UPDATE review_procedures SET criteria_text = ? WHERE tender_id = ?")
+      .run("Changed criteria", "RUNTIME-42"));
+    assert.equal((await request(base, `${reviewPath}/agent`, "person-planner", fields)).status, 409);
+    await store.run((db) => db.prepare("UPDATE review_procedures SET criteria_text = ? WHERE tender_id = ?")
+      .run("Specification and price", "RUNTIME-42"));
+    const started = await request(base, `${reviewPath}/start`, "person-planner", fields);
+    assert.equal(started.status, 201);
+    const review = await started.json();
+    assert.equal((await request(base, `${reviewPath}/${review.review_id}/complete`, "person-planner", { status: "completed" })).status, 201);
+    assert.equal((await request(base, `${awardPath}/assessment`, "person-planner", {
+      ...fields, review_id: review.review_id, eligibility: "eligible", score: "4",
+      evidence_refs: review.evidence_refs.join(","), rationale: "Evidence supports the assessment",
+    })).status, 201);
+    await store.run((db) => db.prepare("UPDATE award_rubrics SET rubric_text = ? WHERE tender_id = ?")
+      .run("Changed rubric", "RUNTIME-42"));
+    assert.equal((await request(base, `${awardPath}/comparison`, "person-planner", {})).status, 409);
+    await store.run((db) => db.prepare("UPDATE award_rubrics SET rubric_text = ? WHERE tender_id = ?")
+      .run("C1 eligibility and C2 price score 0 to 5", "RUNTIME-42"));
+    const comparison = await request(base, `${awardPath}/comparison`, "person-planner", {});
+    assert.equal(comparison.status, 201);
+    const comparisonId = (await comparison.json()).comparison_id;
+    assert.equal((await request(base, `${awardPath}/inspect`, "person-planner", { comparison_id: comparisonId })).status, 201);
+    const decision = await request(base, `${awardPath}/decision`, "person-planner", {
+      comparison_id: comparisonId, supplier_organisation: "org-runtime", reason: "Best eligible offer",
+    });
+    assert.equal(decision.status, 201);
+    assert.equal((await request(base, `${awardPath}/sign`, "person-planner", { award_id: (await decision.json()).award_id })).status, 201);
+    assert.equal((await request(base, "/audit/reviews/RUNTIME-42", "person-auditor")).status, 200);
+    assert.equal((await request(base, "/audit/awards/RUNTIME-42", "person-auditor")).status, 200);
+    await store.run((db) => {
+      db.prepare("UPDATE review_tender_configuration SET group_id = ? WHERE tender_id = ?").run("RUNTIME-GROUP", "RUNTIME-42");
+      db.prepare(`INSERT INTO review_tender_configuration
+        SELECT 'RUNTIME-MISSING', officer, 'RUNTIME-GROUP', 1, criteria_version, criteria_text, rubric_version, rubric_text
+        FROM review_tender_configuration WHERE tender_id = ?`).run("RUNTIME-42");
+    });
+    const groupPath = "/audit/award-cases/RUNTIME-GROUP";
+    assert.equal((await request(base, groupPath, "person-auditor")).status, 403);
+    await store.run((db) => db.prepare("INSERT INTO access_assignments VALUES (?, ?, ?, ?, 'active', ?)")
+      .run("person-auditor", "org-runtime", "RUNTIME-MISSING", "audit-award", "admin-runtime"));
+    const incompleteGroup = await request(base, groupPath, "person-auditor");
+    assert.equal(incompleteGroup.status, 409);
+    assert.equal((await incompleteGroup.json()).status, "review-procedure-unavailable");
+    await store.run((db) => db.prepare("DELETE FROM review_procedures WHERE tender_id = ?").run("RUNTIME-42"));
+    for (const [path, person] of [
+      [reviewPath, "person-planner"], ["/audit/reviews/RUNTIME-42", "person-auditor"],
+      [awardPath, "person-planner"], ["/audit/awards/RUNTIME-42", "person-auditor"],
+    ]) {
+      const missing = await request(base, path, person);
+      assert.equal(missing.status, 409, path);
+      assert.equal((await missing.json()).status, "review-procedure-unavailable", path);
+    }
     await store.run((db) => {
       db.prepare("UPDATE access_assignments SET status = 'revoked' WHERE subject = ? AND case_id = ? AND action = ?")
         .run("person-planner", "RUNTIME-42", "manage-limits");
@@ -209,12 +299,30 @@ test("access grants and case actions use configured records for a new case", asy
         .run("person-auditor", "RUNTIME-42", "audit-offers");
       db.prepare("UPDATE access_assignments SET status = 'revoked' WHERE subject = ? AND case_id = ? AND action = ?")
         .run("person-planner", "RUNTIME-42", "view-offer-register");
+      for (const action of ["manage-reviews", "manage-award"]) {
+        db.prepare("UPDATE access_assignments SET status = 'revoked' WHERE subject = ? AND organisation = ? AND case_id = ? AND action = ?")
+          .run("person-planner", "org-runtime", "RUNTIME-42", action);
+      }
+      db.prepare("UPDATE access_assignments SET status = 'revoked' WHERE subject = ? AND case_id = ? AND action = ?")
+        .run("person-auditor", "RUNTIME-42", "audit-award");
+      db.prepare("DELETE FROM offer_procedure WHERE tender_id = ?").run("RUNTIME-42");
       initializeWorkspace(db);
     });
     assert.equal((await request(base, "/limits/RUNTIME-42", "person-planner")).status, 403);
     assert.equal((await request(base, "/audit/offer-history/RUNTIME-42", "person-auditor")).status, 403);
     assert.equal((await request(base, "/audit/offers/RUNTIME-42", "person-auditor")).status, 403);
     assert.equal((await request(base, "/officer/cases/RUNTIME-42/offer-register", "person-planner")).status, 403);
+    assert.equal((await request(base, reviewPath, "person-planner")).status, 403);
+    assert.equal((await request(base, awardPath, "person-planner")).status, 403);
+    assert.equal((await request(base, "/audit/awards/RUNTIME-42", "person-auditor")).status, 403);
+    const unavailable = await request(base, "/officer/cases/RUNTIME-42/offer-readiness", "person-planner");
+    assert.equal((await unavailable.json()).status, "procedure-configuration-unavailable");
+    const blocked = await request(base, "/supplier/cases/RUNTIME-42/offers", "person-supplier", {
+      action_id: "runtime-submit-2", offer_version: "runtime-offer-1", signed_version: "runtime-offer-1",
+      amount_eur: "500", evidence_ids: "runtime-evidence-1", confidential_content: "Private runtime offer",
+    });
+    assert.equal(blocked.status, 409);
+    assert.equal((await blocked.json()).status, "procedure-configuration-unavailable");
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

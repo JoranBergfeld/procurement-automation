@@ -165,7 +165,7 @@ function organisations(db: DatabaseSync, tender: string): string[] {
 
 export function offerReadiness(db: DatabaseSync, tender: string): string {
   const procedure = db.prepare("SELECT requires_variants FROM offer_procedure WHERE tender_id = ?").get(tender) as Row | undefined;
-  return procedure?.requires_variants ? UNSUPPORTED_VARIANTS : "ready";
+  return !procedure ? "procedure-configuration-unavailable" : procedure.requires_variants ? UNSUPPORTED_VARIANTS : "ready";
 }
 
 export async function handleSupplierObservations(
