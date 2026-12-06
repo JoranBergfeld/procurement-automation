@@ -38,6 +38,31 @@ test("a rate-limited synthetic actor waits as the provider asks, then continues,
   } finally { foundry.close(); }
 });
 
+test("actor request parameters follow the model family and are described as sent", async () => {
+  const bodies = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    bodies.push(JSON.parse(body));
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(answer[2]));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const endpoint = `http://127.0.0.1:${server.address().port}`;
+  const make = (options) => new FoundryToolChat({ endpoint, deployment: "d", modelVersion: "1", getToken: async () => "t", ...options });
+  try {
+    const legacy = make({ modelName: "gpt-4.1-mini" });
+    const none = make({ modelName: "gpt-5.4-mini" });
+    const low = make({ modelName: "gpt-5.4-mini", reasoningEffort: "low" });
+    for (const model of [legacy, none, low]) await model.complete([{ role: "user", content: "u" }], []);
+    assert.deepEqual(bodies.map(({ temperature, reasoning_effort }) => ({ temperature, reasoning_effort })),
+      [{ temperature: 0, reasoning_effort: undefined }, { temperature: 0, reasoning_effort: "none" }, { temperature: undefined, reasoning_effort: "low" }]);
+    assert.deepEqual(legacy.describe().settings, { temperature: 0, tool_choice: "auto" });
+    assert.deepEqual(none.describe().settings, { temperature: 0, reasoning_effort: "none", tool_choice: "auto" });
+    assert.deepEqual(low.describe().settings, { reasoning_effort: "low", tool_choice: "auto" });
+  } finally { server.close(); }
+});
+
 test("a very long wait is capped, and a model that stays rate-limited ends as HTTP 429 after a bounded number of waits", async () => {
   const foundry = await fakeEndpoint([limited({ "retry-after": "3600" })]);
   const waits = [];

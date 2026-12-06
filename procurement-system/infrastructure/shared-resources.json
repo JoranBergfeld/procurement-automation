@@ -55,6 +55,38 @@
       "parameters": {
         "accountName": "aif-procurement-syn-sgr7pk",
         "projectName": "procurement-agents",
+        "modelName": "gpt-5.4-mini",
+        "modelVersion": "2026-03-17",
+        "deploymentName": "gpt-5.4-mini",
+        "deploymentSku": "DataZoneStandard",
+        "capacity": 450,
+        "inferencePrincipals": []
+      },
+      "expected": [
+        {
+          "type": "Microsoft.CognitiveServices/accounts",
+          "name": "aif-procurement-syn-sgr7pk",
+          "mustExist": true
+        },
+        {
+          "type": "Microsoft.CognitiveServices/accounts/projects",
+          "name": "aif-procurement-syn-sgr7pk/procurement-agents",
+          "mustExist": true
+        },
+        {
+          "type": "Microsoft.CognitiveServices/accounts/deployments",
+          "name": "aif-procurement-syn-sgr7pk/gpt-5.4-mini",
+          "mustExist": true
+        }
+      ]
+    },
+    {
+      "name": "foundry-product-rollback",
+      "resourceGroup": "rg-procurement-foundry-synthetic",
+      "template": "foundry",
+      "parameters": {
+        "accountName": "aif-procurement-syn-sgr7pk",
+        "projectName": "procurement-agents",
         "modelName": "gpt-4.1-mini",
         "modelVersion": "2025-04-14",
         "deploymentName": "gpt-4.1-mini",
@@ -87,11 +119,11 @@
       "parameters": {
         "accountName": "aif-procurement-syn-sgr7pk",
         "projectName": "procurement-agents",
-        "modelName": "gpt-4.1-mini",
-        "modelVersion": "2025-04-14",
-        "deploymentName": "campaign-actors-gpt-4-1-mini",
+        "modelName": "gpt-5.4-mini",
+        "modelVersion": "2026-03-17",
+        "deploymentName": "campaign-actors-gpt-5-4-mini",
         "deploymentSku": "DataZoneStandard",
-        "capacity": 500,
+        "capacity": 450,
         "inferencePrincipals": []
       },
       "expected": [
@@ -107,8 +139,8 @@
         },
         {
           "type": "Microsoft.CognitiveServices/accounts/deployments",
-          "name": "aif-procurement-syn-sgr7pk/campaign-actors-gpt-4-1-mini",
-          "mustExist": false
+          "name": "aif-procurement-syn-sgr7pk/campaign-actors-gpt-5-4-mini",
+          "mustExist": true
         }
       ]
     },
@@ -119,9 +151,9 @@
       "parameters": {
         "accountName": "aif-procurement-syn-sgr7pk",
         "projectName": "procurement-agents",
-        "modelName": "gpt-4.1-mini",
-        "modelVersion": "2025-04-14",
-        "deploymentName": "journey-persona-gpt-4-1-mini",
+        "modelName": "gpt-5.4-mini",
+        "modelVersion": "2026-03-17",
+        "deploymentName": "journey-persona-gpt-5-4-mini",
         "deploymentSku": "DataZoneStandard",
         "capacity": 30,
         "inferencePrincipals": []
@@ -139,8 +171,8 @@
         },
         {
           "type": "Microsoft.CognitiveServices/accounts/deployments",
-          "name": "aif-procurement-syn-sgr7pk/journey-persona-gpt-4-1-mini",
-          "mustExist": false
+          "name": "aif-procurement-syn-sgr7pk/journey-persona-gpt-5-4-mini",
+          "mustExist": true
         }
       ]
     },

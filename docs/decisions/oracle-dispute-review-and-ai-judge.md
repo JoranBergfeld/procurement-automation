@@ -56,7 +56,7 @@ The weakness is recorded, not solved: projections are written by scenario author
 
 ### 4. A second model judges qualitative checks
 
-- Deployment `oracle-judge-gpt-6-1-sol` (gpt-6.1-sol, version 2026-09-29, EU Data Zone Standard, no automatic upgrade) in the synthetic Foundry account. The actors and product agents use gpt-4.1-mini.
+- Deployment `oracle-judge-gpt-6-1-sol` (gpt-6.1-sol, version 2026-09-29, EU Data Zone Standard, no automatic upgrade) in the synthetic Foundry account. The actors and product agents use gpt-5.4-mini since [#207](https://github.com/JoranBergfeld/procurement-automation/issues/207), previously gpt-4.1-mini.
 - It judges checks of kind `qualitative` only. Three calls must agree; anything else is inconclusive. A pass from it cannot settle a serious check.
 - Its identity, votes and findings are reported with each judged check, separately from deterministic results.
 - Every judged result carries the label: "AI-model judgment of a qualitative rubric. It is not a human language review, not a specialist accessibility audit and not independent human assurance."

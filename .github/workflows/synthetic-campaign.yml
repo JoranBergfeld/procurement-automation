@@ -47,12 +47,12 @@ concurrency:
 
 env:
   AZURE_CORE_COLLECT_TELEMETRY: "false"
-  FOUNDRY_MODEL_DEPLOYMENT: gpt-4.1-mini
-  FOUNDRY_MODEL_NAME: gpt-4.1-mini
-  FOUNDRY_MODEL_VERSION: "2025-04-14"
-  CAMPAIGN_MODEL_DEPLOYMENT: ${{ inputs.dedicated_models && 'campaign-actors-gpt-4-1-mini' || 'gpt-4.1-mini' }}
-  CAMPAIGN_MODEL_NAME: gpt-4.1-mini
-  CAMPAIGN_MODEL_VERSION: "2025-04-14"
+  FOUNDRY_MODEL_DEPLOYMENT: gpt-5.4-mini
+  FOUNDRY_MODEL_NAME: gpt-5.4-mini
+  FOUNDRY_MODEL_VERSION: "2026-03-17"
+  CAMPAIGN_MODEL_DEPLOYMENT: ${{ inputs.dedicated_models && 'campaign-actors-gpt-5-4-mini' || 'gpt-5.4-mini' }}
+  CAMPAIGN_MODEL_NAME: gpt-5.4-mini
+  CAMPAIGN_MODEL_VERSION: "2026-03-17"
 
 jobs:
   ci-local:
@@ -125,9 +125,9 @@ jobs:
           CAMPAIGN_PROFILE: ci-local
           CAMPAIGN_ENVIRONMENT: ci-local-loopback
           CAMPAIGN_MODEL_ENDPOINT: ${{ env.CAMPAIGN_MODEL_ENDPOINT }}
-          CAMPAIGN_MODEL_DEPLOYMENT: ${{ inputs.dedicated_models && 'journey-persona-gpt-4-1-mini' || 'gpt-4.1-mini' }}
-          CAMPAIGN_MODEL_NAME: gpt-4.1-mini
-          CAMPAIGN_MODEL_VERSION: "2025-04-14"
+          CAMPAIGN_MODEL_DEPLOYMENT: ${{ inputs.dedicated_models && 'journey-persona-gpt-5-4-mini' || 'gpt-5.4-mini' }}
+          CAMPAIGN_MODEL_NAME: gpt-5.4-mini
+          CAMPAIGN_MODEL_VERSION: "2026-03-17"
           REQUIRE_BROWSER: "1"
         run: |
           if [ -f tests/browser/run-journeys.mjs ]; then

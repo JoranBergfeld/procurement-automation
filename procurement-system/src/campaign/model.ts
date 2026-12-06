@@ -1,8 +1,8 @@
-import { entraTokenProvider, safeEndpoint, sendWithRateLimitWaits } from "../agent-runtime/inference.ts";
+import { entraTokenProvider, safeEndpoint, samplingSettings, sendWithRateLimitWaits, type SamplingSettings } from "../agent-runtime/inference.ts";
 import { ModelRefused, ModelUnavailable, type ChatMessage, type ChatReply, type ToolChatModel } from "./actors.ts";
 
 export type FoundryToolChatOptions = {
-  endpoint: string; deployment: string; modelName: string; modelVersion: string; apiVersion?: string;
+  endpoint: string; deployment: string; modelName: string; modelVersion: string; apiVersion?: string; reasoningEffort?: string;
   getToken: () => Promise<string>; timeoutMs?: number;
   /** Replaces the real wait for a rate limit, for tests. */
   sleep?: (ms: number) => Promise<void>;
@@ -14,9 +14,11 @@ export class FoundryToolChat implements ToolChatModel {
   readonly #options: FoundryToolChatOptions;
   readonly #url: string;
   readonly #host: string;
+  readonly #sampling: SamplingSettings;
   constructor(options: FoundryToolChatOptions) {
     const url = safeEndpoint(options.endpoint);
     if (!url) throw new Error("Model endpoint must be HTTPS");
+    this.#sampling = samplingSettings(options.modelName, options.reasoningEffort);
     this.#options = options;
     this.#host = url.host;
     this.#url = `${url.href.replace(/\/+$/, "")}/openai/deployments/${encodeURIComponent(options.deployment)}/chat/completions` +
@@ -24,7 +26,7 @@ export class FoundryToolChat implements ToolChatModel {
   }
   describe() {
     return { provider: "azure-ai-foundry", name: this.#options.modelName, version: this.#options.modelVersion,
-      deployment: this.#options.deployment, endpoint_host: this.#host, settings: { temperature: 0, tool_choice: "auto" } };
+      deployment: this.#options.deployment, endpoint_host: this.#host, settings: { ...this.#sampling, tool_choice: "auto" } };
   }
   async complete(messages: ChatMessage[], tools: unknown[]): Promise<ChatReply> {
     let token: string;
@@ -35,7 +37,7 @@ export class FoundryToolChat implements ToolChatModel {
       // Nobody is waiting on a synthetic actor, so it is patient: a rate limit says nothing about the product.
       ({ response, waits } = await sendWithRateLimitWaits(() => fetch(this.#url, {
         method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ messages, tools, tool_choice: "auto", temperature: 0 }),
+        body: JSON.stringify({ messages, tools, tool_choice: "auto", ...this.#sampling }),
         signal: AbortSignal.timeout(this.#options.timeoutMs ?? 90_000),
       }), { maxWaits: 10, maxWaitMs: 60_000, defaultWaitMs: 20_000, sleep: this.#options.sleep }));
     } catch (error) {
@@ -73,7 +75,8 @@ export function createModelFromEnv(env: Record<string, string | undefined>): Too
   if (env.AZURE_CLIENT_ID) getToken = entraTokenProvider(env.AZURE_CLIENT_ID);
   else if (tenantId && subscription && GUID.test(tenantId) && GUID.test(subscription)) getToken = entraTokenProvider(undefined, { tenantId, subscription });
   else return null;
-  return new FoundryToolChat({ endpoint, deployment, modelName, modelVersion, apiVersion: env.CAMPAIGN_MODEL_API_VERSION, getToken });
+  return new FoundryToolChat({ endpoint, deployment, modelName, modelVersion, apiVersion: env.CAMPAIGN_MODEL_API_VERSION,
+    reasoningEffort: env.CAMPAIGN_MODEL_REASONING_EFFORT || undefined, getToken });
 }
 
 /** Entra token for Azure Resource Manager, which the evidence registry exchanges for a registry token. */

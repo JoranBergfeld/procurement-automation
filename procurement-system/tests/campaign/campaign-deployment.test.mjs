@@ -41,16 +41,39 @@ test("promotion before shared-model creation defaults every caller to an existin
   const workflow = parse(readFileSync(new URL("../../../.github/workflows/synthetic-campaign.yml", import.meta.url), "utf8"));
   assert.equal(workflow.on.workflow_dispatch.inputs.dedicated_models.default, false);
   const parameters = JSON.parse(readFileSync(new URL("../../infrastructure/main.parameters.json", import.meta.url), "utf8"));
-  assert.equal(parameters.parameters.campaignModelDeployment.value, "${PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT=gpt-4.1-mini}");
+  assert.equal(parameters.parameters.campaignModelDeployment.value, "${PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT=gpt-5.4-mini}");
   const promotion = parse(readFileSync(new URL("../../../.github/workflows/promote-environment.yml", import.meta.url), "utf8"));
-  assert.equal(promotion.jobs.promote.env.PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT, "${{ vars.PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT || 'gpt-4.1-mini' }}");
+  assert.equal(promotion.jobs.promote.env.PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT, "${{ vars.PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT || 'gpt-5.4-mini' }}");
   assert.ok(promotion.jobs.promote.steps.some((step) => step.run?.includes('azd env set PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT "$PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT"')));
-  assert.equal(workflow.env.CAMPAIGN_MODEL_DEPLOYMENT, "${{ inputs.dedicated_models && 'campaign-actors-gpt-4-1-mini' || 'gpt-4.1-mini' }}");
+  assert.equal(workflow.env.CAMPAIGN_MODEL_DEPLOYMENT, "${{ inputs.dedicated_models && 'campaign-actors-gpt-5-4-mini' || 'gpt-5.4-mini' }}");
   const journeys = workflow.jobs["ci-local"].steps.find((step) => step.run?.includes("tests/browser/run-journeys.mjs"));
-  assert.equal(journeys.env.CAMPAIGN_MODEL_DEPLOYMENT, "${{ inputs.dedicated_models && 'journey-persona-gpt-4-1-mini' || 'gpt-4.1-mini' }}");
+  assert.equal(journeys.env.CAMPAIGN_MODEL_DEPLOYMENT, "${{ inputs.dedicated_models && 'journey-persona-gpt-5-4-mini' || 'gpt-5.4-mini' }}");
   for (const name of ["ci-local", "deployed"]) {
     const judge = workflow.jobs[name].steps.find((step) => step.env?.ORACLE_JUDGE_DEPLOYMENT);
     assert.ok(existing.includes(judge.env.ORACLE_JUDGE_DEPLOYMENT), "judge uses an existing deployment");
+  }
+});
+
+test("the product model is a promotion parameter, so rollback to the retained gpt-4.1-mini deployment is a variable change", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../../infrastructure/shared-resources.json", import.meta.url), "utf8"));
+  const product = manifest.targets.find((target) => target.name === "foundry-product").parameters;
+  // The dispatcher, both split stages and the frozen single-stage path must default to the same release model.
+  for (const file of ["main.bicep", "release.bicep", "data.bicep", "single-stage/main.bicep"]) {
+    const template = compile(file);
+    assert.deepEqual([template.parameters.foundryModelDeployment.defaultValue, template.parameters.foundryModelName.defaultValue,
+      template.parameters.foundryModelVersion.defaultValue], [product.deploymentName, product.modelName, product.modelVersion], file);
+  }
+  const rollback = manifest.targets.find((target) => target.name === "foundry-product-rollback");
+  assert.deepEqual([rollback.parameters.deploymentName, rollback.parameters.modelName, rollback.parameters.modelVersion],
+    ["gpt-4.1-mini", "gpt-4.1-mini", "2025-04-14"]);
+  assert.equal(rollback.expected.find((item) => item.type === "Microsoft.CognitiveServices/accounts/deployments").mustExist, true);
+  const parameters = JSON.parse(readFileSync(new URL("../../infrastructure/main.parameters.json", import.meta.url), "utf8")).parameters;
+  const promotion = parse(readFileSync(new URL("../../../.github/workflows/promote-environment.yml", import.meta.url), "utf8")).jobs.promote;
+  for (const [parameter, variable, value] of [["foundryModelDeployment", "PROCUREMENT_FOUNDRY_MODEL_DEPLOYMENT", product.deploymentName],
+    ["foundryModelName", "PROCUREMENT_FOUNDRY_MODEL_NAME", product.modelName], ["foundryModelVersion", "PROCUREMENT_FOUNDRY_MODEL_VERSION", product.modelVersion]]) {
+    assert.equal(parameters[parameter].value, `\${${variable}=${value}}`);
+    assert.equal(promotion.env[variable], `\${{ vars.${variable} || '${value}' }}`);
+    assert.ok(promotion.steps.some((step) => step.run?.includes(`azd env set ${variable} "$${variable}"`)), variable);
   }
 });
 
@@ -65,8 +88,8 @@ test("the deployed app has Foundry inference configured and the campaign job run
   assert.equal(appEnv.FOUNDRY_OPENAI_ENDPOINT, "[parameters('foundry').endpoint]");
   for (const name of ["FOUNDRY_MODEL_DEPLOYMENT", "FOUNDRY_MODEL_NAME", "FOUNDRY_MODEL_VERSION"]) assert.ok(appEnv[name], name);
   assert.equal(Object.keys(appEnv).some((name) => /KEY/.test(name) && name !== "SYNTHETIC_ACCESS_KEY"), false, "inference uses the managed identity, never a key");
-  assert.equal(template.parameters.foundryModelVersion.defaultValue, "2025-04-14", "the model version is fixed by the release");
-  assert.equal(data.parameters.foundryModelVersion.defaultValue, "2025-04-14");
+  assert.equal(template.parameters.foundryModelVersion.defaultValue, "2026-03-17", "the model version is fixed by the release");
+  assert.equal(data.parameters.foundryModelVersion.defaultValue, "2026-03-17");
 
   const campaign = deployments.find((item) => item.containers.value[0].name === "private-campaign");
   assert.deepEqual(campaign.containers.value[0].command, ["node", "src/campaign/job.ts"]);
