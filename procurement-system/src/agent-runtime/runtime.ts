@@ -5,6 +5,7 @@ import { validateAgainstSchema } from "./schema.ts";
 import { checkAgentAction } from "../officer-workspace/limits.ts";
 import { agentLabel, observeOperation, setOperationStatus, signal } from "../monitoring/telemetry.ts";
 import { agentsOff } from "../officer-workspace/agent-assignment.ts";
+import type { DiscardPreservation, DiscardReason } from "../storage/workspace.ts";
 
 export type JsonSchema = Record<string, unknown>;
 
@@ -113,8 +114,55 @@ export function initAgentRuntime(db: DatabaseSync): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL CHECK (scope IN ('global', 'agent', 'case')),
       target TEXT NOT NULL, paused_by TEXT NOT NULL, reason TEXT NOT NULL, paused_at TEXT NOT NULL
     );
+    -- One row per provider call, written as soon as the call returns or fails. It has no case foreign key so it
+    -- can be carried into a later checkpoint even when the operation that made the call is discarded.
+    CREATE TABLE IF NOT EXISTS inference_calls (
+      call_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, case_reference TEXT NOT NULL, agent_id TEXT NOT NULL,
+      agent_version TEXT NOT NULL, model_json TEXT NOT NULL, served_model TEXT,
+      outcome TEXT NOT NULL CHECK (outcome IN ('answered', 'failed')), usage_json TEXT,
+      started_at TEXT NOT NULL, completed_at TEXT NOT NULL, recovered_at TEXT, recovery_reason TEXT
+    );
   `);
 }
+
+export type InferenceCallRecord = {
+  callId: string; runId: string; caseReference: string; agentId: string; agentVersion: string; model: ModelBinding;
+  servedModel: string | null; outcome: "answered" | "failed"; usage: TokenUsage | null; startedAt: string; completedAt: string;
+};
+
+export function recordInferenceCall(db: DatabaseSync, call: InferenceCallRecord): void {
+  db.prepare(`INSERT INTO inference_calls (call_id, run_id, case_reference, agent_id, agent_version, model_json, served_model,
+    outcome, usage_json, started_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    call.callId, call.runId, call.caseReference, call.agentId, call.agentVersion, JSON.stringify(call.model), call.servedModel,
+    call.outcome, call.usage ? JSON.stringify(call.usage) : null, call.startedAt, call.completedAt);
+}
+
+// Copies the calls a discarded operation made into a later checkpoint, marked as recovered. Returns how many were copied.
+export function recoverInferenceCalls(discarded: DatabaseSync, target: DatabaseSync, reason: DiscardReason): number {
+  const source = discarded.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'inference_calls'").get();
+  if (!source) return 0;
+  const known = target.prepare("SELECT 1 FROM inference_calls WHERE call_id = ?");
+  const insert = target.prepare(`INSERT INTO inference_calls (call_id, run_id, case_reference, agent_id, agent_version, model_json,
+    served_model, outcome, usage_json, started_at, completed_at, recovered_at, recovery_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const now = new Date().toISOString();
+  let copied = 0;
+  for (const row of discarded.prepare("SELECT * FROM inference_calls ORDER BY started_at, call_id").all()) {
+    if (known.get(row.call_id as string)) continue;
+    insert.run(row.call_id as string, row.run_id as string, row.case_reference as string, row.agent_id as string,
+      row.agent_version as string, row.model_json as string, row.served_model as string | null, row.outcome as string,
+      row.usage_json as string | null, row.started_at as string, row.completed_at as string,
+      (row.recovered_at as string | null) ?? now, (row.recovery_reason as string | null) ?? reason);
+    copied++;
+  }
+  return copied;
+}
+
+// Passed to the checkpoint store so a discarded operation never discards the record of a billable model call.
+export const inferenceCallPreservation: DiscardPreservation = {
+  tables: ["inference_calls"],
+  preserve: recoverInferenceCalls,
+  lost: () => signal("inference.capture_lost"),
+};
 
 export function pauseAgents(db: DatabaseSync, request: PauseScope & { pausedBy: string; reason: string }): void {
   if (isAgentActor(request.pausedBy) || !request.reason.trim()) throw new Error("a pause needs a named human and a reason");
@@ -226,14 +274,23 @@ async function executeAgent<Input, Output>(
       definition.agentVersion, JSON.stringify(context.inference.binding), new Date().toISOString(), context.requestedBy);
   }
 
+  const call = (outcome: "answered" | "failed", servedModel: string | null, usage: TokenUsage | null, startedAt: string) =>
+    recordInferenceCall(context.db, {
+      callId: randomUUID(), runId, caseReference: context.caseReference, agentId: definition.agentId,
+      agentVersion: definition.agentVersion, model: context.inference.binding, servedModel, outcome, usage,
+      startedAt, completedAt: new Date().toISOString(),
+    });
   let reply: InferenceResult;
+  const callStarted = new Date().toISOString();
   try {
     reply = await context.inference.complete({
       messages, responseSchema: { name: definition.agentId, schema: definition.outputSchema }, timeoutMs: context.timeoutMs,
     });
+    call("answered", reply.servedModel, reply.usage, callStarted);
   } catch (error) {
     const problems = [`inference failed: ${(error as Error).name}: ${(error as Error).message}`];
     const observation = error instanceof InferenceUnavailable ? { usage: error.usage, servedModel: error.servedModel } : {};
+    call("failed", observation.servedModel ?? null, observation.usage ?? null, callStarted);
     return { status: "failed", runId, reason: "model-unavailable", problems,
       record: finish("failed", "model-unavailable", { problems, ...observation }) };
   }
