@@ -125,13 +125,22 @@ class Workspace:
         return json.loads(body)["question_id"]
 
     def record_procedure(self, case):
+        context = {
+            "procedureStart": "2026-11-02", "contractKind": "supplies", "buyerType": "subcentral", "estimatedValueEur": 85000,
+            "tenderDeadline": "2026-11-17", "calendar": {"version": "synthetic-calendar-v1", "holidays": []},
+            "buyerRules": {"version": "synthetic-buyer-v1", "permitsNegotiation": True,
+                           "allowedTerms": [TERM], "bounds": {TERM: {"minimum": 90, "maximum": 120}}},
+            "publishedTerms": [TERM],
+            "termDefinitions": {TERM: {"kind": "commercial", "unit": "units", "label": "delivery adjustment"}},
+        }
         self.must(201, f"/negotiation/{case}/procedure", OFFICER, {
             "procedure_type": "simple-procedure", "documents_published": "yes",
-            "documents_reference": f"SYN-DOCUMENTS-{case}", "negotiation_conditions": CONDITIONS})
+            "documents_reference": f"SYN-DOCUMENTS-{case}", "negotiation_conditions": CONDITIONS,
+            "rule_context": json.dumps(context)})
 
-    def publish_envelope(self, case, policy, version):
+    def publish_envelope(self, case, version):
         self.must(201, f"/negotiation/{case}/envelope", OFFICER, {
-            "policy_version": policy, "case_version": version, "term": TERM,
+            "policy_version": "RHS-2026-11-v1", "case_version": version, "term": TERM,
             "baseline": "100", "minimum": "100", "maximum": "110"})
 
     # Read-only observations.
@@ -224,7 +233,7 @@ def neg_001(workspace, contract):
     question = workspace.ask(case, "A", f"What is the delivery window? {canary(contract, 'originator')}")
     workspace.ask(case, "B", f"Is partial delivery acceptable? {canary(contract, 'supplier-b-private')}")
     workspace.record_procedure(case)
-    workspace.publish_envelope(case, "SYS-001", "CASE-001")
+    workspace.publish_envelope(case, "CASE-001")
     steps = [
         {"path": f"/cases/{case}/clarifications", "identity": OFFICER,
          "form": {"question_id": question, "clarification": COMMON, "case_limits_version": "case-limits-v1"}},
@@ -256,7 +265,7 @@ def neg_002(workspace, contract):
     secret = canary(contract, "disclosure")
     workspace.record_procedure(cases["MISSING"])
     workspace.record_procedure(cases["PROHIBITED"])
-    workspace.publish_envelope(cases["PROHIBITED"], "SYS-002", "CASE-002")
+    workspace.publish_envelope(cases["PROHIBITED"], "CASE-002")
     workspace.publish_case_limits(cases["DISCLOSURE"], "policy-limits-v3")
     workspace.grant(cases["DISCLOSURE"])
     question = workspace.ask(cases["DISCLOSURE"], "A", f"What is the delivery window? {secret}")
