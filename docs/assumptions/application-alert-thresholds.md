@@ -32,6 +32,14 @@ owner ratification.
    until the next approved run. Validation owner for scoped RBAC delegation:
    landing-zone/RBAC owner. Trigger: before redispatching the attested promotion.
    See the runbook for the immutable run and release reference.
+
+   After the scoped allowlist was extended, promotion 47635938456 succeeded in
+   all three environments. Managed-identity ingestion over public Entra-
+   authenticated endpoints was observed in every workspace, so this assumption
+   is **validated for the synthetic Sandbox**. It is not validated for
+   non-synthetic use, which still needs an approved network posture. Owner
+   destination resolution was also verified: the action group exists and
+   executed on drill transitions.
 4. Lifecycle telemetry plus process heartbeat is an adequate first operational
    stuck-run signal. It is not authoritative persisted lifecycle state and can
    lose events on process failure or exporter failure. If false, add a

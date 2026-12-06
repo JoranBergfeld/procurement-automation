@@ -220,10 +220,38 @@ Record evidence without connection strings, notification addresses or payloads.
   not a successful application release. The protected email secret existed,
   but the workflow exposed an empty routing value; inheritance/step resolution
   and fail-fast validation are added for the retry.
-- Source implementation: privacy/correlation, refusal and throttle tests,
-  TypeScript and Bicep validation are required before PR handoff.
-- Live promotion, real scripted/model-driven correlated requests, deployed KQL
-  validation, managed-identity ingestion and Fired/Resolved evidence: pending.
+- Promotion [47635938456](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47635938456)
+  from merge revision `ac83802` succeeded in test, qualification and prod-sim
+  after the landing-zone owner added Monitoring Metrics Publisher
+  (`3913510d-42f4-4e42-8a64-420c390055eb`) to each release identity's ABAC
+  role allowlist. All three environments run
+  `sha256:4f7ecca79609d0ec3548cd746a19bb69f8f97783e229eb096f9a35d049d9bb72`
+  (test `ca-procurement-tst-pri--0000011`, qualification `--0000007`, prod-sim
+  `--0000006`). Each component has local auth disabled, 30-day retention, the
+  owner action group and eight scheduled-query rules. `controlled-drill` is
+  enabled only in test. `missing-heartbeat` is disabled in test (`minReplicas=0`).
+- Managed-identity ingestion verified on 2026-12-06 in all three workspaces:
+  `AppRequests` and `workload.heartbeat` dependencies carry the expected
+  `deployment.environment`, `deployment.region` (both regions outside test)
+  and release digest. The promotion journey's `/cases` requests arrived.
+  Every rule's deployed query ran without KQL/schema errors in every
+  environment. Only test `controlled-drill` returned rows, which confirms that
+  normal rules exclude drill spans.
+- Test drill `job-procurement-tst-pri-monitor-b2a4642` started 10:22:34Z and
+  emitted 20 failed drill `model.dependency` spans. `controlled-drill` fired at
+  10:25:50Z and resolved at 10:41:51Z. Alert history records the
+  `ag-procurement-tst-zycb3j-owner` action group executing on both transitions.
+  Human email receipt is not verified. A second drill,
+  `job-procurement-tst-pri-monitor-4oyqwd9` (started 10:45:34Z), was run for
+  the #133 SRE Agent investigation check.
+- Observed noise: `missing-heartbeat` fires once on an environment's first
+  monitored deployment, because no heartbeat exists before first ingestion.
+  It fired in qualification from 10:24:43Z to 10:40:43Z, and in prod-sim at
+  10:38:54Z while its query already returned zero rows. Treat this as a
+  candidate for owner noise acceptance or a bootstrap grace period.
+- Not yet observed live: `agent.started`/`agent.run`/model-dependency spans
+  from a real scripted or model-driven agent run. The promotion journey made no
+  agent run, so cross-span correlation is proven only by tests.
 - Owner ratification of catalogue/destination/retention/cost, human email
   receipt, latency/stuck/availability fault drills and full healthy/idle
   noise acceptance: pending. Do not close #131 solely on the smoke drill.
