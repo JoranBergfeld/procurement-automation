@@ -42,6 +42,33 @@ export function recordSourceRegister(db: DatabaseSync, register: SourceRegister,
   return true;
 }
 
+export const registerRecordKinds = (kind: RegisterKind): readonly string[] => kind === "outcomes" ? OUTCOME_KINDS : BUSINESS_CASE_KINDS;
+
+export type AppendResult = { status: "appended" | "duplicate"; ids: string[] } | { status: "conflict"; id: string };
+
+/** Appends records to an existing register after its current last ordinal. A record whose id already exists with the
+ *  same content is a duplicate; with different content it is a conflict. Callers run this inside one transaction. */
+export function appendSourceRecords(db: DatabaseSync, datasetId: string, records: SourceRecord[]): AppendResult {
+  const kind = sourceRegisterKind(db, datasetId);
+  if (!kind) throw new Error("Unknown register");
+  for (const record of records) if (!registerRecordKinds(kind).includes(record.kind)) throw new Error(`Unknown ${kind} record kind`);
+  const existing = db.prepare("SELECT kind, case_id, attributes_json, occurred_at FROM reporting_source_records WHERE dataset_id = ? AND record_id = ?");
+  const fresh: SourceRecord[] = [];
+  for (const record of records) {
+    const previous = existing.get(datasetId, record.id);
+    if (!previous) { fresh.push(record); continue; }
+    if (previous.kind !== record.kind || (previous.case_id ?? null) !== record.caseId || previous.occurred_at !== record.occurredAt
+      || previous.attributes_json !== JSON.stringify(record.attributes)) return { status: "conflict", id: record.id };
+  }
+  if (!fresh.length) return { status: "duplicate", ids: records.map((r) => r.id) };
+  const last = db.prepare("SELECT MAX(ordinal) AS n FROM reporting_source_records WHERE dataset_id = ?").get(datasetId)?.n;
+  let ordinal = typeof last === "number" ? last + 1 : 0;
+  const insert = db.prepare("INSERT INTO reporting_source_records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  for (const r of fresh) insert.run(datasetId, ordinal++, r.id, r.kind, r.caseId, r.source, r.version, r.occurredAt, r.recordedAt,
+    r.actorRole, r.evidenceRef, JSON.stringify(r.attributes));
+  return { status: "appended", ids: fresh.map((r) => r.id) };
+}
+
 export function sourceRegisterKind(db: DatabaseSync, datasetId: string): RegisterKind | null {
   const row = db.prepare("SELECT register_kind FROM reporting_source_registers WHERE dataset_id = ?").get(datasetId);
   return row ? row.register_kind as RegisterKind : null;

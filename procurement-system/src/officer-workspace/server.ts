@@ -49,6 +49,7 @@ import { agentAssignment, agentRestriction, agentsOff, linkWorkflow, workflowLin
 import { reportingViews, type ReportingViewKind } from "../reporting/views.ts";
 import { workspaceReportingEvidence } from "../reporting/campaign.ts";
 import { sourceRegisterCases, sourceRegisterKind, sourceRegisterReport } from "../reporting/source-registers.ts";
+import { handleRegisterInput } from "../reporting/register-input.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { inferenceCallPreservation } from "../agent-runtime/runtime.ts";
 import { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } from "../agent-runtime/call-journal.ts";
@@ -320,6 +321,8 @@ async function handle(
   if (handleGatewayClients(db, req, res, url, user)) return;
   if (user) recordGatewayCall(db, req, url, user);
   if (await handleQualification(db, req, res, user, url.pathname)) return;
+  if (await handleRegisterInput(db, req, res, url, user ?? "",
+    (reference) => !!user && reportingPermission(db, user, "reporting-register-writer", reference))) return;
   const businessCaseRoute = /^\/reporting\/business-case(?:\/((?!audit(?:\/|$))[A-Za-z0-9._-]+))?(\/audit)?$/.exec(url.pathname);
   const outcomeRoute = /^\/reporting\/outcomes(\/audit)?$/.exec(url.pathname);
   const kpiRoute = /^\/reporting\/kpis(?:\/([A-Za-z0-9._-]+))?$/.exec(url.pathname);

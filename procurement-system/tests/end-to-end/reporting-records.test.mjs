@@ -371,3 +371,88 @@ test("source registers count a record only once it has occurred and been observe
   assert.deepEqual([late.agent.pending, late.agent.changed], [0, 1]);
   assert.throws(() => sourceRegisterReport(db, "T", "not-a-date", true), /Invalid reporting cutoff/);
 });
+
+test("a case created at runtime is reported from registers written through the input routes", async () => {
+  const store = await openLocalWorkspace(":memory:", (db) => initializeWorkspace(db, "empty"));
+  await store.run((db) => {
+    const principal = db.prepare(`INSERT INTO workspace_mock_principals VALUES (?, ?, ?, 0, 1, 1, 1, ?, '/cases', 'active')`);
+    principal.run("journey-officer", 1, 1, "Procurement.Officer");
+    for (const identity of ["journey-writer", "journey-case-writer", "journey-reader"]) principal.run(identity, 0, 0, "Procurement.Auditor");
+    const permission = db.prepare("INSERT INTO workspace_case_permissions VALUES (?, ?, ?, 'active')");
+    permission.run("journey-writer", "*", "reporting-register-writer");
+    permission.run("journey-case-writer", "JOURNEY-001", "reporting-register-writer");
+    for (const grant of ["reporting-outcomes", "reporting-business-case", "reporting-audit"]) permission.run("journey-reader", "*", grant);
+  });
+  const server = createOfficerServer(store, undefined, { keyRequired: false, syntheticHarness: true });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const send = (path, body, identity = "journey-writer") => fetch(base + path, { method: "POST",
+      headers: { "content-type": "application/json", ...(identity ? { cookie: `mock_session=${identity}` } : {}) },
+      body: JSON.stringify(body) });
+    const get = (path) => fetch(base + path, { headers: { cookie: "mock_session=journey-reader" } });
+    const created = await fetch(`${base}/cases`, { method: "POST", redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: "mock_session=journey-officer" },
+      body: new URLSearchParams({ reference: "JOURNEY-001", need: "runtime journey notebooks", quantity: "3" }) });
+    assert.equal(created.status, 303, "the case is created through the product route");
+
+    const outcomes = { datasetId: "JOURNEY-OUTCOMES", kind: "outcomes", scope: "runtime journey", description: "runtime outcomes" };
+    assert.equal((await send("/reporting/registers", outcomes, null)).status, 401);
+    assert.equal((await send("/reporting/registers", outcomes, "journey-case-writer")).status, 403, "creating needs a programme grant");
+    assert.equal((await send("/reporting/registers", outcomes)).status, 201);
+    assert.equal((await send("/reporting/registers", outcomes)).status, 409);
+    assert.equal((await send("/reporting/registers", { datasetId: "JOURNEY-VALUE", kind: "business-case", scope: "runtime journey",
+      description: "runtime value", settings: { workflow: "open-procedure", buyerContext: "municipality", valueBand: "low",
+        period: "2026-Q1", reform: "runtime" } })).status, 201);
+
+    const at = "2026-01-05T09:00:00Z";
+    const record = (id, kind, attributes, caseId = "JOURNEY-001") =>
+      ({ id, kind, caseId, source: "officer-entry", version: "1", occurredAt: at, attributes });
+    const outcomeRecords = [
+      record("C1", "case", { population: "outcome", workflow: "open-procedure", buyer: "municipality", competitive: true, challengeable: true }),
+      record("C1-GUARD", "case", { population: "guardrail", workflow: "open-procedure", buyer: "municipality" }),
+      record("E1", "buyer-effort", { case: "C1", hours: 4 }),
+      record("B1", "bid", { bidder: "supplier-a" }),
+      record("S1", "sme-observation", { bid: "B1", sme: "yes" }),
+      record("G1", "guardrail-check", { rule: "eligibility", applicable: true, result: "pass" }),
+      record("I1", "incident", { status: "suspected" }),
+    ];
+    const path = "/reporting/registers/JOURNEY-OUTCOMES/records";
+    assert.equal((await send(path, { records: [record("X", "case", {}, "NOT-A-CASE")] })).status, 404);
+    assert.equal((await send(path, { records: [record("X", "case", {}, null)] }, "journey-case-writer")).status, 403,
+      "a programme-level record needs a programme grant");
+    assert.equal((await send(path, { records: [{ ...record("X", "incident", {}), occurredAt: "2999-01-01T00:00:00Z" }] })).status, 400);
+    assert.equal((await send(path, { records: [record("X", "unknown-kind", {})] })).status, 400);
+    assert.equal((await send(path, { records: outcomeRecords }, "journey-case-writer")).status, 201);
+    assert.equal((await send(path, { records: outcomeRecords })).status, 200, "a resend is idempotent");
+    assert.equal((await send(path, { records: [record("I1", "incident", { status: "confirmed" })] })).status, 409);
+
+    const valueRecords = [record("V-C1", "case", {}), record("V-E1", "buyer-effort", { case: "JOURNEY-001", hours: 5 }),
+      record("V-COST", "programme-cost", { euros: 1000, description: "runtime cost" }, null),
+      record("V-CASH", "government-spending-avoided", { euros: 200, description: "runtime cash" }, null)];
+    assert.equal((await send("/reporting/registers/JOURNEY-VALUE/records", { records: valueRecords })).status, 201);
+
+    const outcomeView = await get("/reporting/views/outcomes/JOURNEY-OUTCOMES/kpi-view");
+    assert.equal(outcomeView.status, 200);
+    const report = (await outcomeView.json()).evidence;
+    const context = report.outcomes["open-procedure"].municipality;
+    assert.deepEqual([context.competition.exactlyOne, context.competition.sme.yes], [1, 1]);
+    assert.equal(report.effort.buyer.reported, 1);
+    assert.equal(report.guardrails.checks.eligibility.passes, 1);
+    assert.equal(report.guardrails.incidents.suspected, 1);
+    assert.equal((await get(`/reporting/views/outcomes/JOURNEY-OUTCOMES/kpi-view?as_of=2026-01-01T00:00:00Z`)).status, 200);
+    const value = (await (await get("/reporting/views/business-case/JOURNEY-VALUE/kpi-view")).json()).evidence;
+    assert.equal(value.buyerEffort.reportedActiveHours, 5);
+    assert.deepEqual([value.finance.incrementalProgrammeCost, value.finance.evidencedGovernmentSpendingAvoided], [1000, 200]);
+    await store.run((db) => {
+      assert.deepEqual(db.prepare("SELECT case_reference FROM reporting_dataset_cases WHERE dataset_id = 'JOURNEY-OUTCOMES'")
+        .all().map((row) => row.case_reference), ["JOURNEY-001"]);
+      const stamped = db.prepare("SELECT recorded_at, actor_role FROM reporting_source_records WHERE record_id = 'I1'").get();
+      assert.ok(Date.parse(stamped.recorded_at) > Date.parse(at), "the server stamps recordedAt");
+      assert.equal(stamped.actor_role, "journey-case-writer");
+    });
+  } finally {
+    await closeWorkspaceServers(store, [server]);
+  }
+});

@@ -90,7 +90,7 @@ export function recordCaseMeasurementFact(db: DatabaseSync, fact: CaseMeasuremen
 }
 
 export type ReportingPermission = "reporting-kpis" | "reporting-outcomes" | "reporting-business-case" |
-  "reporting-audit" | "reporting-records";
+  "reporting-audit" | "reporting-records" | "reporting-register-writer";
 
 export function reportingPermission(db: DatabaseSync, identity: string, permission: ReportingPermission, reference?: string): boolean {
   if (reference === undefined) {
