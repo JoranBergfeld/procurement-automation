@@ -31,6 +31,8 @@ export type ProgrammeCostModel = {
 export type CostRun = {
   runId: string; caseReference: string; agent: string; status: string; startedAt: string; completedAt: string;
   model: ModelBinding | null; usage: TokenUsage | null;
+  /** Present when the call came from the per-call ledger; absent for run records written before it existed. */
+  callId?: string; recovered?: boolean;
 };
 export type CostUnit = {
   id: string; caseReference: string; mode: string; workflow: string; unitType: "procedure" | "call-off";
@@ -159,20 +161,40 @@ function sqlString(value: unknown, name: string): string {
 }
 
 // The workspace record is the case-to-run join; operational spans deliberately do not export case identifiers.
+// Each provider call comes from the per-call ledger, including calls whose run record was discarded and recovered.
+// Runs recorded before the ledger existed have no call rows and are read from the run record instead.
 export function readInferenceRuns(db: DatabaseSync, cases: string[]): { available: boolean; runs: CostRun[] } {
   if (!cases.length || cases.some((item) => !item)) throw new Error("At least one case reference is required");
-  const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_runs'").get();
-  if (!exists) return { available: false, runs: [] };
+  const table = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+  if (!table("agent_runs")) return { available: false, runs: [] };
+  const ledger = table("inference_calls");
   const references = [...new Set(cases)];
+  const placeholders = references.map(() => "?").join(",");
   const rows = db.prepare(`SELECT run_id, case_reference, agent_id, status, model_json, usage_json, started_at, completed_at FROM agent_runs
-    WHERE case_reference IN (${references.map(() => "?").join(",")}) ORDER BY started_at, run_id`).all(...references);
-  return { available: true, runs: rows.map((row) => ({
+    WHERE case_reference IN (${placeholders})${ledger ? " AND run_id NOT IN (SELECT run_id FROM inference_calls)" : ""}`).all(...references);
+  const runs: CostRun[] = rows.map((row) => ({
     runId: sqlString(row.run_id, "run ID"), caseReference: sqlString(row.case_reference, "case reference"),
     agent: sqlString(row.agent_id, "agent ID"), status: sqlString(row.status, "status"),
     startedAt: instant(row.started_at, "agent run started_at"), completedAt: instant(row.completed_at, "agent run completed_at"),
     model: storedBinding(sqlString(row.model_json, "model binding")),
     usage: storedUsage(row.usage_json === null ? null : sqlString(row.usage_json, "usage")),
-  })) };
+  }));
+  if (ledger) {
+    const calls = db.prepare(`SELECT c.call_id, c.run_id, c.case_reference, c.agent_id, c.model_json, c.usage_json, c.started_at,
+      c.completed_at, c.recovered_at, r.status FROM inference_calls c LEFT JOIN agent_runs r ON r.run_id = c.run_id
+      WHERE c.case_reference IN (${placeholders})`).all(...references);
+    for (const row of calls) runs.push({
+      runId: sqlString(row.run_id, "run ID"), callId: sqlString(row.call_id, "call ID"),
+      caseReference: sqlString(row.case_reference, "case reference"), agent: sqlString(row.agent_id, "agent ID"),
+      // A recovered call has no run record: its operation failed or did not commit after the call.
+      status: row.status === null ? "discarded" : sqlString(row.status, "status"), recovered: row.recovered_at !== null,
+      startedAt: instant(row.started_at, "inference call started_at"), completedAt: instant(row.completed_at, "inference call completed_at"),
+      model: storedBinding(sqlString(row.model_json, "model binding")),
+      usage: storedUsage(row.usage_json === null ? null : sqlString(row.usage_json, "usage")),
+    });
+  }
+  runs.sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.runId.localeCompare(b.runId) || (a.callId ?? "").localeCompare(b.callId ?? ""));
+  return { available: true, runs };
 }
 
 function sameBinding(a: ModelBinding, b: ModelBinding): boolean {
@@ -220,13 +242,17 @@ function inferenceSummary(runs: CostRun[], available: boolean, rates: Rate[], co
   return {
     telemetryAvailable: available, captureComplete: available && coverage?.inferenceComplete === true,
     captureSource: coverage?.inferenceSource ?? null, attemptedRuns: attempted.length, usageReportedRuns: observed.length,
+    ledgerCalls: attempted.filter((run) => run.callId !== undefined).length,
+    recoveredCalls: attempted.filter((run) => run.recovered).length,
+    runsWithoutCallRecord: attempted.filter((run) => run.callId === undefined).length,
     missingUsageRuns: attempted.length - observed.length, pricedRuns: priced.filter((run) => run.price.amount !== null).length,
     observedInputTokens: observed.length ? sum(observed.map((run) => run.usage!.inputTokens)) : available && !attempted.length ? 0 : null,
     observedOutputTokens: observed.length ? sum(observed.map((run) => run.usage!.outputTokens)) : available && !attempted.length ? 0 : null,
     amount: complete ? sum(priced.map((run) => run.price.amount!)) : null,
     observedAmount: knownAmounts.length ? sum(knownAmounts) : available && !attempted.length ? 0 : null,
     classification: "token-based estimate, not a per-case invoice",
-    runs: priced.map((run) => ({ runId: run.runId, caseReference: run.caseReference, agent: run.agent, startedAt: run.startedAt,
+    runs: priced.map((run) => ({ runId: run.runId, ...(run.callId === undefined ? {} : { callId: run.callId, recovered: run.recovered === true }),
+      caseReference: run.caseReference, agent: run.agent, startedAt: run.startedAt,
       status: run.status, usage: run.usage, amount: run.price.amount, observedAmount: run.price.observedAmount,
       reason: run.price.reason, rate: run.price.rate })),
   };
@@ -340,8 +366,8 @@ export function calculateProgrammeCosts(units: CostUnit[], model: ProgrammeCostM
     periodClosed, datasets, units: reportUnits, unallocated,
     limitations: [
       "Rate-based inference costs are estimates from provider-reported tokens, not invoiced case charges. Missing usage, cache details, rates or retry usage stay unknown.",
-      "Only government agent runs recorded in the workspace are included; synthetic campaign actors, other callers and failed requests without usage may be missing.",
-      "A complete inference total also requires operator-declared capture completeness; checkpoint writes can discard runs after processing errors.",
+      "Only government agent calls recorded in the workspace are included; synthetic campaign actors, other callers and failed requests without usage may be missing.",
+      "Each government agent call is recorded per case and carried into a later checkpoint when its operation is discarded; a complete inference total still requires operator-declared capture completeness because a process stop during a call, a failed recovery or runs recorded before the call ledger can leave calls unrecorded.",
       "Azure rows require both procurement-environment and cost-center tags in the billing record; untagged costs are not assigned.",
       "Mode-specific costs, cohort completeness and category coverage are supplied by the operator, not verified against invoices. Modes must not be added as distinct tenders.",
       "A cohort contains cases created in the period; inference for older cases is shown separately, not allocated to the cohort.",
