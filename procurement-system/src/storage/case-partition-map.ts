@@ -101,6 +101,11 @@ export function releaseCasePartition(db: DatabaseSync, reference: string): boole
     WHERE case_reference = ? AND status = 'active'`).run(new Date().toISOString(), reference).changes) === 1;
 }
 
+/** True once any case has been moved out of this workspace, so request bodies need scanning. */
+export function mapsAnyCase(db: DatabaseSync): boolean {
+  return hasMap(db) && !!db.prepare("SELECT 1 FROM case_partition_map LIMIT 1").get();
+}
+
 /** Any case reference in the path or common query keys that the map has moved out of this workspace. */
 export function partitionedCaseIn(db: DatabaseSync, url: URL): string | undefined {
   if (!hasMap(db)) return undefined;
@@ -108,4 +113,42 @@ export function partitionedCaseIn(db: DatabaseSync, url: URL): string | undefine
     ...["reference", "case_reference", "case_id", "tender_id", "case"].flatMap((key) => url.searchParams.getAll(key))];
   const mapped = db.prepare("SELECT 1 FROM case_partition_map WHERE case_reference = ?");
   return candidates.find((candidate) => candidate && mapped.get(candidate));
+}
+
+/** Returned for a supported body that cannot be decoded, so the guard refuses it rather than scanning raw bytes only. */
+export const UNPARSEABLE_BODY = Symbol("unparseable-body");
+
+/**
+ * Any mapped case reference appearing as a whole token in a request body: in the raw bytes, and in the decoded keys and
+ * values of a JSON or URL-encoded body, so escapes cannot hide one. Handlers name their case under many field names, so
+ * every token is checked; a coincidental match only fails closed. A JSON or URL-encoded body that does not decode is
+ * reported as unparseable.
+ */
+export function partitionedCaseInBody(
+  db: DatabaseSync, body: Uint8Array, contentType = "",
+): string | typeof UNPARSEABLE_BODY | undefined {
+  if (!mapsAnyCase(db) || body.length === 0) return undefined;
+  const mapped = new Set(db.prepare("SELECT case_reference FROM case_partition_map").all().map((row) => String(row.case_reference)));
+  if (mapped.size === 0) return undefined;
+  const text = Buffer.from(body).toString("utf8");
+  const sources = [text];
+  const type = contentType.split(";")[0].trim().toLowerCase();
+  if (type === "application/json" || type.endsWith("+json")) {
+    let value: unknown;
+    try { value = JSON.parse(text); } catch { return UNPARSEABLE_BODY; }
+    const strings = (item: unknown): string[] => typeof item === "string" ? [item]
+      : Array.isArray(item) ? item.flatMap(strings)
+      : item && typeof item === "object" ? Object.entries(item).flatMap(([key, inner]) => [key, ...strings(inner)]) : [];
+    sources.push(...strings(value));
+  } else if (type === "application/x-www-form-urlencoded") {
+    for (const pair of text.split("&")) {
+      for (const part of pair.split("=")) {
+        try { sources.push(decodeURIComponent(part.replace(/\+/g, " "))); } catch { return UNPARSEABLE_BODY; }
+      }
+    }
+  }
+  for (const source of sources) {
+    for (const token of source.match(/[A-Za-z0-9-]+/g) ?? []) if (mapped.has(token)) return token;
+  }
+  return undefined;
 }

@@ -36,7 +36,7 @@ async function serve(store, options, run) {
     },
     body: data ? new URLSearchParams(data) : undefined,
   });
-  try { await run(call); }
+  try { await run(call, base); }
   finally { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
 }
 
@@ -311,6 +311,47 @@ test("a new case partition starts minimal and an existing unsplit case cannot be
       assert.equal(root.prepare("SELECT need FROM cases WHERE reference = ?").get("NEED-NEW-SYNTHETIC").need, CASE_PARTITION_STUB);
       assert.deepEqual(listCasePartitions(root).map((item) => [item.case_reference, item.status, item.routable]),
         [["NEED-NEW-SYNTHETIC", "active", true]]);
+    });
+  } finally { await shared.close(); }
+});
+
+test("the shared server refuses a partitioned case named only in a form, JSON or multipart body, then replays others", async () => {
+  const ledger = createMemoryCaseLedger();
+  const partitions = partitionsOf(ledger);
+  await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace, "synthetic-test");
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  const MAPPED = "NEED-BODY-SYNTHETIC";
+  try {
+    assert.equal(await shared.run((root) => casePartitionedCases(partitions).create(root, MAPPED, "officer-case-001")), "created");
+    await serve(shared, {}, async (call, base) => {
+      for (const path of ["/measurement/effort", "/measurement/observed-effort", "/review-applications",
+        "/review-applications/coverage", "/evidence-delivery/requests"]) {
+        const refused = await call(path, { data: { case_reference: MAPPED, minutes: "5" } });
+        assert.equal(refused.status, 409, path);
+        assert.deepEqual(await refused.json(), { status: "case-partition-not-routed", case_reference: MAPPED });
+      }
+      const post = (body, type) => fetch(`${base}/review-applications`, {
+        method: "POST", redirect: "manual", body,
+        headers: { authorization: "Bearer officer-case-001", "content-type": type },
+      });
+      assert.equal((await post(JSON.stringify({ application: { case: MAPPED } }), "application/json")).status, 409);
+      const escaped = `{"case":"${MAPPED.replace(/-/g, "\\u002d").replace("N", "\\u004E")}"}`;
+      assert.equal(JSON.parse(escaped).case, MAPPED);
+      assert.equal((await post(escaped, "application/json; charset=utf-8")).status, 409);
+      const malformed = await post(`{"case":"${MAPPED.slice(0, 4)}\\u00`, "application/json");
+      assert.equal(malformed.status, 400);
+      assert.equal((await malformed.json()).status, "case-partition-body-unparseable");
+      assert.equal((await post("case_reference=%E0%A4%A", "application/x-www-form-urlencoded")).status, 400);
+      const multipart = new FormData();
+      multipart.set("case_reference", MAPPED);
+      assert.equal((await fetch(`${base}/evidence-delivery/requests`, {
+        method: "POST", redirect: "manual", body: multipart, headers: { authorization: "Bearer officer-case-001" },
+      })).status, 409);
+      // An unmapped case still reaches its handler with the body intact.
+      const created = await createCase(call, undefined, "NEED-UNMAPPED-SYNTHETIC", "BODY-REPLAYED-NEED");
+      assert.ok(created.status < 400, `case creation failed with ${created.status}`);
+      assert.equal(await shared.run((root) => root.prepare("SELECT need FROM cases WHERE reference = ?")
+        .get("NEED-UNMAPPED-SYNTHETIC")?.need), "BODY-REPLAYED-NEED");
     });
   } finally { await shared.close(); }
 });
