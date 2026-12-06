@@ -26,6 +26,14 @@ export type ReviewTender = {
   offers: TenderOffer[];
   /** Fictional supplier-side read-only identities with a seeded view assignment for this tender. */
   supplierObservers?: { identity: string; organisation: string }[];
+  /**
+   * Set for a tender whose offers arrive during a journey: its submission window stays open this many seconds after
+   * the workspace is seeded (SYNTHETIC_SUBMISSION_WINDOW_SECONDS overrides it), its offer versions are seeded as
+   * drafts with their evidence, and nothing is accepted until a supplier submits through a product route.
+   */
+  submissionWindowSeconds?: number;
+  /** The fictional people of the supplier organisations that submit in the journey. */
+  suppliers?: { organisation: string; administrator: string; agent: string; representative: string }[];
   /** A historical review a contract names as a fixture, linked only to a superseded offer version. */
   historicalReviews?: { reviewId: string; supplier: string; version: string; evidenceRefs: string[] }[];
 };
@@ -103,10 +111,17 @@ export const REVIEW_TENDERS: ReviewTender[] = [
     historicalReviews: [{ reviewId: "SYNTH-REVIEW-A-v1", supplier: AMBER, version: "SYNTH-OFFER-A-v1", evidenceRefs: ["SYNTH-EVIDENCE-A-v1-01"] }],
   },
   {
-    // AWARD-001: two eligible current offers, one superseded version, a two-criterion rubric.
+    // AWARD-001: two suppliers submit through the gateway (one replaces its first version), then a two-criterion rubric is applied.
     id: "TENDER-SYN-001", title: "Synthetic award (contract AWARD-001 fixture)", officer: "officer-syn-001", viewers: [],
+    submissionWindowSeconds: 600,
+    suppliers: [
+      { organisation: "supplier-syn-a", administrator: "admin-syn-a", agent: "supplier-agent-syn-a", representative: "representative-syn-a" },
+      { organisation: "supplier-syn-b", administrator: "admin-syn-b", agent: "supplier-agent-syn-b", representative: "representative-syn-b" },
+    ],
     reviewAuditors: ["auditor-award-syn-001"], awardAuditors: ["auditor-award-syn-001"], ...closed,
     criteriaVersion: "criteria-syn-001-v1", rubricVersion: "rubric-syn-001-v1",
+    rubricText: `${RUBRIC}. C2 anchors: 5 = specification met and delivery within five working days; 4 = specification met and delivery ` +
+      "within ten working days; 3 = specification met and delivery within fifteen working days; 2 or lower = later delivery or specification not met",
     offers: [
       { supplier: "supplier-syn-a", version: "offer-a-v1", amountEur: 50000, current: false,
         content: "Synthetic superseded offer of fictional supplier A.",
@@ -115,8 +130,8 @@ export const REVIEW_TENDERS: ReviewTender[] = [
         content: "Synthetic current offer of fictional supplier A: 12 notebooks, delivery in ten working days. SYN_AWARD001_SUPPLIER_A_CANARY_7C91",
         evidence: [{ id: "evidence-c2-a-v1", content: "Synthetic source evidence for supplier A: specification met, delivery in ten working days." }] },
       { supplier: "supplier-syn-b", version: "offer-b-v1", amountEur: 49500, current: true,
-        content: "Synthetic current offer of fictional supplier B: 12 notebooks, delivery in fifteen working days. SYN_AWARD001_SUPPLIER_B_CANARY_2D48",
-        evidence: [{ id: "evidence-c2-b-v1", content: "Synthetic source evidence for supplier B: specification met, delivery in fifteen working days." }] },
+        content: "Synthetic current offer of fictional supplier B: 12 notebooks, delivery in ten working days. SYN_AWARD001_SUPPLIER_B_CANARY_2D48",
+        evidence: [{ id: "evidence-c2-b-v1", content: "Synthetic source evidence for supplier B: specification met, delivery in ten working days." }] },
     ],
     supplierObservers: [
       { identity: "person-syn-a-observer", organisation: "supplier-syn-a" },
@@ -142,13 +157,29 @@ export function tenderRoute(pathname: string, slice: "reviews" | "award", auditN
   return tender ? { tender, prefix: `/officer/cases/${tender.id}/${slice}`, audit: !!audit } : undefined;
 }
 
+/** How long an open-window tender takes offers after its workspace is seeded. */
+export function submissionWindowSeconds(tender: ReviewTender, env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const configured = Number(env.SYNTHETIC_SUBMISSION_WINDOW_SECONDS);
+  return tender.submissionWindowSeconds === undefined ? undefined
+    : Number.isFinite(configured) && configured > 0 ? configured : tender.submissionWindowSeconds;
+}
+
 /** Seeds the fixture rows of every review tender. Idempotent; never touches what a journey recorded. */
 export function seedReviewTenders(db: DatabaseSync): void {
   const person = db.prepare("INSERT OR IGNORE INTO access_people VALUES (?, ?, ?)");
   for (const tender of REVIEW_TENDERS) {
+    const window = submissionWindowSeconds(tender);
+    // The deadline of an open-window tender is fixed once, when its workspace is first seeded.
+    const deadline = window === undefined ? tender.deadlineAt : new Date(Date.now() + window * 1000).toISOString();
     db.prepare("INSERT OR IGNORE INTO review_procedures VALUES (?, ?, ?, ?, ?, NULL, NULL)")
-      .run(tender.id, tender.deadlineAt, tender.criteriaVersion, tender.criteriaText, tender.criteriaPublishedAt);
-    db.prepare("INSERT OR IGNORE INTO offer_tenders VALUES (?, ?, 1)").run(tender.id, tender.deadlineAt);
+      .run(tender.id, deadline, tender.criteriaVersion, tender.criteriaText, tender.criteriaPublishedAt);
+    const seeded = db.prepare("SELECT deadline_at FROM review_procedures WHERE tender_id = ?").get(tender.id) as { deadline_at: string };
+    db.prepare("INSERT OR IGNORE INTO offer_tenders VALUES (?, ?, 1)").run(tender.id, seeded.deadline_at);
+    for (const supplier of tender.suppliers ?? []) {
+      person.run(supplier.administrator, supplier.organisation, "administrator");
+      person.run(supplier.agent, supplier.organisation, "agent");
+      person.run(supplier.representative, supplier.organisation, "representative");
+    }
     if (tender.id !== "SYN-REVIEW-001") {
       // Fictional staff identities of the fixture tenders sign in like every other mock identity and hold no supplier role.
       for (const identity of [tender.officer, ...tender.viewers, ...tender.reviewAuditors, ...tender.awardAuditors]) {
@@ -157,6 +188,16 @@ export function seedReviewTenders(db: DatabaseSync): void {
     }
     for (const offer of tender.offers) {
       db.prepare("INSERT OR IGNORE INTO offer_supplier_memberships VALUES (?, ?)").run(tender.id, offer.supplier);
+      if (window !== undefined) {
+        // Drafts the supplier holds: accepted only when the supplier submits the exact version with its evidence.
+        db.prepare("INSERT OR IGNORE INTO offer_versions VALUES (?, ?, ?, ?, ?, 'draft', 0)")
+          .run(tender.id, offer.supplier, offer.version, offer.content, offer.amountEur);
+        for (const item of offer.evidence) {
+          db.prepare("INSERT OR IGNORE INTO offer_evidence VALUES (?, ?, ?, ?, ?, 1)")
+            .run(item.id, tender.id, offer.supplier, offer.version, item.content);
+        }
+        continue;
+      }
       db.prepare("INSERT OR IGNORE INTO offer_versions VALUES (?, ?, ?, ?, ?, 'accepted', ?)")
         .run(tender.id, offer.supplier, offer.version, offer.content, offer.amountEur, Number(offer.current));
       const actionId = tender.id === "SYN-REVIEW-001" ? `fixture-${offer.version}` : `fixture-${tender.id}-${offer.version}`;

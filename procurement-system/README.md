@@ -142,9 +142,13 @@ officer can perform the existing manual fallback. **Scripted review (no
 inference)** remains available for deterministic scenario tests; it is not an
 AI agent.
 
-Evaluation implements two bounded tasks on the same `evaluation@1.0.0`
+Evaluation implements two bounded tasks on the same `evaluation@1.1.0`
 runtime/version pin: supplier-isolated current-offer assessment, and internal
-comparison rationale over human-assessed eligible offers. The supported
+comparison rationale over human-assessed eligible offers. An assessment also
+carries an advisory eligibility flag for rubric criterion C1 and an advisory
+0 to 5 score for C2. Both are kept verbatim as the agent's original output
+(`ai_advice` in the review history), shown apart from the officer's own
+assessment, and never exclude a supplier or set a score. The supported
 criteria are the existing synthetic specification/price fixture, not an
 arbitrary legal rubric. Offer findings cite only that offer's evidence IDs.
 Comparison input contains published criteria, human scores, rationales and
@@ -1351,9 +1355,17 @@ What the fixture tenders add:
 
 - **Fixture inputs only.** Offer versions, evidence references, criteria
   versions, organisations and identities are seeded as the contracts' fixtures
-  describe. Their submission windows are closed, so their accepted offers are
-  fixture records. Reviews, assessments, comparisons, awards, signatures and
-  all timestamps are recorded only when a synthetic person acts.
+  describe. Reviews, assessments, comparisons, awards, signatures and all
+  timestamps are recorded only when a synthetic person acts.
+- **Submission windows.** All fixture tenders but `TENDER-SYN-001` have a
+  closed window and seeded accepted offers. `TENDER-SYN-001` seeds draft offer
+  versions and published case limits, and takes offers through the supplier
+  gateway for 600 seconds after its workspace is seeded
+  (`SYNTHETIC_SUBMISSION_WINDOW_SECONDS` overrides this). The officer reads
+  `GET /officer/cases/<tender>/reviews/window` for the deadline and the
+  product's current time, and can open only after the deadline. The award
+  audit export lists `current_submissions`, each with the exchange the X-Road
+  stub's message log holds for it, or none.
 - **Record references.** An officer may pass `review_reference`,
   `comparison_reference` or `award_reference` to name a new record instead of
   receiving a generated identifier. A malformed or used reference is refused.
@@ -1374,9 +1386,10 @@ What the fixture tenders add:
 - **Correction reason.** An assessment that corrects an earlier one may carry
   `correction_reason`.
 
-The Evaluation agent proposes findings, not scores or eligibility flags, so the
-product has no "original AI score" or "AI eligibility flag" to retain. The
-identities are fictional and impersonable, and the exports are
+The review history carries each agent review's original advisory flag and
+score (`ai_advice`). Escalations are append-only in the store, and the
+escalation audit export says so only when the enforcing triggers are present.
+The identities are fictional and impersonable, and the exports are
 application-managed, not independently protected evidence.
 
 ## Deployment and recovery implementation for ticket #86
