@@ -11,7 +11,7 @@ import { calculateOutcomes } from "../../src/officer-workspace/outcomes.ts";
 import { calculateBusinessCase } from "../../src/officer-workspace/business-case.ts";
 import { smeByBidderAsOf, workspaceReportingEvidence } from "../../src/reporting/campaign.ts";
 import { evidenceFromObservations, sourceObservations } from "../../src/reporting/fabric-kpis.ts";
-import { initSourceRegisters, recordSourceRegister, sourceRegisterReport } from "../../src/reporting/source-registers.ts";
+import { appendSourceRecords, calculateSourceRegisterReport, initSourceRegisters, recordSourceRegister, sourceRegisterReport } from "../../src/reporting/source-registers.ts";
 
 const created = "2026-01-01T00:00:00Z";
 const early = "2026-01-04T12:00:00Z";
@@ -372,6 +372,88 @@ test("source registers count a record only once it has occurred and been observe
   assert.throws(() => sourceRegisterReport(db, "T", "not-a-date", true), /Invalid reporting cutoff/);
 });
 
+test("linked observations and efforts count only for their own case, and absent or malformed values never become known, zero or inapplicable", () => {
+  const at = "2026-03-01T00:00:00Z";
+  const rec = (kind, id, caseId, attributes) => ({ id, kind, caseId, source: "test", version: "1", occurredAt: at, recordedAt: at,
+    actorRole: "observer", evidenceRef: null, attributes });
+  const outcomeCase = (id, caseId) => rec("case", id, caseId, { workflow: "w", buyer: "b", competitive: true, challengeable: true,
+    population: "outcome" });
+  // Stored records are calculated directly: writers now refuse the malformed ones, but stored data must still read safely.
+  const report = (kind, records) => calculateSourceRegisterReport({ kind, scope: "test", description: "test", settings: {} },
+    records, at, true);
+  const outcomeRecords = [
+    outcomeCase("CASE-A", "A"), outcomeCase("CASE-B", "B"),
+    rec("bid", "BID-B", "B", { bidder: "b1", sme: "yes" }),
+    // Case A's observation names case B's bid; it must not settle B's SME status.
+    rec("sme-observation", "OBS-CROSS", "A", { bid: "BID-B", sme: "yes" }),
+    rec("buyer-effort", "EFF-CROSS", "A", { case: "CASE-B", hours: 3 }),
+    // Same-case observations without a valid value leave the claim unverified.
+    rec("bid", "BID-A1", "A", { bidder: "a1", sme: "yes" }),
+    rec("sme-observation", "OBS-EMPTY", "A", { bid: "BID-A1" }),
+    rec("bid", "BID-A2", "A", { bidder: "a2", sme: "yes" }),
+    rec("sme-observation", "OBS-BAD", "A", { bid: "BID-A2", sme: "maybe" }),
+    rec("recommendation", "REC-A", "A", { outcome: "changed" }),
+    rec("recommendation-outcome", "OUT-EMPTY", "A", { recommendation: "REC-A" }),
+    rec("recommendation", "REC-B", "B", { outcome: "changed" }),
+    rec("recommendation-outcome", "OUT-CROSS", "A", { recommendation: "REC-B", outcome: "changed" }),
+    // Absent applicability is unknown, not inapplicable.
+    rec("case", "CASE-C", "C", { workflow: "w2", buyer: "b", challengeable: true, population: "outcome" }),
+    rec("case", "GUARD-D", "D", { workflow: "w", buyer: "b", population: "guardrail" }),
+    rec("guardrail-check", "CHECK-D", "D", { rule: "equal-treatment", result: "pass" }),
+  ];
+  const outcomes = report("outcomes", outcomeRecords);
+  const context = outcomes.outcomes.w.b;
+  assert.deepEqual([context.competition.sme.yes, context.competition.sme.unknown], [0, 3]);
+  assert.deepEqual([context.agent.pending, context.agent.finalized], [2, 0]);
+  assert.equal(outcomes.effort.buyer.reported, 0);
+  const competition = outcomes.outcomes.w2.b.competition;
+  assert.deepEqual([competition.applicable, competition.unknownApplicability, competition.exactlyOneFraction], [0, 1, "unknown"]);
+  const check = outcomes.guardrails.checks["equal-treatment"];
+  assert.deepEqual([check.applicable, check.unknownApplicability], [0, 1]);
+
+  const valueRecords = [
+    rec("case", "V-A", "A", {}), rec("case", "V-B", "B", {}),
+    rec("buyer-effort", "VE-CROSS", "A", { case: "B", hours: 7 }),
+    rec("buyer-effort", "VE-NULL", "A", { case: "A", hours: null }),
+    rec("response", "R-A", "A", { submitted: true }),
+    rec("supplier-effort", "SE-TEXT", "A", { response: "R-A", hours: "lots" }),
+    rec("programme-cost", "COST", null, { euros: null, description: "unknown cost" }),
+    rec("government-spending-avoided", "CASH", null, { euros: "Infinity", description: "not a number" }),
+    rec("contract-price", "PRICE", null, { description: "no amount" }),
+  ];
+  const value = report("business-case", valueRecords);
+  assert.deepEqual([value.buyerEffort.reported, value.buyerEffort.reportedActiveHours, value.buyerEffort.coveragePercent],
+    [0, "unknown", 0]);
+  assert.deepEqual([value.supplierEffort.reported, value.supplierEffort.reportedActiveHours], [0, "unknown"]);
+  assert.deepEqual([value.finance.incrementalProgrammeCost, value.finance.evidencedGovernmentSpendingAvoided], ["unknown", "unknown"]);
+  assert.deepEqual(value.priceAnalysis.recordedPrices, ["unknown"]);
+
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE reporting_datasets (id TEXT PRIMARY KEY); INSERT INTO reporting_datasets VALUES ('O'), ('V')");
+  initSourceRegisters(db);
+  for (const [kind, invalid] of [["outcomes", outcomeRecords.find((r) => r.id === "OBS-EMPTY")],
+    ["outcomes", outcomeRecords.find((r) => r.id === "CASE-C")], ["outcomes", outcomeRecords.find((r) => r.id === "CHECK-D")],
+    ["business-case", valueRecords.find((r) => r.id === "VE-NULL")], ["business-case", valueRecords.find((r) => r.id === "CASH")]]) {
+    assert.throws(() => recordSourceRegister(db, { datasetId: kind === "outcomes" ? "O" : "V", kind, scope: "test",
+      description: "invalid", settings: {}, records: [invalid] }, at), /Invalid/, invalid.id);
+  }
+});
+
+test("a resend with changed evidence provenance conflicts, while a retry with a new server timestamp is a duplicate", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE reporting_datasets (id TEXT PRIMARY KEY); INSERT INTO reporting_datasets VALUES ('P')");
+  initSourceRegisters(db);
+  const original = { id: "I1", kind: "incident", caseId: null, source: "monitor", version: "1", occurredAt: "2026-03-01T00:00:00Z",
+    recordedAt: "2026-03-01T00:00:00Z", actorRole: "observer", evidenceRef: "ref-1", attributes: { status: "suspected" } };
+  recordSourceRegister(db, { datasetId: "P", kind: "outcomes", scope: "test", description: "append", settings: {}, records: [] },
+    original.recordedAt);
+  assert.equal(appendSourceRecords(db, "P", [original]).status, "appended");
+  assert.equal(appendSourceRecords(db, "P", [{ ...original, recordedAt: "2026-03-02T00:00:00Z" }]).status, "duplicate");
+  for (const change of [{ source: "other-monitor" }, { version: "2" }, { evidenceRef: "ref-2" }, { evidenceRef: null }]) {
+    assert.deepEqual(appendSourceRecords(db, "P", [{ ...original, ...change }]), { status: "conflict", id: "I1" }, JSON.stringify(change));
+  }
+});
+
 test("a case created at runtime is reported from registers written through the input routes", async () => {
   const store = await openLocalWorkspace(":memory:", (db) => initializeWorkspace(db, "empty"));
   await store.run((db) => {
@@ -419,11 +501,18 @@ test("a case created at runtime is reported from registers written through the i
       record("I1", "incident", { status: "suspected" }),
     ];
     const path = "/reporting/registers/JOURNEY-OUTCOMES/records";
-    assert.equal((await send(path, { records: [record("X", "case", {}, "NOT-A-CASE")] })).status, 404);
-    assert.equal((await send(path, { records: [record("X", "case", {}, null)] }, "journey-case-writer")).status, 403,
+    const caseAttributes = outcomeRecords[0].attributes;
+    assert.equal((await send(path, { records: [record("X", "case", caseAttributes, "NOT-A-CASE")] })).status, 404);
+    assert.equal((await send(path, { records: [record("X", "case", caseAttributes, null)] }, "journey-case-writer")).status, 403,
       "a programme-level record needs a programme grant");
     assert.equal((await send(path, { records: [{ ...record("X", "incident", {}), occurredAt: "2999-01-01T00:00:00Z" }] })).status, 400);
     assert.equal((await send(path, { records: [record("X", "unknown-kind", {})] })).status, 400);
+    for (const invalid of [record("X", "case", { population: "outcome", workflow: "open-procedure", buyer: "municipality", challengeable: true }),
+      record("X", "guardrail-check", { rule: "eligibility", result: "pass" }), record("X", "incident", {})]) {
+      const refused = await send(path, { records: [invalid] });
+      assert.equal(refused.status, 400, "absent applicability or status is refused, not read as inapplicable");
+      assert.equal((await refused.json()).status, "invalid-register-record");
+    }
     assert.equal((await send(path, { records: outcomeRecords }, "journey-case-writer")).status, 201);
     assert.equal((await send(path, { records: outcomeRecords })).status, 200, "a resend is idempotent");
     assert.equal((await send(path, { records: [record("I1", "incident", { status: "confirmed" })] })).status, 409);
@@ -431,6 +520,14 @@ test("a case created at runtime is reported from registers written through the i
     const valueRecords = [record("V-C1", "case", {}), record("V-E1", "buyer-effort", { case: "JOURNEY-001", hours: 5 }),
       record("V-COST", "programme-cost", { euros: 1000, description: "runtime cost" }, null),
       record("V-CASH", "government-spending-avoided", { euros: 200, description: "runtime cash" }, null)];
+    for (const invalid of [record("V-BAD", "buyer-effort", { case: "JOURNEY-001", hours: null }),
+      record("V-BAD", "buyer-effort", { case: "JOURNEY-001" }),
+      record("V-BAD", "programme-cost", { euros: "1000", description: "text amount" }, null)]) {
+      assert.equal((await send("/reporting/registers/JOURNEY-VALUE/records", { records: [invalid] })).status, 400,
+        "missing or malformed numeric evidence is refused, not stored as zero");
+    }
+    assert.equal((await send(path, { records: [record("S-BAD", "sme-observation", { bid: "B1" })] })).status, 400,
+      "an observation without a valid observed value is refused");
     assert.equal((await send("/reporting/registers/JOURNEY-VALUE/records", { records: valueRecords })).status, 201);
 
     const outcomeView = await get("/reporting/views/outcomes/JOURNEY-OUTCOMES/kpi-view");

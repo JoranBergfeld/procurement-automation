@@ -7,7 +7,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { casePartitionOf } from "../storage/case-partition-map.ts";
 import {
-  appendSourceRecords, recordSourceRegister, registerRecordKinds, sourceRegisterKind, type RegisterKind, type SourceRecord,
+  appendSourceRecords, invalidRecordAttribute, recordSourceRegister, registerRecordKinds, sourceRegisterKind, type RegisterKind,
+  type SourceRecord,
 } from "./source-registers.ts";
 
 /** Whether the caller may write register content for a case, or programme-level content when reference is "*". */
@@ -98,6 +99,9 @@ export async function handleRegisterInput(
   for (const value of body.records) {
     const record = parseRecord(value, registerRecordKinds(kind), recordedAt, user);
     if (!record) { json(res, 400, { status: "invalid-register-record" }); return true; }
+    // Absent or malformed evidence is refused rather than stored and later read as zero, known or inapplicable.
+    const invalid = invalidRecordAttribute(kind, record);
+    if (invalid) { json(res, 400, { status: "invalid-register-record", id: record.id, attribute: invalid }); return true; }
     records.push(record);
   }
   if (new Set(records.map((r) => r.id)).size !== records.length) { json(res, 400, { status: "duplicate-record-id" }); return true; }

@@ -31,8 +31,7 @@ export function initSourceRegisters(db: DatabaseSync): void {
 
 /** Records a register and its source records once. Returns false if the dataset already has a register. */
 export function recordSourceRegister(db: DatabaseSync, register: SourceRegister, recordedAt: string): boolean {
-  const kinds = register.kind === "outcomes" ? OUTCOME_KINDS : BUSINESS_CASE_KINDS;
-  for (const record of register.records) if (!kinds.includes(record.kind)) throw new Error(`Unknown ${register.kind} record kind`);
+  for (const record of register.records) assertRecordValid(register.kind, record);
   if (db.prepare("SELECT 1 FROM reporting_source_registers WHERE dataset_id = ?").get(register.datasetId)) return false;
   db.prepare("INSERT INTO reporting_source_registers VALUES (?, ?, ?, ?, ?, ?)").run(register.datasetId, register.kind,
     register.scope, register.description, JSON.stringify(register.settings), recordedAt);
@@ -44,20 +43,97 @@ export function recordSourceRegister(db: DatabaseSync, register: SourceRegister,
 
 export const registerRecordKinds = (kind: RegisterKind): readonly string[] => kind === "outcomes" ? OUTCOME_KINDS : BUSINESS_CASE_KINDS;
 
+const SME_VALUES = ["yes", "no", "unknown"];
+const DECISIONS = ["changed", "unchanged"];
+const RECOMMENDATIONS = ["changed", "unchanged", "pending", "missing"];
+const REVIEW_STATUSES = ["pending", "upheld", "not-upheld"];
+const CHECK_RESULTS = ["pass", "breach", "inconclusive", "missing-evidence", "not-performed"];
+const AUDIT_STATUSES = ["complete", "missing", "not-performed", "failed"];
+const INCIDENT_STATUSES = ["suspected", "confirmed"];
+/** A non-negative finite amount, or null: missing, null, text and non-finite numbers are never read as zero. */
+const amount = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+
+type Validator = (value: unknown) => boolean;
+const text: Validator = (v) => typeof v === "string" && v.length > 0 && v.length <= 500;
+const oneOf = (values: readonly string[]): Validator => (v) => values.includes(v as string);
+/** true, false, or null for an explicitly recorded unknown. Absence is not accepted as an answer. */
+const applicability: Validator = (v) => v === true || v === false || v === null;
+const flag: Validator = (v) => typeof v === "boolean";
+const hours: Validator = (v) => amount(v) !== null;
+const optional = (check: Validator): Validator => (v) => v === undefined || check(v);
+const texts: Validator = (v) => Array.isArray(v) && v.every(text);
+type Schema = Record<string, Validator>;
+const effortSchema = (link: string): Schema => ({ [link]: text, hours, includes: optional(texts) });
+const moneySchema: Schema = { euros: hours, description: text };
+const outcomeCase: Schema = { population: oneOf(["outcome", "guardrail"]), workflow: text, buyer: text,
+  competitive: optional(applicability), challengeable: optional(applicability) };
+const SCHEMAS: Record<RegisterKind, Record<string, Schema>> = {
+  outcomes: {
+    case: outcomeCase, "buyer-effort": effortSchema("case"), bid: { bidder: text, sme: optional(oneOf(SME_VALUES)) },
+    "sme-observation": { bid: text, sme: oneOf(SME_VALUES) },
+    review: { status: oneOf(REVIEW_STATUSES), workflow: optional(text), buyer: optional(text) },
+    recommendation: { outcome: oneOf(RECOMMENDATIONS) },
+    "recommendation-outcome": { recommendation: text, outcome: oneOf(DECISIONS) },
+    response: { submitted: flag }, "supplier-effort": effortSchema("response"),
+    "guardrail-check": { rule: text, applicable: applicability, result: oneOf(CHECK_RESULTS) },
+    "audit-record": { status: oneOf(AUDIT_STATUSES) }, incident: { status: oneOf(INCIDENT_STATUSES) },
+  },
+  "business-case": {
+    case: {}, "buyer-effort": effortSchema("case"), response: { submitted: flag }, "supplier-effort": effortSchema("response"),
+    "comparator-effort": { ...effortSchema("agentCaseId"), workflow: text, buyerContext: text, valueBand: text, period: text,
+      reform: text, agentUse: text },
+    "government-spending-avoided": moneySchema, "programme-cost": moneySchema, "contract-price": moneySchema,
+  },
+};
+
+/** The first attribute a record of this register kind is missing or carries invalidly, or null when it is complete. An
+ *  outcome case must state its competition and challenge applicability (null records an explicit unknown). */
+export function invalidRecordAttribute(register: RegisterKind, record: Pick<SourceRecord, "kind" | "attributes">): string | null {
+  const schema = SCHEMAS[register][record.kind];
+  if (!schema) return "kind";
+  for (const [key, check] of Object.entries(schema)) if (!check(record.attributes[key])) return key;
+  if (register === "outcomes" && record.kind === "case" && record.attributes.population === "outcome")
+    for (const key of ["competitive", "challengeable"]) if (!applicability(record.attributes[key])) return key;
+  return null;
+}
+
+function assertRecordValid(register: RegisterKind, record: SourceRecord): void {
+  const invalid = invalidRecordAttribute(register, record);
+  if (invalid === "kind") throw new Error(`Unknown ${register} record kind`);
+  if (invalid) throw new Error(`Invalid ${register} record ${record.id}: ${invalid}`);
+}
+
+/** Whether a linked record carries the observed value its kind measures. Records without one count as unreported. */
+function measurementValid(record: SourceRecord): boolean {
+  if (record.kind === "sme-observation") return SME_VALUES.includes(record.attributes.sme as string);
+  if (record.kind === "recommendation-outcome") return DECISIONS.includes(record.attributes.outcome as string);
+  if (record.kind.endsWith("-effort")) return amount(record.attributes.hours) !== null;
+  return true;
+}
+/** Reads a stored enumerated value, classifying anything outside the enumeration as the given unknown bucket. */
+const member = <T extends string>(values: readonly string[], value: unknown, unknown: T) =>
+  (values.includes(value as string) ? value : unknown) as T;
+const applicable = (value: unknown): boolean | null => value === true || value === false ? value : null;
+
 export type AppendResult = { status: "appended" | "duplicate"; ids: string[] } | { status: "conflict"; id: string };
 
 /** Appends records to an existing register after its current last ordinal. A record whose id already exists with the
- *  same content is a duplicate; with different content it is a conflict. Callers run this inside one transaction. */
+ *  same content and provenance (source, version, evidence reference) is a duplicate; otherwise it is a conflict. The
+ *  server-stamped recordedAt and actor role are not compared, so a retry stays idempotent. Callers run this inside one
+ *  transaction. */
 export function appendSourceRecords(db: DatabaseSync, datasetId: string, records: SourceRecord[]): AppendResult {
   const kind = sourceRegisterKind(db, datasetId);
   if (!kind) throw new Error("Unknown register");
-  for (const record of records) if (!registerRecordKinds(kind).includes(record.kind)) throw new Error(`Unknown ${kind} record kind`);
-  const existing = db.prepare("SELECT kind, case_id, attributes_json, occurred_at FROM reporting_source_records WHERE dataset_id = ? AND record_id = ?");
+  for (const record of records) assertRecordValid(kind, record);
+  const existing = db.prepare(`SELECT kind, case_id, source, version, evidence_ref, attributes_json, occurred_at
+    FROM reporting_source_records WHERE dataset_id = ? AND record_id = ?`);
   const fresh: SourceRecord[] = [];
   for (const record of records) {
     const previous = existing.get(datasetId, record.id);
     if (!previous) { fresh.push(record); continue; }
     if (previous.kind !== record.kind || (previous.case_id ?? null) !== record.caseId || previous.occurred_at !== record.occurredAt
+      || previous.source !== record.source || previous.version !== record.version
+      || (previous.evidence_ref ?? null) !== record.evidenceRef
       || previous.attributes_json !== JSON.stringify(record.attributes)) return { status: "conflict", id: record.id };
   }
   if (!fresh.length) return { status: "duplicate", ids: records.map((r) => r.id) };
@@ -126,43 +202,49 @@ const source = (r: SourceRecord): Source => ({ id: r.id, source: r.source, versi
 
 function outcomeEvidence(records: SourceRecord[]): OutcomeEvidence {
   const of = (kind: string) => records.filter((r) => r.kind === kind);
-  const find = (kind: string, key: string, id: string) => of(kind).find((r) => r.attributes[key] === id);
-  const linked = (kind: string, key: string, id: string) => {
-    const found = find(kind, key, id);
+  // A linked observation or effort counts only for a target in its own case and only when it carries a valid value.
+  const find = (kind: string, key: string, target: SourceRecord) => of(kind).find((r) => r.attributes[key] === target.id &&
+    r.caseId === target.caseId && measurementValid(r));
+  const linked = (kind: string, key: string, target: SourceRecord) => {
+    const found = find(kind, key, target);
     return found ? source(found) : null;
   };
-  // An SME status or recommendation outcome is known only once its linked observation is visible at the cutoff; the
-  // observation's own value wins over the value carried on the earlier record.
+  // An SME status or recommendation outcome is known only from its linked observation visible at the cutoff, never from
+  // the unverified value carried on the earlier record.
   const smeStatus = (bid: SourceRecord): Bid["sme"] => {
-    const observation = find("sme-observation", "bid", bid.id);
-    return observation ? (observation.attributes.sme ?? bid.attributes.sme) as Bid["sme"] : "unknown";
+    const observation = find("sme-observation", "bid", bid);
+    return observation ? observation.attributes.sme as Bid["sme"] : "unknown";
   };
   const recommendationOutcome = (rec: SourceRecord): Recommendation["outcome"] => {
-    const stated = rec.attributes.outcome as Recommendation["outcome"];
-    const decision = find("recommendation-outcome", "recommendation", rec.id);
-    if (decision) return (decision.attributes.outcome ?? stated) as Recommendation["outcome"];
+    const stated = member<Recommendation["outcome"]>(RECOMMENDATIONS, rec.attributes.outcome, "missing");
+    const decision = find("recommendation-outcome", "recommendation", rec);
+    if (decision) return decision.attributes.outcome as Recommendation["outcome"];
     return stated === "changed" || stated === "unchanged" ? "pending" : stated;
   };
+  // Missing or invalid applicability is unknown, never inapplicable.
   const allCases = of("case").map((r) => ({ population: r.attributes.population, value: { ...source(r),
     workflow: String(r.attributes.workflow), buyer: String(r.attributes.buyer),
-    competitive: r.attributes.competitive as Applicability, challengeable: r.attributes.challengeable as Applicability,
-    buyerEffort: linked("buyer-effort", "case", r.id) } }));
+    competitive: applicable(r.attributes.competitive), challengeable: applicable(r.attributes.challengeable),
+    buyerEffort: linked("buyer-effort", "case", r) } }));
   return {
     cases: allCases.filter((c) => c.population === "outcome").map((c) => c.value),
     guardCases: allCases.filter((c) => c.population === "guardrail").map((c) => c.value),
     bids: of("bid").map((r) => ({ ...source(r), bidder: String(r.attributes.bidder), sme: smeStatus(r),
-      smeEvent: linked("sme-observation", "bid", r.id) })),
-    reviews: of("review").map((r) => ({ ...source(r), status: r.attributes.status as Review["status"],
+      smeEvent: linked("sme-observation", "bid", r) })),
+    reviews: of("review").map((r) => ({ ...source(r), status: member<Review["status"]>(REVIEW_STATUSES, r.attributes.status, "pending"),
       ...(r.attributes.workflow ? { workflow: String(r.attributes.workflow) } : {}),
       ...(r.attributes.buyer ? { buyer: String(r.attributes.buyer) } : {}) })),
     recommendations: of("recommendation").map((r) => ({ ...source(r), outcome: recommendationOutcome(r),
-      outcomeEvent: linked("recommendation-outcome", "recommendation", r.id) })),
+      outcomeEvent: linked("recommendation-outcome", "recommendation", r) })),
     responses: of("response").map((r) => ({ ...source(r), submitted: r.attributes.submitted === true,
-      effort: linked("supplier-effort", "response", r.id) })),
+      effort: linked("supplier-effort", "response", r) })),
     checks: of("guardrail-check").map((r) => ({ ...source(r), rule: String(r.attributes.rule),
-      applicable: r.attributes.applicable as Applicability, result: r.attributes.result as Check["result"] })),
-    audits: of("audit-record").map((r) => ({ ...source(r), status: r.attributes.status as Audit["status"] })),
-    incidents: of("incident").map((r) => ({ ...source(r), status: r.attributes.status as Incident["status"] })),
+      applicable: applicable(r.attributes.applicable),
+      result: member<Check["result"]>(CHECK_RESULTS, r.attributes.result, "missing-evidence") })),
+    audits: of("audit-record").map((r) => ({ ...source(r), status: member<Audit["status"]>(AUDIT_STATUSES, r.attributes.status, "missing") })),
+    // An incident whose status is unrecorded is not confirmed.
+    incidents: of("incident").map((r) => ({ ...source(r),
+      status: member<Incident["status"]>(INCIDENT_STATUSES, r.attributes.status, "suspected") })),
   };
 }
 
@@ -284,9 +366,9 @@ export function calculateRegisterOutcomes(data: OutcomeEvidence, settings: Recor
 
 type RecordSource = { id: string; source: string; version: string; recordedAt: string; evidenceRef: string | null };
 type Effort = RecordSource & { hours: number; includes: string[] };
-type Money = RecordSource & { euros: number; description: string };
+type Money = RecordSource & { euros: number | null; description: string };
 type Comparator = { workflow: string; buyerContext: string; valueBand: string; period: string; reform: string;
-  agentUse: string; caseId: string; agentCaseId: string; effort: Effort };
+  agentUse: string; caseId: string; agentCaseId: string; effort: Effort | null };
 type BusinessCaseEvidence = { cases: { id: string; effort: Effort | null }[];
   responses: { id: string; caseId: string; submitted: boolean; effort: Effort | null }[];
   comparator: Comparator | null; cash: Money | null; cost: Money | null; prices: Money[] };
@@ -295,19 +377,27 @@ function businessCaseEvidence(records: SourceRecord[]): BusinessCaseEvidence {
   const of = (kind: string) => records.filter((r) => r.kind === kind);
   const base = (r: SourceRecord): RecordSource => ({ id: r.id, source: r.source, version: r.version, recordedAt: r.recordedAt,
     evidenceRef: r.evidenceRef });
-  const effort = (r: SourceRecord): Effort => ({ ...base(r), hours: Number(r.attributes.hours),
-    includes: (r.attributes.includes as string[] | undefined) ?? [] });
-  const money = (r: SourceRecord): Money => ({ ...base(r), euros: Number(r.attributes.euros), description: String(r.attributes.description) });
-  const linked = (kind: string, key: string, id: string) => {
-    const found = of(kind).find((r) => r.attributes[key] === id);
+  // Missing, null, text or non-finite amounts leave the effort unreported and the money unknown, never zero.
+  const effort = (r: SourceRecord): Effort | null => {
+    const reported = amount(r.attributes.hours);
+    return reported === null ? null : { ...base(r), hours: reported, includes: (r.attributes.includes as string[] | undefined) ?? [] };
+  };
+  const money = (r: SourceRecord): Money => ({ ...base(r), euros: amount(r.attributes.euros), description: String(r.attributes.description) });
+  // An effort counts only for a case or response in its own case.
+  const linked = (kind: string, key: string, id: string, caseId: string | null) => {
+    const found = of(kind).find((r) => r.attributes[key] === id && r.caseId === caseId && amount(r.attributes.hours) !== null);
     return found ? effort(found) : null;
   };
   const comparator = of("comparator-effort")[0];
-  const single = (kind: string) => { const found = of(kind); return found.length === 1 ? money(found[0]) : null; };
+  const single = (kind: string) => {
+    const found = of(kind);
+    const only = found.length === 1 ? money(found[0]) : null;
+    return only?.euros === null ? null : only;
+  };
   return {
-    cases: of("case").map((r) => ({ id: r.caseId ?? r.id, effort: linked("buyer-effort", "case", r.caseId ?? r.id) })),
+    cases: of("case").map((r) => ({ id: r.caseId ?? r.id, effort: linked("buyer-effort", "case", r.caseId ?? r.id, r.caseId) })),
     responses: of("response").map((r) => ({ id: r.id, caseId: r.caseId ?? "", submitted: r.attributes.submitted === true,
-      effort: linked("supplier-effort", "response", r.id) })),
+      effort: linked("supplier-effort", "response", r.id, r.caseId) })),
     comparator: comparator ? { workflow: String(comparator.attributes.workflow), buyerContext: String(comparator.attributes.buyerContext),
       valueBand: String(comparator.attributes.valueBand), period: String(comparator.attributes.period),
       reform: String(comparator.attributes.reform), agentUse: String(comparator.attributes.agentUse),
@@ -329,14 +419,14 @@ export function calculateRegisterBusinessCase(data: BusinessCaseEvidence, settin
   const c = data.comparator;
   const matchedCase = c && data.cases.find((item) => item.id === c.agentCaseId);
   // A comparator counts only when it matches the class on every dimension and used no agents.
-  const comparable = !!(c && matchedCase?.effort && c.workflow === settings.workflow && c.buyerContext === settings.buyerContext &&
+  const comparable = !!(c?.effort && matchedCase?.effort && c.workflow === settings.workflow && c.buyerContext === settings.buyerContext &&
     c.valueBand === settings.valueBand && c.period === settings.period && c.reform === settings.reform &&
     c.agentUse === "none");
   const records = [
     ...data.cases.flatMap((item) => item.effort ? [{ ...item.effort, caseId: item.id, kind: "buyer-effort" }] : []),
     ...data.responses.flatMap((item) => item.effort
       ? [{ ...item.effort, caseId: item.caseId, responseId: item.id, kind: "supplier-effort" }] : []),
-    ...(c ? [{ ...c.effort, workflow: c.workflow, buyerContext: c.buyerContext, valueBand: c.valueBand, period: c.period,
+    ...(c?.effort ? [{ ...c.effort, workflow: c.workflow, buyerContext: c.buyerContext, valueBand: c.valueBand, period: c.period,
       reform: c.reform, agentUse: c.agentUse, caseId: c.caseId, agentCaseId: c.agentCaseId, kind: "comparator" }] : []),
     ...(data.cash ? [{ ...data.cash, kind: "government-spending-avoided" }] : []),
     ...(data.cost ? [{ ...data.cost, kind: "programme-cost" }] : []),
@@ -354,15 +444,15 @@ export function calculateRegisterBusinessCase(data: BusinessCaseEvidence, settin
       applicableStartedResponses: data.responses.length, missing: supplier.missing, coveragePercent: supplier.coveragePercent,
       submitted: data.responses.filter((r) => r.submitted).length, unsubmitted: data.responses.filter((r) => !r.submitted).length },
     comparison: { agentCaseHours: comparable ? matchedCase!.effort!.hours : "unknown",
-      noAgentCaseHours: comparable ? c!.effort.hours : "unknown",
-      differenceHours: comparable ? c!.effort.hours - matchedCase!.effort!.hours : "unknown",
+      noAgentCaseHours: comparable ? c!.effort!.hours : "unknown",
+      differenceHours: comparable ? c!.effort!.hours - matchedCase!.effort!.hours : "unknown",
       comparator: comparable ? `comparable ${settings.reform} without agents` : "unknown",
       classification: "descriptive capacity, not cash", attribution: comparable ? "not established" : "unknown" },
     finance: { currency: "EUR", evidencedGovernmentSpendingAvoided: data.cash?.euros ?? "unknown",
       incrementalProgrammeCost: data.cost?.euros ?? "unknown", supplierEffortInGovernmentReturn: false,
       freedHoursAutomaticallyCash: false, agentAttribution: comparable ? "not established" : "unknown",
       roi: "unknown", payback: "unknown", npv: "unknown" },
-    priceAnalysis: { currency: "EUR", recordedPrices: data.prices.map((p) => p.euros),
+    priceAnalysis: { currency: "EUR", recordedPrices: data.prices.map((p) => p.euros ?? "unknown"),
       comparableQuantityAndQuality: "unknown", forecastPurchasePriceSavingsAsBenefit: false, attributablePriceSaving: "unknown" },
     planning: planning === null ? null : { effortPercentages: planning.effortPercentages, adoptionYears: planning.adoptionYears,
       classification: planning.classification, forecastOrExpectedReturn: false,

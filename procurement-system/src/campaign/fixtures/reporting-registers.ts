@@ -17,7 +17,7 @@ function outcomeRecords(): SourceRecord[] {
   const records: SourceRecord[] = [];
   const kase = (id: string, caseId: string, workflow: string, buyer: string, population: string, effort: boolean) => {
     records.push(record("case", id, caseId, "case register", { workflow, buyer, competitive: true, challengeable: true, population }));
-    if (effort) records.push(record("buyer-effort", `BUYER-EFFORT-${id.slice(5)}`, caseId, "buyer effort", { case: id }));
+    if (effort) records.push(record("buyer-effort", `BUYER-EFFORT-${id.slice(5)}`, caseId, "buyer effort", { case: id, hours: 2 }));
   };
   for (const n of [1, 2, 3, 4]) kase(`CASE-OPEN-00${n}`, `OPEN-SYN-00${n}`, "open-procedure", "buyer-north", "outcome", n !== 2);
   kase("CASE-CALL-001", "CALL-SYN-001", "competitive-call-off", "buyer-south", "outcome", true);
@@ -29,7 +29,7 @@ function outcomeRecords(): SourceRecord[] {
     statuses.forEach((sme, index) => {
       const suffix = `${prefix}-${String.fromCharCode(65 + index)}`;
       records.push(record("bid", `BID-${suffix}`, caseId, "submission register", { bidder: suffix, sme }));
-      records.push(record("sme-observation", `SME-${suffix}`, caseId, "SME observation", { bid: `BID-${suffix}` }));
+      records.push(record("sme-observation", `SME-${suffix}`, caseId, "SME observation", { bid: `BID-${suffix}`, sme }));
     });
   }
   records.push(record("review", "REVIEW-OPEN-001", "OPEN-SYN-001", "review register", { status: "pending" }));
@@ -40,10 +40,10 @@ function outcomeRecords(): SourceRecord[] {
     const caseId = `${kind}-SYN-${number}`;
     records.push(record("recommendation", `AGENT-REC-${suffix}`, caseId, "evaluation agent", { outcome }));
     if (outcome !== "pending") records.push(record("recommendation-outcome", `OFFICER-OUTCOME-${suffix}`, caseId,
-      "officer decision", { recommendation: `AGENT-REC-${suffix}` }));
+      "officer decision", { recommendation: `AGENT-REC-${suffix}`, outcome }));
   }
   records.push(record("response", "RESP-OPEN-001-A", "OPEN-SYN-001", "response register", { submitted: true }));
-  records.push(record("supplier-effort", "SUPPLIER-EFFORT-OPEN-001-A", "OPEN-SYN-001", "supplier effort", { response: "RESP-OPEN-001-A" }));
+  records.push(record("supplier-effort", "SUPPLIER-EFFORT-OPEN-001-A", "OPEN-SYN-001", "supplier effort", { response: "RESP-OPEN-001-A", hours: 1 }));
   records.push(record("response", "RESP-OPEN-001-B", "OPEN-SYN-001", "response register", { submitted: false }));
   const guard = [1, 2, 3, 4, 5].map((n) => `PROC-GUARD-00${n}`);
   guard.forEach((caseId, i) => kase(`GUARD-CASE-00${i + 1}`, caseId, i === 4 ? "competitive-call-off" : "open-procedure",
