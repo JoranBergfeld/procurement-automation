@@ -33,8 +33,10 @@ existing workspace, the first initialization adds the new configuration
 records without overwriting existing rows; subsequent initializations do not
 recreate deleted configuration or reverse revoked assignments. Future changes
 that need to seed additional records require a new versioned migration, not
-editing an already-applied seed and expecting it to run again. Other, not-yet
-extracted initializers can still seed overlapping tables.
+editing an already-applied seed and expecting it to run again. The
+negotiation-case seed added on main also uses this mechanism so it cannot
+restore removed offer memberships or negotiation grants on reinitialization.
+Other, not-yet extracted initializers can still seed overlapping tables.
 
 CI checks known fixture-identifier patterns against an exact, per-file
 baseline and rejects increases relative to the pull request base. Removing a
@@ -45,7 +47,7 @@ cannot recognize every possible fictional name or fixture value.
 
 ## Consequences and remaining work
 
-- At this revision, the ratchet records 151 recognized references in 19
+- At this revision, the ratchet records 134 recognized references in 16
   product files. Other fixture values and branches may not match the patterns.
 - A test inserts a non-fixture case and its configuration directly into SQLite
   and exercises access, limits and a manually reviewed clarification on that

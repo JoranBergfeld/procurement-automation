@@ -65,6 +65,8 @@ test("extracted seeds preserve existing changes and do not restore deleted fixtu
     db.prepare("DELETE FROM offer_evidence WHERE evidence_id = ?").run("evidence-A-v1-spec");
     db.prepare("DELETE FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
       .run("SYN-LIMIT-001", "org-amber-pine");
+    db.prepare("DELETE FROM negotiation_case_access WHERE case_reference = ? AND identity = ?")
+      .run("SYN-LIMIT-001", "officer-case-001");
     initializeWorkspace(db);
     assert.equal(db.prepare("SELECT private_content FROM access_case_resources WHERE case_id = ?").get("tender-amber-17").private_content, "updated");
     assert.equal(db.prepare("SELECT status FROM access_assignments WHERE subject = ? AND case_id = ? AND action = ?")
@@ -74,6 +76,21 @@ test("extracted seeds preserve existing changes and do not restore deleted fixtu
     assert.equal(db.prepare("SELECT 1 FROM offer_evidence WHERE evidence_id = ?").get("evidence-A-v1-spec"), undefined);
     assert.equal(db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
       .get("SYN-LIMIT-001", "org-amber-pine"), undefined);
+    assert.equal(db.prepare("SELECT 1 FROM negotiation_case_access WHERE case_reference = ? AND identity = ?")
+      .get("SYN-LIMIT-001", "officer-case-001"), undefined);
+  } finally { db.close(); }
+});
+
+test("the first limits seed migration preserves an existing revoked assignment", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeWorkspace(db);
+    db.prepare("UPDATE access_assignments SET status = 'revoked' WHERE subject = ? AND case_id = ? AND action = ?")
+      .run("officer-case-001", "SYN-LIMIT-001", "manage-limits");
+    db.prepare("DELETE FROM synthetic_seed_migrations WHERE version = 'limits-v1'").run();
+    initializeWorkspace(db);
+    assert.equal(db.prepare("SELECT status FROM access_assignments WHERE subject = ? AND case_id = ? AND action = ?")
+      .get("officer-case-001", "SYN-LIMIT-001", "manage-limits").status, "revoked");
   } finally { db.close(); }
 });
 

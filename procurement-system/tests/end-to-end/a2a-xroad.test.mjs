@@ -256,9 +256,10 @@ test("signed A2A over an mTLS Security Server stand-in", async (t) => {
       assert.equal((await officer(f, `/negotiation/${caseId}/procedure`, "officer-case-001", {
         procedure_type: "simple-procedure", documents_published: "yes", documents_reference: "SYN-DOCS",
         negotiation_conditions: "Negotiation may cover the delivery adjustment only, in writing, with every eligible supplier.",
+        rule_context: JSON.stringify((await import("../../src/campaign/fixtures/negotiation.ts")).deliveryRuleContext),
       })).status, 201);
       assert.equal((await officer(f, `/negotiation/${caseId}/envelope`, "officer-case-001", {
-        policy_version: "SYS-001", case_version: "CASE-001", term, baseline: "100", minimum: "100", maximum: "110",
+        policy_version: "RHS-2026-11-v1", case_version: "CASE-001", term, baseline: "100", minimum: "100", maximum: "110",
       })).status, 201);
       assert.equal((await officer(f, `/negotiation/${caseId}/positions`, "officer-case-001", {
         term, value: "105", case_version: "CASE-001",

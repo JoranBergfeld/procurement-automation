@@ -29,6 +29,7 @@ import { initAuth } from "../identity/accounts.ts";
 import { initA2AXRoad } from "../officer-workspace/a2a-xroad.ts";
 import { initProductData } from "../officer-workspace/product-data.ts";
 import { initAgentAssignments } from "../officer-workspace/agent-assignment.ts";
+import { seedNegotiationCases } from "../campaign/fixtures/negotiation.ts";
 
 function seedOnce(db: DatabaseSync, version: string, seed: (database: DatabaseSync) => void): void {
   if (db.prepare("SELECT 1 FROM synthetic_seed_migrations WHERE version = ?").get(version)) return;
@@ -93,6 +94,7 @@ export function initializeWorkspace(db: DatabaseSync): void {
   initRequirements(db);
   initGatewayClients(db);
   initNegotiation(db);
+  seedOnce(db, "negotiation-v1", seedNegotiationCases);
   initEvidenceDelivery(db);
   initReviewApplications(db);
   initEffort(db);

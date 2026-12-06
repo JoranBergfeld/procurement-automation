@@ -40,7 +40,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Buyer clarification disclosure](buyer-clarification-disclosure.md) - conditional; human review, case authority and recipient eligibility need validation before non-synthetic use.
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)
-- [Negotiation policy](negotiation-policy.md)
+- [Negotiation policy](negotiation-policy.md) - conditional, unreviewed assumptions behind the live #142 rules, recorded context, conservative periods, disclosure and fail-closed legacy migration.
 - [Offer geo-confirmation](offer-geo-confirmation.md)
 - [Regional recovery exercise](regional-recovery-exercise.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)

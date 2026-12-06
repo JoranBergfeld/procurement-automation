@@ -659,40 +659,62 @@ in [the assumptions record](../docs/assumptions/negotiation-policy.md).
 
 ### Rules
 
-`src/officer-workspace/negotiation.ts` holds the system rules, the case
+Issue #142 connects `src/officer-workspace/negotiation-rules.ts` to the live
+workspace gate. The canonical `RHS-2026-11-v1` rules cover cited procedures,
+ordinary 2026 value bands, recorded buyer restrictions, multi-term price
+envelopes and conservative synthetic tender periods. They do not establish
+legal permission for real procurement; owner ratification and legal review
+remain pending in #192.
+
+`src/officer-workspace/negotiation.ts` holds the versioned policy storage, case
 records and one deterministic gate.
 
 - **System rules.** `negotiation_policies` stores each version with its
   source identifier, effective date, decision record, legal text link and
-  rules. Every rule carries its citation and says whether it is checked text
-  or an interpretation. The application cannot change a version. `SYS-001`
-  (source `SIM-NEG-001`) and `SYS-002` (source `SIM-NEG-002`) hold the same
-  rules; each synthetic case is bound to one of them.
+  rules. The live gate verifies the stored canonical version against compiled
+  rules and metadata; an edited approval flag cannot enable real use.
+  `SYS-001`/`SIM-NEG-001` and `SYS-002`/`SIM-NEG-002` are compatibility receipt
+  aliases only, mapped to the canonical version for the approved NEG contracts.
 - **Permitted:** the simple procedure, when the published procurement
   documents state the possibility and conditions of negotiation (RHS
   § 125(6)).
-- **Prohibited:** the open and restricted procedures (§ 52(4), § 56(2)).
-- **Not covered, so blocked:** every other procedure type.
+- **Prohibited:** open/restricted procedures and framework/DPS call-off bargaining.
+- **Not covered, so blocked:** other procedures, special regimes, auctions,
+  unknown legal editions, non-synthetic use and mismatched value bands.
 - **Never negotiable:** minimum requirements, award criteria and final offers.
-- **Negotiable term:** `delivery-adjustment-units` only, within 90 to 120.
+- **Negotiable terms:** published commercial terms, including price, restricted
+  by the buyer's rules and the case envelope. Price has no law-derived numeric cap.
 - **Case records.** An officer records the procedure type, whether the
   documents are published, their reference and the stated negotiation
-  conditions. The record is locked once made. The officer then publishes a
+  conditions, plus a `rule_context` JSON record of `procedureStart`,
+  `contractKind`, `buyerType`, `estimatedValueEur`, `tenderDeadline`, versioned
+  `calendar` and `buyerRules`, `publishedTerms` and `termDefinitions`. Estimates
+  are whole EUR net of VAT. Definitions carry each term's kind, public label and
+  unit; optional buyer bounds carry minimum/maximum values.
+  The record is locked once made. The officer then publishes a
   negotiation envelope under a case version identifier. The envelope must use
-  a listed term and stay inside the system bounds. An amendment cites the
-  current version and a reason and may only narrow. The envelope is internal
+  published term and stay inside buyer bounds. An amendment cites the
+  current version and a reason and may only narrow or remove terms, preserving
+  their meaning and baseline. The envelope is internal
   and never shown to suppliers.
 - **Gate.** Every position, whether sent by an officer or drafted by the
   agent, is checked against these records. It never reads a model output or a
   request field for permission.
+- **Periods and restored records.** The synthetic tender floor excludes the
+  start day, adds 15 calendar days (supplies/services) or 25 (works), and rolls
+  the last day forward over weekends and supplied holidays. Negotiation waits
+  until the recorded tender deadline. A separate seven-working-day standstill
+  helper does not control award/signature routes. Context-less legacy records
+  block; missing context can be recorded once. Old-version envelopes without
+  term semantics require a separately reviewed migration, not inferred facts.
 
 | Situation | Block reason |
 |---|---|
 | No effective policy, no procedure record, an uncovered procedure type, unpublished documents or no stated conditions | `unverified negotiation permission` |
-| Open or restricted procedure | `negotiation prohibited in this procedure` |
+| Open/restricted procedure or framework/DPS call-off | `negotiation prohibited in this procedure` |
 | No published envelope | `missing negotiation envelope` |
 | Position outside the case envelope | `published case limit exceeded` |
-| Position outside the system bounds | `system limit exceeded` |
+| Missing/restrictive buyer context, wrong value band or tender deadline not reached | `unverified negotiation permission` |
 | Minimum requirements, award criteria or final offers as the term | `term is not negotiable` |
 | A term that is not in the envelope | `term outside negotiation envelope` |
 | The envelope changed since the position was drafted | `stale negotiation envelope version` |
@@ -707,16 +729,18 @@ continues.
 
 ### Surfaces
 
-The supported cases are `SYN-LIMIT-001` (bound to `SYS-001`), `SYN-LIMIT-002`
-and `SYN-NEG-101` to `SYN-NEG-103` (bound to `SYS-002`). All have the two
-fictional supplier organisations as eligible suppliers.
+Routes work for runtime-created cases with authorized human creators or explicit
+officer grants. Auditor access requires a case-specific grant. Synthetic
+fixtures and receipt aliases live in `src/campaign/fixtures/negotiation.ts`;
+their identifiers never decide eligibility.
 
 | Route | Who | Effect |
 |---|---|---|
 | `GET /cases/{case}/negotiation` | officer | Portal page: rules with citations, case record, forms, positions sent and blocked attempts. |
 | `GET /negotiation/{case}` | officer | The same evidence as JSON. |
-| `POST /negotiation/{case}/procedure` | officer | `procedure_type`, `documents_published` (`yes` or `no`), `documents_reference`, `negotiation_conditions`. Recorded once. |
-| `POST /negotiation/{case}/envelope` | officer | `policy_version`, `case_version`, `term`, `baseline`, `minimum`, `maximum`; an amendment adds `current_case_version` and `reason`. |
+| `POST /negotiation/{case}/procedure` | officer | `procedure_type`, `documents_published` (`yes` or `no`), `documents_reference`, `negotiation_conditions`, `rule_context` JSON. Recorded once. |
+| `POST /negotiation/{case}/context` | officer | Record missing `rule_context` once on a restored legacy procedure record. |
+| `POST /negotiation/{case}/envelope` | officer | Canonical `policy_version`, `case_version`, and `terms` JSON keyed by term with `baseline`, `minimum`, `maximum`; the single-term form remains supported. An amendment adds `current_case_version` and `reason`. |
 | `POST /negotiation/{case}/positions` | officer | `term`, `value`, `case_version`. Sends the position to every eligible supplier or blocks and escalates it. |
 | `POST /negotiation/{case}/close` | officer | Closes negotiation; later positions are blocked. |
 | `GET` / `POST /cases/{case}/negotiation-agent` | officer | Buyer agent runs: `draft` (`term`, `objective`), `approve` or `reject` (`run_id`, `output_hash`, `message_hash`), `apply` (`run_id`), `qualification`. |
@@ -724,7 +748,7 @@ fictional supplier organisations as eligible suppliers.
 | `GET /gateway/cases/{case}/negotiation` | authorised supplier agent through the gateway stub | The same positions, read-only. |
 | `GET /gateway/cases/{case}/correspondence` | authorised supplier agent through the gateway stub | That supplier's side of the correspondence, read-only. |
 | `GET /supplier/cases/{case}/correspondence` | eligible supplier representative with a current grant | That supplier's side of the case: its own questions, the common clarifications and the negotiation positions it received. |
-| `GET /audit/negotiation/{case}` | the case's auditor (`auditor-limit-001`, `auditor-limit-002` or `auditor-negotiation`) | Rules, case record, envelope versions, positions with recipients and approvals, blocked attempts, escalations and workflow steps. |
+| `GET /audit/negotiation/{case}` | the case's recorded auditor | Rules, case record, envelope versions, positions with recipients and approvals, blocked attempts, escalations and workflow steps. |
 | `GET /audit/correspondence/{case}/{supplier}` | the case's auditor | One supplier's side of the correspondence, by organisation or identity, and whether it is eligible. Questions carry the asking identity. The product does not log what an agent read through the gateway. |
 
 A position is one text sent in one transaction to every eligible supplier.
@@ -733,8 +757,10 @@ value. It never contains the envelope, the system bounds or another
 supplier's information. Suppliers have no negotiation reply channel: a
 supplier responds by revising its offer through the existing offer route.
 
-Every position and every blocked attempt records `policy_basis` (`source`,
-`system_version`, `case_version`) and the policy's effective date. Positions
+Every new position and blocked attempt records `policy_basis` (`source`,
+`system_version`, `case_version`) and the separate `governing_rules_version`.
+Position records also retain the policy's effective date. Historical records
+do not receive an inferred governing version. Positions
 also carry `legal_status: synthetic-policy-pending-legal-review`.
 
 ### Buyer agent negotiation task
@@ -875,10 +901,11 @@ export are local mock surfaces, the local evidence directory is not
 protected, and the served model is unverified. Known gaps:
 
 - The campaign has not run these scenarios in a deployed environment.
-- The system takes the officer's procedure record as given. It does not check
-  it against a notice, a register, a value band or a start date, and it
-  computes no tender period or standstill.
-- One term, one term per envelope, and no free-text negotiation messages.
+- The system checks recorded value bands, start dates and conservative tender
+  periods, not their notice/register evidence, aggregation or legal correctness.
+  The calendar and period interpretation are unreviewed; the standstill helper
+  is not wired to award/signature routes.
+- No free-text negotiation messages or legally approved real negotiation.
 - The supplier SDK, the reference supplier agent and the bilingual workspace
   do not yet show negotiation positions.
 - No provider prompt-shield injection test was run for this agent.

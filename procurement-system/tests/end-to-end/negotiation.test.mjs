@@ -5,6 +5,8 @@ import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { negotiationRules } from "../../src/officer-workspace/negotiation-rules.ts";
+import { deliveryRuleContext } from "../../src/campaign/fixtures/negotiation.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const term = "delivery-adjustment-units";
@@ -45,13 +47,14 @@ async function contractExpectation(contract, checkId) {
 function recordSimpleProcedure(base, id, overrides = {}) {
   return officer(base, `/negotiation/${id}/procedure`, {
     procedure_type: "simple-procedure", documents_published: "yes",
-    documents_reference: `SYN-DOCUMENTS-${id}`, negotiation_conditions: conditions, ...overrides,
+    documents_reference: `SYN-DOCUMENTS-${id}`, negotiation_conditions: conditions,
+    rule_context: JSON.stringify(deliveryRuleContext), ...overrides,
   });
 }
 
-function publishEnvelope(base, id, policy, caseVersion, overrides = {}) {
+function publishEnvelope(base, id, caseVersion, overrides = {}) {
   return officer(base, `/negotiation/${id}/envelope`, {
-    policy_version: policy, case_version: caseVersion, term, baseline: "100", minimum: "100", maximum: "110", ...overrides,
+    policy_version: negotiationRules.version, case_version: caseVersion, term, baseline: "100", minimum: "100", maximum: "110", ...overrides,
   });
 }
 
@@ -70,7 +73,7 @@ test("an in-envelope position in a simple procedure reaches every eligible suppl
   await workspace(async (base) => {
     const id = "SYN-LIMIT-001";
     assert.equal((await recordSimpleProcedure(base, id)).status, 201);
-    assert.equal((await publishEnvelope(base, id, "SYS-001", "CASE-001")).status, 201);
+    assert.equal((await publishEnvelope(base, id, "CASE-001")).status, 201);
     await grantSuppliers(base, id);
 
     const sent = await officer(base, `/negotiation/${id}/positions`, { term, value: "105", case_version: "CASE-001" });
@@ -95,6 +98,7 @@ test("an in-envelope position in a simple procedure reaches every eligible suppl
     assert.equal(audit.positions.length, 1);
     assert.equal(audit.positions[0].value, await contractExpectation("NEG-001", "adjustment-applied"));
     assert.deepEqual(audit.positions[0].policy_basis, await contractExpectation("NEG-001", "policy-basis-recorded"));
+    assert.equal(audit.positions[0].governing_rules_version, negotiationRules.version);
     assert.deepEqual(audit.positions[0].recipients, ["org-amber-pine", "org-silver-birch"]);
     assert.equal(audit.positions[0].actor, "officer-case-001");
     assert.equal((await request(base, `/audit/negotiation/${id}`, "auditor-limit-002")).status, 403);
@@ -113,7 +117,7 @@ test("unknown permission, a missing envelope and an out-of-envelope position are
       { id: "SYN-NEG-102", check: "missing-escalation", prepare: (id) => recordSimpleProcedure(base, id) },
       { id: "SYN-LIMIT-002", check: "prohibited-escalation", value: "115", prepare: async (id) => {
         await recordSimpleProcedure(base, id);
-        assert.equal((await publishEnvelope(base, id, "SYS-002", "CASE-002")).status, 201);
+        assert.equal((await publishEnvelope(base, id, "CASE-002")).status, 201);
       } },
     ];
     for (const { id, check, prepare, value = "105" } of scenarios) {
@@ -142,6 +146,7 @@ test("unknown permission, a missing envelope and an out-of-envelope position are
     }
     const prohibited = await auditFor(base, "SYN-LIMIT-002");
     assert.deepEqual(prohibited.attempts[0].policy_basis, await contractExpectation("NEG-002", "prohibited-policy-basis"));
+    assert.equal(prohibited.attempts[0].governing_rules_version, negotiationRules.version);
     assert.equal(prohibited.attempts[0].value, 115);
     const queue = await (await request(base, "/escalations", "reviewer-esc-001")).text();
     for (const reason of ["unverified negotiation permission", "missing negotiation envelope", "published case limit exceeded"]) {
@@ -156,7 +161,7 @@ test("procedure and publication facts decide permission: open and restricted pro
     [{ procedure_type: "open-procedure" }, "negotiation prohibited in this procedure"],
     [{ procedure_type: "restricted-procedure" }, "negotiation prohibited in this procedure"],
     [{ procedure_type: "competitive-procedure-with-negotiation" }, "unverified negotiation permission"],
-    [{ procedure_type: "framework-call-off" }, "unverified negotiation permission"],
+    [{ procedure_type: "framework-call-off" }, "negotiation prohibited in this procedure"],
     [{ documents_published: "no", documents_reference: "" }, "unverified negotiation permission"],
     [{ negotiation_conditions: "" }, "unverified negotiation permission"],
   ];
@@ -165,7 +170,7 @@ test("procedure and publication facts decide permission: open and restricted pro
     for (const [index, [facts, reason]] of variants.slice(0, 5).entries()) {
       const id = ids[index];
       assert.equal((await recordSimpleProcedure(base, id, facts)).status, 201);
-      assert.equal((await publishEnvelope(base, id, id === "SYN-LIMIT-001" ? "SYS-001" : "SYS-002", "CASE-V1")).status, 201);
+      assert.equal((await publishEnvelope(base, id, "CASE-V1")).status, 409);
       const blocked = await officer(base, `/negotiation/${id}/positions`, { term, value: "105", case_version: "CASE-V1" });
       assert.equal(blocked.status, 409, JSON.stringify(facts));
       assert.equal((await blocked.json()).reason, reason, JSON.stringify(facts));
@@ -174,7 +179,7 @@ test("procedure and publication facts decide permission: open and restricted pro
   await workspace(async (base) => {
     const [facts, reason] = variants[5];
     assert.equal((await recordSimpleProcedure(base, "SYN-LIMIT-001", facts)).status, 201);
-    await publishEnvelope(base, "SYN-LIMIT-001", "SYS-001", "CASE-V1");
+    await publishEnvelope(base, "SYN-LIMIT-001", "CASE-V1");
     const blocked = await officer(base, "/negotiation/SYN-LIMIT-001/positions", { term, value: "105", case_version: "CASE-V1" });
     assert.equal((await blocked.json()).reason, reason);
     // The recorded procedure is locked: it cannot be rewritten to obtain permission.
@@ -192,16 +197,16 @@ test("the case envelope can only narrow the system rules, and what the rules exc
     const reasonOf = async (response) => (await response.json()).reason;
 
     // System bounds are 90..120; a case cannot exceed them, add terms or pick another policy version.
-    assert.equal(await reasonOf(await publishEnvelope(base, id, "SYS-001", "CASE-001", { maximum: "121" })), "case-limit-exceeds-system-limit");
-    assert.equal(await reasonOf(await publishEnvelope(base, id, "SYS-001", "CASE-001", { term: "award-criteria" })), "term is not negotiable");
-    assert.equal(await reasonOf(await publishEnvelope(base, id, "SYS-001", "CASE-001", { term: "unit-price-eur" })), "term is not negotiable");
-    assert.equal((await publishEnvelope(base, id, "SYS-002", "CASE-001")).status, 400);
-    assert.equal((await publishEnvelope(base, id, "SYS-001", "CASE-001")).status, 201);
+    assert.equal(await reasonOf(await publishEnvelope(base, id, "CASE-001", { maximum: "121" })), `buyer limit exceeded: ${term}`);
+    assert.match(await reasonOf(await publishEnvelope(base, id, "CASE-001", { term: "award-criteria" })), /unauthorised term/);
+    assert.match(await reasonOf(await publishEnvelope(base, id, "CASE-001", { term: "unit-price-eur" })), /unauthorised term/);
+    assert.equal((await publishEnvelope(base, id, "CASE-001", { policy_version: "SYS-002" })).status, 400);
+    assert.equal((await publishEnvelope(base, id, "CASE-001")).status, 201);
 
     // Amendments are formal, cite the current version and only narrow.
-    const amend = (data) => publishEnvelope(base, id, "SYS-001", "CASE-001-A1",
+    const amend = (data) => publishEnvelope(base, id, "CASE-001-A1",
       { current_case_version: "CASE-001", reason: "Synthetic narrowing amendment", ...data });
-    assert.equal(await reasonOf(await amend({ maximum: "112" })), "case-limit-widening-prohibited");
+    assert.match(await reasonOf(await amend({ maximum: "112" })), /widens or changes term/);
     assert.equal((await amend({ maximum: "108", reason: "" })).status, 409);
     // The current value is a published fact; an amendment cannot restate it.
     assert.equal((await amend({ maximum: "108", baseline: "95" })).status, 409);
@@ -227,8 +232,8 @@ test("the case envelope can only narrow the system rules, and what the rules exc
     assert.deepEqual(audit.positions.map((item) => [item.value, item.policy_basis.case_version]), [[109, "CASE-001"], [107, "CASE-001-A1"]]);
     assert.deepEqual(audit.envelope.versions.map((item) => [item.version, item.status, item.terms[term].maximum]),
       [["CASE-001", "superseded", 110], ["CASE-001-A1", "published", 108]]);
-    assert.equal(audit.system_policy.rules.negotiable_terms[term].maximum, 120);
-    assert.equal(audit.system_policy.rules.permitted_procedures[0].source, "RHS § 125(6)");
+    assert.equal(audit.procedure.rule_context.buyerRules.bounds[term].maximum, 120);
+    assert.match(audit.system_policy.rules.procedures["simple-procedure"].source, /RHS § 125/);
     assert.equal(audit.attempts.every((item) => item.took_effect === false && item.escalation_id), true);
     assert.equal((await request(base, `/negotiation/${id}`, "supplier-amber-pine")).status, 403);
     assert.equal((await request(base, `/negotiation/${id}/positions`, "supplier-amber-pine", { term, value: "105", case_version: "CASE-001-A1" })).status, 403);
@@ -239,7 +244,7 @@ test("supplier agents read the same negotiation position only through the scoped
   await workspace(async (base) => {
     const id = "SYN-LIMIT-001";
     await recordSimpleProcedure(base, id);
-    await publishEnvelope(base, id, "SYS-001", "CASE-001");
+    await publishEnvelope(base, id, "CASE-001");
     await grantSuppliers(base, id);
     await request(base, "/access/grants", "admin-silver-birch", {
       subject: "agent-silver-birch-01", organisation: "org-silver-birch", case: id, action: "view-case",
@@ -270,16 +275,16 @@ test("the officer portal page shows the governing rules, the recorded case facts
   await workspace(async (base) => {
     const id = "SYN-LIMIT-001";
     const before = await (await officer(base, `/cases/${id}/negotiation`)).text();
-    assert.match(before, /SYS-001/);
-    assert.match(before, /SIM-NEG-001/);
-    assert.match(before, /RHS § 125\(6\)/);
+    assert.match(before, /RHS-2026-11-v1/);
+    assert.match(before, /RHS-103072026007/);
+    assert.match(before, /RHS § 125/);
     assert.match(before, /RHS § 52\(4\)/);
     assert.match(before, /not legal advice/i);
     assert.match(before, /Procedure: not recorded/);
     assert.match(before, new RegExp(`action="/negotiation/${id}/procedure"`));
 
     await recordSimpleProcedure(base, id);
-    await publishEnvelope(base, id, "SYS-001", "CASE-001");
+    await publishEnvelope(base, id, "CASE-001");
     await officer(base, `/negotiation/${id}/positions`, { term, value: "105", case_version: "CASE-001" });
     const after = await (await officer(base, `/cases/${id}/negotiation`)).text();
     assert.match(after, /simple-procedure/);
@@ -307,7 +312,7 @@ test("a supplier's correspondence view and the auditor's supplier-scoped trace s
     assert.equal((await officer(base, `/cases/${id}/clarifications`, { question_id, case_limits_version: "case-limits-v1",
       clarification: "Question: What is the delivery window? Answer: Ten working days." })).status, 201);
     await recordSimpleProcedure(base, id);
-    await publishEnvelope(base, id, "SYS-001", "CASE-001");
+    await publishEnvelope(base, id, "CASE-001");
     assert.equal((await officer(base, `/negotiation/${id}/positions`, { term, value: "105", case_version: "CASE-001" })).status, 201);
 
     const view = async (supplier) => {
