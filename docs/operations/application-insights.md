@@ -129,7 +129,11 @@ synthetic-user-journey availability probe remains a platform/access prerequisite
 
 Severity 2, no heartbeat for 10 minutes in any declared always-on region.
 Heartbeat is every minute. Disabled when `minReplicas=0` (default test);
-manually disable during planned stops and re-enable after recovery. Check
+manually disable during planned stops and re-enable after recovery. The
+query returns nothing for 30 minutes after each deployment of the monitoring
+module (`deployedAt` grace): a replaced or first replica's gap is expected,
+not an outage. A real outage starting inside that window is reported late.
+Check
 revision health, ingestion cap and fixed `monitoring.export.failed`,
 `monitoring.sdk.failed`/`monitoring.sdk.warning` console events. An exporter
 failure must not cause a business retry or discard persisted procurement state.
@@ -144,24 +148,53 @@ included in the component cap. This is not a guaranteed currency ceiling.
 
 ### controlled-drill
 
-Severity 4, test only, same 10%/20-call dependency threshold, filtered to explicit
-drill spans. The private manual job calls a loopback 503 stub 20 times, never the
-real model or business endpoints. Other rules exclude drill telemetry.
+Severity 4, test only. Each drilled live rule has a test-only twin that
+evaluates the same Bicep rule body (one shared variable) over drill-marked
+telemetry only; every live rule excludes drill telemetry. A drill proves
+the live rule's logic on real span shapes without paging through it.
+
+| Twin | Live rule body | `MONITORING_DRILL_SCENARIO` | Drill (loopback stubs only) |
+|---|---|---|---|
+| `controlled-drill` | `dependency-failures` | `dependency-failures` (default) | 20 inference-client calls to a 503 stub |
+| `controlled-drill-latency` | `agent-latency` | `agent-latency` | 20 real `runAgent` runs; the stub answers validly after 62 s |
+| `controlled-drill-stuck` | `agent-stuck` | `agent-stuck` | a real `runAgent` run against a stub that never answers; the job exits after exporting `agent.started`, as a killed replica would |
+| `controlled-drill-availability` | `request-failures` | `request-failures` | 20 `GET /cases` through the real request wrapper to a 503 handler |
+
+Scenarios are isolated by span shape: latency runs and their dependencies
+succeed, the stuck run ends no span, and the dependency and availability
+drills make no agent run. The stuck twin uses a 30-minute window so it
+resolves once the abandoned run ages out; it fires once the run exceeds its
+100-second execution budget. `missing-heartbeat` has no test drill: the rule
+is disabled in test (`minReplicas=0`). Its evidence is the natural fire and
+resolve after a deployment in qualification or prod-sim (see below).
 
 After approved test promotion:
 
 ```powershell
-az containerapp job start --subscription <subscription> --resource-group rg-procurement-test-synthetic --name job-procurement-tst-pri-monitor
+npm run monitoring:drill -- --subscription <subscription> --scenario agent-latency --execute
 ```
 
-Wait for successful job completion, at least 20 failed drill dependencies,
-an Azure Monitor Fired instance and then Resolved after the five-minute window
-empties (stateful resolution can require several evaluation periods). Record
-timestamps, job execution, alert instance and immutable release digest.
-Confirm human email receipt separately with the owner; sending or an alert
-instance is not proof of receipt. The drill's stateful alert prevents repeated
-pages while continuously firing; assess duplicate behaviour with actual alert
-history, not an assumption.
+The script starts the private job with a scenario override and polls Azure
+Monitor until the twin's alert instance is Fired and then Resolved (stateful
+resolution can take several evaluation periods; default timeout 45 minutes).
+Without `--execute` it prints the plan only. Record the printed timestamps,
+job execution, alert instance and immutable release digest. Confirm human
+email receipt separately with the owner; sending or an alert instance is not
+proof of receipt. Stateful alerts prevent repeated pages while continuously
+firing; assess duplicates from actual alert history.
+
+### Healthy and idle noise check
+
+```powershell
+npm run monitoring:noise-check -- --subscription <subscription> --environment test --time-range 1d
+```
+
+Runs every enabled live rule's deployed query over its own window and lists
+live alert instances in the look-back range (`1h`, `1d` or `7d`). It exits
+non-zero if any live rule returns violating rows, fails to query or fired.
+Drill twins and disabled rules are excluded. Run it after idle periods and
+after healthy campaigns; it is evidence for, not a substitute for, owner
+noise acceptance.
 
 ### cross-region-failures
 
@@ -185,14 +218,44 @@ telemetry and missing-heartbeat independently before calling an incident
 recovered. Query failures and missing cross-workspace permissions are not
 healthy results. Use the local workbook if the other workspace is unavailable.
 
-Before acceptance, run the exact deployed KQL in each workspace, then use an
-approved isolated fault plan to exercise each component, transition, recovery,
-action-group receipt and SRE intake. The current model has no individual
-component probes for SQL, failover group, Key Vault, X-Road, evidence registry
-or Fabric, and has no recurring private flow probes. Do not simulate coverage
-by mutating real procurements or scheduling the existing record-writing journey.
-The 24/7 contracted operations destination and named on-call rota remain owner
-actions; the interim email is not proof of receipt or round-the-clock staffing.
+Before acceptance, run the exact deployed KQL in each workspace and the fault
+drills below, then verify action-group receipt and SRE intake. Do not simulate
+coverage by mutating real procurements or scheduling the existing
+record-writing journey. The 24/7 contracted operations destination and named
+on-call rota remain owner actions; the interim email is not proof of receipt or
+round-the-clock staffing.
+
+#### Probes
+
+Each region's health-probe job (`HEALTH_PROBE_JOB_NAMES` output) runs every
+five minutes. It probes SQL, the failover group, Key Vault and the evidence
+registry, and in always-on environments `/healthz` and one read of each core
+flow. Its results appear as `component.probe` and `flow.probe` dependencies
+with a coded `probe.reason`. A `not-configured` outcome shows as `not-deployed` (X-Road, Fabric refresh, and the
+failover group in single-region test) is ignored by the rollup. In test, the
+schedule doesn't wake the app, so the flows stay unknown. To probe them once,
+start the job with `HEALTH_PROBE_FLOWS=true`.
+
+#### Drills
+
+Test only. The operator needs rights to start the Container Apps job and to
+read Log Analytics and alerts; this work grants none. The plan reads only; `--execute` runs each
+drill in turn and records a JSON-lines log:
+
+```powershell
+cd procurement-system
+node scripts/health-drills.mjs --subscription <subscription>                    # plan
+node scripts/health-drills.mjs --subscription <subscription> --execute         # every component
+node scripts/health-drills.mjs --subscription <subscription> --execute --flows # and every flow
+node scripts/health-drills.mjs --subscription <subscription> --execute --entities key-vault
+```
+
+A drill passes when two faulted probe failures reach Log Analytics, the
+unhealthy alert fires, and it resolves after recovery. Each drill takes about
+15 to 30 minutes. A drill doesn't start while the unhealthy alert is already
+firing, and the run stops at the first failure. Check human receipt of each
+fired alert separately. Drills of X-Road, Fabric refresh and the single-region
+failover group prove only the path from a failure to the alert.
 
 ## Regional failover verification
 
@@ -304,11 +367,31 @@ Record evidence without connection strings, notification addresses or payloads.
 - Observed noise: `missing-heartbeat` fires once on an environment's first
   monitored deployment, because no heartbeat exists before first ingestion.
   It fired in qualification from 10:24:43Z to 10:40:43Z, and in prod-sim at
-  10:38:54Z while its query already returned zero rows. Treat this as a
-  candidate for owner noise acceptance or a bootstrap grace period.
-- Not yet observed live: `agent.started`/`agent.run`/model-dependency spans
-  from a real scripted or model-driven agent run. The promotion journey made no
-  agent run, so cross-span correlation is proven only by tests.
+  10:38:54Z while its query already returned zero rows. The later standby-region
+  deployment repeated this: qualification `sby-missing-heartbeat` from 12:07:50Z
+  to 12:28:55Z, and prod-sim `sby-missing-heartbeat` from 12:19:51Z to 12:40:55Z.
+  Every post-deployment fire lasted 16 to 21 minutes and resolved on its own.
+  This led to the 30-minute post-deployment grace (see `missing-heartbeat`).
+- Live agent-to-model correlation verified on 2026-12-06: test tender campaign
+  execution `job-procurement-tst-pri-tenders-gnlkjjj` (`open-two-suppliers`,
+  13:04:43Z to 13:07:46Z, Succeeded) produced 12 non-drill `agent.run` spans:
+  requirement-structuring 2, buyer-clarification 2, evaluation 6 and
+  audit-transparency 2, all `proposed`. Each has a `model.dependency` child
+  in the same operation whose `ParentId` is the run span id (12 of 12).
+- Healthy and idle noise check (`npm run monitoring:noise-check`, 1-day
+  look-back) on 2026-12-06, after the campaign above:
+  - Test at 13:28Z: all 8 enabled live rules returned 0 rows and no live
+    alert fired. Exit 0.
+  - Qualification at 13:32Z: all 16 primary and standby rules returned 0 rows.
+    The only fired instances in the look-back were the post-deployment
+    `missing-heartbeat` fires above.
+  - Prod-sim at 13:39Z: all 16 primary and standby rules returned 0 rows.
+    The only fired instances in the look-back were the post-deployment
+    `missing-heartbeat` fires above.
+- Latency, stuck and availability twin drills, and the heartbeat grace, need
+  this change merged and promoted before they can run live. Afterwards, run
+  `npm run monitoring:drill -- --subscription <id> --scenario <s> --execute`
+  for each scenario in test.
 - Owner ratification of catalogue/destination/retention/cost, human email
-  receipt, latency/stuck/availability fault drills and full healthy/idle
-  noise acceptance: pending. Do not close #131 solely on the smoke drill.
+  receipt and noise acceptance: pending (#192). Do not close #131 solely on
+  the drills.

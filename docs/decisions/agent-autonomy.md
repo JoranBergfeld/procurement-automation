@@ -3,8 +3,10 @@
 **Status:** Decision for the synthetic pilot and proposed production targets,
 made under the repository owner's delegation for
 [#143](https://github.com/JoranBergfeld/procurement-automation/issues/143).
-Pending owner ratification and qualified legal review. This is not legal advice,
-a compliance determination, qualification or authorisation for real procurement.
+Pending owner ratification. Work proceeds on documented classification and
+oversight assumptions without depending on legal or operational review. This
+is not legal advice, a compliance determination, qualification or authorisation
+for real procurement.
 
 ## Decision: one project scale
 
@@ -31,17 +33,17 @@ need their own access, privacy and operational safeguards.
 
 The pilot means the existing **synthetic** implementation. The same
 conservative target is proposed for production, not approved for deployment.
-Any increase in authority needs a new decision, qualification and applicable
-legal and owner approvals.
+Any increase in authority needs a new decision and qualification. This
+decision does not grant or waive any applicable legal or owner approvals.
 
 | Agent or task | Observed pilot authority and target | Proposed production target |
 |---|---|---|
 | Requirement Structuring | L2: propose requirements and notice content; an officer accepts the exact proposal before unapproved drafts are applied. Separate requirements and publication approvals still apply. | L2, with meaningful human review and the same separate decisions. |
 | Buyer clarification | L2: propose only the human-reviewed common text for a synthetic question and case version; an officer approves the exact output before distribution to eligible suppliers. Unsupported disclosures fail closed. See the [clarification decision](buyer-clarification-agent.md). | L2; broader answers need an approved disclosure policy and grounding. |
-| Buyer negotiation | L2: propose a structured position within the synthetic policy and envelope; an officer approves both output and rendered message before sending. The agent cannot accept terms or award. | L2; procedure coverage and negotiation rules remain with [#142](https://github.com/JoranBergfeld/procurement-automation/issues/142) and qualified legal review. |
+| Buyer negotiation | L2: propose a structured position within the synthetic policy and envelope; an officer approves both output and rendered message before sending. The agent cannot accept terms or award. | L2; procedure coverage and negotiation rules remain with [#142](https://github.com/JoranBergfeld/procurement-automation/issues/142). |
 | Evaluation | L2: propose an offer assessment or comparison rationale. An officer approves application and separately decides eligibility, scores and award; AI flags exclude nobody. | L2; the officer retains those decisions. Placeholder pilot criteria and uncertain assessments are not production evaluation evidence. |
 | Audit & Transparency | L2: propose an extractive, cited summary for authorised internal staff. A human approves its publication; integrity and completeness remain unknown. No agent-generated summary is autonomously published to suppliers, reviewers, courts or the public. | L2 with the same boundary unless a new reviewed decision changes it. |
-| Reference supplier agent | L3 for a scoped clarification question under a `view-case` grant, without per-question approval; L2 for offer submission through its Agent Framework approval flow. | The same targets for the reference agent only, subject to supplier authority, legal review and the [#144](https://github.com/JoranBergfeld/procurement-automation/issues/144) integration work. |
+| Reference supplier agent | L3 for a scoped clarification question under a `view-case` grant, without per-question approval; L2 for offer submission through its Agent Framework approval flow. | The same targets for the reference agent only, subject to supplier authority and the [#144](https://github.com/JoranBergfeld/procurement-automation/issues/144) integration work. |
 
 An independent supplier controls its own agent; the government platform cannot
 assign or attest its internal level. In particular, the lower-level local SDK
@@ -80,22 +82,23 @@ confidentiality or create legal authority to disclose.
   classification depends on the system's intended purpose and applicable
   criteria. The [legal evidence](../research/autonomy-levels-legal-evidence.md)
   records the amended timetable and disclosure provisions. Public procurement
-  is not classified here. If high-risk rules
-  apply, the Article 14 human-oversight and Article 26 deployer duties need
-  assessment; a software approval gate is not proof of meaningful oversight.
-  Article 50 transparency duties also require a use-specific applicability
-  assessment. The [classification](../assumptions/ai-act-classification.md)
-  and [oversight](../assumptions/agent-autonomy.md) assumptions remain open.
+  is not legally classified here. The
+  [classification assumption](../assumptions/ai-act-classification.md)
+  treats the use as high-risk for planning, not as a legal finding. Article 14
+  human-oversight and Article 26 deployer duties apply only where relevant;
+  a software approval gate is not proof of meaningful oversight. Article 50
+  transparency duties also remain use-specific. The
+  [oversight assumption](../assumptions/agent-autonomy.md) is unvalidated.
 - Procurement transparency and confidentiality are both relevant; neither
   blanket secrecy nor blanket publication is a legal conclusion. The
   [negotiation policy](negotiation-policy.md), #42 and
   [evidence-delivery research](../research/review-evidence-delivery.md)
-  identify procedure-specific disclosure, record and review questions for
-  qualified Estonian legal review.
+  identify procedure-specific disclosure, record and review questions that
+  remain unverified; none of these records establishes a legal conclusion.
 - Synthetic authentication, local inference tests and simulated signatures do
   not establish production identity, independent assurance or actual human
-  capacity to review. Production qualification and legal/records approval
-  remain prerequisites, not consequences of the target level.
+  capacity to review. Production qualification is separate from the target
+  level, and the assumptions do not establish or waive legal or records duties.
 
 ## Remaining differences and consequences
 
@@ -114,10 +117,12 @@ confidentiality or create legal authority to disclose.
   lower-level SDK with the appropriate grant. Whether production should
   require a platform-verifiable supplier approval is unresolved; no such
   guarantee is claimed here.
-- Approvals, review capacity, classification, lawful disclosure timing and
-  recipients, and production qualification need owner and qualified
-  legal/operational review. The [oversight assumption](../assumptions/agent-autonomy.md)
-  records the validation trigger.
+- Review capacity, classification, lawful disclosure timing and recipients,
+  and production qualification remain unverified. Work continues on the
+  documented assumptions without waiting for legal or operational review;
+  those assumptions are not approvals. The
+  [oversight assumption](../assumptions/agent-autonomy.md) records its
+  validation trigger.
 
 ## Boundary tests
 
