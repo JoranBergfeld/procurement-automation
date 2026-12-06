@@ -14,6 +14,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 
 ## Current records
 
+- [Personal-data release](personal-data-release.md) - conditional; accountable authority and future approval-verification mechanism remain unknown.
 - [Entra sign-in](entra-sign-in.md)
 - [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; Sandbox Entra ingestion validated in all three environments, thresholds and noise await owner acceptance.
 - [Front Door origin](front-door-origin.md)

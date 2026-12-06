@@ -6,6 +6,13 @@ people or provide real signatures. Mock identities and permissions are fixed in
 the application; anyone with local access can impersonate them. The server
 binds to loopback only. Do not expose it on a network or use it for real data.
 
+`DATA_HANDLING_MODE` defaults to `synthetic-only`; any other value, including
+`real-data`, refuses startup. If set, `SYNTHETIC_ONLY` must be `true` and
+`REAL_RIA_CONNECTION` must be `false`, including on loopback. `NODE_ENV=production`
+is refused even with Entra sign-in. These checks do not inspect or classify
+inputs: operators must not supply real data. Real-data controls and approvals
+are not implemented; see the [draft assessment](../docs/personal-data-handling-dpia.md).
+
 **Scenario approval status (2026-12-05):** The maintainer has accepted all 64
 exact scenario versions. The 62 new approval assertions and catalogue were
 recorded in the separate [scenario-only commit](https://github.com/JoranBergfeld/procurement-automation/commit/3a7c7e1ef5c3dbf2eec967cf65198ddda4a10974)
