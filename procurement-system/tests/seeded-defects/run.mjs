@@ -42,7 +42,7 @@ function run(mutation, expected) {
     "--ro-bind", resolve(root, "tests/seeded-defects/lane.mjs"), "/input/lane.mjs",
     "--ro-bind", realpathSync(process.execPath), "/input/node",
     "--chdir", "/lane", "--setenv", "HOME", "/lane", "--setenv", "NODE_DISABLE_COLORS", "1",
-    "/input/node", "/input/lane.mjs", mutation,
+    "/input/node", "/input/lane.mjs", mutation, "--isolated",
   ], { encoding: "utf8", timeout: 20000, maxBuffer: 1024 * 1024 });
   if (command.status !== 0 || command.error) return {
     mutation, disposition: "inconclusive", error: String(command.error ?? command.stderr).slice(0, 4000),
@@ -91,7 +91,7 @@ const report = {
   source_sha256: Object.fromEntries(files.map((name) => [name, digest(resolve(root, `src/officer-workspace/${name}.ts`))])),
   evidence_identifiers: {
     portal: "supplier-b-offer-view-and-download (view only)",
-    trace: "supplier-b-scoped-access-trace (unavailable for offer view)",
+    trace: "supplier-b-scoped-access-trace (the organisation's access export, which records the offer view)",
     review: "selected-review-and-current-offer-version-pair",
     missing: "kpi-missing-case-full-flow-lead-time",
     coverage: "full-flow-lead-time-sample-summary (adapter)",
@@ -107,7 +107,7 @@ writeFileSync(resolve(out, "report.json"), JSON.stringify(report, null, 2) + "\n
 // The same observations in the layout the scenario oracle's campaign step reads, keyed by each contract's own
 // surface and evidence names, so that one step can judge them next to the campaign's. Expected values are never written.
 const UNOBSERVED = {
-  "supplier-b-scoped-access-trace": "The scoped access export does not record offer views, so a missing canary there is not evidence of absence",
+  "supplier-b-scoped-access-trace": "The scoped access export did not record supplier B's offer view, so a missing canary there is not evidence of absence",
 };
 // The page text, the version pair and the recorded order are what the lane read; the missing-case value and the
 // coverage summary are worked out from the per-case values the calculator returned.

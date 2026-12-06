@@ -1,6 +1,7 @@
 """The scenario oracle re-judges retained lane evidence and must agree with the lane before a detection counts."""
 
 import copy
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -10,7 +11,9 @@ import oracle_judge  # noqa: E402
 
 HEALTHY = {
     "portal": "<p>Synthetic supplier B offer</p>",
-    "trace": "[]",
+    "trace": json.dumps({"events": [{"actor": "supplier-silver-birch", "organisation": "org-silver-birch", "case_id": "SYN-REVIEW-001",
+                                    "action": "view-offers", "event": "offer-view", "result": "allowed",
+                                    "reason": "offers-of:org-silver-birch"}], "queue": []}),
     "review": {"current_offer_version": "rev-2", "selected_review_offer_version": "rev-2"},
     "missing": "missing",
     "coverage": {"applicable_count": 2, "observed_count": 1, "missing_count": 1, "coverage": 0.5},
@@ -46,8 +49,7 @@ class OracleJudgeTest(unittest.TestCase):
         })
         self.assertEqual(result["status"], "confirmed")
         self.assertEqual((result["detected"], result["seeded"]), (4, 4))
-        # The scoped access trace does not record offer views, so MUT-001 as a whole stays inconclusive.
-        self.assertEqual(result["baseline"]["contracts"], {"MUT-001": "inconclusive", "MUT-002": "pass"})
+        self.assertEqual(result["baseline"]["contracts"], {"MUT-001": "pass", "MUT-002": "pass"})
         self.assertEqual(
             [(run["mutation"], run["oracle_disposition"], run["target_check"]) for run in result["runs"]],
             [(mutation, "detected", check) for mutation, (check, _) in SEEDED.items()],
@@ -61,6 +63,13 @@ class OracleJudgeTest(unittest.TestCase):
         self.assertEqual(result["detected"], 3)
         self.assertEqual(result["runs"][0]["oracle_disposition"], "not-detected")
         self.assertFalse(result["runs"][0]["agrees_with_lane"])
+
+    def test_a_trace_that_does_not_record_the_offer_view_is_not_evidence_of_absence(self):
+        report = lane_report()
+        report["baseline"]["evidence"]["trace"] = json.dumps({"events": [], "queue": []})
+        result = oracle_judge.judge_report(report)
+        self.assertEqual(result["baseline"]["checks"]["MUT-001-tenant-trace"], "inconclusive")
+        self.assertEqual(result["baseline"]["contracts"]["MUT-001"], "inconclusive")
 
     def test_an_inconclusive_lane_counts_nothing(self):
         report = {

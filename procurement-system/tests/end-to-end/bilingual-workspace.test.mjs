@@ -28,6 +28,12 @@ test("bilingual officer and supplier journeys preserve exact versions and author
     const officer = await login("officer-case-001");
     const landing = await (await fetch(`${base}/workspace`)).text();
     assert.match(landing, /<html lang="et"/);
+    // Each language has its own control, named in that language, so choosing one is a single action.
+    assert.match(landing, /<button name="language" value="et" lang="et" aria-current="true">Eesti<\/button>/);
+    assert.match(landing, /<button name="language" value="en" lang="en">English<\/button>/);
+    assert.doesNotMatch(landing, /<select/);
+    const english = await fetch(`${base}/workspace`, { headers: { cookie: "workspace_locale=en" } });
+    assert.match(await english.text(), /<button name="language" value="en" lang="en" aria-current="true">English<\/button>/);
     // A visitor who has not entered yet is offered no role navigation, and a refused page always leads back to the start.
     assert.doesNotMatch(landing, /href="\/workspace\/(officer|supplier)"/);
     for (const role of ["officer", "supplier"]) {
@@ -53,7 +59,15 @@ test("bilingual officer and supplier journeys preserve exact versions and author
       assert.match(draft, /<nav[^>]*>.*<a href="\/workspace">/s);
       assert.match(draft, new RegExp(`<html lang="${locale}"`));
       assert.match(draft, locale === "et" ? /Paranda kogust/ : /Correct quantity/);
-      assert.equal((await request(`/cases/${reference}/edit`, officer, { version: `CASE-${number}-REQ-V1`, quantity: "12", workspace: "1" }, locale)).headers.get("location"), path);
+      // After a successful action the page puts keyboard focus on its outcome; an ordinary visit leaves focus alone.
+      // The address does not change; a one-time marker travels with the redirect and is used up by the next page.
+      const saved = await request(`/cases/${reference}/edit`, officer, { version: `CASE-${number}-REQ-V1`, quantity: "12", workspace: "1" }, locale);
+      assert.equal(saved.headers.get("location"), path);
+      assert.match(saved.headers.get("set-cookie"), /^workspace_outcome=saved;/);
+      const afterSaving = await request(path, `${officer}; workspace_outcome=saved`, undefined, locale);
+      assert.match(afterSaving.headers.get("set-cookie"), /^workspace_outcome=; .*Max-Age=0/);
+      assert.match(await afterSaving.text(), /<p role="status" tabindex="-1" autofocus>/);
+      assert.doesNotMatch(await (await request(path, officer, undefined, locale)).text(), /autofocus/);
       const stale = await request(`/cases/${reference}/approve`, officer, { version: `CASE-${number}-REQ-V1`, workspace: "1" }, locale);
       assert.equal(stale.status, 409);
       // Changing language on a refusal page must lead back to a page that exists.
@@ -61,7 +75,15 @@ test("bilingual officer and supplier journeys preserve exact versions and author
       assert.match(stalePage, new RegExp(`name="return" value="${path}"`));
       // The way on from a refusal says where it leads: to the version that is current now.
       assert.match(stalePage, new RegExp(`<a href="${path}">${locale === "et" ? "Ava kehtiv versioon" : "Open the current version"}</a>`));
-      assert.equal((await request(`/cases/${reference}/approve`, officer, { version: `CASE-${number}-REQ-V2`, workspace: "1" }, locale)).status, 303);
+      // A refusal gives the one reason that applies, not every reason there could be.
+      assert.match(stalePage, locale === "et" ? /<h1>Nõudeid on vahepeal muudetud\. Sinu toimingut ei tehtud\.<\/h1>/
+        : /<h1>The requirements were changed in the meantime\. Your action was not carried out\.<\/h1>/);
+      const approvedNow = await request(`/cases/${reference}/approve`, officer, { version: `CASE-${number}-REQ-V2`, workspace: "1" }, locale);
+      assert.deepEqual([approvedNow.status, approvedNow.headers.get("location")], [303, path]);
+      assert.match(approvedNow.headers.get("set-cookie"), /^workspace_outcome=approved;/);
+      const again = await request(`/cases/${reference}/approve`, officer, { version: `CASE-${number}-REQ-V2`, workspace: "1" }, locale);
+      assert.equal(again.status, 409);
+      assert.match(await again.text(), locale === "et" ? /<h1>See versioon on juba kinnitatud\.<\/h1>/ : /<h1>This version is already approved\.<\/h1>/);
       assert.match(await (await request(path, officer, undefined, locale)).text(), locale === "et" ? /Kinnitatud/ : /Approved/);
       const audit = await (await request(`/audit/cases/${reference}`, await login(`auditor-case-${number}`))).json();
       assert.equal(audit.requirements.approval.version_id, `CASE-${number}-REQ-V2`);
@@ -88,7 +110,10 @@ test("bilingual officer and supplier journeys preserve exact versions and author
       const content_hash = /name="content_hash" value="([a-f0-9]+)"/.exec(html)[1];
       assert.equal((await request(`${path}/sign`, supplier, { version, content_hash: "stale" }, locale)).status, 409);
       assert.doesNotMatch(await (await request(path, supplier, undefined, locale)).text(), /Allkirjastamine simuleeritud|Signing simulated/);
-      assert.equal((await request(`${path}/sign`, supplier, { version, content_hash }, locale)).status, 303);
+      const signedNow = await request(`${path}/sign`, supplier, { version, content_hash }, locale);
+      assert.deepEqual([signedNow.status, signedNow.headers.get("location")], [303, path]);
+      assert.match(signedNow.headers.get("set-cookie"), /^workspace_outcome=signed;/);
+      assert.match(await (await request(path, `${supplier}; workspace_outcome=signed`, undefined, locale)).text(), /<p role="status" tabindex="-1" autofocus>/);
       assert.match(await (await request(path, supplier, undefined, locale)).text(), locale === "et" ? /Allkirjastamine simuleeritud/ : /Signing simulated/);
       const audit = await (await request(`/audit/workspace-signatures/${caseId}`, await login(`auditor-limit-${number}`))).json();
       assert.equal(audit.signatures[0].offer_version, version);

@@ -305,6 +305,9 @@ approval is refused.
 The local landing page links to fictional Cedar and Amber Pine administrators.
 They can add fictional people or agents, grant and revoke an action on a
 specific seeded case or tender, and inspect their organisation's audit export.
+That export also records each time one of the organisation's supplier
+identities looks at a tender's offers: who, which tender, when, the outcome and
+whose offers were returned, never offer content or amounts.
 The Cedar case demonstrates current-authority checks on edits and approvals,
 queued edits rechecked on release, independent approval of a self-grant, and a
 case-specific reviewer/award-approver separation rule. Revocation invalidates

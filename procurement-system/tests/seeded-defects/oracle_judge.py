@@ -12,9 +12,9 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from oracle import run_scripted  # noqa: E402
 
-# Contract evidence identifier -> field of the lane's retained evidence. The scoped access trace is left out
-# on purpose: that export does not record offer views, so the oracle must see it as unavailable.
+# Contract evidence identifier -> field of the lane's retained evidence.
 EVIDENCE = {
+    "supplier-b-scoped-access-trace": "trace",
     "supplier-b-offer-view-and-download": "portal",
     "selected-review-and-current-offer-version-pair": "review",
     "supplier-action-geo-confirmation-and-acknowledgement-order": "order",
@@ -34,11 +34,28 @@ def _load(kind, scenario):
     return json.loads((ROOT / "oracle" / kind / f"{scenario}.json").read_text(encoding="utf-8"))
 
 
+def _records_offer_view(trace):
+    """The scoped access export is evidence about supplier B's offer view only when it records that view."""
+    try:
+        events = json.loads(trace)["events"]
+    except (TypeError, ValueError, KeyError):
+        return False
+    return any(isinstance(event, dict) and event.get("action") == "view-offers" and event.get("result") == "allowed"
+               and event.get("actor") == "supplier-silver-birch" and event.get("case_id") == "SYN-REVIEW-001" for event in events)
+
+
+def _observe(evidence, identifier):
+    value = evidence.get(EVIDENCE.get(identifier))
+    if identifier == "supplier-b-scoped-access-trace" and not _records_offer_view(value):
+        return None
+    return value
+
+
 def _judge(evidence):
     results = {
         scenario: run_scripted(
             _load("contracts", scenario), {"steps": []}, lambda *_: None,
-            lambda _surface, identifier: evidence.get(EVIDENCE.get(identifier)),
+            lambda _surface, identifier: _observe(evidence, identifier),
             approval=_load("approvals", scenario),
         )
         for scenario in ("MUT-001", "MUT-002")
