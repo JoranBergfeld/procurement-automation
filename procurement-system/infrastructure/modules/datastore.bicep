@@ -4,16 +4,19 @@ targetScope = 'resourceGroup'
 @maxLength(2)
 param locations string[]
 param namePrefix string
+param serverNameOverrides string[] = []
+param failoverGroupNameOverride string = ''
 param privateEndpointSubnetIds string[]
 param virtualNetworkIds string[]
 param administratorPrincipalId string
 param tags object
 
 // The standby name is region-scoped so moving the standby region never collides with a server name held elsewhere.
-var secondaryServerName = '${namePrefix}-sby-${take(uniqueString(resourceGroup().id, locations[length(locations) - 1]), 6)}'
-var serverNames = [for (location, i) in locations: i == 0 ? '${namePrefix}-pri-${take(uniqueString(resourceGroup().id), 6)}' : secondaryServerName]
+var suffix = take(uniqueString(subscription().id, resourceGroup().id), 4)
+var secondaryServerName = empty(serverNameOverrides) ? '${namePrefix}-sby-${suffix}' : last(serverNameOverrides)
+var serverNames = empty(serverNameOverrides) ? map(range(0, length(locations)), i => '${namePrefix}-${i == 0 ? 'pri' : 'sby'}-${suffix}') : serverNameOverrides
 var databaseName = 'procurement'
-var failoverGroupName = '${namePrefix}-fog'
+var failoverGroupName = empty(failoverGroupNameOverride) ? '${namePrefix}-fog-${suffix}' : failoverGroupNameOverride
 
 // Native resources keep the Basic SKU and Entra-only administrator explicit; no SQL passwords exist.
 resource servers 'Microsoft.Sql/servers@2023-08-01' = [for (location, i) in locations: {

@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { ChatMessage, InferenceClient, InferenceResult, ModelBinding } from "./inference.ts";
+import { InferenceUnavailable, type ChatMessage, type InferenceClient, type InferenceResult, type ModelBinding, type TokenUsage } from "./inference.ts";
 import { validateAgainstSchema } from "./schema.ts";
 import { checkAgentAction } from "../officer-workspace/limits.ts";
 import { agentLabel, observeOperation, setOperationStatus, signal } from "../monitoring/telemetry.ts";
+import { agentsOff } from "../officer-workspace/agent-assignment.ts";
 
 export type JsonSchema = Record<string, unknown>;
 
@@ -49,7 +50,7 @@ export type AgentRunRecord = {
   reason: string | null;
   inputHash: string;
   outputHash: string | null;
-  usage: { inputTokens: number; outputTokens: number } | null;
+  usage: TokenUsage | null;
   startedAt: string;
   completedAt: string;
   durationMs: number;
@@ -63,7 +64,7 @@ export type AgentRunResult<Output> =
   | { status: "proposed"; runId: string; output: Output; proposals: ProposedAction[]; policy: PolicyOutcome[]; requiresHumanApproval: true; record: AgentRunRecord }
   | { status: "held"; runId: string; reason: "policy-blocked"; problems: string[]; policy: PolicyOutcome[]; record: AgentRunRecord }
   | { status: "failed"; runId: string; reason: "model-unavailable" | "invalid-output"; problems: string[]; record: AgentRunRecord }
-  | { status: "blocked"; runId: string; reason: "requester-not-authorised" | "agent-paused" | "version-pin-mismatch"; problems: string[]; record: AgentRunRecord };
+  | { status: "blocked"; runId: string; reason: "requester-not-authorised" | "agent-paused" | "version-pin-mismatch" | "agents-off"; problems: string[]; record: AgentRunRecord };
 
 export type AgentPin = { caseReference: string; agentId: string; agentVersion: string; model: ModelBinding; pinnedAt: string; pinnedBy: string };
 
@@ -191,13 +192,14 @@ async function executeAgent<Input, Output>(
   ];
   const finish = (status: string, reason: string | null, fields: {
     reply?: InferenceResult; output?: unknown; proposals?: ProposedAction[]; problems?: string[]; policy?: unknown[];
+    usage?: TokenUsage | null; servedModel?: string | null;
   }): AgentRunRecord => {
     const completed = Date.now();
     const record: AgentRunRecord = {
       runId, caseReference: context.caseReference, agentId: definition.agentId, agentVersion: definition.agentVersion,
-      model: context.inference.binding, servedModel: fields.reply?.servedModel ?? null, servedModelVerified: false,
+      model: context.inference.binding, servedModel: fields.reply?.servedModel ?? fields.servedModel ?? null, servedModelVerified: false,
       requestedBy: context.requestedBy, status, reason, inputHash: sha256(rendered),
-      outputHash: fields.reply ? sha256(fields.reply.content) : null, usage: fields.reply?.usage ?? null,
+      outputHash: fields.reply ? sha256(fields.reply.content) : null, usage: fields.reply?.usage ?? fields.usage ?? null,
       startedAt: new Date(started).toISOString(), completedAt: new Date(completed).toISOString(), durationMs: completed - started,
     };
     context.db.prepare(`INSERT INTO agent_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
@@ -210,9 +212,10 @@ async function executeAgent<Input, Output>(
     return record;
   };
 
-  const block = (reason: "requester-not-authorised" | "agent-paused" | "version-pin-mismatch", problems: string[]): AgentRunResult<Output> =>
+  const block = (reason: "requester-not-authorised" | "agent-paused" | "version-pin-mismatch" | "agents-off", problems: string[]): AgentRunResult<Output> =>
     ({ status: "blocked", runId, reason, problems, record: finish("blocked", reason, { problems }) });
   if (!context.requesterAuthorised || isAgentActor(context.requestedBy)) return block("requester-not-authorised", ["requester is not an authorised human on this case"]);
+  if (agentsOff(context.db, context.caseReference)) return block("agents-off", ["agents are unavailable for this case"]);
   if (isAgentPaused(context.db, definition.agentId, context.caseReference)) return block("agent-paused", ["agent is paused by a recorded authority decision"]);
   const pin = agentPin(context.db, context.caseReference, definition.agentId);
   if (pin && (pin.agentVersion !== definition.agentVersion || modelKey(pin.model) !== modelKey(context.inference.binding))) {
@@ -230,7 +233,9 @@ async function executeAgent<Input, Output>(
     });
   } catch (error) {
     const problems = [`inference failed: ${(error as Error).name}: ${(error as Error).message}`];
-    return { status: "failed", runId, reason: "model-unavailable", problems, record: finish("failed", "model-unavailable", { problems }) };
+    const observation = error instanceof InferenceUnavailable ? { usage: error.usage, servedModel: error.servedModel } : {};
+    return { status: "failed", runId, reason: "model-unavailable", problems,
+      record: finish("failed", "model-unavailable", { problems, ...observation }) };
   }
 
   let output: Output;
@@ -240,22 +245,34 @@ async function executeAgent<Input, Output>(
     const problems = ["model output is not valid JSON"];
     return { status: "failed", runId, reason: "invalid-output", problems, record: finish("failed", "invalid-output", { reply, problems }) };
   }
-  const problems = validateAgainstSchema(output, definition.outputSchema);
-  if (!problems.length && definition.validateOutput) problems.push(...await definition.validateOutput(output, input));
+  let problems: string[];
+  try {
+    problems = validateAgainstSchema(output, definition.outputSchema);
+    if (!problems.length && definition.validateOutput) problems.push(...await definition.validateOutput(output, input));
+  } catch (error) {
+    finish("failed", "processing-error", { reply, problems: ["agent validation failed after inference"] });
+    throw error;
+  }
   if (problems.length) {
     return { status: "failed", runId, reason: "invalid-output", problems, record: finish("failed", "invalid-output", { reply, output, problems }) };
   }
 
-  const proposals = definition.proposeActions(output, input);
-  const policy = proposals.map((proposal) => {
-    const check = checkAgentAction(context.db, {
-      caseReference: context.caseReference, agentId: definition.agentId, action: proposal.action,
-      permittedActions: definition.permittedActions, valueEur: proposal.valueEur, negotiation: proposal.negotiation, runId,
+  let proposals: ProposedAction[], policy: PolicyOutcome[];
+  try {
+    proposals = definition.proposeActions(output, input);
+    policy = proposals.map((proposal) => {
+      const check = checkAgentAction(context.db, {
+        caseReference: context.caseReference, agentId: definition.agentId, action: proposal.action,
+        permittedActions: definition.permittedActions, valueEur: proposal.valueEur, negotiation: proposal.negotiation, runId,
+      });
+      return check.allowed
+        ? { action: proposal.action, allowed: true as const, policyVersion: check.policyVersion }
+        : { action: proposal.action, allowed: false as const, policyVersion: check.policyVersion, reason: check.reason, escalationId: check.escalationId };
     });
-    return check.allowed
-      ? { action: proposal.action, allowed: true as const, policyVersion: check.policyVersion }
-      : { action: proposal.action, allowed: false as const, policyVersion: check.policyVersion, reason: check.reason, escalationId: check.escalationId };
-  });
+  } catch (error) {
+    finish("failed", "processing-error", { reply, problems: ["agent proposal processing failed after inference"] });
+    throw error;
+  }
   if (!proposals.length || policy.some((entry) => !entry.allowed)) {
     const problems = proposals.length ? policy.filter((entry) => !entry.allowed).map((entry) => `${entry.action}: ${entry.reason}`) : ["agent proposed no action"];
     const blocked = policy.filter((entry) => !entry.allowed);
@@ -305,6 +322,7 @@ export async function applyProposal(db: DatabaseSync, request: {
 }): Promise<ApplyResult> {
   const run = runRow(db, request.runId);
   if (!run) return { status: "blocked", reason: "unknown-run" };
+  if (agentsOff(db, run.case_reference)) return { status: "blocked", reason: "agents-off" };
   if (isAgentActor(request.appliedBy)) return { status: "blocked", reason: "applier-not-authorised" };
   if (run.status === "applied") return { status: "blocked", reason: "already-applied" };
   if (run.status === "rejected") return { status: "blocked", reason: "proposal-rejected" };

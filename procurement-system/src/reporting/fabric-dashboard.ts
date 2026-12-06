@@ -48,7 +48,9 @@ function tmdlType(sqlType: string) {
 }
 
 const counts = new Set(["seq", "eligible", "observed", "missing", "partial", "with_estimates", "submitted", "unsubmitted", "missing_initiation",
-  "missing_publication", "missing_signature", "not_applicable", "unknown_applicability", "invalid_order", "source_observation_count"]);
+  "missing_publication", "missing_signature", "not_applicable", "unknown_applicability", "invalid_order", "source_observation_count",
+  "records", "matching_dimensions_complete", "matched_records", "system_eligible", "system_observed", "baseline_eligible",
+  "baseline_observed", "baseline_unknown_applicability", "no_agent_sourced", "no_agent_unknown"]);
 // Synthetic runs last seconds, so elapsed means and medians need four decimals of an hour to be told apart.
 const elapsedHours = new Set(["mean_hours", "median_hours"]);
 const quote = (name: string) => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : `'${name}'`);
@@ -90,8 +92,8 @@ export function semanticModelDefinition(lakehouse: Lakehouse, observed: Observed
 }
 
 type Field = { table: string; field: string; measure?: boolean };
-export const reportCaution = "Synthetic data only; not measurements of Estonian procurement. Each dataset is a separate run: " +
-  "do not add scripted and model-driven datasets together. A blank cell means missing or not applicable, never zero.";
+export const reportCaution = "System data is synthetic; public records are external candidates, not verified no-agent comparators. " +
+  "Do not add scripted and model-driven datasets together. A blank cell means missing or not applicable, never zero.";
 const visuals: { type: string; title: string; x: number; y: number; w: number; h: number; fields: Field[] }[] = [
   { type: "card", title: "Datasets published", x: 0, y: 50, w: 305, h: 110, fields: [{ table: "kpi_manifest", field: "Datasets", measure: true }] },
   { type: "card", title: "Source observations", x: 315, y: 50, w: 305, h: 110, fields: [{ table: "kpi_manifest", field: "Source observations", measure: true }] },
@@ -105,6 +107,19 @@ const visuals: { type: string; title: string; x: number; y: number; w: number; h
     "calculation_version", "scope", "source_digest"].map((field) => ({ table: "kpi_manifest", field })) },
   { type: "tableEx", title: "Reconciliation checks by dataset", x: 630, y: 450, w: 620, h: 265,
     fields: ["dataset", "check_id", "passed", "kind", "contract"].map((field) => ({ table: "kpi_reconciliation", field })) },
+  { type: "tableEx", title: "External source: observed mean and coverage by KPI", x: 0, y: 725, w: 1250, h: 245,
+    fields: ["metric", "value", "eligible", "observed", "unknown_applicability", "coverage", "records",
+      "matching_dimensions_complete", "no_agent_sourced", "no_agent_unknown", "definition", "as_of", "source",
+      "source_licence", "source_licence_url", "source_query", "source_version", "publication_date_basis", "status"]
+      .map((field) => ({ table: "external_baseline_coverage", field })) },
+  { type: "tableEx", title: "External candidates alongside system KPIs", x: 0, y: 980, w: 1250, h: 275,
+    fields: ["dataset", "case_id", "metric", "system_value", "baseline_value", "system_observed", "system_eligible", "system_coverage",
+      "baseline_observed", "baseline_eligible", "baseline_unknown_applicability", "baseline_coverage",
+      "matched_records", "no_agent_sourced", "no_agent_unknown", "match_status", "system_definition", "baseline_definition",
+      "definition_status", "procedure_type",
+      "value_band", "contract_nature", "buyer_type", "period", "context_source", "system_publication_date",
+      "system_initiation_date", "system_source_record_id", "system_agent_assisted", "system_as_of", "as_of"]
+      .map((field) => ({ table: "external_baseline_comparisons", field })) },
 ];
 
 export type VisualCheck = { visual: string; type: string; dax: string; fields: string[]; keys: string[]; expected: unknown[][] };
@@ -154,7 +169,7 @@ export function reportDefinition(model: { id: string; name: string; workspace: s
     singleVisual: { visualType: "textbox", drillFilterOtherVisuals: true, objects: { general: [{ properties: { paragraphs: [
       { textRuns: [{ value: reportCaution, textStyle: { fontWeight: "bold", fontSize: "10pt" } }] }] } }] } } }) });
   const report = { config: JSON.stringify({ version: "5.43", themeCollection: {} }), layoutOptimization: 0,
-    sections: [{ name: "kpis", displayName: "Procurement KPIs (synthetic)", displayOption: 1, width: 1280, height: 720,
+    sections: [{ name: "kpis", displayName: "Synthetic KPIs and external baseline", displayOption: 1, width: 1280, height: 1260,
       visualContainers: containers }] };
   return {
     fields: visuals.flatMap((v) => v.fields),

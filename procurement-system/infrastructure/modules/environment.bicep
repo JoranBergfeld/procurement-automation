@@ -1,7 +1,11 @@
 targetScope = 'resourceGroup'
 
+import { environmentResourceNames } from 'resource-names.bicep'
+
 param environmentName string
 param locations string[]
+@description('Explicit existing-scope adoption from resource-adoptions.json. Empty uses fresh four-character names.')
+param namingAdoption object = {}
 param imageReference string
 param registryLoginServer string
 param agentVersion string
@@ -20,7 +24,7 @@ param deploymentPrincipalId string
 param journeyIdentityId string
 param journeyPrincipalId string
 param journeyClientId string
-param foundry { endpoint: string, deployment: string, modelName: string, modelVersion: string }
+param foundry { endpoint: string, deployment: string, modelName: string, modelVersion: string, campaignDeployment: string, campaignModelName: string, campaignModelVersion: string }
 param evidenceRegistryLoginServer string
 @secure()
 param monitoringOwnerEmail string
@@ -31,12 +35,13 @@ param auth { mode: string, clientId: string, publicBaseUrl: string, bootstrapPla
 param tags object
 
 var abbreviation = { test: 'tst', qualification: 'qual', 'prod-sim': 'psim' }[environmentName]
-var suffix = take(uniqueString(resourceGroup().id), 6)
+var suffix = take(uniqueString(subscription().id, resourceGroup().id), 4)
+var names = environmentResourceNames(environmentName, locations, suffix, namingAdoption)
 
 module workspaces 'br/public:avm/res/operational-insights/workspace:0.16.2' = [for (location, i) in locations: {
   name: 'log-${location}'
   params: {
-    name: 'log-procurement-${abbreviation}-${suffix}${i == 0 ? '' : '-sby'}'
+    name: names.regions[i].workspace
     location: location
     tags: tags
     dataRetention: 30
@@ -47,7 +52,7 @@ module networks 'br/public:avm/res/network/virtual-network:0.10.2' = [
   for (location, i) in locations: {
     name: 'vnet-${location}'
     params: {
-      name: 'vnet-procurement-${abbreviation}-${location}'
+      name: names.regions[i].network
       location: location
       tags: tags
       addressPrefixes: ['10.${40 + i}.0.0/16']
@@ -61,7 +66,7 @@ module networks 'br/public:avm/res/network/virtual-network:0.10.2' = [
 ]
 
 resource interimGroup 'Microsoft.Insights/actionGroups@2023-01-01' = if (empty(monitoringActionGroupId)) {
-  name: 'ag-procurement-${abbreviation}-${suffix}-owner'
+  name: names.actionGroup
   location: 'global'
   tags: union(tags, { ownership: 'interim-workload-notification' })
   properties: {
@@ -75,16 +80,21 @@ resource interimGroup 'Microsoft.Insights/actionGroups@2023-01-01' = if (empty(m
   }
 }
 var actionGroupId = empty(monitoringActionGroupId) ? interimGroup!.id : monitoringActionGroupId
-var insightsIds = [for (location, i) in locations: resourceId('Microsoft.Insights/components', 'ai-procurement-${abbreviation}-${suffix}${i == 0 ? '' : '-sby'}')]
+var insightsIds = [for (location, i) in locations: resourceId('Microsoft.Insights/components', 'ai-${names.regions[i].monitoringPrefix}${empty(names.regions[i].monitoringSuffix) ? '' : '-${names.regions[i].monitoringSuffix}'}')]
+// Built from names, not module outputs: ARM rejects a reference to workspaces[1] in a single-region deployment even behind a false condition.
+var workspaceIds = [for (location, i) in locations: resourceId('Microsoft.OperationalInsights/workspaces', names.regions[i].workspace)]
 
 module monitoring 'monitoring.bicep' = [for (location, i) in locations: {
   name: 'monitoring-${location}'
   params: {
     location: location
     environmentName: environmentName
-    namePrefix: 'procurement-${abbreviation}-${suffix}${i == 0 ? '' : '-sby'}'
+    namePrefix: names.regions[i].monitoringPrefix
+    nameSuffix: names.regions[i].monitoringSuffix
     workspaceId: workspaces[i].outputs.resourceId
-    otherWorkspaceIds: length(locations) > 1 ? [workspaces[1 - i].outputs.resourceId] : []
+    otherWorkspaceIds: concat(take(workspaceIds, i), skip(workspaceIds, i + 1))
+    allWorkspaceIds: workspaceIds
+    allLocations: locations
     allInsightsIds: insightsIds
     publisherPrincipalIds: [runtimePrincipalId, journeyPrincipalId]
     alwaysOnRegions: minReplicas > 0 ? [location] : []
@@ -92,6 +102,7 @@ module monitoring 'monitoring.bicep' = [for (location, i) in locations: {
     primary: i == 0
     tags: tags
   }
+  dependsOn: [workspaces]
 }]
 
 module vaultDns 'br/public:avm/res/network/private-dns-zone:0.8.1' = {
@@ -110,6 +121,8 @@ module datastore 'datastore.bicep' = {
   params: {
     locations: locations
     namePrefix: 'sql-procurement-${abbreviation}'
+    serverNameOverrides: names.sqlServers
+    failoverGroupNameOverride: names.sqlFailoverGroup
     privateEndpointSubnetIds: [for (location, i) in locations: networks[i].outputs.subnetResourceIds[1]]
     virtualNetworkIds: [for (location, i) in locations: networks[i].outputs.resourceId]
     administratorPrincipalId: deploymentPrincipalId
@@ -118,8 +131,8 @@ module datastore 'datastore.bicep' = {
 }
 
 // Both regions must reach either private SQL endpoint after a manual failover.
-resource regionalVnets 'Microsoft.Network/virtualNetworks@2024-05-01' existing = [for location in locations: {
-  name: 'vnet-procurement-${abbreviation}-${location}'
+resource regionalVnets 'Microsoft.Network/virtualNetworks@2024-05-01' existing = [for (location, i) in locations: {
+  name: names.regions[i].network
 }]
 resource peerings 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2024-05-01' = [for (location, i) in locations: if (length(locations) > 1) {
   name: '${regionalVnets[i].name}/sql-peer'
@@ -140,8 +153,8 @@ module regions 'region.bicep' = [
       location: location
       role: i == 0 ? 'primary' : 'warm-standby'
       environmentName: environmentName
-      namePrefix: 'procurement-${abbreviation}-${i == 0 ? 'pri' : 'sby'}'
-      vaultName: 'kvproc${abbreviation}${i == 0 ? 'pri' : 'sby'}${suffix}'
+      resourceNames: names.regions[i]
+      vaultName: names.regions[i].vault
       containerAppsSubnetId: networks[i].outputs.subnetResourceIds[0]
       privateEndpointSubnetId: networks[i].outputs.subnetResourceIds[1]
       vaultDnsZoneId: vaultDns.outputs.resourceId
@@ -176,7 +189,7 @@ module storageJobs 'storage-jobs.bicep' = {
   name: 'sql-jobs'
   params: {
     location: locations[0]
-    namePrefix: 'procurement-${abbreviation}'
+    resourceNames: names.storageJobs
     environmentResourceId: regions[0].outputs.environmentId
     imageReference: imageReference
     registryLoginServer: registryLoginServer
@@ -204,7 +217,7 @@ output monitoringDrillJobNames string[] = [for (location, i) in locations: regio
 output applicationInsightsResourceId string = monitoring[0].outputs.resourceId
 output applicationInsightsResourceIds string[] = [for (location, i) in locations: monitoring[i].outputs.resourceId]
 output monitoringWorkspaceResourceIds string[] = [for (location, i) in locations: workspaces[i].outputs.resourceId]
-output monitoringAlertResourceIds string[] = concat(monitoring[0].outputs.alertResourceIds, length(locations) > 1 ? monitoring[1].outputs.alertResourceIds : [])
+output monitoringAlertResourceIdsByRegion array = [for (location, i) in locations: monitoring[i].outputs.alertResourceIds]
 output monitoringActionGroupResourceId string = actionGroupId
 output monitoringWorkbookResourceId string = monitoring[0].outputs.workbookResourceId
 output monitoringWorkbookResourceIds string[] = [for (location, i) in locations: monitoring[i].outputs.workbookResourceId]

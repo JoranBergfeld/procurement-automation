@@ -182,3 +182,77 @@ test("each protected environment uses OIDC and the existing verifying, ledger-wr
       "the notification destination is not an Azure login credential");
   }
 });
+
+test("shared resources use a signed bundle, an owner-reviewed plan, and a distinct protected deploy identity", () => {
+  const release = workflow("attested-promotion");
+  assert.deepEqual(release.on.workflow_dispatch.inputs.target.options, ["application", "shared"]);
+  assert.equal(release.on.workflow_dispatch.inputs.target.default, "application");
+  assert.equal(release.jobs.build.if, "inputs.target != 'shared'");
+  const preflight = release.jobs["shared-preflight"];
+  assert.equal(preflight.if, "inputs.target == 'shared'");
+  assert.match(preflight.steps[0].run, /refs\/heads\/main/);
+  assert.match(preflight.steps[0].run, /required_reviewers/);
+  assert.match(preflight.steps[0].run, /can_admins_bypass == false/);
+  assert.match(preflight.steps[0].run, /prevent_self_review == false/);
+  assert.match(preflight.steps[0].run, /\.reviewers \| length == 1/);
+  assert.match(preflight.steps[0].run, /deployment-branch-policies/);
+  assert.match(preflight.steps[0].run, /environments\/shared-preview/);
+  const build = release.jobs["build-shared"];
+  assert.deepEqual(build.needs, ["shared-preflight"]);
+  assert.equal(build.environment, "build");
+  assert.ok(build.steps.some((step) => step.uses?.startsWith("actions/attest-build-provenance@") &&
+    step.with["subject-path"].endsWith("/shared-resources.tar")));
+  const sbom = build.steps.find((step) => step.uses?.startsWith("actions/attest-sbom@"));
+  assert.ok(sbom.with["subject-path"].endsWith("/shared-resources.tar"));
+  assert.ok(sbom.with["sbom-path"].endsWith("/shared-sbom.spdx.json"));
+  assert.equal(build.steps.find((step) => step.uses?.startsWith("anchore/sbom-action@")).with.format, "spdx-json");
+  for (const [name, environment] of [["shared-plan", "shared-preview"], ["shared-deploy", "shared"]]) {
+    const job = release.jobs[name];
+    assert.equal(job.environment, environment);
+    const verification = job.steps.findIndex((step) => step.name === "Verify the exact bundle and its release signer");
+    const login = job.steps.findIndex((step) => step.uses?.startsWith("azure/login@"));
+    assert.ok(verification >= 0 && verification < login);
+    for (const constraint of ["--signer-workflow", "--source-digest", "--source-ref", "--deny-self-hosted-runners", "--predicate-type"]) {
+      assert.match(job.steps[verification].run, new RegExp(constraint));
+    }
+  }
+  assert.deepEqual(release.jobs["shared-deploy"].needs, ["shared-plan"]);
+  assert.equal(release.jobs["shared-plan"].outputs.preview_client_id, "${{ steps.identity.outputs.client_id }}");
+  const identityGuard = release.jobs["shared-deploy"].steps.findIndex((step) =>
+    step.name === "Require separate preview and deployment identities");
+  assert.ok(identityGuard >= 0 && identityGuard < release.jobs["shared-deploy"].steps.findIndex((step) =>
+    step.uses?.startsWith("azure/login@")));
+  assert.match(release.jobs["shared-deploy"].steps[identityGuard].run, /\$\{PREVIEW_CLIENT_ID,,\}.*!=.*\$\{DEPLOY_CLIENT_ID,,\}/);
+  assert.match(release.jobs["shared-deploy"].steps.at(-1).run, /apply[\s\S]*--approved-plan/);
+});
+
+test("shared deployment rejects matching or invalid Azure client IDs", () => {
+  const deploy = workflow("attested-promotion").jobs["shared-deploy"];
+  const guard = deploy.steps.find((step) => step.name === "Require separate preview and deployment identities").run;
+  const preview = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+  for (const [candidate, expected] of [
+    ["bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", 0],
+    [preview, 1], [preview.toUpperCase(), 1], ["", 1], ["not-a-uuid", 1],
+  ]) {
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", guard], {
+      encoding: "utf8", env: { ...process.env, PREVIEW_CLIENT_ID: preview, DEPLOY_CLIENT_ID: candidate },
+    });
+    assert.equal(result.status, expected, result.stderr || result.error?.message);
+  }
+});
+
+test("pull requests and scheduled drift use the preview identity, never the deploy identity", () => {
+  const preview = workflow("shared-resource-what-if");
+  assert.ok(Object.hasOwn(preview.on, "pull_request") && Object.hasOwn(preview.on, "schedule"));
+  assert.ok(preview.on.pull_request.paths.includes("procurement-system/infrastructure/**"));
+  assert.ok(preview.on.pull_request.paths.includes("procurement-system/scripts/shared-resources.mjs"));
+  assert.match(preview.jobs["fork-preview-unavailable"].steps[0].run, /exit 1/);
+  assert.match(preview.jobs["preview-preflight"].steps[0].run, /environments\/shared-preview/);
+  const job = preview.jobs["what-if"];
+  assert.deepEqual(job.needs, ["preview-preflight"]);
+  assert.equal(job.environment, "shared-preview");
+  assert.deepEqual(job.permissions, { contents: "read", "id-token": "write" });
+  assert.match(job.steps.find((step) => step.name === "Preview the candidate or check scheduled drift").run, /--drift/);
+  assert.ok(!job.steps.some((step) => /\bapply\b|deployment group create/.test(step.run ?? "")));
+  assert.ok(job.steps.every((step) => !step.uses || /^[\w-]+\/[\w-]+@[0-9a-f]{40}$/.test(step.uses)));
+});
