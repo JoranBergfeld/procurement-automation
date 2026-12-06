@@ -88,7 +88,7 @@ Any Azure write the agent proposes waits as a pending approval in its thread (sr
 | Administrators (parameter) | SRE Agent Administrator | the agent resource |
 | GitHub token | Issues read/write, Contents read, Metadata read | `JoranBergfeld/procurement-automation` only |
 
-No subscription-level role and no data-plane role (Key Vault, SQL, storage, registry) is granted.
+No subscription-level role, no write role and no Key Vault, SQL, storage or registry data role is granted. The agent can read log and telemetry content in these groups (Log Analytics and Application Insights queries, including container console logs), because investigations need it. Keep personal and confidential data out of those logs.
 
 ## Test drill
 
