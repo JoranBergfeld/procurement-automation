@@ -105,6 +105,10 @@ resource zoneGroups 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@202
   name: '${endpoints[i].name}/default'
   properties: { privateDnsZoneConfigs: [{ name: 'sql', properties: { privateDnsZoneId: dns.id } }] }
 }]
+module endpointInterfaceTags 'network-interface-tags.bicep' = [for (location, i) in locations: {
+  name: 'nic-tags-sql-${location}'
+  params: { networkInterfaceId: endpoints[i].properties.networkInterfaces[0].id, tags: tags }
+}]
 
 output server string = length(locations) > 1 ? '${failoverGroupName}${environment().suffixes.sqlServerHostname}' : '${serverNames[0]}${environment().suffixes.sqlServerHostname}'
 output primaryServer string = '${serverNames[0]}${environment().suffixes.sqlServerHostname}'

@@ -43,6 +43,23 @@ resource cap 'Microsoft.Insights/components/CurrentBillingFeatures@2015-05-01' =
   }
 }
 
+// Application Insights creates this rule itself, untagged and routed to a subscription-wide smart detection group.
+// Declaring it under the same name adopts it so it carries the cost allocation tags and pages the environment's group (#156).
+resource failureAnomalies 'Microsoft.AlertsManagement/smartDetectorAlertRules@2021-04-01' = {
+  name: 'Failure Anomalies - ${insights.name}'
+  location: 'global'
+  tags: tags
+  properties: {
+    description: 'Failure Anomalies notifies you of an unusual rise in the rate of failed HTTP requests or dependency calls.'
+    state: 'Enabled'
+    severity: 'Sev3'
+    frequency: 'PT1M'
+    detector: { id: 'FailureAnomaliesDetector' }
+    scope: [insights.id]
+    actionGroups: { groupIds: [actionGroupId] }
+  }
+}
+
 var publisherRoleId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3913510d-42f4-4e42-8a64-420c390055eb')
 resource publishers 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for principal in publisherPrincipalIds: {
   name: guid(insights.id, principal, publisherRoleId)

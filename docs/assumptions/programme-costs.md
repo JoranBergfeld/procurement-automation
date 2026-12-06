@@ -15,10 +15,19 @@ The [programme-cost decision](../decisions/programme-costs.md) describes the rep
 
 - **Status:** Conditional; unverified.
 - **Assumption:** An authorized operator can obtain complete, appropriately scoped period costs, the relevant cases, effective rates and evidence for inference capture and overlap with Azure charges.
-- **Evidence:** The workspace records some government-agent runs and reported usage; provider errors, retry attempts and checkpoint failures can leave gaps. Resource tags are not proof that billing records carry those tags; see [cost-tag assumptions](cost-tags-and-alerts.md). Synthetic actors and other Foundry callers are outside the workspace capture.
+- **Evidence:** The workspace records each government-agent provider call and its reported usage, and the officer workspace server recovers calls from discarded checkpoint and ledger operations. Process stops, failed recovery, retry attempts without usage and runs recorded before the [call ledger](../decisions/inference-call-ledger.md) can still leave gaps. Resource tags are not proof that billing records carry those tags; see [cost-tag assumptions](cost-tags-and-alerts.md). Synthetic actors and other Foundry callers are outside the workspace capture.
 - **Inference:** Reconciliation against authorized billing and provider records could establish the missing coverage; this has not been demonstrated.
 - **Impact if false:** The report must retain unknown costs and cannot establish measured per-case inference cost or complete programme cost.
 - **Validation owner:** workload and billing owners; provider-usage evidence owner unknown. **Trigger:** after an authorized closed-period export and billing/usage reconciliation.
+
+## A recorded call belongs to the case that made it
+
+- **Status:** Conditional; synthetic and test evidence only.
+- **Assumption:** The case reference passed to the agent runtime is the case on whose behalf the provider was called, and a recovered call row describes a call that was actually sent.
+- **Evidence:** The runtime writes the row from the run's own case reference after the provider returns or fails; tests cover answered, failed, post-inference exception, discarded and conflicting operations. No live call has been reconciled against provider usage.
+- **Inference:** Attribution follows the handler's case context; a handler that calls the runtime with the wrong case would misattribute cost.
+- **Impact if false:** Per-case inference estimates move to the wrong case or workflow.
+- **Validation owner:** workload owner; **trigger:** first reconciliation of ledger rows against provider usage for a closed period.
 
 ## Product workflow and campaign fixture joins describe the intended case
 

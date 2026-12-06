@@ -3,7 +3,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { CheckpointCommit, SecondaryConfirmation, WorkspaceStore } from "./workspace.ts";
+import { PRESERVE_ATTEMPTS, type CheckpointCommit, type DiscardPreservation, type DiscardReason, type SecondaryConfirmation,
+  type WorkspaceStore } from "./workspace.ts";
 
 export const MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024;
 export interface CheckpointRepository {
@@ -19,11 +20,45 @@ export interface CheckpointRepository {
 export async function openCheckpointWorkspace(
   repository: CheckpointRepository,
   initialize: (db: DatabaseSync) => void = () => {},
+  options: { preserveOnDiscard?: DiscardPreservation } = {},
 ): Promise<WorkspaceStore> {
   const directory = await mkdtemp(join(tmpdir(), "procurement-workspace-"));
   const path = join(directory, "workspace.sqlite");
+  const recoveryPath = join(directory, "recovery.sqlite");
   let pending: Promise<unknown> = Promise.resolve();
   let closed = false;
+  async function preserve(reason: DiscardReason): Promise<void> {
+    const preservation = options.preserveOnDiscard;
+    if (!preservation) return;
+    try {
+      const discarded = new DatabaseSync(path, { readOnly: true });
+      try {
+        for (let attempt = 1; ; attempt++) {
+          const latest = await repository.load();
+          await writeFile(recoveryPath, latest.bytes);
+          const target = new DatabaseSync(recoveryPath);
+          let copied: number;
+          try {
+            target.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = DELETE;");
+            initialize(target);
+            copied = preservation.preserve(discarded, target, reason);
+          } finally { target.close(); }
+          if (!copied) return;
+          const bytes = await readFile(recoveryPath);
+          if (bytes.length > MAX_CHECKPOINT_BYTES) throw new Error("Checkpoint size limit exceeded");
+          try {
+            await repository.compareExchange(latest.version, bytes);
+            return;
+          } catch (error) {
+            if (attempt >= PRESERVE_ATTEMPTS || !/Checkpoint conflict/.test(String((error as Error)?.message))) throw error;
+          }
+        }
+      } finally { discarded.close(); }
+    } catch (error) {
+      console.error(error);
+      preservation.lost(error);
+    }
+  }
   function commit<T>(operation: (db: DatabaseSync) => T | Promise<T>) {
     if (closed) return Promise.reject(new Error("Workspace is closed"));
     const result = pending.then(async () => {
@@ -37,13 +72,23 @@ export async function openCheckpointWorkspace(
         // Checkpoints seeded by earlier releases lack newer tables; initialization is idempotent.
         initialize(db);
         output = await operation(db);
-      } finally {
+      } catch (error) {
         db.close();
+        await preserve("operation-failed");
+        throw error;
       }
-      const bytes = await readFile(path);
-      if (bytes.length > MAX_CHECKPOINT_BYTES) throw new Error("Checkpoint size limit exceeded");
-      // Even a read can append audit records. Never release its result before CAS commits.
-      const committed = await repository.compareExchange(checkpoint.version, bytes);
+      db.close();
+      let committed: { committedAt: string } | void;
+      let bytes: Buffer;
+      try {
+        bytes = await readFile(path);
+        if (bytes.length > MAX_CHECKPOINT_BYTES) throw new Error("Checkpoint size limit exceeded");
+        // Even a read can append audit records. Never release its result before CAS commits.
+        committed = await repository.compareExchange(checkpoint.version, bytes);
+      } catch (error) {
+        await preserve("commit-failed");
+        throw error;
+      }
       return {
         output,
         commit: {

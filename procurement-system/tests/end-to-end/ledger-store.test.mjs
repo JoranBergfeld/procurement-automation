@@ -152,6 +152,69 @@ test("the real workspace schema replicates between replicas", async () => {
   }
 });
 
+test("a model call survives when its ledger operation fails or its append is rejected, and only call-touching failures are preserved", async () => {
+  const { inferenceCallPreservation, recordInferenceCall } = await import("../../src/agent-runtime/runtime.ts");
+  const repository = await seeded(initializeWorkspace);
+  let rejectNext = false;
+  const flaky = {
+    ...repository, close: async () => {},
+    append: async (change) => {
+      if (rejectNext) { rejectNext = false; throw new Error("append failed"); }
+      return repository.append(change);
+    },
+  };
+  let preserved = 0;
+  const lost = [];
+  const preservation = {
+    ...inferenceCallPreservation,
+    preserve: (discarded, target, reason) => { preserved++; return inferenceCallPreservation.preserve(discarded, target, reason); },
+    lost: (error) => lost.push(error),
+  };
+  const store = await openLedgerWorkspace(flaky, initializeWorkspace, { preserveOnDiscard: preservation });
+  const call = (callId, caseReference) => ({
+    callId, runId: `run-${callId}`, caseReference, agentId: "agent", agentVersion: "1", model: { deployment: "m" },
+    servedModel: "m", outcome: "answered", usage: { inputTokens: 10, outputTokens: 2 },
+    startedAt: "2026-01-01T00:00:00.000Z", completedAt: "2026-01-01T00:00:01.000Z",
+  });
+  try {
+    await assert.rejects(store.run((db) => { recordInferenceCall(db, call("c1", "CASE-1")); throw new Error("after inference"); }),
+      /after inference/);
+    rejectNext = true;
+    await assert.rejects(store.run((db) => recordInferenceCall(db, call("c2", "CASE-2"))), /append failed/);
+    await assert.rejects(store.run(() => { throw new Error("no call made"); }), /no call made/);
+    assert.equal(preserved, 2, "a failure that touched no call is not preserved");
+
+    const fresh = await openLedgerWorkspace({ ...repository, close: async () => {} }, initializeWorkspace);
+    const rows = await fresh.run((db) =>
+      db.prepare("SELECT call_id, case_reference, recovery_reason FROM inference_calls ORDER BY call_id").all().map((row) => ({ ...row })));
+    await fresh.close();
+    assert.deepEqual(rows, [
+      { call_id: "c1", case_reference: "CASE-1", recovery_reason: "operation-failed" },
+      { call_id: "c2", case_reference: "CASE-2", recovery_reason: "commit-failed" },
+    ]);
+
+    const broken = await openLedgerWorkspace({ ...repository, close: async () => {} }, initializeWorkspace, {
+      preserveOnDiscard: { ...preservation, preserve: () => { throw new Error("cannot copy"); } },
+    });
+    const errors = console.error;
+    console.error = () => {};
+    try {
+      await assert.rejects(broken.run((db) => { recordInferenceCall(db, call("c3", "CASE-3")); throw new Error("again"); }), /again/);
+    } finally { console.error = errors; await broken.close(); }
+    assert.match(String(lost.at(-1)), /cannot copy/);
+
+    const memory = await openLedgerWorkspace({ ...repository, close: async () => {} }, initializeWorkspace,
+      { memoryOnly: true, discardAfterOperation: true, preserveOnDiscard: preservation });
+    try {
+      await assert.rejects(memory.run((db) => { recordInferenceCall(db, call("c4", "CASE-4")); throw new Error("memory"); }), /memory/);
+      assert.equal(await memory.run((db) => db.prepare("SELECT recovery_reason FROM inference_calls WHERE call_id = 'c4'").get()
+        ?.recovery_reason), "operation-failed");
+    } finally { await memory.close(); }
+  } finally {
+    await store.close();
+  }
+});
+
 test("privacy access events and active-row retention replicate across ledger replicas", async () => {
   const repository = await seeded(initializeWorkspace);
   const a = await replica(repository, initializeWorkspace);

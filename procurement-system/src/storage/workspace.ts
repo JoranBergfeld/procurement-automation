@@ -32,6 +32,17 @@ export function durableSqlStorage(env: NodeJS.ProcessEnv = process.env): boolean
   return (DURABLE_SQL_STORAGE as readonly (string | undefined)[]).includes(env.WORKSPACE_STORAGE);
 }
 
+// Lets an operation's audit records outlive the operation. `preserve` copies them from the discarded workspace into the
+// latest committed workspace and returns how many it copied; `lost` is told when that cannot be committed. A store may
+// skip preservation when the discarded operation changed none of `tables`.
+export type DiscardReason = "operation-failed" | "commit-failed";
+export type DiscardPreservation = {
+  tables?: string[];
+  preserve(discarded: DatabaseSync, target: DatabaseSync, reason: DiscardReason): number;
+  lost(error: unknown): void;
+};
+export const PRESERVE_ATTEMPTS = 3;
+
 export interface WorkspaceStore {
   run<T>(operation: (db: DatabaseSync) => T | Promise<T>): Promise<T>;
   // Only stores with a separately committed checkpoint report what they committed.
