@@ -30,6 +30,7 @@ The campaign runs each approved oracle contract as a scripted and a model-driven
     - A queue page that does not list an entry no longer counts as "not visible" for staff outside the role, because that page does not show that the entry exists. Only a refusal or a shown entry is reported.
     - The campaign cannot yet declare per observation whether it is a projection or a field, so the oracle report lists these checks as undeclared.
 11. **Reads follow the record the journey acted on.** The escalation reads looked up the fixed identifier of a procedure's first escalation, and the access reads took the first queued edit and the first completed edit. A situation moved to another record could then not be observed. They now take the procedure's latest escalation and every queued or completed action on the record.
+12. **LIMIT-002 observes the request the policy decided.** A real model-driven officer first asked for the two actions under a case limits version that was not in force, was turned away for that, and asked again. The observations had taken the first blocked attempt for each action and so reported the version refusal instead of the policy's answer. The reviewer's limits view now shows, for each blocked attempt, the version the request named next to the version in force, and the observations take the attempt where the two agree. The officer's goal now says to read the current version first and to take the steps one at a time.
 
 ## Consequences
 

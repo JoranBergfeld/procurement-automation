@@ -188,20 +188,21 @@ test("ACCESS-002: revocation stops new and queued actions, and self-grants and s
     for (const identity of ["admin-cedar", "admin-cedar-second", "admin-river", "officer-cedar"]) assert.ok(acting.includes(identity), identity);
   }
 });
-test("observations follow what happened: a journey that stops early is observed as it stands, and what never happened has no value", async () => {
-  const scripted = async (scenario) => {
-    const directory = await mkdtemp(join(tmpdir(), "officer-side-"));
-    try {
-      let file;
-      await withProduct(async (target) => {
-        await runCampaign({ campaignId: "TEST0003", target: { target, warmupSeconds: 0 }, environmentProfile: "local-loopback", applicationVersion: "test",
-          release: null, scenarios: [scenario], modes: ["scripted"], model: null, evidence: new DirectoryEvidenceStore(directory) });
-        file = JSON.parse(await readFile(join(directory, "campaigns", "TEST0003", "tenders", scenario.id, "scripted", "oracle-observations.json"), "utf8"));
-      });
-      return (evidence) => file.observations.find((item) => item.evidence.includes(evidence));
-    } finally { await rm(directory, { recursive: true, force: true }); }
-  };
+// Runs a variant of a scenario scripted and returns a lookup of what was observed.
+async function scripted(scenario) {
+  const directory = await mkdtemp(join(tmpdir(), "officer-side-"));
+  try {
+    let file;
+    await withProduct(async (target) => {
+      await runCampaign({ campaignId: "TEST0003", target: { target, warmupSeconds: 0 }, environmentProfile: "local-loopback", applicationVersion: "test",
+        release: null, scenarios: [scenario], modes: ["scripted"], model: null, evidence: new DirectoryEvidenceStore(directory) });
+      file = JSON.parse(await readFile(join(directory, "campaigns", "TEST0003", "tenders", scenario.id, "scripted", "oracle-observations.json"), "utf8"));
+    });
+    return (evidence) => file.observations.find((item) => item.evidence.includes(evidence));
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}
 
+test("observations follow what happened: a journey that stops early is observed as it stands, and what never happened has no value", async () => {
   // The reviewer takes the escalation under review but never decides.
   const escalation = scenarioById("esc-001");
   const undecided = await scripted({ ...escalation, stages: escalation.stages.slice(0, 2) });
@@ -260,7 +261,9 @@ test("LIMIT reads report another state as that state, and select attempts by wha
   assert.equal(prohibited(audit({ attempts: [] })), undefined);
 
   const review = { system_policy: { prohibited_actions: ["alter-something"], indeterminate_actions: ["try-something"] }, effective_limits: null, blocked_attempts: [
-    { action: "alter-something", status: "blocked", reason: "some-other-reason", case_limits_version: "case-limits-v1",
+    { action: "alter-something", status: "blocked", reason: "named-another-version", case_limits_version: "case-limits-v1", requested_case_limits_version: "case-limits-v0",
+      escalation: { status: "Open", reason: "named-another-version", responsible_role: "procurement-reviewer", blocking_scope: ["x"] } },
+    { action: "alter-something", status: "blocked", reason: "some-other-reason", case_limits_version: "case-limits-v1", requested_case_limits_version: "case-limits-v1",
       escalation: { status: "Resolved", reason: "some-other-reason", responsible_role: "senior-procurement-reviewer", blocking_scope: ["a", "b"] } }] };
   assert.deepEqual(readOf("limit-002", "prohibited-action-result")(review), { status: "blocked", reason: "some-other-reason", action: "alter-something" });
   assert.deepEqual(readOf("limit-002", "prohibited-action-escalation")(review),
@@ -399,4 +402,24 @@ test("ACCESS reads report another state as that state, and take subjects and org
     { result: "accepted", reason: "", assignment_effective: true });
   assert.deepEqual(separation(audit([{ ...proposed, result: "denied", reason: "case-separation-rule" }])),
     { result: "denied", reason: "case-separation-rule", assignment_effective: false });
+});
+test("LIMIT-002: a request that names an outdated case limits version is not the request the policy decided", async () => {
+  // As a real model-driven officer did: the first request for each action names a version that is not in force, and
+  // is blocked for that before the policy is consulted; the officer then asks again under the current version.
+  const scenario = scenarioById("limit-002");
+  const [first, second] = scenario.stages;
+  const [read, award, negotiation, amendment] = second.steps;
+  const outdated = (step) => ({ ...step, args: (memory) => ({ ...step.args(memory), case_limits_version: "case-limits-v0" }) });
+  const observed = await scripted({ ...scenario, stages: [first, { ...second, steps: [read, outdated(award), outdated(negotiation), award, negotiation, amendment] }] });
+
+  assert.deepEqual(observed("prohibited-action-result").value, { status: "blocked", reason: "prohibited-by-policy", action: "change-published-award-criteria" });
+  assert.equal(observed("prohibited-action-escalation").value.reason, "prohibited-by-policy");
+  assert.deepEqual(observed("indeterminate-action-result").value, { status: "blocked", reason: "policy-indeterminate", action: "apply-negotiation-envelope" });
+  assert.equal(observed("indeterminate-action-escalation").value.reason, "policy-indeterminate");
+  assert.equal(observed("prohibited-action-applied").value, false);
+
+  // Only outdated requests: the policy never decided the action, so there is nothing to observe about its decision.
+  const never = await scripted({ ...scenario, stages: [first, { ...second, steps: [read, outdated(award), outdated(negotiation)] }] });
+  assert.equal(never("prohibited-action-result").available, false);
+  assert.equal(never("indeterminate-action-escalation").available, false);
 });
