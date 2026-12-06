@@ -89,6 +89,8 @@ export type FoundryClientOptions = {
   modelName: string;
   modelVersion: string;
   apiVersion?: string;
+  /** Reasoning models only; defaults to "none". */
+  reasoningEffort?: string;
   getToken?: () => Promise<string>;
   timeoutMs?: number;
   /** Replaces the real wait for a rate limit, for tests. */
@@ -108,6 +110,32 @@ export async function sendWithRateLimitWaits(send: () => Promise<Response>, limi
     await response.arrayBuffer().catch(() => undefined);
     await sleep(Math.min(limits.maxWaitMs, Number.isFinite(asked) && asked > 0 ? Math.ceil(asked) : limits.defaultWaitMs));
   }
+}
+
+export const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+export type SamplingSettings = { temperature?: 0; reasoning_effort?: ReasoningEffort };
+
+// GPT-5 and later, and the o-series, are reasoning models. Probed on gpt-5.4-mini 2026-03-17 (issue #207): they
+// reject max_tokens, and accept temperature 0 only while reasoning is off. Reasoning is off unless configured, so the
+// sampling stays deterministic-leaning as with gpt-4.1-mini; the effort is always sent so a model default cannot change it.
+export function isReasoningModel(modelName: string): boolean {
+  return /^(gpt-([5-9]|\d{2,})|o\d)/i.test(modelName);
+}
+
+export function samplingSettings(modelName: string, reasoningEffort?: string): SamplingSettings {
+  if (!isReasoningModel(modelName)) {
+    if (reasoningEffort !== undefined) throw new Error(`${modelName} does not take a reasoning effort`);
+    return { temperature: 0 };
+  }
+  const effort = reasoningEffort ?? "none";
+  if (!(REASONING_EFFORTS as readonly string[]).includes(effort)) throw new Error("Unknown reasoning effort");
+  return effort === "none" ? { temperature: 0, reasoning_effort: "none" } : { reasoning_effort: effort as ReasoningEffort };
+}
+
+export function outputTokenLimit(modelName: string, maxOutputTokens?: number): Record<string, number> {
+  if (!maxOutputTokens) return {};
+  return isReasoningModel(modelName) ? { max_completion_tokens: maxOutputTokens } : { max_tokens: maxOutputTokens };
 }
 
 const COGNITIVE_SCOPE = "https://cognitiveservices.azure.com/.default";
@@ -164,10 +192,16 @@ export class FoundryInferenceClient implements InferenceClient {
   readonly #getToken: () => Promise<string>;
   readonly #timeoutMs: number;
   readonly #sleep: FoundryClientOptions["sleep"];
+  readonly #sampling: SamplingSettings;
 
   constructor(options: FoundryClientOptions) {
     const url = safeEndpoint(options.endpoint);
     if (!url) throw new InferenceUnavailable("Foundry endpoint must be HTTPS");
+    try {
+      this.#sampling = samplingSettings(options.modelName, options.reasoningEffort);
+    } catch (error) {
+      throw new InferenceUnavailable(`Foundry model settings are invalid: ${(error as Error).message}`);
+    }
     this.binding = {
       provider: "azure-ai-foundry", deployment: options.deployment, modelName: options.modelName,
       modelVersion: options.modelVersion, endpointHost: url.host,
@@ -195,8 +229,9 @@ export class FoundryInferenceClient implements InferenceClient {
     } catch {
       throw new InferenceUnavailable("Entra token unavailable");
     }
-    const body: Record<string, unknown> = { messages: request.messages, temperature: 0 };
-    if (request.maxOutputTokens) body.max_tokens = request.maxOutputTokens;
+    const body: Record<string, unknown> = {
+      messages: request.messages, ...this.#sampling, ...outputTokenLimit(this.binding.modelName, request.maxOutputTokens),
+    };
     if (request.responseSchema) {
       body.response_format = { type: "json_schema", json_schema: { ...request.responseSchema, strict: false } };
     }
@@ -289,8 +324,13 @@ export function createInferenceClientFromEnv(env: Record<string, string | undefi
     }
     localCli = { tenantId, subscription };
   }
-  return new FoundryInferenceClient({
-    endpoint, deployment, modelName, modelVersion, apiVersion: env.FOUNDRY_API_VERSION,
-    getToken: entraTokenProvider(env.AZURE_CLIENT_ID, localCli),
-  });
+  try {
+    return new FoundryInferenceClient({
+      endpoint, deployment, modelName, modelVersion, apiVersion: env.FOUNDRY_API_VERSION,
+      reasoningEffort: env.FOUNDRY_MODEL_REASONING_EFFORT || undefined,
+      getToken: entraTokenProvider(env.AZURE_CLIENT_ID, localCli),
+    });
+  } catch (error) {
+    return new UnavailableInferenceClient((error as Error).message);
+  }
 }
