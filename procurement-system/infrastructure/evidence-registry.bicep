@@ -9,9 +9,9 @@ targetScope = 'resourceGroup'
 param location string = 'swedencentral'
 
 @minLength(1)
-param costCenter string
+param costCenter string = 'procurement-synthetic'
 @minLength(1)
-param owner string
+param owner string = 'JoranBergfeld'
 
 @description('Basic is enough for synthetic evidence. The registry stays reachable by hosted runners and by the private jobs.')
 @allowed(['Basic', 'Standard', 'Premium'])

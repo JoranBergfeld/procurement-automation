@@ -7,9 +7,9 @@ targetScope = 'resourceGroup'
 param location string = 'swedencentral'
 
 @minLength(1)
-param costCenter string
+param costCenter string = 'procurement-synthetic'
 @minLength(1)
-param owner string
+param owner string = 'JoranBergfeld'
 
 @description('Principal IDs (e.g. each environment\'s deployment identity) allowed to re-grant only AcrPull on this registry.')
 param pullDelegatePrincipalIds string[] = []

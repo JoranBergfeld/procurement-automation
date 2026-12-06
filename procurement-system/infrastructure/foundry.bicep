@@ -9,9 +9,9 @@ targetScope = 'resourceGroup'
 param location string = 'swedencentral'
 
 @minLength(1)
-param costCenter string
+param costCenter string = 'procurement-synthetic'
 @minLength(1)
-param owner string
+param owner string = 'JoranBergfeld'
 
 @description('Model chosen centrally through the SDLC. A change is a new qualified release (#92), never an auto-upgrade.')
 param modelName string

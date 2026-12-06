@@ -7,21 +7,20 @@ import { fileURLToPath } from "node:url";
 const infrastructure = fileURLToPath(new URL("../../infrastructure/", import.meta.url));
 const read = (file) => readFileSync(resolve(infrastructure, file), "utf8");
 
-test("each resource-producing entry point requires and propagates cost allocation tags", () => {
+test("each resource-producing entry point propagates configurable interim cost allocation tags", () => {
   for (const file of [
     "main.bicep", "shared-registry.bicep", "foundry.bicep", "evidence-registry.bicep",
     "fabric-capacity.bicep", "sre-agent.bicep", "datastore-validation.bicep", "datastore-runner.bicep",
   ]) {
     const source = read(file);
-    for (const name of ["costCenter", "owner"]) {
-      assert.match(source, new RegExp(`@minLength\\(1\\)\\s+param ${name} string`), file);
-    }
+    assert.match(source, /@minLength\(1\)\s+param costCenter string = 'procurement-synthetic'/, file);
+    assert.match(source, /@minLength\(1\)\s+param owner string = 'JoranBergfeld'/, file);
     assert.match(source, /'cost-center': costCenter/, file);
     assert.match(source, /owner: owner/, file);
   }
   const parameters = JSON.parse(read("main.parameters.json")).parameters;
-  assert.equal(parameters.costCenter.value, "${PROCUREMENT_COST_CENTER}");
-  assert.equal(parameters.owner.value, "${PROCUREMENT_RESOURCE_OWNER}");
+  assert.equal(parameters.costCenter.value, "${PROCUREMENT_COST_CENTER=procurement-synthetic}");
+  assert.equal(parameters.owner.value, "${PROCUREMENT_RESOURCE_OWNER=JoranBergfeld}");
 });
 
 test("resource and module declarations pass tags without overriding owner", () => {

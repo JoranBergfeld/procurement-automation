@@ -1576,10 +1576,10 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 
 Bootstrap order (only after an approved target subscription):
 
-Cost allocation tags require approved `costCenter` and `owner` values for the
-resource-producing templates. Set protected environment variables
-`PROCUREMENT_COST_CENTER` and `PROCUREMENT_RESOURCE_OWNER` for each promotion
-stage before dispatch. Current deployments and alert gaps are described in the
+Cost allocation tags use interim delegated defaults `cost-center=procurement-synthetic`
+and `owner=JoranBergfeld`, pending owner ratification. Protected environment variables
+`PROCUREMENT_COST_CENTER` and `PROCUREMENT_RESOURCE_OWNER` optionally override them;
+unset or empty variables do not block promotion. Current deployments and alert gaps are described in the
 [cost decision](../docs/decisions/cost-tags-and-alerts.md); do not use manual
 deployment commands in place of the gated, attested-promotion workflow.
 

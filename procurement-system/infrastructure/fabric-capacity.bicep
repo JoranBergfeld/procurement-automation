@@ -14,9 +14,9 @@ param capacityName string = 'procurementkpisynthetic'
 param location string = 'swedencentral'
 
 @minLength(1)
-param costCenter string
+param costCenter string = 'procurement-synthetic'
 @minLength(1)
-param owner string
+param owner string = 'JoranBergfeld'
 
 @description('The smallest Fabric SKU; larger SKUs need a new cost approval.')
 @allowed([

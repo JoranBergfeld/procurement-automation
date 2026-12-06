@@ -11,9 +11,9 @@ param resourceGroupName string = 'rg-procurement-sre-synthetic'
 param agentName string = 'sre-procurement-syn'
 
 @minLength(1)
-param costCenter string
+param costCenter string = 'procurement-synthetic'
 @minLength(1)
-param owner string
+param owner string = 'JoranBergfeld'
 
 @description('Resource groups the agent may read. It gets Reader, Monitoring Reader and Log Analytics Reader on each, nothing else.')
 param monitoredResourceGroups string[]

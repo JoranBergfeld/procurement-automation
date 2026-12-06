@@ -235,8 +235,12 @@ test("the preprovision hook refuses tag images, unknown environments and unexpec
   assert.notEqual(check({ ...valid, AZURE_ENV_NAME: "production" }), 0);
   assert.notEqual(check({ ...valid, AZURE_RESOURCE_GROUP: "rg-shared" }), 0);
   assert.notEqual(check({ ...valid, PROCUREMENT_AGENT_VERSION: "" }), 0);
+  assert.equal(check({ ...valid, PROCUREMENT_COST_CENTER: undefined, PROCUREMENT_RESOURCE_OWNER: undefined }), 0);
+  assert.equal(check({ ...valid, PROCUREMENT_COST_CENTER: "", PROCUREMENT_RESOURCE_OWNER: "" }), 0);
   assert.notEqual(check({ ...valid, PROCUREMENT_COST_CENTER: " " }), 0);
-  assert.notEqual(check({ ...valid, PROCUREMENT_RESOURCE_OWNER: "" }), 0);
+  assert.notEqual(check({ ...valid, PROCUREMENT_RESOURCE_OWNER: " " }), 0);
+  assert.equal(template.parameters.costCenter.defaultValue, "procurement-synthetic");
+  assert.equal(template.parameters.owner.defaultValue, "JoranBergfeld");
 });
 
 test("the private journey and storage jobs pass container cpu as the string the AVM job module requires", () => {

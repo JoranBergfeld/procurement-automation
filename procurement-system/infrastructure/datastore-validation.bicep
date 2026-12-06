@@ -4,9 +4,9 @@ param location string = 'swedencentral'
 param secondaryLocation string = 'westeurope'
 param deploySecondary bool = true
 @minLength(1)
-param costCenter string
+param costCenter string = 'procurement-synthetic'
 @minLength(1)
-param owner string
+param owner string = 'JoranBergfeld'
 
 var locations = deploySecondary ? [location, secondaryLocation] : [location]
 var tags = { 'cost-center': costCenter, owner: owner, 'data-classification': 'synthetic-only', 'not-production': 'true', purpose: 'datastore-validation' }

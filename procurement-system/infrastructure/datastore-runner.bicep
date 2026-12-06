@@ -2,9 +2,9 @@ targetScope = 'resourceGroup'
 
 param location string = 'swedencentral'
 @minLength(1)
-param costCenter string
+param costCenter string = 'procurement-synthetic'
 @minLength(1)
-param owner string
+param owner string = 'JoranBergfeld'
 param name string
 @allowed(['bootstrap', 'migrate', 'probe', 'verify-cas', 'verify-persistence', 'verify-offer-fence', 'offer-fence-check', 'geo-scenario-check'])
 param command string

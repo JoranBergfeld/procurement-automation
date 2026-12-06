@@ -3,7 +3,7 @@
 ## Conditional: cost tags are sufficient inputs for allocation
 
 - **Assumption:** Once approved values are applied to all relevant taggable resources and their cost records, #152 can use `cost-center`, `owner` and environment tags as inputs to allocation. This is not a claim that all charges carry those tags.
-- **Evidence:** The templates propagate these values to many resources. Azure documents that tag support and inclusion in cost reports differ by resource type and that billing-scope tag inheritance may be needed. Existing resources and nested module resources have not been fully reconciled.
+- **Evidence:** The templates propagate configurable values to many resources, using `procurement-synthetic` and public repository owner `JoranBergfeld` until ratified replacements are supplied. These interim labels are not an approved allocation method. Azure documents that tag support and inclusion in cost reports differ by resource type and that billing-scope tag inheritance may be needed. Existing resources and nested module resources have not been fully reconciled.
 - **Impact if false:** Reported costs can omit or misallocate shared, untagged and late-arriving charges; do not treat reports as complete.
 - **Validation owner:** workload and billing owners.
 - **Trigger:** after the first approved deployment and reconciliation, compare a complete billing period's cost records against resource inventory and billing-scope inheritance configuration.
