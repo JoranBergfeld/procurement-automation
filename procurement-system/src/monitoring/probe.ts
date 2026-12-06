@@ -24,6 +24,8 @@ export type ProbeOptions = {
   target?: string;
   accessKey?: string;
   flows: boolean;
+  /** Probe components and app liveness (default). An in-app self probe reads flows only. */
+  components?: boolean;
   /** Entity the drill breaks: a component or flow name. Test only. */
   fault?: string;
   sql?: SqlReader;
@@ -79,13 +81,14 @@ export async function runProbes(options: ProbeOptions): Promise<ProbeResult[]> {
     results.push({ kind, name, outcome, reason, fault, durationMs: Date.now() - started });
   }
 
-  await record("component", "sql", async () => {
+  const components = options.components !== false;
+  if (components) await record("component", "sql", async () => {
     if (!options.sql) return "not-configured";
     await timed(options.sql(), 45_000);
     return "completed";
   });
 
-  await record("component", "sql-failover-group", async () => {
+  if (components) await record("component", "sql-failover-group", async () => {
     const partners = options.geoPartners ?? [];
     if (!options.sql || partners.length === 0) return "not-configured";
     const primary = await timed(options.sql(), 45_000);
@@ -101,7 +104,7 @@ export async function runProbes(options: ProbeOptions): Promise<ProbeResult[]> {
     }
   });
 
-  await record("component", "key-vault", async () => {
+  if (components) await record("component", "key-vault", async () => {
     if (!options.vaultUri || !options.vaultSecret || !options.getVaultToken) return "not-configured";
     if (!loopback(options.vaultUri) && !/^https:\/\/[a-z0-9-]+\.vault\.azure\.net\/$/.test(options.vaultUri)) fail("invalid-vault-uri");
     // Version metadata only; the secret value is never requested.
@@ -111,7 +114,7 @@ export async function runProbes(options: ProbeOptions): Promise<ProbeResult[]> {
     return "completed";
   });
 
-  await record("component", "evidence-registry", async () => {
+  if (components) await record("component", "evidence-registry", async () => {
     const { registry, registryRepository: repository } = options;
     if (!registry || !repository || !options.getRegistryToken) return "not-configured";
     const local = /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(registry);
@@ -134,8 +137,8 @@ export async function runProbes(options: ProbeOptions): Promise<ProbeResult[]> {
   });
 
   // Not deployed: the X-Road adapter is a local prototype and Fabric refresh is operator-run, not scheduled.
-  await record("component", "x-road", async () => "not-configured");
-  await record("component", "fabric-refresh", async () => "not-configured");
+  if (components) await record("component", "x-road", async () => "not-configured");
+  if (components) await record("component", "fabric-refresh", async () => "not-configured");
   // Foundry health comes from real model-call telemetry; a synthetic model call would cost tokens. It is reported only
   // when drilled, so a drill can prove the foundry signal path to the alert.
   if (options.fault === "foundry") await record("component", "foundry", async () => "completed");
@@ -144,7 +147,7 @@ export async function runProbes(options: ProbeOptions): Promise<ProbeResult[]> {
   const warmupDeadline = Date.now() + (options.warmupSeconds ?? 120) * 1000;
   let warmed = false;
   // The app's own liveness. Like the flows, it is read only when flows are probed, so a scale-to-zero app isn't woken.
-  if (probeApp || options.fault === "container-app") {
+  if (components && (probeApp || options.fault === "container-app")) {
     await record("component", "container-app", async () => {
       if (!probeApp) return "not-configured";
       for (;;) {
@@ -221,6 +224,40 @@ export function sqlReader(env: NodeJS.ProcessEnv): SqlReader {
   };
 }
 
+/** The content-free telemetry for one probe result. */
+export function probeSignal(result: ProbeResult): ["component.probe" | "flow.probe", Record<string, string | number | boolean>] {
+  return [result.kind === "component" ? "component.probe" : "flow.probe", {
+    [result.kind === "component" ? "component.name" : "flow.name"]: result.name,
+    "probe.outcome": result.outcome, "probe.reason": result.reason, "probe.fault": result.fault, "probe.duration_ms": result.durationMs,
+  }];
+}
+
+/**
+ * Reads each core flow from inside a running replica, over loopback, while a scale-to-zero app happens to be awake.
+ * Loopback requests never pass the ingress the scaler counts, so this neither wakes the app nor keeps it awake; when
+ * the app is asleep no flow sample exists and the model reports unknown. Read-only, like the scheduled job.
+ */
+export function startSelfFlowProbes(options: { environment: string; target: string; accessKey: string; emit: (result: ProbeResult) => void;
+  intervalMs?: number; firstDelayMs?: number; timeoutMs?: number }): () => void {
+  if (!loopback(options.target)) throw new Error("Self flow probes read the app over loopback only");
+  let running = false;
+  const round = async () => {
+    if (running) return;
+    running = true;
+    try {
+      for (const result of await runProbes({ environment: options.environment, target: options.target, accessKey: options.accessKey,
+        flows: true, components: false, warmupSeconds: 0, timeoutMs: options.timeoutMs })) options.emit(result);
+    } catch {
+      console.error(JSON.stringify({ event: "health.self_probe.failed" }));
+    } finally { running = false; }
+  };
+  const first = setTimeout(() => { void round(); }, options.firstDelayMs ?? 30_000);
+  const timer = setInterval(() => { void round(); }, options.intervalMs ?? 5 * 60_000);
+  first.unref();
+  timer.unref();
+  return () => { clearTimeout(first); clearInterval(timer); };
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const env = process.env;
   const rounds = Math.min(Math.max(Number(env.HEALTH_PROBE_ROUNDS ?? 1) || 1, 1), 3);
@@ -242,10 +279,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     for (let round = 0; round < rounds; round++) {
       for (const result of await runProbes(options)) {
-        signal(result.kind === "component" ? "component.probe" : "flow.probe", {
-          [result.kind === "component" ? "component.name" : "flow.name"]: result.name,
-          "probe.outcome": result.outcome, "probe.reason": result.reason, "probe.fault": result.fault, "probe.duration_ms": result.durationMs,
-        });
+        signal(...probeSignal(result));
         summary[result.outcome]++;
         console.log(JSON.stringify({ event: "health.probe", round, ...result }));
       }

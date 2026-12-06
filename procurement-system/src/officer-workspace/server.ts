@@ -990,9 +990,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");
     return address.port;
   };
+  let stopSelfProbes: (() => void) | undefined;
   server.listen(Number(process.env.PORT ?? 3000), runtimeMode.host, () => {
     startHeartbeat();
     const port = listening(server);
+    // Set only where the app scales to zero; elsewhere the scheduled health-probe job reads the flows.
+    if (process.env.HEALTH_PROBE_SELF_FLOWS === "true" && process.env.SYNTHETIC_ACCESS_KEY && harness !== 0) {
+      const accessKey = process.env.SYNTHETIC_ACCESS_KEY;
+      void Promise.all([import("../monitoring/probe.ts"), import("../monitoring/telemetry.ts")]).then(([probe, telemetry]) => {
+        stopSelfProbes = probe.startSelfFlowProbes({ environment: process.env.DEPLOYMENT_ENVIRONMENT ?? "", accessKey,
+          target: `http://127.0.0.1:${harness ?? port}`, emit: (result) => telemetry.signal(...probe.probeSignal(result)) });
+      });
+    }
     const startXRoad = (harnessPortValue?: number) => {
       const report = () => console.log(JSON.stringify({ port, host: runtimeMode.host, auth: authConfig.kind,
         ...(harnessPortValue !== undefined ? { harness_port: harnessPortValue } : {}),
@@ -1006,6 +1015,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   process.once("SIGTERM", () => {
     if (privacyRetention) clearInterval(privacyRetention);
     clearInterval(callReconciliation);
+    stopSelfProbes?.();
     const listeners = [server, ...(harnessServer ? [harnessServer] : []), ...(xroadServer ? [xroadServer] : [])];
     void closeWorkspaceServers(store, listeners).then(() => inferenceCallJournal.close()).then(shutdownTelemetry).catch(() => {
       console.error(JSON.stringify({ event: "application.shutdown.failed" }));

@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runProbes, checkProbeOptions, FLOWS, COMPONENTS } from "../../src/monitoring/probe.ts";
+import { runProbes, checkProbeOptions, startSelfFlowProbes, probeSignal, FLOWS, COMPONENTS } from "../../src/monitoring/probe.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -16,7 +16,7 @@ async function listen(handler) {
 }
 async function workspace(run) {
   const app = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
-    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:" }, stdio: ["ignore", "pipe", "inherit"],
+    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:", WORKSPACE_PROFILE: "synthetic" }, stdio: ["ignore", "pipe", "inherit"],
   });
   try {
     const [chunk] = await once(app.stdout, "data");
@@ -103,4 +103,20 @@ test("flow probes read every core flow on the real workspace, and a drilled enti
     const results = byName(await runProbes({ environment: "test", flows: false, fault: component }));
     assert.deepEqual([component, results[component].outcome, results[component].fault], [component, "failed", true]);
   }
+});
+
+test("an awake scale-to-zero replica reads only its own flows over loopback", async () => {
+  assert.throws(() => startSelfFlowProbes({ environment: "test", target: "https://app.example.invalid", accessKey: "k", emit() {} }), /loopback/);
+  await workspace(async (target) => {
+    const emitted = [];
+    const round = new Promise((done) => {
+      const stop = startSelfFlowProbes({ environment: "test", target, accessKey: "synthetic", firstDelayMs: 0, intervalMs: 60_000,
+        emit: (result) => { emitted.push(result); if (emitted.length === Object.keys(FLOWS).length) { stop(); done(); } } });
+    });
+    await round;
+    assert.deepEqual(emitted.map((r) => [r.kind, r.name, r.outcome, r.fault]), Object.keys(FLOWS).map((f) => ["flow", f, "completed", false]),
+      "no component, liveness or model check runs in-process");
+    assert.deepEqual(probeSignal(emitted[0])[0], "flow.probe");
+    assert.equal(probeSignal(emitted[0])[1]["flow.name"], "create-approve");
+  });
 });

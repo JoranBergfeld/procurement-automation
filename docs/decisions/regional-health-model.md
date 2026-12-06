@@ -88,8 +88,32 @@ degraded at one, unknown without a sample, and otherwise healthy.
 The job reuses the runtime and journey identities and the existing secret
 reference, so it adds no role assignment and no promotion input. A
 scale-to-zero environment (test) probes components only on its schedule, so the
-probe never keeps the app warm; its flows stay unknown except during a manual
-start. Always-on environments probe flows every five minutes.
+probe never keeps the app warm. Always-on environments probe flows every five
+minutes.
+
+### Self flow probes on scale-to-zero (follow-up, pending owner ratification)
+
+While a test replica is already awake, the app reads each core flow itself
+every five minutes over loopback (`HEALTH_PROBE_SELF_FLOWS`, set from
+`minReplicas`, so exactly one source reads flows per environment). The read is
+the same fixture read the job makes and is reported as the same `flow.probe`
+signal. Loopback requests never pass the ingress whose traffic the scaler counts,
+so they neither wake nor hold the replica. While it is asleep there is no
+sample and flows stay unknown, which doesn't alert. A drill still raises the
+alert: two failures in the window decide unhealthy regardless of self-probe
+successes.
+
+Two further steps were considered and left for the owner:
+
+- **Scheduled flow probes on test.** Any external read wakes the app and resets
+  its idle timer, which ends scale-to-zero: a cost decision. Probing less often
+  doesn't help, because the alert queries can only see their ten-minute window,
+  so hourly samples would leave flows unknown most of the time or flap.
+- **Write-path probes.** Case events are append-only
+  ([`escalation.ts`](../../procurement-system/src/officer-workspace/escalation.ts)),
+  so any synthetic write leaves a permanent record in the shared synthetic store
+  and would enter campaign and KPI measurement. A write probe needs an approved
+  probe-only case design, a retention rule and exclusion from measurement.
 
 ## Fault drills (follow-up, pending owner ratification)
 

@@ -42,7 +42,14 @@ pending owner ratification.
    components show `not-deployed` and their drills prove only the alert path.
    **Validation owner:** procurement application owner. **Trigger:** either
    integration is deployed, or a multi-region drill environment is approved.
-7. Leaving test's flows unknown on the schedule is acceptable to avoid keeping a
-   scale-to-zero app warm. **Impact:** test's region can't roll up to healthy.
-   **Validation owner:** procurement operations owner. **Trigger:** a cost
-   decision on keeping test warm.
+7. Leaving test's flows unknown while its app is asleep is acceptable to avoid
+   keeping a scale-to-zero app warm. **Impact:** test's region can't roll up to
+   healthy while idle. **Validation owner:** procurement operations owner.
+   **Trigger:** a cost decision on keeping test warm.
+8. Loopback self probes don't wake or hold a scale-to-zero replica.
+   **Evidence:** the requests go to `127.0.0.1` inside the replica and never
+   reach the Container Apps ingress. **Inference:** the HTTP scale rule counts
+   only ingress traffic, so the idle timer is unaffected. **Impact:** if wrong,
+   test stays warm and costs more. **Validation owner:** unknown (procurement
+   operations owner proposed). **Trigger:** after the next promotion, confirm
+   test replicas drop to zero when idle.
