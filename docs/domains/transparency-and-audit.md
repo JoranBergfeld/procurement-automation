@@ -1,6 +1,6 @@
 # Transparency and audit records
 
-**Status:** Implemented for synthetic data: scoped supplier records, internal cited summaries and staff-released evidence packages; real-data mode is refused, and legal validation, independent assurance and production retention remain open.
+**Status:** implemented for synthetic mode only: scoped supplier records, internal cited summaries and staff-released evidence packages. [Real mode](../../README.md#operating-modes) is under construction and refused at startup, and legal validation, independent assurance and production retention remain open.
 
 ## Why this domain
 

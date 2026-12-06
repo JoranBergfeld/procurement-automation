@@ -1,6 +1,6 @@
 # Measurement, KPIs and business case
 
-**Status:** implemented for synthetic data only. The KPI, outcome, business-case and programme-cost calculators, the campaign report and the Fabric analytics estate all run on synthetic tenders. The TED baseline ingester reads public data, but publishing it to Fabric is blocked. No real buyer or supplier effort has been measured, no **no-agent counterfactual** exists, and no return (ROI, payback or NPV) has been established. Several supporting decisions were delegated and are pending owner ratification.
+**Status:** implemented for synthetic mode only; [real mode](../../README.md#operating-modes) is under construction and refused at startup. The KPI, outcome, business-case and programme-cost calculators, the campaign report and the Fabric analytics estate all run on synthetic tenders. The TED baseline ingester reads public data, but publishing it to Fabric is blocked. No real buyer or supplier effort has been measured, no **no-agent counterfactual** exists, and no return (ROI, payback or NPV) has been established. Several supporting decisions were delegated and are pending owner ratification.
 
 ## Why this domain
 

@@ -6,7 +6,7 @@ import { DURABLE_SQL_STORAGE, openLocalWorkspace, type WorkspaceStore } from "..
 import { openCheckpointWorkspace } from "../storage/checkpoint.ts";
 import { initializeWorkspace } from "../storage/initialize.ts";
 import { serveStoredRequest } from "../storage/http.ts";
-import { randomBytes } from "node:crypto";
+import crypto, { randomBytes } from "node:crypto";
 import { handleAccess, knownAccessIdentity } from "./access.ts";
 import { handleAccessAudit } from "./access-audit.ts";
 import {
@@ -42,10 +42,11 @@ import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
 import { applyObservedEffortRetention, handleEffort } from "./effort.ts";
 import { caseProcedureTypes, caseProductContext, handleProductData, saveCaseProductContext,
   type BusinessRegisterAdapter } from "./product-data.ts";
-import { agentAssignment, agentsOff } from "./agent-assignment.ts";
+import { agentAssignment, agentsOff, linkWorkflow, workflowLinks } from "./agent-assignment.ts";
 import { contractViewIds, contractViews, type ContractViewId } from "../reporting/contract-views.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { inferenceCallPreservation } from "../agent-runtime/runtime.ts";
+import { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } from "../agent-runtime/call-journal.ts";
 import {
   TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, createTenderWorkspace, exportTenderWorkspace,
   listTenderWorkspaces, releaseTenderWorkspace, tenderWorkspaceStore,
@@ -485,7 +486,7 @@ async function handle(
     const attempt = db.prepare("SELECT * FROM approval_attempts WHERE case_reference = ? ORDER BY id DESC LIMIT 1").get(reference);
     const evidence = {
       case: { creation: { reference, actor_id: item.creator, authorized_at_action: !!item.authorized_at_action, created_at: item.created_at, need: item.need },
-        agent_assignment: agentAssignment(db, reference) ?? null },
+        agent_assignment: agentAssignment(db, reference) ?? null, workflow_links: workflowLinks(db, reference) },
       requirements: {
         draft: { status: versions.length ? "draft" : "not-prepared", author_id: versions[0]?.author ?? null },
         version: Object.fromEntries(versions.map((v) => [v.id, { quantity: v.quantity, author_id: v.author, supersedes: v.supersedes }])),
@@ -529,9 +530,10 @@ async function handle(
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>
       <input type="hidden" name="draft_mode" value="model">
-      <label>Agent mode <select name="agent_mode"><option value="assisted">Agent-assisted</option><option value="off">Agents off</option></select></label>
+      <label>Agent mode <select name="agent_mode"><option value="assisted">Agent-assisted</option><option value="off">Agents off</option>
+      <option value="randomised">Randomised 50/50</option></select></label>
       <label>Assignment reason <input name="assignment_reason" maxlength="500" required></label>
-      <label>Quantity for agents-off manual draft <input name="quantity" type="number" min="1"></label>
+      <label>Quantity for agents-off or randomised assignment <input name="quantity" type="number" min="1"></label>
       <label>Validation context <select name="context">${contextOptions("missing")}</select></label>
       <label>Procedure <select name="procedure_type"><option value="">Derive from validation context, if known</option>
       ${caseProcedureTypes.map((type) => `<option value="${escape(type)}">${escape(type)}</option>`).join("")}</select></label>
@@ -548,30 +550,34 @@ async function handle(
     const need = values.get("need")?.trim() ?? "";
     const quantity = Number(values.get("quantity"));
     const requestedMode = values.get("agent_mode");
-    const agentMode = requestedMode ?? "assisted";
+    const randomised = requestedMode === "randomised";
     const assignmentReason = values.get("assignment_reason")?.trim() ?? "";
-    const modelDriven = values.get("draft_mode") === "model" && agentMode !== "off";
+    const modelRequested = values.get("draft_mode") === "model";
     const validationContext = values.get("context") ?? "missing";
     if (!/^[A-Z0-9-]+-SYNTHETIC$/.test(reference) || !need ||
-      !["off", "assisted"].includes(agentMode) ||
-      (agentMode === "off" && need.length > 4000) ||
+      !["off", "assisted", "randomised"].includes(requestedMode ?? "assisted") ||
+      ((requestedMode === "off" || randomised) && need.length > 4000) ||
       (requestedMode !== null && (!assignmentReason || assignmentReason.length > 500)) ||
-      (!modelDriven && (!Number.isSafeInteger(quantity) || quantity < 1)) ||
-      (modelDriven && validationContext !== "missing" && !Object.hasOwn(noticeContexts, validationContext))) {
-      return send(res, 400, page("Invalid input", "Use a synthetic reference, need and positive integer quantity."));
+      (randomised && !modelRequested) ||
+      ((!modelRequested || requestedMode === "off" || randomised) && (!Number.isSafeInteger(quantity) || quantity < 1)) ||
+      (modelRequested && requestedMode !== "off" && validationContext !== "missing" && !Object.hasOwn(noticeContexts, validationContext))) {
+      return send(res, 400, page("Invalid input", "Check the synthetic reference, need, assignment reason, quantity and validation context."));
     }
     if (db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) return send(res, 409, page("Conflict", "Case already exists."));
     const createdAt = new Date().toISOString();
     const productContext = caseProductContext(db, reference, user, values,
       Object.hasOwn(noticeContexts, validationContext) ? noticeContexts[validationContext] : undefined, createdAt);
     if (!productContext) return send(res, 400, page("Invalid input", "Procedure, competition or buyer context conflicts with the selected facts."));
+    let modelDriven = false;
     db.exec("BEGIN IMMEDIATE");
     try {
       db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(permissions.create), createdAt);
       if (session) recordCaseOwner(db, session, reference, createdAt);
       saveCaseProductContext(db, productContext);
+      const agentMode = randomised ? (crypto.randomInt(2) === 0 ? "off" : "assisted") : requestedMode ?? "assisted";
+      modelDriven = modelRequested && agentMode !== "off";
       db.prepare("INSERT INTO case_agent_assignments VALUES (?, ?, ?, ?, ?, ?)").run(reference, agentMode,
-        requestedMode === null ? "legacy-default" : "manual-non-randomised",
+        requestedMode === null ? "legacy-default" : randomised ? "randomised-50-50" : "manual-non-randomised",
         requestedMode === null ? "Existing case creation interface" : assignmentReason, user, createdAt);
       if (!modelDriven) db.prepare("INSERT INTO versions VALUES (?, ?, 1, ?, ?, NULL, ?)").run(
         versionId(reference, 1), reference, quantity, agentMode === "off" ? user :
@@ -588,6 +594,26 @@ async function handle(
     }, validationContext);
     res.writeHead(303, { location: session ? "/cases?assignment=pending"
       : `/cases/${encodeURIComponent(reference)}${modelDriven ? "/requirements-agent" : ""}` });
+    res.end();
+    return;
+  }
+  const workflowLink = /^\/cases\/([A-Z0-9-]+)\/workflow-links$/.exec(url.pathname);
+  if (req.method === "POST" && workflowLink) {
+    const reference = workflowLink[1];
+    if (!identities[user].edit || !mayView(user, reference)) return send(res, 403, page("Denied", "No permission to link work to this case."));
+    const values = await form(req);
+    const workflow = values.get("workflow_reference")?.trim() ?? "";
+    const reason = values.get("reason")?.trim() ?? "";
+    if (!/^[A-Za-z0-9-]{1,100}$/.test(workflow) || !reason || reason.length > 500) {
+      return send(res, 400, page("Invalid input", "Give a workflow reference and the reason it belongs to this case."));
+    }
+    db.exec("BEGIN IMMEDIATE");
+    let outcome: ReturnType<typeof linkWorkflow>;
+    try { outcome = linkWorkflow(db, reference, workflow, reason, user); db.exec("COMMIT"); }
+    catch (error) { db.exec("ROLLBACK"); throw error; }
+    if (outcome === "unknown-case") return send(res, 404, page("Not found", "Case not found."));
+    if (outcome !== "linked" && outcome !== "already-linked") return send(res, 409, page("Conflict", `The reference cannot be linked: ${outcome}.`));
+    res.writeHead(303, { location: `/cases/${encodeURIComponent(reference)}` });
     res.end();
     return;
   }
@@ -945,7 +971,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     void store.run((database) => { applyObservedEffortRetention(database); })
       .catch(() => console.error(JSON.stringify({ event: "observed-effort.retention.failed" })));
   }, 60 * 60 * 1000).unref();
-  const inference = createInferenceClientFromEnv();
+  const inferenceCallJournal = storageMode !== "sqlite"
+    ? (await import("../storage/azure-sql-call-journal.ts")).sqlCallJournal(await (await import("../storage/azure-sql.ts")).connectSql(process.env))
+    : sqliteCallJournal(process.env.CASE_DB === ":memory:" ? ":memory:" : `${process.env.CASE_DB ?? "cases.sqlite"}.calls.sqlite`);
+  const reconcileCalls = () => reconcileInferenceCallJournal(store, inferenceCallJournal)
+    .catch(() => console.error(JSON.stringify({ event: "inference.journal.reconcile_failed" })));
+  await reconcileCalls();
+  const callReconciliation = setInterval(() => { void reconcileCalls(); }, 5 * 60 * 1000);
+  callReconciliation.unref();
+  const inference = journaledInference(createInferenceClientFromEnv(), inferenceCallJournal);
   const server = createOfficerServer(store, inference);
   const xroadConfigPath = process.env.XROAD_ADAPTER_CONFIG;
   const xroadServer = xroadConfigPath
@@ -979,8 +1013,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   });
   process.once("SIGTERM", () => {
     if (privacyRetention) clearInterval(privacyRetention);
+    clearInterval(callReconciliation);
     const listeners = [server, ...(harnessServer ? [harnessServer] : []), ...(xroadServer ? [xroadServer] : [])];
-    void closeWorkspaceServers(store, listeners).then(shutdownTelemetry).catch(() => {
+    void closeWorkspaceServers(store, listeners).then(() => inferenceCallJournal.close()).then(shutdownTelemetry).catch(() => {
       console.error(JSON.stringify({ event: "application.shutdown.failed" }));
       process.exitCode = 1;
     });

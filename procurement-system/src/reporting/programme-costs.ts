@@ -33,6 +33,8 @@ export type CostRun = {
   model: ModelBinding | null; usage: TokenUsage | null;
   /** Present when the call came from the per-call ledger; absent for run records written before it existed. */
   callId?: string; recovered?: boolean;
+  /** The call was journaled but its process stopped before its outcome or usage was known. */
+  interrupted?: boolean;
 };
 export type CostUnit = {
   id: string; caseReference: string; mode: string; workflow: string; unitType: "procedure" | "call-off";
@@ -180,18 +182,23 @@ export function readInferenceRuns(db: DatabaseSync, cases: string[]): { availabl
     usage: storedUsage(row.usage_json === null ? null : sqlString(row.usage_json, "usage")),
   }));
   if (ledger) {
-    const calls = db.prepare(`SELECT c.call_id, c.run_id, c.case_reference, c.agent_id, c.model_json, c.usage_json, c.started_at,
+    const calls = db.prepare(`SELECT c.call_id, c.run_id, c.case_reference, c.agent_id, c.model_json, c.outcome, c.usage_json, c.started_at,
       c.completed_at, c.recovered_at, r.status FROM inference_calls c LEFT JOIN agent_runs r ON r.run_id = c.run_id
       WHERE c.case_reference IN (${placeholders})`).all(...references);
-    for (const row of calls) runs.push({
-      runId: sqlString(row.run_id, "run ID"), callId: sqlString(row.call_id, "call ID"),
-      caseReference: sqlString(row.case_reference, "case reference"), agent: sqlString(row.agent_id, "agent ID"),
-      // A recovered call has no run record: its operation failed or did not commit after the call.
-      status: row.status === null ? "discarded" : sqlString(row.status, "status"), recovered: row.recovered_at !== null,
-      startedAt: instant(row.started_at, "inference call started_at"), completedAt: instant(row.completed_at, "inference call completed_at"),
-      model: storedBinding(sqlString(row.model_json, "model binding")),
-      usage: storedUsage(row.usage_json === null ? null : sqlString(row.usage_json, "usage")),
-    });
+    for (const row of calls) {
+      const startedAt = instant(row.started_at, "inference call started_at");
+      runs.push({
+        runId: sqlString(row.run_id, "run ID"), callId: sqlString(row.call_id, "call ID"),
+        caseReference: sqlString(row.case_reference, "case reference"), agent: sqlString(row.agent_id, "agent ID"),
+        // A recovered call has no run record: its operation failed or did not commit after the call.
+        status: row.status === null ? "discarded" : sqlString(row.status, "status"), recovered: row.recovered_at !== null,
+        // An interrupted call has no known completion, so it is reported at the time it was started.
+        startedAt, completedAt: row.completed_at === null ? startedAt : instant(row.completed_at, "inference call completed_at"),
+        ...(row.outcome === "interrupted" ? { interrupted: true } : {}),
+        model: storedBinding(sqlString(row.model_json, "model binding")),
+        usage: storedUsage(row.usage_json === null ? null : sqlString(row.usage_json, "usage")),
+      });
+    }
   }
   runs.sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.runId.localeCompare(b.runId) || (a.callId ?? "").localeCompare(b.callId ?? ""));
   return { available: true, runs };
@@ -244,6 +251,7 @@ function inferenceSummary(runs: CostRun[], available: boolean, rates: Rate[], co
     captureSource: coverage?.inferenceSource ?? null, attemptedRuns: attempted.length, usageReportedRuns: observed.length,
     ledgerCalls: attempted.filter((run) => run.callId !== undefined).length,
     recoveredCalls: attempted.filter((run) => run.recovered).length,
+    interruptedCalls: attempted.filter((run) => run.interrupted).length,
     runsWithoutCallRecord: attempted.filter((run) => run.callId === undefined).length,
     missingUsageRuns: attempted.length - observed.length, pricedRuns: priced.filter((run) => run.price.amount !== null).length,
     observedInputTokens: observed.length ? sum(observed.map((run) => run.usage!.inputTokens)) : available && !attempted.length ? 0 : null,
@@ -252,6 +260,7 @@ function inferenceSummary(runs: CostRun[], available: boolean, rates: Rate[], co
     observedAmount: knownAmounts.length ? sum(knownAmounts) : available && !attempted.length ? 0 : null,
     classification: "token-based estimate, not a per-case invoice",
     runs: priced.map((run) => ({ runId: run.runId, ...(run.callId === undefined ? {} : { callId: run.callId, recovered: run.recovered === true }),
+      ...(run.interrupted ? { interrupted: true } : {}),
       caseReference: run.caseReference, agent: run.agent, startedAt: run.startedAt,
       status: run.status, usage: run.usage, amount: run.price.amount, observedAmount: run.price.observedAmount,
       reason: run.price.reason, rate: run.price.rate })),

@@ -33,6 +33,7 @@ test("SQL ledger tables carry the workspace: import, replicas, conflicts, verifi
   try {
     const admin = await connect();
     await admin.request().batch(bootstrapSchema);
+    await admin.request().batch("EXEC(N'CREATE SCHEMA procurement_security')");
     const directory = await mkdtemp(join(tmpdir(), "ledger-it-"));
     const seed = new DatabaseSync(join(directory, "seed.sqlite"));
     initializeWorkspace(seed);
