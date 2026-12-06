@@ -64,7 +64,9 @@ has been examined.
    runtime cases belongs to [#146](https://github.com/JoranBergfeld/procurement-automation/issues/146);
    real-data controls, legal assessment and retention belong to
    [#154](https://github.com/JoranBergfeld/procurement-automation/issues/154).
-   External-baseline KPI ingestion belongs to
+   The real-use system of record belongs to
+   [#153](https://github.com/JoranBergfeld/procurement-automation/issues/153);
+   external-baseline KPI ingestion belongs to
    [#149](https://github.com/JoranBergfeld/procurement-automation/issues/149).
    This record does not implement or approve any of them.
 
@@ -88,8 +90,8 @@ has been examined.
 ## Verification
 
 On the synthetic baseline, the existing scripted campaign test passed after
-the pinned eForms SDK was prepared. Three targeted review-tender and
-synthetic-deployment guard tests, and all 13 review and award end-to-end tests,
+the pinned eForms SDK was prepared. Four targeted review-tender, deployment
+and data-handling guard tests, and all 13 review and award end-to-end tests,
 also passed. These checks exercise fictional data only; they do not demonstrate
 a historical replay.
 

@@ -33,7 +33,11 @@ publish notices or change existing awards.
    their coverage and omissions? For each kind of material, what licence,
    attribution, reuse, redistribution and automated-processing terms apply?
    Do the terms also permit use as input to a hosted AI model, or must that be
-   agreed separately?
+   agreed separately? The register's open-data portal and RTK download
+   restrictions state CC BY-SA 4.0, while the register's help text refers to
+   version 3.0. Which version applies to which content? Are the public
+   web-interface endpoints supported for automated access, and what
+   identification and request limits apply?
 3. If public material is insufficient, is there an established route to request
    anonymised historical procurement information that would allow the original
    criteria, eligible responses, evaluation and outcome to be understood and
