@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { ModelUnavailable } from "../../src/campaign/actors.ts";
+import { ModelRefused, ModelUnavailable } from "../../src/campaign/actors.ts";
 import { keepRun, observed, unavailable } from "../oracle-evidence.mjs";
 import { openBrowser, startPortal } from "./harness.mjs";
 
@@ -130,26 +130,22 @@ async function scriptedActor(session, plan) {
   return { status: "completed", reason: null };
 }
 
-async function modelActor(session, definition, model, maxTurns, transcript, throttleWaitMs) {
+async function modelActor(session, definition, model, maxTurns, transcript) {
   const outcome = { status: "incomplete", reason: `The model did not finish within ${maxTurns} turns`, model_calls: 0, input_tokens: 0, output_tokens: 0,
     served_model: null, throttled_waits: 0 };
-  // A rate limit on the model endpoint is waited out; it says nothing about the product.
-  const complete = async (messages) => {
-    for (let attempt = 0; ; attempt++) {
-      try { return await model.complete(messages, KEYBOARD_TOOLS); } catch (error) {
-        if (!(error instanceof ModelUnavailable) || !/HTTP 429/.test(error.message) || attempt >= 12) throw error;
-        outcome.throttled_waits += 1;
-        await sleep(throttleWaitMs);
-      }
-    }
-  };
+
   const messages = [{ role: "system", content: definition.persona }, { role: "user", content: definition.goal }];
   for (let turn = 0; turn < maxTurns; turn++) {
     let reply;
-    try { reply = await complete(messages); } catch (error) {
+    // The model client waits out rate limits itself. An unreachable model or a refused task says nothing about the portal.
+    try { reply = await model.complete(messages, KEYBOARD_TOOLS); } catch (error) {
+      if (error instanceof ModelRefused) {
+        return { ...outcome, reason: "The model provider's content filter refused this participant's task, so the model did not perform the journey" };
+      }
       if (!(error instanceof ModelUnavailable)) throw error;
       return { ...outcome, status: "infrastructure-failure", reason: `Model endpoint failed: ${error.message}` };
     }
+    outcome.throttled_waits += reply.throttled_waits ?? 0;
     outcome.model_calls += 1;
     outcome.input_tokens += reply.usage?.prompt_tokens ?? 0;
     outcome.output_tokens += reply.usage?.completion_tokens ?? 0;
@@ -192,7 +188,7 @@ const CONTRACTS = [
  * incomplete with every observation unavailable.
  */
 export async function runJourneys({
-  root, executable, mode = "scripted", model = null, evidenceDir = null, maxTurns = 80, throttleWaitMs = 20_000,
+  root, executable, mode = "scripted", model = null, evidenceDir = null, maxTurns = 80,
   campaignId = process.env.CAMPAIGN_ID ?? "UIJOURNEYS",
 }) {
   const screens = new Map();
@@ -382,7 +378,7 @@ export async function runJourneys({
         context.default_login_label = await evaluate(`document.querySelector('a[href*="${definition.role === "officer" ? "officer-case-001" : "supplier-amber-pine"}"]').innerText`);
         try {
           Object.assign(context, mode === "scripted" ? await scriptedActor(session, definition.plan)
-            : await modelActor(session, definition, model, maxTurns, context.transcript, throttleWaitMs));
+            : await modelActor(session, definition, model, maxTurns, context.transcript));
         } catch (error) {
           if (!(error instanceof JourneyIncomplete)) throw error;
           finding("essential-control-unreachable", { detail: error.message });
