@@ -73,6 +73,11 @@ test("buyer drafts from a recorded question, and only an exact human approval pu
   assert.equal(inference.calls.length, 1);
   assert.equal((await applyBuyerClarification(db, { caseReference, runId: run.runId, appliedBy: "officer-case-001" })).reason, "approval-missing");
   assert.equal(db.prepare("SELECT count(*) AS n FROM common_clarifications").get().n, 0);
+  assert.equal(decideProposal(db, { runId: run.runId, decidedBy: "agent:buyer-clarification", authorised: true,
+    decision: "approved", outputHash: run.record.outputHash }).reason, "approver-not-authorised");
+  assert.equal(decideProposal(db, { runId: run.runId, decidedBy: "officer-case-001", authorised: true,
+    decision: "approved", outputHash: "stale" }).reason, "stale-output-hash");
+  assert.equal(db.prepare("SELECT count(*) AS n FROM clarification_recipients").get().n, 0);
   assert.equal(decideProposal(db, { runId: run.runId, decidedBy: "officer-case-001", authorised: true,
     decision: "approved", outputHash: run.record.outputHash }).status, "recorded");
   assert.equal((await applyBuyerClarification(db, { caseReference, runId: run.runId, appliedBy: "officer-case-001" })).status, "applied");
