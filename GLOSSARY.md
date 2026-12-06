@@ -105,6 +105,9 @@ Software acting for a supplier in a procurement, distinct from a supplier repres
 **Agent run**:
 A bounded, versioned task an agent performs for one procurement. Approval authorises that task; retries or continuation remain within the approval only while material inputs, policy, and authority are unchanged. A new task or material change requires fresh approval.
 
+**Agent autonomy level**:
+The project's classification of an agent's authority to act on a procurement without a human approving each action.
+
 **Agent qualification**:
 An evidence-backed determination that a specified procurement-agent configuration meets its applicable reliability requirements. It does not replace human procurement authority or operational guardrails.
 

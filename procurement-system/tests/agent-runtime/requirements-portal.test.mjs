@@ -52,6 +52,7 @@ test("the officer creates a case from a need, reviews Foundry output, and explic
     assert.equal(created.status, 303);
     assert.equal(calls.length, 1);
     let page = await (await get(`${path}/requirements-agent`)).text();
+    assert.match(page, /Requirement Structuring agent \(L2\)/);
     assert.match(page, /Standard notebooks/);
     assert.match(page, /Confirm quantity/);
     assert.match(page, /proposed/);

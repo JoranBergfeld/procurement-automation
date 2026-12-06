@@ -18,6 +18,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; first promotion exposed missing publisher-assignment permission and unresolved routing propagation.
 - [Front Door origin](front-door-origin.md)
 - [AI Act classification and logging](ai-act-classification.md)
+- [Agent autonomy and meaningful oversight](agent-autonomy.md) - conditional; human approval alone has not been shown to provide effective oversight.
 - [Business case and counterfactual](business-case-and-counterfactual.md)
 - [Campaign measurement](campaign-measurement.md)
 - [Fabric KPI reporting](fabric-kpi-reporting.md)

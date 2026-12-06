@@ -40,9 +40,11 @@ the tests; without the prepared rules every notice validation is inconclusive.
 
 Open `http://127.0.0.1:3000`, select the fictional officer, and create a
 synthetic case. A reference must end in `-SYNTHETIC`. The agent is a
-model-driven Requirement Structuring agent (L3) using the shared Foundry
-inference runtime. The case creation form requests a proposal, not an applied
-draft. Review its description, quantity, notice title and uncertainties at
+model-driven Requirement Structuring agent (L2) using the shared Foundry
+inference runtime; the [autonomy decision](../docs/decisions/agent-autonomy.md)
+records the remaining historical prompt-label discrepancy. The case creation
+form requests a proposal, not an applied draft. Review its description,
+quantity, notice title and uncertainties at
 `/cases/<reference>/requirements-agent`; explicitly accept the exact proposal,
 then apply it as **unapproved** requirements and notice drafts. Correct the
 requirements and explicitly approve the current version. Edits create new
@@ -132,9 +134,10 @@ and qualitative results; neither an agent run nor human draft acceptance
 qualifies a release.
 
 `FOUNDRY_LIVE_TEST=1 npm run test:live-foundry` opts into live smoke tests.
-Use only authorised synthetic inputs and the approved sandbox scope. The L3
-smoke makes no human approval and does not apply or publish anything; it is
-inference evidence, not scenario acceptance or production qualification.
+Use only authorised synthetic inputs and the approved sandbox scope. The
+Requirement Structuring smoke makes no human approval and does not apply or
+publish anything; it is inference evidence, not scenario acceptance or
+production qualification.
 
 ## Foundry Evaluation agent (L2, #96 and #99)
 
@@ -509,8 +512,10 @@ service is used.
 
 ### Model-driven Buyer Negotiation agent: clarification task
 
-The case-study L3 buyer agent is `src/agents/buyer-clarification.ts`. It uses
-the shared `AgentDefinition`/`runAgent` runtime and centrally configured
+The L2 clarification task is `src/agents/buyer-clarification.ts`; the
+[autonomy decision](../docs/decisions/agent-autonomy.md) describes the
+per-action boundaries. It uses the shared `AgentDefinition`/`runAgent`
+runtime and centrally configured
 Foundry inference (`FOUNDRY_OPENAI_ENDPOINT`, `FOUNDRY_MODEL_DEPLOYMENT`,
 `FOUNDRY_MODEL_NAME`, `FOUNDRY_MODEL_VERSION`). An unconfigured or unavailable
 model fails closed; there is no deterministic drafting fallback.
