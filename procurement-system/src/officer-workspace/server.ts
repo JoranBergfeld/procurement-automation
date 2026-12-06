@@ -53,6 +53,7 @@ import {
   completeSignIn, handleAccountAdministration, PLATFORM_ADMINS, resolveSession, sameOriginWrite, signInPage, signOut,
   SignInThrottle, type PrincipalDirectory,
 } from "../identity/accounts.ts";
+import { initializeTelemetry, observeRequest, startHeartbeat, shutdownTelemetry } from "../monitoring/telemetry.ts";
 
 const runtimeMode = resolveRuntimeMode(process.env);
 const authConfig = resolveAuthConfig(process.env, runtimeMode.kind === "private-deployment");
@@ -686,8 +687,9 @@ function stripHarnessHeaders(req: IncomingMessage): void {
   }
 }
 
-function failed(res: ServerResponse, error: unknown): void {
-  console.error(error);
+// Errors are not logged verbatim: they can carry tender content or token details into monitoring.
+function failed(res: ServerResponse, _error: unknown): void {
+  console.error(JSON.stringify({ event: "application.request.failed" }));
   if (!res.headersSent) send(res, 500, page("Error", "The operation failed."));
   else res.destroy();
 }
@@ -697,7 +699,7 @@ export function createOfficerServer(
 ) {
   const auth = options.auth ?? authConfig;
   if (auth.kind === "entra") return createEntraServer(store, inference, auth, options.keyRequired ?? false);
-  return createServer((req, res) => {
+  return createServer((req, res) => observeRequest(req, res, () => {
     if (guardRequest(runtimeMode, req, res, options.keyRequired ?? true)) return;
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
     const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
@@ -706,14 +708,14 @@ export function createOfficerServer(
       if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
       failed(res, error);
     });
-  });
+  }));
 }
 
 // People sign in with Entra here; fixture logins, bearer identity names and synthetic headers are not honoured.
 function createEntraServer(store: WorkspaceStore, inference: InferenceClient, config: Extract<AuthConfig, { kind: "entra" }>, keyRequired: boolean) {
   const oidc = new EntraOidc(config);
   const throttle = new SignInThrottle();
-  return createServer((req, res) => {
+  return createServer((req, res) => observeRequest(req, res, () => {
     if (guardRequest(runtimeMode, req, res, keyRequired)) return;
     stripHarnessHeaders(req);
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -754,7 +756,7 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
         return handle(database, req, response, inference, false, user);
       }, gatewayExchangeRecorder(req, () => user));
     })().catch((error: unknown) => failed(res, error));
-  });
+  }));
 }
 
 function harnessPort(): number | undefined {
@@ -770,6 +772,7 @@ function harnessPort(): number | undefined {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await initializeTelemetry();
   const storageMode = process.env.WORKSPACE_STORAGE ?? "sqlite";
   if (!["sqlite", "azure-sql-checkpoint"].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
   const harness = harnessPort();
@@ -787,6 +790,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     return address.port;
   };
   server.listen(Number(process.env.PORT ?? 3000), runtimeMode.host, () => {
+    startHeartbeat();
     const port = listening(server);
     if (!harnessServer) return console.log(JSON.stringify({ port, host: runtimeMode.host, auth: authConfig.kind }));
     harnessServer.listen(harness, runtimeMode.host, () => {
@@ -795,6 +799,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   });
   process.once("SIGTERM", () => {
     harnessServer?.close();
-    server.close(() => { void store.close(); });
+    server.close(() => { void store.close().then(shutdownTelemetry); });
   });
 }

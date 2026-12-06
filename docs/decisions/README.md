@@ -7,6 +7,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 ## Current records
 
 - [Microsoft Entra sign-in and accounts](entra-sign-in.md) - implemented for #130, off by default; enabling waits on user creation (User Administrator) and the Front Door host. Role mapping awaits the owner's review.
+- [Application Insights and application alerts](application-insights-and-alerts.md) - delegated implementation; Entra-only sanitized telemetry, interim owner-email routing and provisional thresholds; live acceptance tracked in the runbook.
 - [Front Door private-origin hand-off](front-door-origin-handoff.md) - conditional app/platform contract; public exposure, authentication and origin controls remain gated.
 - [Azure primary region and data boundary](azure-region-and-data-boundary.md) - partial decision; deployment qualification remains open.
 - [Azure deployment envelope](azure-deployment-envelope.md) - completed planning decision; qualification and controlled-implementation gates remain open.
@@ -36,5 +37,6 @@ Each topic record identifies its status, decision, context, consequences, open q
 - [Transparency campaign evidence](transparency-campaign-evidence.md) - synthetic implementation decision awaiting owner confirmation; delivery log as disclosure evidence, fixture alignment with the approved TRANS contracts and the reading of "initial" remain open.
 - [Review and award contract tenders](review-award-contract-tenders.md) - synthetic implementation decision awaiting owner confirmation; the review and award slices serve contract fixture tenders, and four contract disputes or product gaps remain open.
 - [Azure landing-zone restrictions and workarounds](azure-landing-zone-workarounds.md) - implemented workarounds for the Sandbox subscription's policies and platform limits; the requested landing-zone changes are open requests, none made.
+- [SRE Agent for incident investigation and issue reporting](sre-agent-incident-reporting.md) - interim decision for #133; a read-only agent in the Sandbox subscription, Azure writes held for approval, GitHub issues in this repository only. Alert intake waits for #131 and the owner's GitHub token; every item awaits the owner's approval.
 - [Decisions made under the owner's delegation (first iteration)](first-iteration-delegated-decisions.md) - decided by the coordinating agent while the owner was unavailable; every item awaits the owner's ratification or reversal.
 - [First-iteration closure and known gaps](first-iteration-closure.md) - what was deployed and run, the oracle verdicts of the final campaigns, how each issue was closed, and the register of known gaps for the next round.

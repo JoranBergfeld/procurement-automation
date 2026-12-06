@@ -154,6 +154,9 @@ test("deployed Entra mode refuses client secrets and keeps the harness behind th
     SYNTHETIC_ACCESS_KEY: accessKey, DEPLOYMENT_ENVIRONMENT: "test", AGENT_VERSION: "DEPLOY-001-AGENT-V1",
     RELEASE_IMAGE: "crsynthetic.azurecr.io/procurement/officer-workspace@sha256:" + "a".repeat(64),
     AUTH_MODE: "entra", ENTRA_TENANT_ID: tenant, ENTRA_CLIENT_ID: clientId, PUBLIC_BASE_URL: "https://procurement.synthetic.example",
+    // Deployed workloads refuse to start without telemetry; this endpoint is unroutable, so nothing is exported.
+    APPLICATIONINSIGHTS_CONNECTION_STRING: "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://127.0.0.1:9/",
+    AZURE_CLIENT_ID: "99999999-2222-4333-8444-555555555555", APPLICATIONINSIGHTS_STATSBEAT_DISABLED: "true",
   };
   const withSecret = await start({ ...deployed, ENTRA_CLIENT_SECRET: "synthetic-client-secret" });
   await withSecret.stop();

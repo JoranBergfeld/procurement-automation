@@ -15,6 +15,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 ## Current records
 
 - [Entra sign-in](entra-sign-in.md)
+- [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md)
 - [Front Door origin](front-door-origin.md)
 - [AI Act classification and logging](ai-act-classification.md)
 - [Business case and counterfactual](business-case-and-counterfactual.md)
@@ -42,4 +43,5 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Bilingual workspace accessibility checks](bilingual-workspace-accessibility.md)
 - [Transparency campaign evidence](transparency-campaign-evidence.md)
 - [Review and award contract tenders](review-award-contract-tenders.md)
+- [SRE Agent](sre-agent.md)
 - [First-iteration delegation](first-iteration-delegation.md)

@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ChatMessage, InferenceClient, InferenceResult, ModelBinding } from "./inference.ts";
 import { validateAgainstSchema } from "./schema.ts";
 import { checkAgentAction } from "../officer-workspace/limits.ts";
+import { agentLabel, observeOperation, setOperationStatus, signal } from "../monitoring/telemetry.ts";
 
 export type JsonSchema = Record<string, unknown>;
 
@@ -153,6 +154,35 @@ export async function runAgent<Input, Output>(
   definition: AgentDefinition<Input, Output>, input: Input, context: AgentRunContext,
 ): Promise<AgentRunResult<Output>> {
   const runId = randomUUID();
+  const attributes = {
+    "agent.id": agentLabel(definition.agentId),
+    "agent.version": /^[a-zA-Z0-9@._-]{1,100}$/.test(definition.agentVersion) ? definition.agentVersion : "other",
+    "run.id": runId, "agent.outcome": "failed",
+  };
+  return observeOperation("agent.run", attributes, async (span) => {
+    // Three bounded fetches and two rate-limit waits; human approval happens after the task returns.
+    const executionTimeout = 3 * (context.timeoutMs ?? 60_000) + 40_000;
+    signal("agent.started", { ...attributes, "execution.timeout_ms": executionTimeout });
+    const timeout = setTimeout(() => signal("agent.timeout", attributes), executionTimeout);
+    timeout.unref();
+    try {
+      const result = await executeAgent(definition, input, context, runId);
+      const refused = result.status === "failed" && result.problems.some((problem) =>
+        problem.endsWith("Foundry content filter blocked the request"));
+      const outcome = refused ? "refused" : result.status;
+      span?.setAttributes({
+        "agent.outcome": outcome, "agent.duration_ms": result.record.durationMs,
+        "action.applied": false, "approval.waiting": result.status === "proposed",
+      });
+      setOperationStatus(span, result.status === "failed" && !refused);
+      return result;
+    } finally { clearTimeout(timeout); }
+  });
+}
+
+async function executeAgent<Input, Output>(
+  definition: AgentDefinition<Input, Output>, input: Input, context: AgentRunContext, runId: string,
+): Promise<AgentRunResult<Output>> {
   const started = Date.now();
   const rendered = wrapUntrusted(definition.renderInput(input));
   const messages: ChatMessage[] = [

@@ -16,6 +16,10 @@ const privateMode = {
   DEPLOYMENT_ENVIRONMENT: "test",
   RELEASE_IMAGE: "crsynthetic.azurecr.io/procurement/officer-workspace@sha256:" + "a".repeat(64),
   AGENT_VERSION: "DEPLOY-001-AGENT-V1",
+  // Deployed workloads refuse to start without telemetry; this endpoint is unroutable, so nothing is exported.
+  APPLICATIONINSIGHTS_CONNECTION_STRING: "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://127.0.0.1:9/",
+  AZURE_CLIENT_ID: "99999999-2222-4333-8444-555555555555",
+  APPLICATIONINSIGHTS_STATSBEAT_DISABLED: "true",
 };
 
 async function start(extraEnv) {

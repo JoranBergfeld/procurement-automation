@@ -1,0 +1,150 @@
+# Application Insights operations (#131)
+
+Owner/escalation: procurement owner through the selected action group; platform
+connectivity and shared routing failures go to the landing-zone team. All
+thresholds are provisional pending owner ratification. This is synthetic
+operational monitoring, not procurement audit evidence, legal qualification or
+Fabric business KPIs.
+
+## Deployment and outputs
+
+Use `.github/workflows/attested-promotion.yml` with its existing build/test/
+qualification/prod-sim gates. Do not update images or deploy instrumentation
+outside the attested promotion. Store the interim email in each environment's
+`MONITORING_OWNER_EMAIL` secret. Set `MONITORING_ACTION_GROUP_ID` as an environment
+variable when the platform provides the replacement group; no receiver address
+is committed here.
+
+`infrastructure/main.bicep` outputs:
+
+| Output | Resource |
+|---|---|
+| `APPLICATION_INSIGHTS_RESOURCE_ID` | `ai-procurement-{tst,qual,psim}-{RG suffix}` |
+| `MONITORING_ACTION_GROUP_RESOURCE_ID` | Shared supplied ID, otherwise `ag-procurement-{abbreviation}-{suffix}-owner` |
+| `MONITORING_ALERT_RESOURCE_IDS` | Eight `alert-procurement-{abbreviation}-{suffix}-{signal}` IDs |
+| `MONITORING_WORKBOOK_RESOURCE_ID` | Shared workbook GUID derived from RG ID and `procurement-operational-monitoring` |
+| `MONITORING_DRILL_JOB_NAME` | Test only: `job-procurement-tst-pri-monitor` |
+
+Each component reuses its existing `log-procurement-*` workspace. Runtime and
+journey identities receive **Monitoring Metrics Publisher** on the component,
+not subscription-wide rights. Local auth is disabled. Never publish the
+connection string, notification destination, access key or raw exported spans.
+
+Queries are versioned in `infrastructure/modules/monitoring.bicep`. Bootstrap
+uses `skipQueryValidation` because AppRequests/AppDependencies may not exist
+until the first ingestion. After promotion, execute **every enabled rule's
+actual deployed query** against its workspace and check for KQL/schema errors.
+ARM compilation alone does not validate KQL or policy-modified properties.
+
+## Queries and dashboard
+
+Open the emitted workbook ID in Azure Monitor. AppRequests represent manually
+sanitized incoming requests; AppDependencies contain `agent.started`,
+`agent.run`, `model.dependency` and `workload.heartbeat`. Join by `OperationId`
+and `ParentId`. `Properties["run.id"]` links a lifecycle start to its completion;
+no case reference or person is in the monitoring store.
+
+```kusto
+AppDependencies
+| where tostring(Properties["deployment.environment"]) == "test"
+| where Name in ("agent.run", "model.dependency")
+| project TimeGenerated, OperationId, ParentId, Name, DurationMs, Success,
+    outcome=Properties["agent.outcome"], dependency=Properties["dependency.outcome"],
+    release=Properties["release.digest"], region=Properties["deployment.region"]
+| order by TimeGenerated desc
+```
+
+Restrict `_ResourceId` to the output component when querying a shared workspace.
+Do not dimension metrics by run IDs. Model/token fields are configured identity
+and actual provider usage respectively, not a cost price or independently
+verified served-model version.
+
+## Runbooks
+
+### agent-failures
+
+Severity 2, >10% failed among at least 20 proposed/failed runs over 5 minutes.
+Inspect correlated dependencies, release and region. Holds, safe provider
+refusals, authorisation blocks and approval waits are excluded. Do not retry
+business actions or auto-approve proposals. Pause the affected agent with the
+existing human authority control; revert the release through the approved
+promotion/rollback path if necessary.
+
+### agent-latency
+
+Severity 3, p95 >60 seconds with 20 completions over 10 minutes, per agent
+category. Compare dependency duration/throttling and legitimate workflow length.
+Tune only after owner review; do not apply campaign duration as an agent timeout.
+
+### agent-stuck
+
+Severity 2, started run without completion beyond its declared execution budget.
+Budget is three request timeouts plus two capped 20-second rate-limit waits.
+The query retains a day of starts; telemetry is not durable lifecycle state.
+Check heartbeat and exporter failures before treating a missing end as stuck.
+Human approval occurs after `agent.run` ends and is never a stuck execution.
+Escalate for a human-safe recovery; never start a replacement business action
+solely because a span is missing.
+
+### dependency-failures
+
+Severity 2, >10% failed among 20 dependencies over 5 minutes. Inspect the numeric
+HTTP status, retry/throttle count and configured model version. Successful
+retried calls are successes; exhausted 429s are failures. Safe content-filter
+refusals are excluded. Check model quota, managed-identity access and egress;
+do not change content filters or capture prompts as a diagnostic shortcut.
+
+### request-failures
+
+Severity 2, >10% failed among 20 non-health requests over 5 minutes. 4xx business
+stops are not availability failures; 5xx and aborted responses are. Health probes
+are excluded. Check SQL checkpoint/revision health from the existing private
+journey job, not by exposing the origin. An independent approved private
+synthetic-user-journey availability probe remains a platform/access prerequisite.
+
+### missing-heartbeat
+
+Severity 2, no heartbeat for 10 minutes in any declared always-on region.
+Heartbeat is every minute. Disabled when `minReplicas=0` (default test);
+manually disable during planned stops and re-enable after recovery. Check
+revision health, ingestion cap and fixed `monitoring.export.failed`,
+`monitoring.sdk.failed`/`monitoring.sdk.warning` console events. An exporter
+failure must not cause a business retry or discard persisted procurement state.
+
+### ingestion-budget
+
+Severity 3, billed request/dependency bytes exceed 0.8 GB in the last day.
+The component cap is 1 GB/day, retention 30 days. Review usage before a cap
+stops observability. Other workspace logs and alert-evaluation charges are not
+included; this is not a guaranteed currency ceiling.
+
+### controlled-drill
+
+Severity 4, test only, same 10%/20-call dependency threshold, filtered to explicit
+drill spans. The private manual job calls a loopback 503 stub 20 times, never the
+real model or business endpoints. Other rules exclude drill telemetry.
+
+After approved test promotion:
+
+```powershell
+az containerapp job start --subscription <subscription> --resource-group rg-procurement-test-synthetic --name job-procurement-tst-pri-monitor
+```
+
+Wait for successful job completion, at least 20 failed drill dependencies,
+an Azure Monitor Fired instance and then Resolved after the five-minute window
+empties (stateful resolution can require several evaluation periods). Record
+timestamps, job execution, alert instance and immutable release digest.
+Confirm human email receipt separately with the owner; sending or an alert
+instance is not proof of receipt. The drill's stateful alert prevents repeated
+pages while continuously firing; assess duplicate behaviour with actual alert
+history, not an assumption.
+
+## Verification register
+
+- Source implementation: privacy/correlation, refusal and throttle tests,
+  TypeScript and Bicep validation are required before PR handoff.
+- Live promotion, real scripted/model-driven correlated requests, deployed KQL
+  validation, managed-identity ingestion and Fired/Resolved evidence: pending.
+- Owner ratification of catalogue/destination/retention/cost, human email
+  receipt, latency/stuck/availability fault drills and full healthy/idle
+  noise acceptance: pending. Do not close #131 solely on the smoke drill.

@@ -22,6 +22,9 @@ param journeyClientId string
 param foundry { endpoint: string, deployment: string, modelName: string, modelVersion: string }
 param evidenceRegistryLoginServer string
 @secure()
+param monitoringOwnerEmail string
+param monitoringActionGroupId string
+@secure()
 param syntheticAccessKey string
 param auth { mode: string, clientId: string, publicBaseUrl: string, bootstrapPlatformAdminOid: string, privilegedMfa: string }
 param tags object
@@ -51,9 +54,25 @@ module networks 'br/public:avm/res/network/virtual-network:0.10.2' = [
         { name: 'container-apps', addressPrefix: '10.${40 + i}.0.0/23', delegation: 'Microsoft.App/environments' }
         { name: 'private-endpoints', addressPrefix: '10.${40 + i}.2.0/27' }
       ]
+
     }
   }
 ]
+
+module monitoring 'monitoring.bicep' = {
+  name: 'monitoring'
+  params: {
+    location: locations[0]
+    environmentName: environmentName
+    namePrefix: 'procurement-${abbreviation}-${suffix}'
+    workspaceId: workspace.outputs.resourceId
+    publisherPrincipalIds: [runtimePrincipalId, journeyPrincipalId]
+    alwaysOnRegions: minReplicas > 0 ? locations : []
+    ownerEmail: monitoringOwnerEmail
+    sharedActionGroupId: monitoringActionGroupId
+    tags: tags
+  }
+}
 
 module vaultDns 'br/public:avm/res/network/private-dns-zone:0.8.1' = {
   name: 'dns-vault'
@@ -107,6 +126,7 @@ module regions 'region.bicep' = [
       privateEndpointSubnetId: networks[i].outputs.subnetResourceIds[1]
       vaultDnsZoneId: vaultDns.outputs.resourceId
       workspaceId: workspace.outputs.resourceId
+      applicationInsightsConnectionString: monitoring.outputs.connectionString
       runtimeIdentityId: runtimeIdentityId
       runtimePrincipalId: runtimePrincipalId
       runtimeClientId: runtimeClientId
@@ -158,3 +178,8 @@ output journeyJobNames string[] = [for (location, i) in locations: regions[i].ou
 output campaignJobNames string[] = [for (location, i) in locations: regions[i].outputs.campaignJobName]
 output storageJobNames string[] = storageJobs.outputs.names
 output sqlServer string = datastore.outputs.server
+output monitoringDrillJobName string = regions[0].outputs.monitoringDrillJobName
+output applicationInsightsResourceId string = monitoring.outputs.resourceId
+output monitoringAlertResourceIds string[] = monitoring.outputs.alertResourceIds
+output monitoringActionGroupResourceId string = monitoring.outputs.actionGroupResourceId
+output monitoringWorkbookResourceId string = monitoring.outputs.workbookResourceId

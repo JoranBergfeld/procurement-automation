@@ -44,6 +44,13 @@ param foundryModelVersion string = '2025-04-14'
 @description('Login server of the protected campaign evidence registry (evidence-registry.bicep). Without it the campaign job refuses to run: a campaign without preserved evidence is not run.')
 param evidenceRegistryLoginServer string = 'crprocevidysek22kr.azurecr.io'
 
+@secure()
+@description('Interim human notification destination. Supply through an environment secret, not committed parameters. Required unless monitoringActionGroupId is supplied.')
+param monitoringOwnerEmail string = ''
+
+@description('Landing-zone-owned action group to replace the interim procurement notification group.')
+param monitoringActionGroupId string = ''
+
 @description('datastore provisions everything except the application revisions and the journey and campaign jobs, so the release can migrate the schema (and wait for geo-replication) before any revision of it exists; application then deploys the revisions. A manual provision deploys everything.')
 @allowed(['datastore', 'application'])
 param deploymentPhase string = 'application'
@@ -144,6 +151,8 @@ module environment 'modules/environment.bicep' = {
       modelVersion: foundryModelVersion
     }
     evidenceRegistryLoginServer: evidenceRegistryLoginServer
+    monitoringOwnerEmail: monitoringOwnerEmail
+    monitoringActionGroupId: monitoringActionGroupId
     syntheticAccessKey: syntheticAccessKey
     auth: authMode == 'entra'
       ? {
@@ -175,3 +184,8 @@ output SQL_BOOTSTRAP_JOB_NAME string = environment.outputs.storageJobNames[0]
 output SQL_MIGRATION_JOB_NAME string = environment.outputs.storageJobNames[1]
 output SQL_RUNTIME_PROBE_JOB_NAME string = environment.outputs.storageJobNames[2]
 output SQL_MIGRATION_PROBE_JOB_NAME string = environment.outputs.storageJobNames[3]
+output APPLICATION_INSIGHTS_RESOURCE_ID string = environment.outputs.applicationInsightsResourceId
+output MONITORING_DRILL_JOB_NAME string = environment.outputs.monitoringDrillJobName
+output MONITORING_ALERT_RESOURCE_IDS string[] = environment.outputs.monitoringAlertResourceIds
+output MONITORING_ACTION_GROUP_RESOURCE_ID string = environment.outputs.monitoringActionGroupResourceId
+output MONITORING_WORKBOOK_RESOURCE_ID string = environment.outputs.monitoringWorkbookResourceId

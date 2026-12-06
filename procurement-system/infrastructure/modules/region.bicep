@@ -10,6 +10,7 @@ param containerAppsSubnetId string
 param privateEndpointSubnetId string
 param vaultDnsZoneId string
 param workspaceId string
+param applicationInsightsConnectionString string
 param runtimeIdentityId string
 param runtimePrincipalId string
 param runtimeClientId string
@@ -108,6 +109,8 @@ var runtimeEnv = [
   { name: 'DEPLOYMENT_ENVIRONMENT', value: environmentName }
   { name: 'RELEASE_IMAGE', value: imageReference }
   { name: 'AGENT_VERSION', value: agentVersion }
+  { name: 'DEPLOYMENT_REGION', value: location }
+  { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: applicationInsightsConnectionString }
   // Inference for the government agents, as the runtime managed identity (AZURE_CLIENT_ID above). No keys.
   { name: 'FOUNDRY_OPENAI_ENDPOINT', value: foundry.endpoint }
   { name: 'FOUNDRY_MODEL_DEPLOYMENT', value: foundry.deployment }
@@ -243,6 +246,40 @@ module campaign 'br/public:avm/res/app/job:0.7.2' = if (deployApplication) {
   }
 }
 
+// A test-only, private manual job. It calls a loopback fault stub, not a business endpoint or the real model.
+module monitoringDrill 'br/public:avm/res/app/job:0.7.2' = if (deployApplication && environmentName == 'test') {
+  name: 'monitoring-drill-${location}'
+  params: {
+    name: 'job-${namePrefix}-monitor'
+    location: location
+    tags: regionTags
+    environmentResourceId: containerEnvironment.outputs.resourceId
+    workloadProfileName: 'Consumption'
+    triggerType: 'Manual'
+    manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 }
+    replicaTimeout: 300
+    replicaRetryLimit: 0
+    managedIdentities: { userAssignedResourceIds: [journeyIdentityId] }
+    registries: [{ server: registryLoginServer, identity: journeyIdentityId }]
+    containers: [{
+      name: 'monitoring-drill'
+      image: imageReference
+      command: ['node', 'src/monitoring/drill.ts']
+      resources: { cpu: '0.25', memory: '0.5Gi' }
+      env: [
+        { name: 'DEPLOYMENT_ENVIRONMENT', value: environmentName }
+        { name: 'DEPLOYMENT_REGION', value: location }
+        { name: 'RELEASE_IMAGE', value: imageReference }
+        { name: 'AGENT_VERSION', value: agentVersion }
+        { name: 'AZURE_CLIENT_ID', value: journeyClientId }
+        { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: applicationInsightsConnectionString }
+        { name: 'MONITORING_DRILL', value: 'true' }
+      ]
+    }]
+  }
+}
+
+output monitoringDrillJobName string = deployApplication && environmentName == 'test' ? monitoringDrill!.outputs.name : ''
 output appName string = deployApplication ? app!.outputs.name : ''
 output campaignJobName string = deployApplication ? campaign!.outputs.name : ''
 output journeyJobName string = deployApplication ? journey!.outputs.name : ''
