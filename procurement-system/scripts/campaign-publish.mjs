@@ -32,7 +32,8 @@ for (const profile of ["ci-local", "deployed"]) {
   const entries = authoritative.length ? authoritative : (await read(join(directory, "visible-results.json"))) ?? [];
   const job = values[`${profile}-job`] ?? "unknown";
   profiles[profile] = !requested ? { status: "not-requested" } : {
-    status: !oracle ? "no-result" : !oracle.evidence_found ? "no-evidence" : "judged",
+    // Evidence that only the oracle-side entry point reads, such as the browser journeys, still makes the profile judged.
+    status: !oracle && !authoritative.length ? "no-result" : oracle?.evidence_found || authoritative.length ? "judged" : "no-evidence",
     workflow_job: job, visible_results_judged_by: judgedBy,
     ...(profile === "deployed" ? { run: await read(join(directory, "deployed-run.json")) } : {}),
     oracle,

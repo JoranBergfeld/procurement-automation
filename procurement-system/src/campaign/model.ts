@@ -1,9 +1,11 @@
-import { entraTokenProvider } from "../agent-runtime/inference.ts";
+import { entraTokenProvider, safeEndpoint, sendWithRateLimitWaits } from "../agent-runtime/inference.ts";
 import { ModelRefused, ModelUnavailable, type ChatMessage, type ChatReply, type ToolChatModel } from "./actors.ts";
 
 export type FoundryToolChatOptions = {
   endpoint: string; deployment: string; modelName: string; modelVersion: string; apiVersion?: string;
   getToken: () => Promise<string>; timeoutMs?: number;
+  /** Replaces the real wait for a rate limit, for tests. */
+  sleep?: (ms: number) => Promise<void>;
 };
 
 // Azure OpenAI-compatible chat completions with tools on the Foundry resource, Entra-only. Response bodies are not
@@ -13,8 +15,8 @@ export class FoundryToolChat implements ToolChatModel {
   readonly #url: string;
   readonly #host: string;
   constructor(options: FoundryToolChatOptions) {
-    const url = new URL(options.endpoint);
-    if (url.protocol !== "https:") throw new Error("Model endpoint must be HTTPS");
+    const url = safeEndpoint(options.endpoint);
+    if (!url) throw new Error("Model endpoint must be HTTPS");
     this.#options = options;
     this.#host = url.host;
     this.#url = `${url.href.replace(/\/+$/, "")}/openai/deployments/${encodeURIComponent(options.deployment)}/chat/completions` +
@@ -28,12 +30,14 @@ export class FoundryToolChat implements ToolChatModel {
     let token: string;
     try { token = await this.#options.getToken(); } catch { throw new ModelUnavailable("Entra token unavailable"); }
     let response: Response;
+    let waits: number;
     try {
-      response = await fetch(this.#url, {
+      // Nobody is waiting on a synthetic actor, so it is patient: a rate limit says nothing about the product.
+      ({ response, waits } = await sendWithRateLimitWaits(() => fetch(this.#url, {
         method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ messages, tools, tool_choice: "auto", temperature: 0 }),
         signal: AbortSignal.timeout(this.#options.timeoutMs ?? 90_000),
-      });
+      }), { maxWaits: 10, maxWaitMs: 60_000, defaultWaitMs: 20_000, sleep: this.#options.sleep }));
     } catch (error) {
       throw new ModelUnavailable(`request failed: ${(error as Error).name}`);
     }
@@ -41,14 +45,14 @@ export class FoundryToolChat implements ToolChatModel {
       let code: unknown;
       try { code = ((await response.json()) as any)?.error?.code; } catch { code = undefined; }
       if (code === "content_filter") throw new ModelRefused("content filter");
-      throw new ModelUnavailable(`HTTP ${response.status}`);
+      throw new ModelUnavailable(`HTTP ${response.status}${waits ? ` after ${waits} rate-limit waits` : ""}`);
     }
     let payload: any;
     try { payload = await response.json(); } catch { throw new ModelUnavailable("unreadable reply"); }
     const message = payload?.choices?.[0]?.message;
     if (!message || typeof message !== "object") throw new ModelUnavailable("reply has no message");
     return { message: { role: "assistant", content: message.content ?? null, tool_calls: message.tool_calls },
-      usage: payload.usage, model: typeof payload.model === "string" ? payload.model : undefined };
+      usage: payload.usage, model: typeof payload.model === "string" ? payload.model : undefined, throttled_waits: waits };
   }
 }
 

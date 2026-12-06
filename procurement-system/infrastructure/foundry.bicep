@@ -20,9 +20,9 @@ param deploymentName string = modelName
 @allowed(['DataZoneStandard'])
 param deploymentSku string = 'DataZoneStandard'
 
-@description('Thousands of tokens per minute. Pay-per-token; capacity is a rate limit, not a reservation.')
+@description('Thousands of tokens per minute, and requests per minute. Pay-per-token; capacity is a rate limit, not a reservation. One synthetic campaign stream alone uses more than 50.')
 @minValue(1)
-param capacity int = 50
+param capacity int = 500
 
 @description('Public endpoint with Entra-only auth for the synthetic sandbox. Private endpoint wiring is a documented gap.')
 @allowed(['Enabled', 'Disabled'])

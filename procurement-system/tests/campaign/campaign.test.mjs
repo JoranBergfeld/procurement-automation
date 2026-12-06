@@ -11,13 +11,13 @@ import { ModelRefused, ModelUnavailable } from "../../src/campaign/actors.ts";
 import { StepUnavailable } from "../../src/campaign/scenario.ts";
 import { fakePersonModel, fakeProductInference, withProduct } from "./support.mjs";
 
-async function campaign(run, { scenarios = [scenarioById("open-two-suppliers")], modes = ["scripted"], model = null, inference, maxTurns, profile = "ci-local" } = {}) {
+async function campaign(run, { scenarios = [scenarioById("open-two-suppliers")], modes = ["scripted"], model = null, inference, maxTurns, profile = "ci-local", log } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "campaign-evidence-"));
   try {
     await withProduct(async (target, fake) => {
       const summary = await runCampaign({
         campaignId: "TEST0001", profile, target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
-        environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios, modes, model, maxTurns,
+        environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios, modes, model, maxTurns, log,
         evidence: new DirectoryEvidenceStore(directory),
       });
       const read = async (path) => JSON.parse(await readFile(join(directory, "campaigns", "TEST0001", ...path.split("/")), "utf8"));
@@ -69,17 +69,10 @@ test("a scripted tender runs from need to simulated signature and its evidence i
     assert.equal(unit.mode, "scripted");
     const image = new DatabaseSync(join(directory, ...unit.image.split("/")), { readOnly: true });
     try {
-      // The manifest says what the product did with the declared effort, and the exported image agrees: a build
-      // without an effort store is reported as such instead of failing or inventing a report.
-      const stored = image.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'effort_reports'").get().n === 1
-        ? image.prepare("SELECT subject FROM effort_reports WHERE case_reference = ? ORDER BY subject").all(unit.case).map((row) => row.subject) : null;
-      if (stored) {
-        assert.deepEqual(stored, ["buyer", "org-amber-pine"]);
-        assert.deepEqual(unit.effort, { buyer: "reported-as-stubbed-estimate", "org-amber-pine": "reported-as-stubbed-estimate" });
-      } else {
-        assert.match(unit.effort.buyer, /^not-reported \(HTTP \d+\)$/);
-        assert.match(unit.effort["org-amber-pine"], /^not-reported \(HTTP \d+\)$/);
-      }
+      // The officer and the supplier's representative declare labelled estimates, and the exported image holds them.
+      assert.deepEqual(unit.effort, { buyer: "reported-as-stubbed-estimate", "org-amber-pine": "reported-as-stubbed-estimate" });
+      assert.deepEqual(image.prepare("SELECT subject, kind FROM effort_reports WHERE case_reference = ? ORDER BY subject").all(unit.case).map((row) => [row.subject, row.kind]),
+        [["buyer", "stubbed-estimate"], ["org-amber-pine", "stubbed-estimate"]]);
       assert.equal(image.prepare("SELECT COUNT(*) AS n FROM award_signatures").get().n, 1);
       assert.equal(image.prepare("SELECT COUNT(*) AS n FROM cases WHERE reference = ?").get(unit.case).n, 1);
     } finally { image.close(); }
@@ -121,6 +114,19 @@ test("a model-driven tender uses the same operations from a persona and goal alo
   }, { modes: ["scripted", "model-driven"], model });
 });
 
+test("waits for the model provider's rate limit are counted in the run record, apart from model calls", async () => {
+  const scenario = scenarioById("case-001");
+  const person = fakePersonModel([scenario]);
+  const model = { describe: () => person.describe(), complete: async (messages, tools) => ({ ...(await person.complete(messages, tools)), throttled_waits: 2 }) };
+  await campaign(async ({ read }) => {
+    const driven = await read("tenders/case-001/model-driven/run-record.json");
+    assert.equal(driven.status, "completed");
+    assert.ok(driven.cost.model_calls > 0);
+    assert.equal(driven.cost.model_throttled_waits, 2 * driven.cost.model_calls);
+    assert.equal((await read("tenders/case-001/scripted/run-record.json")).cost.model_throttled_waits, null);
+  }, { scenarios: [scenario], modes: ["scripted", "model-driven"], model });
+});
+
 test("model-driven runs that stop are classified apart: not configured, blocked, out of turns and endpoint failure", async () => {
   const scenario = scenarioById("open-two-suppliers");
   await campaign(async ({ summary, read }) => {
@@ -160,11 +166,15 @@ test("model-driven runs that stop are classified apart: not configured, blocked,
   }, { modes: ["model-driven"], model: refused });
 
   const failing = fakePersonModel([scenario], { onRequest: () => { throw new ModelUnavailable("HTTP 429"); } });
+  const progress = [];
   await campaign(async ({ summary }) => {
     const run = runOf(summary, "open-two-suppliers", "model-driven");
     assert.equal(run.status, "infrastructure-failure");
     assert.equal(summary.status, "infrastructure-failure");
-  }, { modes: ["model-driven"], model: failing });
+    // The job log says why a stage did not complete, so a run can be diagnosed without the evidence.
+    assert.equal(progress[0], `open-two-suppliers/model-driven/${scenario.stages[0].id}: infrastructure-failure (Model endpoint failed: HTTP 429)`);
+    assert.equal(progress.at(-1), "open-two-suppliers/model-driven: infrastructure-failure");
+  }, { modes: ["model-driven"], model: failing, log: (line) => progress.push(line) });
 });
 
 test("the varied tenders exercise blocked and escalated paths without the product accepting what it must stop", async () => {

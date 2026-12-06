@@ -29,6 +29,7 @@ The campaign runs each approved oracle contract as a scripted and a model-driven
     - To make this possible the reviewer's limits view now carries the governing policy's own lists of prohibited and indeterminate actions, and the independent access audit carries the organisation each event was recorded for. Reads no longer select a record by an action name, actor or role that the check also expects.
     - A queue page that does not list an entry no longer counts as "not visible" for staff outside the role, because that page does not show that the entry exists. Only a refusal or a shown entry is reported.
     - The campaign cannot yet declare per observation whether it is a projection or a field, so the oracle report lists these checks as undeclared.
+11. **Reads follow the record the journey acted on.** The escalation reads looked up the fixed identifier of a procedure's first escalation, and the access reads took the first queued edit and the first completed edit. A situation moved to another record could then not be observed. They now take the procedure's latest escalation and every queued or completed action on the record.
 
 ## Consequences
 
