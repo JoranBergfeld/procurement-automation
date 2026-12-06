@@ -18,7 +18,7 @@ const missing = required.filter((name) => !process.env[name]);
 if (missing.length) throw new Error(`Missing ${missing.join(", ")}`);
 if (process.env.CAMPAIGN_MODEL_ENDPOINT === process.env.FOUNDRY_OPENAI_ENDPOINT &&
     process.env.CAMPAIGN_MODEL_DEPLOYMENT === process.env.FOUNDRY_MODEL_DEPLOYMENT) {
-  throw new Error("Campaign actors must use a separate deployment from the product");
+  console.error("Campaign actors are using the existing product deployment; dedicated quota isolation is not enabled.");
 }
 // The managed-identity path must not be selected on a runner: both processes use the Azure CLI sign-in.
 const { AZURE_CLIENT_ID: _unused, ...base } = process.env;

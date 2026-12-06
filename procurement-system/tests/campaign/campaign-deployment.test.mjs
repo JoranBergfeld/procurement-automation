@@ -29,6 +29,31 @@ const containers = (template) => {
 };
 const envOf = (container) => Object.fromEntries(container.env.map((item) => [item.name, item.value ?? `secret:${item.secretRef}`]));
 
+test("promotion before shared-model creation defaults every caller to an existing EU deployment", () => {
+  const template = compile("main.bicep");
+  const manifest = JSON.parse(readFileSync(new URL("../../infrastructure/shared-resources.json", import.meta.url), "utf8"));
+  const existing = manifest.targets.filter((target) => target.template === "foundry" &&
+    target.expected.find((item) => item.type === "Microsoft.CognitiveServices/accounts/deployments").mustExist)
+    .map((target) => target.parameters.deploymentName);
+  assert.ok(existing.includes(template.parameters.foundryModelDeployment.defaultValue), "product uses an existing deployment");
+  assert.equal(template.parameters.campaignModelDeployment.defaultValue, "[parameters('foundryModelDeployment')]",
+    "without an opt-in, the private actors use the existing product deployment");
+  const workflow = parse(readFileSync(new URL("../../../.github/workflows/synthetic-campaign.yml", import.meta.url), "utf8"));
+  assert.equal(workflow.on.workflow_dispatch.inputs.dedicated_models.default, false);
+  const parameters = JSON.parse(readFileSync(new URL("../../infrastructure/main.parameters.json", import.meta.url), "utf8"));
+  assert.equal(parameters.parameters.campaignModelDeployment.value, "${PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT=gpt-4.1-mini}");
+  const promotion = parse(readFileSync(new URL("../../../.github/workflows/promote-environment.yml", import.meta.url), "utf8"));
+  assert.equal(promotion.jobs.promote.env.PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT, "${{ vars.PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT || 'gpt-4.1-mini' }}");
+  assert.ok(promotion.jobs.promote.steps.some((step) => step.run?.includes('azd env set PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT "$PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT"')));
+  assert.equal(workflow.env.CAMPAIGN_MODEL_DEPLOYMENT, "${{ inputs.dedicated_models && 'campaign-actors-gpt-4-1-mini' || 'gpt-4.1-mini' }}");
+  const journeys = workflow.jobs["ci-local"].steps.find((step) => step.run?.includes("tests/browser/run-journeys.mjs"));
+  assert.equal(journeys.env.CAMPAIGN_MODEL_DEPLOYMENT, "${{ inputs.dedicated_models && 'journey-persona-gpt-4-1-mini' || 'gpt-4.1-mini' }}");
+  for (const name of ["ci-local", "deployed"]) {
+    const judge = workflow.jobs[name].steps.find((step) => step.env?.ORACLE_JUDGE_DEPLOYMENT);
+    assert.ok(existing.includes(judge.env.ORACLE_JUDGE_DEPLOYMENT), "judge uses an existing deployment");
+  }
+});
+
 test("the deployed app has Foundry inference configured and the campaign job runs privately as the journey identity", () => {
   const template = compile("main.bicep");
   const deployments = containers(template);
@@ -49,12 +74,8 @@ test("the deployed app has Foundry inference configured and the campaign job run
   assert.equal(env.CAMPAIGN_MODEL_DEPLOYMENT, "[parameters('foundry').campaignDeployment]");
   assert.equal(env.CAMPAIGN_MODEL_NAME, "[parameters('foundry').campaignModelName]");
   assert.equal(env.CAMPAIGN_MODEL_VERSION, "[parameters('foundry').campaignModelVersion]");
-  assert.notEqual(template.parameters.campaignModelDeployment.defaultValue, template.parameters.foundryModelDeployment.defaultValue);
-  const manifest = JSON.parse(readFileSync(new URL("../../infrastructure/shared-resources.json", import.meta.url), "utf8"));
-  const actor = manifest.targets.find((target) => target.name === "foundry-actors").parameters;
-  assert.equal(template.parameters.campaignModelDeployment.defaultValue, actor.deploymentName);
-  assert.equal(template.parameters.campaignModelName.defaultValue, actor.modelName);
-  assert.equal(template.parameters.campaignModelVersion.defaultValue, actor.modelVersion);
+  assert.equal(template.parameters.campaignModelName.defaultValue, "[parameters('foundryModelName')]");
+  assert.equal(template.parameters.campaignModelVersion.defaultValue, "[parameters('foundryModelVersion')]");
   assert.equal(env.AZURE_CLIENT_ID, "[parameters('journeyClientId')]");
   assert.equal(env.SYNTHETIC_ACCESS_KEY, "secret:[variables('accessKeySecret')]", "the access key comes from the vault, never a literal");
   assert.equal(env.CAMPAIGN_EVIDENCE_REGISTRY, "[parameters('evidenceRegistryLoginServer')]");
@@ -66,7 +87,7 @@ test("the deployed app has Foundry inference configured and the campaign job run
   assert.equal(campaignJob("prod-sim").job, "job-procurement-psim-pri-tenders");
 });
 
-test("the local campaign fails before sign-in if actor settings are missing or share the product deployment", () => {
+test("the local campaign fails before sign-in if actor settings are missing", () => {
   const settings = {
     FOUNDRY_OPENAI_ENDPOINT: "https://example.openai.azure.com/",
     FOUNDRY_MODEL_DEPLOYMENT: "product", FOUNDRY_MODEL_NAME: "model", FOUNDRY_MODEL_VERSION: "1",
@@ -76,9 +97,6 @@ test("the local campaign fails before sign-in if actor settings are missing or s
   };
   const run = (env) => spawnSync(process.execPath, [resolve(root, "scripts/campaign-ci-local.mjs"), "--evidence", "unused"],
     { encoding: "utf8", env: { ...process.env, ...env } });
-  const shared = run(settings);
-  assert.notEqual(shared.status, 0);
-  assert.match(shared.stderr, /separate deployment/);
   const missing = run({ ...settings, CAMPAIGN_MODEL_DEPLOYMENT: "" });
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /Missing CAMPAIGN_MODEL_DEPLOYMENT/);
@@ -250,10 +268,10 @@ test("the campaign workflow is manual, OIDC-only, pinned, and publishes an attes
   const manifest = JSON.parse(readFileSync(new URL("../../infrastructure/shared-resources.json", import.meta.url), "utf8"));
   const actor = manifest.targets.find((target) => target.name === "foundry-actors").parameters;
   const persona = manifest.targets.find((target) => target.name === "foundry-persona").parameters;
-  assert.equal(workflow.env.CAMPAIGN_MODEL_DEPLOYMENT, actor.deploymentName);
+  assert.ok(workflow.env.CAMPAIGN_MODEL_DEPLOYMENT.includes(`'${actor.deploymentName}'`));
   assert.equal(workflow.env.CAMPAIGN_MODEL_NAME, actor.modelName);
   assert.equal(workflow.env.CAMPAIGN_MODEL_VERSION, actor.modelVersion);
-  assert.equal(journeys.env.CAMPAIGN_MODEL_DEPLOYMENT, persona.deploymentName);
+  assert.ok(journeys.env.CAMPAIGN_MODEL_DEPLOYMENT.includes(`'${persona.deploymentName}'`));
   assert.equal(journeys.env.CAMPAIGN_MODEL_NAME, persona.modelName);
   assert.equal(journeys.env.CAMPAIGN_MODEL_VERSION, persona.modelVersion);
   assert.deepEqual(workflow.on.workflow_dispatch.inputs.browser_journeys.options, ["auto", "only", "never"]);

@@ -33,6 +33,10 @@ on:
         type: choice
         options: [auto, only, never]
         default: auto
+      dedicated_models:
+        description: Use dedicated actor and persona deployments in ci-local only after shared promotion has created them. The deployed profile uses its promoted job configuration.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -49,7 +53,7 @@ env:
   FOUNDRY_MODEL_NAME: gpt-4.1-mini
   FOUNDRY_MODEL_VERSION: "2025-04-14"
   CAMPAIGN_MODEL_ENDPOINT: https://aif-procurement-syn-sgr7pk.openai.azure.com/
-  CAMPAIGN_MODEL_DEPLOYMENT: campaign-actors-gpt-4-1-mini
+  CAMPAIGN_MODEL_DEPLOYMENT: ${{ inputs.dedicated_models && 'campaign-actors-gpt-4-1-mini' || 'gpt-4.1-mini' }}
   CAMPAIGN_MODEL_NAME: gpt-4.1-mini
   CAMPAIGN_MODEL_VERSION: "2025-04-14"
 
@@ -119,7 +123,7 @@ jobs:
           CAMPAIGN_PROFILE: ci-local
           CAMPAIGN_ENVIRONMENT: ci-local-loopback
           CAMPAIGN_MODEL_ENDPOINT: ${{ env.CAMPAIGN_MODEL_ENDPOINT }}
-          CAMPAIGN_MODEL_DEPLOYMENT: journey-persona-gpt-4-1-mini
+          CAMPAIGN_MODEL_DEPLOYMENT: ${{ inputs.dedicated_models && 'journey-persona-gpt-4-1-mini' || 'gpt-4.1-mini' }}
           CAMPAIGN_MODEL_NAME: gpt-4.1-mini
           CAMPAIGN_MODEL_VERSION: "2025-04-14"
           REQUIRE_BROWSER: "1"

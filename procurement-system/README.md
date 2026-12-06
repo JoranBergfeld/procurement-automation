@@ -1152,10 +1152,14 @@ the job again). The
 contract scenarios with the real model. It then runs the bilingual keyboard
 journeys (`tests/browser/run-journeys.mjs`) in the runner's browser when the
 commit has them: with `auto` only when no scenario selection is given, with
-`only` without the contract scenarios. The product, campaign actors and
-browser personas use separate deployments. Promote the shared model bundle
-before the application and campaign; the new model-driven paths fail until
-their deployment exists. The `deployed` job starts the
+`only` without the contract scenarios. Until the shared model bundle is
+promoted, actors and personas default to the existing EU product deployment
+and share its quota. After verifying the dedicated deployments, set the
+protected environment's `PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT` to
+`campaign-actors-gpt-4-1-mini` before application promotion, and dispatch
+`dedicated_models=true` for the runner-based actors and browser personas.
+The deployed profile uses the promoted job's configuration, not that input.
+The `deployed` job starts the
 environment's private job, waits, and pulls the evidence artifact tagged with
 the job execution. Both judge the evidence with the oracle at the dispatched
 commit, using `oracle.campaign` when that commit has it. `publish` writes

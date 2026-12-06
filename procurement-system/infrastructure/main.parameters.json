@@ -5,6 +5,7 @@
     "environmentName": { "value": "${AZURE_ENV_NAME}" },
     "costCenter": { "value": "${PROCUREMENT_COST_CENTER=procurement-synthetic}" },
     "owner": { "value": "${PROCUREMENT_RESOURCE_OWNER=JoranBergfeld}" },
+    "campaignModelDeployment": { "value": "${PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT=gpt-4.1-mini}" },
     "primaryLocation": { "value": "${AZURE_LOCATION=swedencentral}" },
     "imageReference": { "value": "${PROCUREMENT_IMAGE_REFERENCE}" },
     "agentVersion": { "value": "${PROCUREMENT_AGENT_VERSION}" },

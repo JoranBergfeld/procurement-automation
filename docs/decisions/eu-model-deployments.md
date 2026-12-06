@@ -12,15 +12,23 @@ personas `journey-persona-gpt-4-1-mini`, and judge
 `oracle-judge-gpt-6-1-sol`. The two new deployments use the existing
 `gpt-4.1-mini` version `2025-04-14`, with 500 and 30 thousand tokens per
 minute respectively. They have separate rate limits but consume the same
-subscription model quota. Browser personas and campaign actors are separated
+subscription model quota. Once explicitly enabled, browser personas and campaign actors are separated
 so their traffic does not share the product's deployment. The SRE agent
 specifies OpenAI as its provider; its SKU is verified from Azure inventory,
 not asserted as a configurable Bicep property.
 
-The current application promotion defaults remain self-contained: it can
-promote without owner-supplied variables, but campaign inference will fail
-until the new shared deployment is created. Shared promotion must precede
-campaign use. The browser runner no longer falls back to the product model.
+The application promotion and campaign defaults use the **existing EU**
+product deployment for actors and personas until the dedicated deployments
+have been created. This preserves inference when application promotion runs
+before shared promotion, including when owner variables are unset. It
+temporarily retains shared quota; it is not completion of #160's isolation
+criterion, and it never falls back to the legacy Global Standard deployment.
+After shared promotion and verification, set the protected environment variable
+`PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT=campaign-actors-gpt-4-1-mini` and promote
+the application. For runner-based actors and browser personas, dispatch the
+campaign with `dedicated_models=true`. That input affects only `ci-local`;
+the deployed profile uses its promoted job configuration. The local campaign
+logs a warning when it uses shared product quota.
 The inventory check is a point-in-time audit, not a continuous runtime
 residency enforcement control; a configurable endpoint or later Azure change
 can bypass an earlier result.
@@ -37,7 +45,9 @@ can bypass an earlier result.
 - The owner must configure the protected environments and identities from
   [shared-resource deployment](shared-resource-deployment.md), inspect the
   what-if, and approve a shared promotion. After it succeeds, promote the
-  application and verify both actor profiles and browser personas.
+  application with the explicit dedicated-model opt-in and verify both actor
+  profiles and browser personas. Application promotion before that step keeps
+  the existing EU deployment binding.
 - Removing the legacy deployment needs a separately reviewed **gated**
   deletion mechanism and appropriate scoped permission. The current pipeline
   uses incremental deployments and explicitly has no deletion permissions;
