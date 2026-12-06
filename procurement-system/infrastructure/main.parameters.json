@@ -10,6 +10,7 @@
     "deploymentPhase": { "value": "${PROCUREMENT_DEPLOYMENT_PHASE=application}" },
     "monitoringOwnerEmail": { "value": "${MONITORING_OWNER_EMAIL=}" },
     "monitoringActionGroupId": { "value": "${MONITORING_ACTION_GROUP_ID=}" },
-    "frontDoorOriginMode": { "value": "${PROCUREMENT_FRONT_DOOR_ORIGIN_MODE=disabled}" }
+    "frontDoorOriginMode": { "value": "${PROCUREMENT_FRONT_DOOR_ORIGIN_MODE=disabled}" },
+    "frontDoorId": { "value": "${PROCUREMENT_FRONT_DOOR_ID=}" }
   }
 }

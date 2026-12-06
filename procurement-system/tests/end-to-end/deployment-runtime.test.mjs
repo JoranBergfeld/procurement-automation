@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { connect } from "node:net";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -16,6 +17,9 @@ const privateMode = {
   DEPLOYMENT_ENVIRONMENT: "test",
   RELEASE_IMAGE: "crsynthetic.azurecr.io/procurement/officer-workspace@sha256:" + "a".repeat(64),
   AGENT_VERSION: "DEPLOY-001-AGENT-V1",
+  // A deployed workload refuses to start without telemetry; this endpoint is unreachable, so nothing is exported.
+  APPLICATIONINSIGHTS_CONNECTION_STRING: "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://127.0.0.1:9/",
+  AZURE_CLIENT_ID: "00000000-0000-0000-0000-000000000000",
 };
 
 async function start(extraEnv) {
@@ -89,6 +93,78 @@ test("private deployment mode requires the access key on every request except he
       synthetic_only: true,
       self_reported: true,
     });
+  } finally {
+    await server.stop();
+  }
+});
+
+const frontDoorId = "5e99a819-ee4b-4e2d-9cc1-cc7ea5866805";
+const otherFrontDoorId = "00000000-1111-4222-8333-444444444444";
+
+// Writes the request by hand so X-Azure-FDID can be repeated on the wire, which fetch would merge.
+function rawGet(port, path, headers) {
+  return new Promise((resolveResponse, reject) => {
+    const socket = connect(port, "127.0.0.1", () => {
+      socket.end([`GET ${path} HTTP/1.1`, "Host: 127.0.0.1", "Connection: close", ...headers.map(([k, v]) => `${k}: ${v}`), "", ""].join("\r\n"));
+    });
+    let received = "";
+    socket.on("data", (chunk) => { received += chunk; });
+    socket.on("end", () => resolveResponse(Number(received.split(" ")[1])));
+    socket.on("error", reject);
+  });
+}
+
+test("Front Door origin mode refuses to start without a valid mode and Front Door ID", async () => {
+  for (const override of [
+    { FRONT_DOOR_ORIGIN_MODE: "enabled" },
+    { FRONT_DOOR_ORIGIN_MODE: "enabled", FRONT_DOOR_ID: "not-a-guid" },
+    { FRONT_DOOR_ORIGIN_MODE: "on", FRONT_DOOR_ID: frontDoorId },
+  ]) {
+    const server = await start({ ...privateMode, ...override });
+    await server.stop();
+    assert.equal(server.started, undefined, JSON.stringify(override));
+    assert.notEqual(server.exitCode, 0);
+    assert.match(server.stderr, /Refusing Front Door origin mode/);
+  }
+});
+
+test("Front Door origin mode admits only this profile's X-Azure-FDID and keeps internal callers working", async () => {
+  const server = await start({ ...privateMode, FRONT_DOOR_ORIGIN_MODE: "enabled", FRONT_DOOR_ID: frontDoorId.toUpperCase() });
+  try {
+    const base = `http://127.0.0.1:${server.started.port}`;
+    const get = (path, headers = {}) => fetch(`${base}${path}`, { headers }).then((r) => r.status);
+    const key = { "x-synthetic-access-key": accessKey };
+    // Front Door health probe and the Container Apps liveness/readiness probe, which carries no Front Door header.
+    assert.equal(await get("/healthz", { "x-azure-fdid": frontDoorId, "x-fd-healthprobe": "1" }), 200);
+    assert.equal(await get("/healthz"), 200);
+    // Internal journey and campaign jobs reach the app privately, without Front Door, using the access key.
+    assert.equal(await get("/deployment/release", key), 200);
+    assert.equal(await get("/deployment/release"), 401);
+    // Through this profile: the header is matched case-insensitively; the access key is still required.
+    assert.equal(await get("/deployment/release", { ...key, "x-azure-fdid": frontDoorId.toUpperCase() }), 200);
+    assert.equal(await get("/deployment/release", { "x-azure-fdid": frontDoorId }), 401);
+    // Another Front Door profile is refused, even for health and even with the access key.
+    assert.equal(await get("/healthz", { "x-azure-fdid": otherFrontDoorId }), 403);
+    assert.equal(await get("/deployment/release", { ...key, "x-azure-fdid": otherFrontDoorId }), 403);
+    assert.equal(await get("/deployment/release", { ...key, "x-azure-fdid": "" }), 403);
+    // A client-supplied value forwarded alongside the real one, as a list or as repeated headers, is refused.
+    assert.equal(await get("/deployment/release", { ...key, "x-azure-fdid": `${frontDoorId}, ${otherFrontDoorId}` }), 403);
+    assert.equal(await get("/deployment/release", { ...key, "x-azure-fdid": `${otherFrontDoorId}, ${frontDoorId}` }), 403);
+    assert.equal(await rawGet(server.started.port, "/deployment/release",
+      [["x-synthetic-access-key", accessKey], ["x-azure-fdid", frontDoorId], ["x-azure-fdid", frontDoorId]]), 403);
+    assert.equal(await rawGet(server.started.port, "/deployment/release",
+      [["x-synthetic-access-key", accessKey], ["x-azure-fdid", frontDoorId]]), 200);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("without the Front Door opt-in the X-Azure-FDID header changes nothing", async () => {
+  const server = await start(privateMode);
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.started.port}/deployment/release`,
+      { headers: { "x-synthetic-access-key": accessKey, "x-azure-fdid": otherFrontDoorId } });
+    assert.equal(response.status, 200);
   } finally {
     await server.stop();
   }

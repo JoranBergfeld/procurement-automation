@@ -33,6 +33,9 @@ param minReplicas int = environmentName == 'test' ? 0 : 1
 @allowed(['disabled', 'enabled'])
 param frontDoorOriginMode string = 'disabled'
 
+@description('The Front Door profile ID (properties.frontDoorId) the origin accepts in X-Azure-FDID. Required when frontDoorOriginMode is enabled; unused otherwise.')
+param frontDoorId string = ''
+
 @description('Foundry inference for the government agents and the synthetic actors of the campaign (decision: foundry-agent-runtime). Access is granted separately by foundry-access.bicep; an environment without it fails closed.')
 param foundryOpenAiEndpoint string = 'https://aif-procurement-syn-sgr7pk.openai.azure.com/'
 
@@ -115,6 +118,7 @@ module environment 'modules/environment.bicep' = {
     agentVersion: agentVersion
     minReplicas: minReplicas
     frontDoorOriginMode: frontDoorOriginMode
+    frontDoorId: frontDoorOriginMode == 'enabled' && empty(frontDoorId) ? fail('frontDoorId is required when frontDoorOriginMode is enabled') : frontDoorId
     deployApplication: deploymentPhase == 'application'
     runtimeIdentityId: identities.outputs.runtimeIdentityId
     runtimePrincipalId: identities.outputs.runtimePrincipalId

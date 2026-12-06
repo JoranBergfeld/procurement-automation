@@ -4,7 +4,7 @@
 
 ## Release gate
 
-Do not enable application ingress at the environment boundary, approve an origin connection, activate a route, or publish a hostname for user access until [#130](https://github.com/JoranBergfeld/procurement-automation/issues/130) is merged **and deployed**, real-user authorization is verified, an origin-side FDID control is implemented and tested, and the owner approves exposure for the specific environment. The current mock identity and synthetic shared-key guard are not suitable for browser access. Never put the shared key in a browser or inject it at Front Door as a substitute for authentication.
+Do not enable application ingress at the environment boundary, approve an origin connection, activate a route, or publish a hostname for user access until [#130](https://github.com/JoranBergfeld/procurement-automation/issues/130) is merged **and deployed**, real-user authorization is verified, the origin-side FDID control (step 4) is configured with the profile ID and verified end to end, and the owner approves exposure for the specific environment. The current mock identity and synthetic shared-key guard are not suitable for browser access. Never put the shared key in a browser or inject it at Front Door as a substitute for authentication.
 
 `frontDoorOriginMode` is `disabled` by default, including in azd (`PROCUREMENT_FRONT_DOOR_ORIGIN_MODE=disabled`). In this mode, app ingress stays inside the Container Apps environment. After all gates are satisfied, the workload deployment operator can opt in with `PROCUREMENT_FRONT_DOOR_ORIGIN_MODE=enabled` for the relevant azd environment and redeploy the application phase; preserve that value in subsequent deployments. The equivalent Bicep parameter is `frontDoorOriginMode`. Reverting the value to `disabled` and redeploying the application phase closes the environment-boundary app ingress; coordinate disabling the Front Door route and verify rollback. The datastore phase deliberately leaves app revisions and ingress untouched.
 
@@ -33,7 +33,11 @@ az containerapp show --subscription fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77 --resou
 1. Use a separate origin group and route per environment; do not route test traffic to qualification or prod-sim. For qualification and prod-sim set Sweden Central priority 1, France Central priority 2. Test has only the Sweden Central origin. Both regions are documented Front Door Private Link regions; select the region matching each origin. This provides a design for primary/standby, not evidence of failover or an RTO.
 2. The Private Link target is the **managed environment resource ID**, target subresource `managedEnvironments`. The `privateLinkResources` API (`2025-07-01`) returned that exact group ID for all five environments on 2026-12-06. Reconfirm before use. Front Door creates the endpoint in its own managed network; do not create a duplicate customer endpoint for this connection. Private Link and the Front Door-managed endpoint have additional charges.
 3. Configure HTTPS forwarding and an HTTPS **GET** probe to `/healthz`, port 443, using the app FQDN as host header. The existing endpoint returns only status and a synthetic-only marker, before the synthetic key guard; it does not disclose credentials or dependency details. It is process liveness, not SQL or application readiness. Front Door can route to all origins round-robin when all probes fail. Test scales to zero, so probe cold starts and probe frequency/cost require validation; do not infer availability from a successful probe.
-4. Require the actual Front Door profile's `X-Azure-FDID` on user requests at a verified origin-side control, rejecting absent or wrong values from the Front Door path. This control is **not implemented** by this change. Header filtering alone is not network authentication, and native ACA ingress IP restrictions are not an FDID header filter. Preserve explicitly authorized internal job paths and verify the treatment of health probes and spoofed headers. Exchange the actual profile ID out of band after creation.
+4. Enforce the actual profile's `X-Azure-FDID` at the origin. The app does this through [`front-door-origin.ts`](../../procurement-system/src/officer-workspace/front-door-origin.ts), and only when `frontDoorOriginMode` is `enabled`. Enabled mode also requires `frontDoorId` (`PROCUREMENT_FRONT_DOOR_ID`), a GUID; the deployment fails if it is empty, and the app refuses to start if it is missing or invalid.
+   - Requests whose header is exactly the configured ID, compared case-insensitively, continue to the existing guards.
+   - A wrong, empty, list-valued or repeated header returns 403 before any other handling, including `/healthz` and requests with the synthetic key.
+   - An **absent** header is treated as the internal path. Container Apps probes and the journey and campaign jobs call the app inside the environment without the header, and the environment accepts only approved private endpoints. Those requests still pass through the synthetic key guard. Front Door always adds the header, so a Front Door request cannot omit it. The control therefore rejects other Front Door profiles and misrouted requests; it does not authenticate users or prove the network path.
+   - When disabled, the app receives no extra environment variables and ignores the header. On 2026-12-06, a what-if comparison against `rg-procurement-test-synthetic` produced identical changes for `main` and this control. The control is covered by deployment runtime tests; it is not verified end to end through Front Door.
 5. Request one distinct public HTTPS hostname for each of test, qualification and prod-sim, e.g. `procurement-test.<approved-domain>`, `procurement-qualification.<approved-domain>` and `procurement-prod-sim.<approved-domain>`. These are placeholders, not approved or registered names. The landing-zone owner chooses the domain, manages DNS/certificates and WAF, and confirms final hostnames before #130 redirect URIs are configured.
 6. Once all release gates are met, the platform team creates the private origins and coordinates the request description and profile identity with procurement. The procurement environment owner lists pending connections, independently matches each request to the agreed Front Door profile, and approves each matching **environment private endpoint connection** (not the managed endpoint resource). Verify `Approved` and allow for propagation. Never approve an unknown request. No approval is implied by this record.
 
@@ -41,6 +45,36 @@ az containerapp show --subscription fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77 --resou
 az network private-endpoint-connection list --subscription fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77 --resource-group <resource-group> --name <managed-environment> --type Microsoft.App/managedEnvironments
 az network private-endpoint-connection approve --subscription fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77 --id <matching-environment-connection-resource-id>
 ```
+
+## Deployed platform state (test)
+
+On 2026-12-06, the landing-zone team deployed test resources in its Connectivity subscription. A read-only ARM inventory (API `2025-04-15`) found the following.
+
+**Front Door profile and edge**
+- Profile: `afd-procurement-tst`, Premium SKU, in `rg-alz-edge-procurement-tst-swedencentral`.
+- FDID: `5e99a819-ee4b-4e2d-9cc1-cc7ea5866805`. This value is not a secret.
+- Endpoint: `afd-procurement-tst-ijge4whu3skd4-fgfxf7eehwbvbrdu.b02.azurefd.net`.
+- WAF: Prevention mode with Default Rule Set 2.2.
+- No custom domains or rule sets exist yet.
+
+**Origin and route**
+- Origin group `procurement-test` probes `GET /healthz` over HTTPS every 240 seconds.
+- It has one origin, the Sweden Central test origin with priority 1. It targets `cae-procurement-tst-pri` (`managedEnvironments`, `swedencentral`).
+- The origin uses `ca-procurement-tst-pri.redwave-ec4e0cc7.swedencentral.azurecontainerapps.io` as both hostname and origin host header. That is the expected external-ingress FQDN, which is not yet live: the app is still `.internal` with `external: false`. Re-check the FQDN after enabling app ingress.
+- The only route, `health` (`/healthz`), is **disabled**. The endpoint returns 404.
+- No qualification, prod-sim or standby origins exist yet.
+
+**Private endpoint connection**
+- The test environment has exactly one connection, with status `Approved`.
+- Its private endpoint is in Front Door's managed subscription and resource group `eafd-Prod-swedencentral`.
+- Its request message, "Landing zone procurement test Front Door", matches the origin.
+
+**Approval provenance**
+- The activity log shows Front Door's service principal creating the connection proxy at 09:33Z.
+- The environment owner's own user account approved it from the procurement side. The first attempt failed; the retry succeeded at 09:42:47Z.
+- Azure does not expose a direct link from that endpoint to the profile. The match is based on the request message, the managed subscription and the target environment.
+
+The release gate still applies. Do not enable `frontDoorOriginMode` or the route before #130 is deployed.
 
 Before any public route is enabled, verify TLS and the intended hostname, private origin access and denial of direct/untrusted-origin requests, correct and incorrect FDID behavior, probe behavior, user role journeys and cross-tenant/role denials, failover and rollback. Qualification and prod-sim need separate approval. This remains a synthetic system, not a production or compliance determination.
 
