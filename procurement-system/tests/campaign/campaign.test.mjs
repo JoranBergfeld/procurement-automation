@@ -11,13 +11,13 @@ import { ModelRefused, ModelUnavailable } from "../../src/campaign/actors.ts";
 import { StepUnavailable } from "../../src/campaign/scenario.ts";
 import { fakePersonModel, fakeProductInference, withProduct } from "./support.mjs";
 
-async function campaign(run, { scenarios = [scenarioById("open-two-suppliers")], modes = ["scripted"], model = null, inference, maxTurns, profile = "ci-local" } = {}) {
+async function campaign(run, { scenarios = [scenarioById("open-two-suppliers")], modes = ["scripted"], model = null, inference, maxTurns, profile = "ci-local", log } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "campaign-evidence-"));
   try {
     await withProduct(async (target, fake) => {
       const summary = await runCampaign({
         campaignId: "TEST0001", profile, target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
-        environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios, modes, model, maxTurns,
+        environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios, modes, model, maxTurns, log,
         evidence: new DirectoryEvidenceStore(directory),
       });
       const read = async (path) => JSON.parse(await readFile(join(directory, "campaigns", "TEST0001", ...path.split("/")), "utf8"));
@@ -67,11 +67,12 @@ test("a scripted tender runs from need to simulated signature and its evidence i
     const unit = manifest.units[0];
     assert.deepEqual(unit.fixtures, { needCase: "CASE-001-SYNTHETIC", limitsTender: "SYN-LIMIT-001", reviewTender: "SYN-REVIEW-001" });
     assert.equal(unit.mode, "scripted");
-    // This product build has the effort endpoint: the officer and the supplier's representative declare labelled estimates.
-    assert.equal(unit.effort.buyer, "reported-as-stubbed-estimate");
-    assert.equal(unit.effort["org-amber-pine"], "reported-as-stubbed-estimate");
     const image = new DatabaseSync(join(directory, ...unit.image.split("/")), { readOnly: true });
     try {
+      // The officer and the supplier's representative declare labelled estimates, and the exported image holds them.
+      assert.deepEqual(unit.effort, { buyer: "reported-as-stubbed-estimate", "org-amber-pine": "reported-as-stubbed-estimate" });
+      assert.deepEqual(image.prepare("SELECT subject, kind FROM effort_reports WHERE case_reference = ? ORDER BY subject").all(unit.case).map((row) => [row.subject, row.kind]),
+        [["buyer", "stubbed-estimate"], ["org-amber-pine", "stubbed-estimate"]]);
       assert.equal(image.prepare("SELECT COUNT(*) AS n FROM award_signatures").get().n, 1);
       assert.equal(image.prepare("SELECT COUNT(*) AS n FROM cases WHERE reference = ?").get(unit.case).n, 1);
     } finally { image.close(); }
@@ -113,6 +114,19 @@ test("a model-driven tender uses the same operations from a persona and goal alo
   }, { modes: ["scripted", "model-driven"], model });
 });
 
+test("waits for the model provider's rate limit are counted in the run record, apart from model calls", async () => {
+  const scenario = scenarioById("case-001");
+  const person = fakePersonModel([scenario]);
+  const model = { describe: () => person.describe(), complete: async (messages, tools) => ({ ...(await person.complete(messages, tools)), throttled_waits: 2 }) };
+  await campaign(async ({ read }) => {
+    const driven = await read("tenders/case-001/model-driven/run-record.json");
+    assert.equal(driven.status, "completed");
+    assert.ok(driven.cost.model_calls > 0);
+    assert.equal(driven.cost.model_throttled_waits, 2 * driven.cost.model_calls);
+    assert.equal((await read("tenders/case-001/scripted/run-record.json")).cost.model_throttled_waits, null);
+  }, { scenarios: [scenario], modes: ["scripted", "model-driven"], model });
+});
+
 test("model-driven runs that stop are classified apart: not configured, blocked, out of turns and endpoint failure", async () => {
   const scenario = scenarioById("open-two-suppliers");
   await campaign(async ({ summary, read }) => {
@@ -152,11 +166,15 @@ test("model-driven runs that stop are classified apart: not configured, blocked,
   }, { modes: ["model-driven"], model: refused });
 
   const failing = fakePersonModel([scenario], { onRequest: () => { throw new ModelUnavailable("HTTP 429"); } });
+  const progress = [];
   await campaign(async ({ summary }) => {
     const run = runOf(summary, "open-two-suppliers", "model-driven");
     assert.equal(run.status, "infrastructure-failure");
     assert.equal(summary.status, "infrastructure-failure");
-  }, { modes: ["model-driven"], model: failing });
+    // The job log says why a stage did not complete, so a run can be diagnosed without the evidence.
+    assert.equal(progress[0], `open-two-suppliers/model-driven/${scenario.stages[0].id}: infrastructure-failure (Model endpoint failed: HTTP 429)`);
+    assert.equal(progress.at(-1), "open-two-suppliers/model-driven: infrastructure-failure");
+  }, { modes: ["model-driven"], model: failing, log: (line) => progress.push(line) });
 });
 
 test("the varied tenders exercise blocked and escalated paths without the product accepting what it must stop", async () => {
@@ -217,6 +235,7 @@ test("a contract scenario records what a separate read-only identity observed, k
       for (const item of file.observations) {
         assert.equal(item.available, true, item.evidence);
         assert.equal(item.source.identity, "auditor-case-001");
+        assert.equal(item.derivation, "field", "a dotted path into the response is a product field");
         assert.notEqual(item.source.identity, record.stages[0].actor.identity);
       }
       // The same comparison the oracle makes, as a local cross-check of the worked example.
@@ -239,6 +258,37 @@ test("an observation the read-only view does not provide is recorded as unavaila
     assert.equal(approval.available, false);
     assert.equal("value" in approval, false);
     assert.equal(file.observations.find((item) => item.evidence === "case.creation.reference").available, true);
+  }, { scenarios: [scenario] });
+});
+
+test("an observation says how it was derived: a product field, a declared state projection, or nothing declared", async () => {
+  const original = scenarioById("case-001");
+  const view = { surface: "audit-export", identity: "auditor-case-001", path: "/audit/cases/CASE-001-SYNTHETIC" };
+  const state = (_evidence, response) => {
+    const status = response.json?.requirements?.status;
+    return status === "approved" ? "requirements-approved" : status ? "requirements-not-approved" : undefined;
+  };
+  const scenario = { ...original, contract: { id: "CASE-001", observations: [
+    { ...view, evidence: ["requirements.status"] },
+    { ...view, evidence: ["approval state"], read: state, derivation: "projection" },
+    { ...view, evidence: ["approval state, nothing declared"], read: state },
+    { ...view, evidence: ["requirements.current_version_id", "approval state, declared per evidence"],
+      read: (evidence, response) => evidence.includes(".") ? response.json?.requirements?.current_version_id : state(evidence, response),
+      derivation: { "requirements.current_version_id": "field", "approval state, declared per evidence": "projection" } },
+    { ...view, path: "/audit/cases/NO-SUCH-CASE", evidence: ["approval state of a missing case"], read: state, derivation: "projection" },
+  ] } };
+  await campaign(async ({ read }) => {
+    const { observations } = await read("tenders/case-001/scripted/oracle-observations.json");
+    assert.deepEqual(observations.map((item) => [item.evidence, item.available, item.derivation ?? null]), [
+      ["requirements.status", true, "field"],
+      ["approval state", true, "projection"],
+      ["approval state, nothing declared", true, null],
+      ["requirements.current_version_id", true, "field"],
+      ["approval state, declared per evidence", true, "projection"],
+      ["approval state of a missing case", false, "projection"],
+    ]);
+    assert.equal("derivation" in observations[2], false, "the runner never guesses how a custom read derived its value");
+    assert.equal(observations[1].value, "requirements-approved");
   }, { scenarios: [scenario] });
 });
 

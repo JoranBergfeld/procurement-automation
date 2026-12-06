@@ -352,6 +352,17 @@ for the tender. The gateway rechecks the member, identity and current grant
 on each request; its existing audit records call this action `view-case`, the
 synthetic equivalent of the contract's `read-tender`.
 
+Every SDK request declares the client (`X-Supplier-Sdk:
+synthetic-procurement-supplier-sdk/<version>`) and the interface version
+(`X-Supplier-Interface`). The gateway records what each supplier-agent
+request declared, and the read-only identity `gateway-route-auditor` reads
+it at `GET /gateway/client-routes/<agent identity>`: method, path, tender,
+`interface_version`, `client` (or `null` when none was declared) and
+whether the request came through the X-Road stub. The client name is
+self-declared; the gateway cannot verify which library made a request.
+`SupplierClient(..., workspace="TENDER-...-SYNTHETIC")` addresses one
+synthetic tender workspace of the campaign.
+
 Install the SDK with `pip install ./supplier-sdk`. It has no mandatory
 Microsoft Agent Framework dependency. For optional framework integration use
 `pip install './supplier-sdk[agent-framework]'`; a framework tool can wrap
@@ -1080,9 +1091,14 @@ az deployment group create --subscription <id> --resource-group rg-procurement-f
 
 **Workflow.** `.github/workflows/synthetic-campaign.yml` ("Synthetic tender
 campaign") is manual. Inputs: `environment` (`prod-sim`, `qualification` or
-`test`) and `profiles` (`both`, `ci-local` or `deployed`). The
+`test`), `profiles` (`both`, `ci-local` or `deployed`), `scenarios` (an
+optional comma-separated selection for both profiles; a trailing `*` selects
+by prefix) and `browser_journeys` (`auto`, `only` or `never`). The
 `ci-local` job starts an ephemeral product on the runner and runs the
-contract scenarios with the real model. The `deployed` job starts the
+contract scenarios with the real model. It then runs the bilingual keyboard
+journeys (`tests/browser/run-journeys.mjs`) in the runner's browser when the
+commit has them: with `auto` only when no scenario selection is given, with
+`only` without the contract scenarios. The `deployed` job starts the
 environment's private job, waits, and pulls the evidence artifact tagged with
 the job execution. Both judge the evidence with the oracle at the dispatched
 commit, using `oracle.campaign` when that commit has it. `publish` writes
@@ -1090,19 +1106,35 @@ the attested artifact `campaign-result-<attempt>` with `campaign-result.json`
 and `visible-results.json`, listing the profiles separately. Evidence files
 never become workflow artifacts.
 
+**Rate limits.** The product's agents, the synthetic actors and the browser
+journeys share one model deployment (500 requests and 500,000 tokens per
+minute; the first run on a runner was rate-limited at 50). A synthetic actor's model call waits
+out an HTTP 429 (up to ten waits of at most 60 seconds) and the run record
+counts the waits in `cost.model_throttled_waits`. The product's inference
+client waits at most twice, 20 seconds each, because a person is waiting on
+it; after that the agent request fails closed as before.
+
 **Limits.**
 
-- No browser is used. Actors call the portal routes and the gateway, and
-  every record says so. The Playwright harness above remains the browser path.
-- The campaign's supplier agent is a Node gateway client. The Python SDK and
-  the Agent Framework reference agent are not exercised by it.
+- The campaign's own actors use no browser. They call the portal routes and
+  the gateway, and every record says so. The browser journeys are a separate
+  runner that the workflow starts in the `ci-local` job only.
+- The campaign's supplier agent is a Node gateway client by default. A stage
+  that declares `sdkAgent` runs through the Python SDK instead (scripted) or
+  as the reference agent on Agent Framework (model-driven), but only in the
+  local profiles: the SDK refuses non-local origins and the release image
+  has no Python. Set `CAMPAIGN_PYTHON` to an interpreter with
+  `./supplier-sdk[agent-framework-live]` installed. Where that is missing
+  the stage is `incomplete` and says so.
 - A tender is composed from fixture slices. The award runs on the review
   fixture's seeded offers, not on the offers submitted earlier in the same
   tender. Lots are unsupported.
 - Observers are mock read-only identities of the same application, so the
   product-side oracle step reports matched pairs as `inconclusive` at best.
-- The deployed job and the workflow have not run. Local runs used the sandbox
-  `gpt-4.1-mini` deployment; one repetition per mode; no statistical claim.
+- The workflow's `ci-local` profile has run once on a runner, where 21 of 34
+  model-driven runs were rate-limited; the fixes for that have not run there
+  yet. The deployed job has not run. One repetition per mode; no statistical
+  claim.
 - The evidence registry is tamper-evident and append-only by role, not a
   write-once lock, and has no retention rule.
 

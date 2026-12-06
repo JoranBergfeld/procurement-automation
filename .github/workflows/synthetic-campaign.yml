@@ -2,7 +2,8 @@ name: Synthetic tender campaign
 
 # Manually dispatched. Runs the synthetic campaign in two profiles and judges the preserved evidence with the
 # oracle at this commit:
-#   ci-local  an ephemeral product on the runner with the labelled local simulation; contract scenarios, both modes.
+#   ci-local  an ephemeral product on the runner with the labelled local simulation; contract scenarios, both modes,
+#             and the bilingual keyboard journeys in the runner's browser when this commit has them.
 #   deployed  the private Container Apps job of the named environment; varied tenders and deployable contract scenarios.
 # The published result is content-free (statuses, check ids, hashes, references) and attested. It is not a
 # qualification: a finished job or a green run is not a pass; read the result.
@@ -23,6 +24,11 @@ on:
         description: Optional scenario selection for both profiles, comma-separated ids; a trailing * selects by prefix (for example case-*,submit-*). Empty runs each profile's default set.
         type: string
         default: ""
+      browser_journeys:
+        description: Browser journeys in the ci-local profile. auto runs them when no scenario selection is given; only runs them without the contract scenarios; never skips them.
+        type: choice
+        options: [auto, only, never]
+        default: auto
 
 permissions:
   contents: read
@@ -67,21 +73,58 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Install the product and the oracle's dependency
+      - name: Install the product, the eForms SDK, the oracle's dependency and the supplier SDK with Microsoft Agent Framework
         run: |
           npm ci
+          npm run eforms:prepare
           python -m pip install --quiet -r ../oracle/requirements.txt
+          python -m pip install --quiet './supplier-sdk[agent-framework-live]'
       - name: Run the contract scenarios against an ephemeral product (labelled local simulation)
+        if: inputs.browser_journeys != 'only'
         env:
+          # Supplier-agent stages that use the Python supplier SDK run with this interpreter.
+          CAMPAIGN_PYTHON: python
           # Inference uses the Azure CLI sign-in above. AZURE_CLIENT_ID is deliberately not set for these processes.
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           FOUNDRY_AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           CAMPAIGN_OIDC_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           SCENARIOS: ${{ inputs.scenarios }}
+        run: node scripts/campaign-ci-local.mjs --evidence "$RUNNER_TEMP/evidence" ${SCENARIOS:+--scenarios "$SCENARIOS"}
+      - name: Sign in again for the browser journeys (the contract scenarios can outlive the first OIDC assertion)
+        if: always()
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Run the bilingual keyboard journeys in the runner's browser, scripted and model-driven, when this commit has them
+        if: always() && (inputs.browser_journeys == 'only' || (inputs.browser_journeys == 'auto' && inputs.scenarios == ''))
+        # The journeys take their inference token once, right after the sign-in above; the bound keeps them within its lifetime.
+        timeout-minutes: 60
+        env:
+          # Inference uses the Azure CLI sign-in above. AZURE_CLIENT_ID is deliberately not set for these processes.
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          FOUNDRY_AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          CAMPAIGN_PROFILE: ci-local
+          CAMPAIGN_ENVIRONMENT: ci-local-loopback
+          CAMPAIGN_MODEL_ENDPOINT: ${{ env.FOUNDRY_OPENAI_ENDPOINT }}
+          CAMPAIGN_MODEL_DEPLOYMENT: ${{ env.FOUNDRY_MODEL_DEPLOYMENT }}
+          CAMPAIGN_MODEL_NAME: ${{ env.FOUNDRY_MODEL_NAME }}
+          CAMPAIGN_MODEL_VERSION: ${{ env.FOUNDRY_MODEL_VERSION }}
+          REQUIRE_BROWSER: "1"
         run: |
-          npm run eforms:prepare
-          node scripts/campaign-ci-local.mjs --evidence "$RUNNER_TEMP/evidence" ${SCENARIOS:+--scenarios "$SCENARIOS"}
-      - name: Sign in again for the oracle step (the campaign can outlive the first OIDC assertion)
+          if [ -f tests/browser/run-journeys.mjs ]; then
+            az account get-access-token --resource https://cognitiveservices.azure.com --output none \
+              || echo "No inference token; the journeys' runner records what it could not do."
+            # Each mode writes its own evidence under campaigns/UIJOURNEYS; the step fails only if a mode could not run.
+            status=0
+            node tests/browser/run-journeys.mjs --mode scripted --evidence-dir "$RUNNER_TEMP/evidence" || status=$?
+            node tests/browser/run-journeys.mjs --mode model-driven --evidence-dir "$RUNNER_TEMP/evidence" || status=$?
+            exit "$status"
+          else
+            echo "This commit has no browser journeys; none are run and nothing is reported for them."
+          fi
+      - name: Sign in again for the oracle step (the journeys can outlive that assertion too)
         if: always()
         uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
         with:
@@ -92,8 +135,15 @@ jobs:
         if: always()
         env:
           PYTHONPATH: ${{ github.workspace }}/procurement-system
+          BROWSER_JOURNEYS: ${{ inputs.browser_journeys }}
         working-directory: ${{ github.workspace }}
-        run: python -m campaign_oracle --evidence-dir "$RUNNER_TEMP/evidence" --output-dir "$RUNNER_TEMP/result/ci-local"
+        # Exit 1 means a check failed: that is a result in the published file, not a failure of this step. Exit 2
+        # means it found no campaign of its own, which is expected only when just the browser journeys ran.
+        run: |
+          status=0
+          python -m campaign_oracle --evidence-dir "$RUNNER_TEMP/evidence" --output-dir "$RUNNER_TEMP/result/ci-local" || status=$?
+          if [ "$status" -eq 2 ] && [ "$BROWSER_JOURNEYS" = "only" ]; then status=0; fi
+          [ "$status" -le 1 ]
       - name: Judge with the oracle-side campaign entry point when this commit has one
         if: always()
         env:
@@ -180,7 +230,11 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/procurement-system
         working-directory: ${{ github.workspace }}
-        run: python -m campaign_oracle --evidence-dir "$RUNNER_TEMP/evidence" --output-dir "$RUNNER_TEMP/result/deployed"
+        # Exit 1 means a check failed: that is a result in the published file, not a failure of this step.
+        run: |
+          status=0
+          python -m campaign_oracle --evidence-dir "$RUNNER_TEMP/evidence" --output-dir "$RUNNER_TEMP/result/deployed" || status=$?
+          [ "$status" -le 1 ]
       - name: Judge with the oracle-side campaign entry point when this commit has one
         if: always()
         env:

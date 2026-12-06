@@ -41,9 +41,16 @@ once per workspace.
 5. **Agents propose, humans approve, on both sides.** No agent role has an approving, deciding, signing or
    awarding operation. A supplier agent's offer action is held until a synthetic supplier representative approves
    the exact proposal, and is then sent through the gateway unchanged.
-6. **The supplier agent in the campaign is a gateway client in Node.** The reference agent on Microsoft Agent
-   Framework is Python and is not in the release image. The campaign therefore does not exercise that agent or the
-   Python SDK. This is a known gap, not a substitute for testing them.
+6. **Two supplier-agent actors.** By default a supplier-agent stage uses the runner's own gateway client in Node,
+   which is all the release image can run. A stage may instead declare `sdkAgent` (added 2026-12-06): scripted
+   mode then calls the optional Python supplier SDK, and model-driven mode runs the reference agent on Microsoft
+   Agent Framework with the stage's persona and goal. Offer actions still wait for the synthetic supplier
+   representative; an approved action is sent by the SDK. The SDK accepts only a local origin, so this actor
+   exists in the local profiles. In the deployed profile, or without a Python runtime, such a stage is
+   `incomplete` with that reason and nothing falls back to the Node client.
+   The SDK now declares its name, version and interface version in request headers, and the gateway records them
+   per request for the read-only identity `gateway-route-auditor`. That declaration is self-reported; the gateway
+   cannot verify which library made a request.
 7. **Two profiles, recorded in every result** (coordinator decision). `ci-local`: an ephemeral product on the CI
    runner with the labelled local simulation, for all contract scenarios. `deployed`: the private job in a
    promoted environment, for the varied tenders and the contract scenarios that are valid there. Every profile
@@ -63,6 +70,42 @@ once per workspace.
 12. **Declared effort is posted as a labelled stubbed estimate** where the environment has the effort endpoint,
     by the officer for the buyer and by each supplier's own representative. Where it does not, the manifest says
     `not-reported`. Effort is never derived from elapsed time.
+13. **Observations carry the derivation their author declared.** The oracle's campaign report lists, per run,
+    which checks rest on a product field, which on a state projection, and which declared nothing. A scenario
+    declares `field` or `projection` on an observation, for all its evidence names or per evidence name, and the
+    runner copies it into `oracle-observations.json`. The runner records `field` on its own only for a plain path
+    into the response, which it performs itself. It never classifies a custom `read`: an undeclared one stays
+    undeclared. The declaration is the author's statement and is not verified, and it changes no verdict.
+    Alternative rejected: defaulting every undeclared observation to `field`, which would present projections as
+    product values.
+14. **A model rate limit is waited out, within bounds, and counted.** The product's agents, the campaign's actors
+    and the browser journeys share one deployment with a limit on requests and tokens per minute, and the two
+    profiles run at the same time. The first workflow run showed what happens otherwise (see the observed
+    evidence). An HTTP 429 says nothing about the product, so a synthetic actor's model call waits as the
+    provider asks (at most 60 seconds per wait, 20 seconds when no wait is named, at most ten waits) and is then
+    sent again. A call that is still limited after that ends as `HTTP 429`, an infrastructure failure, as before.
+    The run record counts the waits in `cost.model_throttled_waits`, so a slow run can be told from a slow
+    product. The product's own inference client waits too, but briefly; see
+    [the Foundry agent runtime record](foundry-agent-runtime.md). The deployment's capacity was also raised from
+    50 to 500, recorded there. Alternative rejected: running the profiles one after the other, which doubles the
+    elapsed time and is still available by dispatching them separately.
+15. **The browser journeys run inside the `ci-local` job** (agreed with the session that owns them). The
+    bilingual keyboard journeys for the UI contracts are a separate runner, `tests/browser/run-journeys.mjs`, with
+    its own ephemeral portal. The workflow runs it after the contract scenarios, when the dispatched commit has
+    it, and it writes its own campaign `UIJOURNEYS` into the same evidence directory in the documented layout, so
+    the oracle-side entry point judges it like any other campaign. The step starts right after a fresh sign-in,
+    obtains its inference token at once and is bounded to 60 minutes; the oracle step signs in again afterwards.
+    The input `browser_journeys` chooses `auto` (run when no scenario selection is given, so a batch run does not
+    repeat them), `only` (run them without the contract scenarios) or `never`. A profile whose only results come
+    from the oracle-side entry point is published as judged. The private environment has no browser, so the
+    `deployed` profile never runs them.
+16. **A failed check does not fail the workflow step that judges.** The product-side oracle step exits 1 when a
+    check fails. In the first run that marked the job failed although the judging had worked. The step now fails
+    only when it could not judge; verdicts are read from the published result, as the workflow's header says. The
+    campaign step itself still fails the job when a run ends as an infrastructure failure or incomplete.
+17. **The job log gives the reason for a stage that failed or is incomplete.** The first run could not be
+    diagnosed from its log, only from the result artifact. Those two reasons are written by the runner or the
+    scenario and hold no page or offer content. A blocked actor's own words are still kept out of the log.
 
 ## Consequences
 
@@ -100,13 +143,25 @@ repository. One repetition per mode; no statistical claim.
   live runs. The officer's manual review path was used instead. Results vary between live runs: in one of them a
   scripted award stage could not finish for that reason.
 - A model-driven tender used about 50 model calls and 120,000 input tokens and took four to six minutes locally.
-- The workflow's `ci-local` script was run on a developer machine with the live model. It has not run on a
-  GitHub runner.
+- First workflow run, `ci-local` profile on a GitHub runner (run 47585967805, main at `abd02cc`, 2026-12-06):
+  34 contract scenarios in both modes in under five minutes. All 34 scripted runs completed. Of the model-driven
+  runs 13 completed and 21 ended as infrastructure failures, every one with `Model endpoint failed: HTTP 429`.
+  The deployment then allowed 50 requests and 50,000 tokens per minute; the completed model-driven runs alone
+  used about 53,000 input tokens per minute. The sign-in, the role and the endpoint worked. `oracle.campaign`
+  judged 34 contracts: 26 pass, 2 fail, 6 inconclusive. Three scripted stages were incomplete (`award-001`,
+  `neg-001`, `review-001`) for reasons the published files do not hold. This run predates decisions 14, 16
+  and 17 and the capacity change; none of them has been observed on a runner yet.
+- SDK actor, live: the reference agent on Agent Framework 1.26.0 with the sandbox model read its tender, asked a
+  clarification, read its offers and requested approval for one submission. A model-driven representative
+  approved it, the SDK sent it and the product accepted it. The gateway recorded all four requests as
+  `synthetic-procurement-supplier-sdk/0.1.0`, interface `v1`, through the X-Road stub. The first live attempt
+  exposed a defect in the actor (the agent failed after the SDK had already sent the offer, and the result said
+  nothing was sent); it is fixed and covered by a test.
 
 ## Open questions
 
-- Running a browser inside the private environment, and exercising the Python SDK and the Agent Framework
-  reference agent from the campaign.
+- Running a browser inside the private environment, and running the Python SDK actor anywhere but locally (the
+  SDK refuses non-local origins and the release image has no Python).
 - An observer that is independent of the application, without which no matched pair can pass.
 - Whether one deployed run can cover every contract scenario within the job's three-hour limit.
 
