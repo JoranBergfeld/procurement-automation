@@ -13,7 +13,11 @@ FY27 Cohort 2 · Agentic Case Study Compendium · Case 16
 
 ## Business Challenge
 
-Estonia reported 9,137 published procurements nationwide in 2025. Below-threshold purchases and framework call-offs are distinct workflows, with different coverage and legal constraints. The proposed system explores machine-readable procurement where buyer and supplier agents support permitted work within legally defined parameters. Whether this reduces effort or attracts more SME participation remains to be tested.
+Estonia reported 9,137 published procurements nationwide in 2025. The original challenge includes manual requests for quotes, clarification rounds and evaluation in below-threshold purchases and framework call-offs, and the cost to suppliers, especially SMEs, of responding. These are problems to investigate, not measured claims about their prevalence or impact. Below-threshold purchases, published tenders and framework/DPS call-offs are distinct workflows with different coverage and legal constraints. Whether agent assistance reduces effort or attracts more SME participation remains to be tested.
+
+The intended destination is a successor procurement platform, superseding the current system as real buyers and suppliers are onboarded, subject to the approvals and evidence needed for real use. Until onboarding, synthetic users and synthetic data exercise the system and its business-case measurement pipeline; they do not establish real-world benefits or legal compliance.
+
+The delegated implementation order is published tenders first, then below-simple-threshold purchases, then framework call-offs, and finally DPS call-offs. All four are intended successor workflows, not claims that they are already supported. The order and its rationale await owner ratification; see [Successor platform purpose and workflow order](decisions/successor-platform-purpose.md).
 
 ## Transformation Objective
 
@@ -45,7 +49,7 @@ The Interoperable Europe Act (in force since April 2024) mandates interoperabili
 
 The OECD reports public procurement at 15.3% of Estonia's GDP in 2023. This is historical context, not the programme's eligible spend or an estimate of agent benefits. The claim that a 2% efficiency gain would exceed EUR 30 million a year is not established.
 
-The current value model is a planning thesis, not a validated national investment case. It compares agent-assisted work with post-reform procurement without agents. Its in-scope streams are buyer productivity, publication-to-signature time for published tenders, and specifically evidenced public cost savings. Officer time freed is capacity, not cash. Contract prices may be measured and analysed, but projected purchase-price savings are excluded. The 20%, 35% and 50% effort cases and three-, five- and seven-year adoption paths are unweighted planning scenarios, not forecasts.
+The current value model is a planning thesis, not a validated national investment case. It compares agent-assisted work with post-reform procurement without agents. Its in-scope streams are buyer productivity, publication-to-signature time where applicable, and specifically evidenced public cost savings. The current illustrative workbook covers only two procedure groups; below-simple-threshold purchases and framework/DPS call-offs are not yet quantified, despite being in the successor scope. Officer time freed is capacity, not cash. Contract prices may be measured and analysed, but projected purchase-price savings are excluded. The 20%, 35% and 50% effort cases and three-, five- and seven-year adoption paths are unweighted planning scenarios, not forecasts.
 
 Programme costs, payback and NPV are not yet established. The sponsor and audience are to be confirmed; the Centre of Registers and Information Systems is not the procurement authority. See the [current business-case model and evidence](business-case-model.md) for the decisions, assumptions, sources and model status.
 

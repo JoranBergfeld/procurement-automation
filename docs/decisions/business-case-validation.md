@@ -4,6 +4,8 @@
 
 This record applies the validation work and completion criteria of [#14](https://github.com/JoranBergfeld/procurement-automation/issues/14). The issue remains the canonical record.
 
+The intended destination is a successor to the current procurement system as real buyers and suppliers are onboarded. Until then, synthetic users and data exercise the system and its measurement pipeline; the synthetic campaign is not evidence that real users or procurements have been represented. The successor includes published tenders, below-simple-threshold purchases, framework call-offs and DPS call-offs in the [delegated workflow order](successor-platform-purpose.md), pending owner ratification. The present workbook's narrower coverage does not remove those workflows from successor scope.
+
 ## Decision
 
 The evidence from the synthetic controlled implementation supports **further controlled work**. It does not support a national rollout decision, and it does not support stopping.
@@ -19,7 +21,7 @@ A rollout decision needs four things, set by the planning decisions in [#7](http
 
 Stopping is not supported either. No measured outcome shows the approach failing. The outcomes are unmeasured, which is different from negative.
 
-The decision was made by the implementing session under the owner's delegation and is for the owner to confirm.
+The decision was made by the implementing session under the owner's delegation and is for the owner to confirm. The successor purpose does not change this conclusion: aspiration to replace the current system is not evidence of its benefits, readiness, or authority to operate.
 
 ## What the synthetic implementation showed
 
@@ -81,13 +83,13 @@ The purpose of #14, to validate the business case with usable measurements, is *
 ## Consequences
 
 - The business case stays a planning thesis with an illustrative model.
-- The next controlled phase needs real users on real or realistic tenders, effort reported by the people doing the work, a same-reform no-agent comparison, and a cost ledger that includes labour.
+- Empirical validation needs real users and representative cases, effort reported by the people doing the work, a same-reform no-agent comparison, and a cost ledger that includes labour. Any real procurement use needs the applicable approvals and safeguards; realistic synthetic tenders alone do not provide real-world procurement evidence.
 - Guardrail breaches or failed audit checks observed in synthetic runs are inputs to that phase's design. They are not evidence for or against rollout.
 
 ## Open questions
 
 - Who confirms this conclusion and scopes the next controlled phase. Owner unknown.
-- Whether #14 is closed with this conclusion or kept open for a controlled phase with real users. Owner: repository owner.
+- #14 is closed for the first iteration; the owner still needs to ratify its conclusion and decide how to carry the unmet real-user evidence work forward.
 - Funder confirmation of the discount rate and horizon. See [Business case and counterfactual](../assumptions/business-case-and-counterfactual.md).
 
 ## Sources
