@@ -46,6 +46,24 @@ owner ratification.
    privacy-reviewed durable-state observer, not payload logging. Owner:
    procurement application maintainer. Trigger: fault drills and the first
    missed or false stuck alert.
+5. A 30-minute post-deployment grace is long enough for a replaced always-on
+   replica to start emitting heartbeats and for its last 10-minute gap to clear,
+   and short enough that a delayed outage report is acceptable. Evidence: on
+   the first monitored deployment, qualification fired for 16 minutes and
+   prod-sim fired about 17 minutes after deployment; the later standby-region
+   deployment fired for 21 minutes in each environment. Inference: no fire on
+   these deployments lasted longer than 21 minutes, so 30 minutes leaves margin. If
+   false, deployments still page (grace too short) or real outages report late
+   (too long). Owner: procurement product owner. Trigger: the next promotion's
+   alert history, and any page within 45 minutes of a deployment.
+6. The drills are representative of the live faults they stand in for. They
+   use the real client, runtime and request wrapper, but loopback stubs replace
+   the model and the business handler, and the stuck drill's process exit
+   stands in for a crashed or killed replica. A real model slowdown, a hang
+   inside the platform or an ingress-level availability failure can produce
+   telemetry these drills do not. If false, a live rule could miss a real fault
+   its twin catches. Owner: procurement application maintainer. Trigger: the
+   first real incident of each kind; compare its spans with the drill's.
 
 ## Evidence versus inference
 

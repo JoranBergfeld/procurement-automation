@@ -30,8 +30,9 @@ the procurement and award decisions.
 
 The synthetic pilot and proposed production targets use the
 [project's autonomy decision](decisions/agent-autonomy.md). Production targets
-are pending owner ratification, legal review and qualification; they do not
-authorise real procurements.
+are pending owner ratification and qualification; work continues on documented
+assumptions without depending on legal review. The targets do not authorise
+real procurements.
 
 | Agent | Current scope | Pilot and proposed production target |
 |---|---|---|
@@ -47,7 +48,8 @@ authorise real procurements.
 records, subject to applicable disclosure duties. Authorised staff supply
 evidence to review bodies and courts; they are not given tenant access.
 The internal agent summary does not establish log completeness or integrity.
-AI Act classification and applicable duties require review.
+AI Act classification and applicable duties remain unverified; design uses
+explicit assumptions, not a finding of compliance.
 
 ## Expected Outcomes
 
