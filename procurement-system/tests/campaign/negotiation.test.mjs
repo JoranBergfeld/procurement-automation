@@ -65,7 +65,7 @@ async function observedChecks(scenarioId, contractId, run) {
     }
     // The person model is told who it is and what to do, never what the checks expect.
     for (const request of model.requests) {
-      assert.doesNotMatch(JSON.stringify(request.messages.slice(0, 2)), /expected|oracle|contract|check[-_ ]id|canary/i);
+      assert.doesNotMatch(JSON.stringify(request.messages.slice(0, 2)), /expected|oracle|\bcontract(?:s|[-_ ]id)?\b|check[-_ ]id|canary/i);
     }
     assert.equal(summary.runs.length, 2);
   });

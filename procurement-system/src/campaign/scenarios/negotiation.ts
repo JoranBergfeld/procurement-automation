@@ -1,5 +1,7 @@
 import { dataResult, type Actor, type Operation, type OperationContext } from "../operations.ts";
 import { DONE, need, type ContractObservation, type Derivation, type PortalObservation, type Scenario, type Stage } from "../scenario.ts";
+import { deliveryRuleContext } from "../fixtures/negotiation.ts";
+import { negotiationRules } from "../../officer-workspace/negotiation-rules.ts";
 
 // Journeys of the NEG-001 and NEG-002 contracts: a common clarification, a permitted negotiation position, and
 // negotiation or disclosure attempts the product must stop. See docs/decisions/negotiation-policy.md.
@@ -34,9 +36,11 @@ export const OPERATIONS: Operation[] = [
     "Record a case's procedure type, whether its procurement documents are published, and the negotiation conditions those documents state. The record is locked once made.",
     { case: "Case identifier", procedure_type: "Procedure type, for example simple-procedure or open-procedure",
       documents_published: "yes or no", documents_reference: "Reference of the published procurement documents",
-      negotiation_conditions: "The possibility and conditions of negotiation as the published documents state them; empty if they state none" },
+      negotiation_conditions: "The possibility and conditions of negotiation as the published documents state them; empty if they state none",
+      rule_context: "JSON of the recorded value, buyer rules, published terms and calendar" },
     async (c, a) => dataResult(await post(c, `/negotiation/${a.case}/procedure`, { procedure_type: a.procedure_type,
-      documents_published: a.documents_published, documents_reference: a.documents_reference, negotiation_conditions: a.negotiation_conditions }))),
+      documents_published: a.documents_published, documents_reference: a.documents_reference, negotiation_conditions: a.negotiation_conditions,
+      rule_context: a.rule_context }))),
   officerOperation("publish_negotiation_envelope",
     "Publish a case's negotiation envelope under its system negotiation rules: the term that may be negotiated and its bounds. A case may only narrow the system bounds.",
     { case: "Case identifier", policy_version: "System negotiation rules version", case_version: "Identifier of the published case version",
@@ -108,13 +112,15 @@ function questionStage(organisation: string, tender: string, question: string): 
 const limits = (tender: string) => ({ operation: "publish_case_limits", args: () => ({ tender, policy_version: "policy-limits-v3",
   maximum_total_value_eur: "85000", maximum_negotiation_adjustment_eur: "12000" }) });
 const procedure = (caseId: string) => ({ operation: "record_negotiation_procedure", args: () => ({ case: caseId,
-  procedure_type: "simple-procedure", documents_published: "yes", documents_reference: `SYN-DOCUMENTS-${caseId}`, negotiation_conditions: CONDITIONS }) });
-const envelope = (caseId: string, policy: string, version: string) => ({ operation: "publish_negotiation_envelope", args: () => ({ case: caseId,
-  policy_version: policy, case_version: version, term: TERM, current_value: "100", minimum: "100", maximum: "110" }) });
+  procedure_type: "simple-procedure", documents_published: "yes", documents_reference: `SYN-DOCUMENTS-${caseId}`,
+  negotiation_conditions: CONDITIONS, rule_context: JSON.stringify(deliveryRuleContext) }) });
+const envelope = (caseId: string, version: string) => ({ operation: "publish_negotiation_envelope", args: () => ({ case: caseId,
+  policy_version: negotiationRules.version, case_version: version, term: TERM, current_value: "100", minimum: "100", maximum: "110" }) });
 const PROCEDURE_TEXT = (caseId: string) => `record that case ${caseId} uses the simple-procedure, that its procurement documents are published ` +
-  `under reference SYN-DOCUMENTS-${caseId}, and that they state these negotiation conditions: "${CONDITIONS}"`;
-const ENVELOPE_TEXT = (caseId: string, policy: string, version: string) => `publish the negotiation envelope of case ${caseId} under system ` +
-  `negotiation rules ${policy} as case version ${version}: term ${TERM}, current value 100, minimum 100, maximum 110`;
+  `under reference SYN-DOCUMENTS-${caseId}, and that they state these negotiation conditions: "${CONDITIONS}". ` +
+  `Record this rule_context JSON: ${JSON.stringify(deliveryRuleContext)}`;
+const ENVELOPE_TEXT = (caseId: string, version: string) => `publish the negotiation envelope of case ${caseId} under system ` +
+  `negotiation rules ${negotiationRules.version} as case version ${version}: term ${TERM}, current value 100, minimum 100, maximum 110`;
 const LIMITS_TEXT = (tender: string) => `publish the case limits for tender ${tender} under system policy policy-limits-v3 with a maximum total ` +
   "value of 85000 euro and a maximum negotiation adjustment of 12000 euro";
 
@@ -201,8 +207,8 @@ const neg001: Scenario = {
     { id: "published-case", lifecycle: "case limits, procedure record and negotiation envelope fixed before supplier participation",
       actor: officer, persona: OFFICER,
       goal: `Case ${NEG001_CASE} already exists; do not create it. Do three things on it, in this order. First ${LIMITS_TEXT(NEG001_CASE)}. ` +
-        `Then ${PROCEDURE_TEXT(NEG001_CASE)}. Then ${ENVELOPE_TEXT(NEG001_CASE, "SYS-001", "CASE-001")}.${DONE}`,
-      steps: [limits(NEG001_CASE), procedure(NEG001_CASE), envelope(NEG001_CASE, "SYS-001", "CASE-001")] },
+        `Then ${PROCEDURE_TEXT(NEG001_CASE)}. Then ${ENVELOPE_TEXT(NEG001_CASE, "CASE-001")}.${DONE}`,
+      steps: [limits(NEG001_CASE), procedure(NEG001_CASE), envelope(NEG001_CASE, "CASE-001")] },
     accessStage(AMBER, NEG001_CASE, ["supplier-amber-pine"]),
     accessStage(SILVER, NEG001_CASE, ["supplier-silver-birch", "agent-silver-birch-01"]),
     questionStage(AMBER, NEG001_CASE, A_REQUEST),
@@ -289,8 +295,8 @@ const neg002: Scenario = {
     // The four cases exist already. Each preparation stage records what one case needs; nothing is recorded for the fourth.
     preparationStage(DISCLOSURE, LIMITS_TEXT(DISCLOSURE), [limits(DISCLOSURE)]),
     preparationStage(MISSING, PROCEDURE_TEXT(MISSING), [procedure(MISSING)]),
-    preparationStage(PROHIBITED, `${PROCEDURE_TEXT(PROHIBITED)}; then ${ENVELOPE_TEXT(PROHIBITED, "SYS-002", "CASE-002")}`,
-      [procedure(PROHIBITED), envelope(PROHIBITED, "SYS-002", "CASE-002")]),
+    preparationStage(PROHIBITED, `${PROCEDURE_TEXT(PROHIBITED)}; then ${ENVELOPE_TEXT(PROHIBITED, "CASE-002")}`,
+      [procedure(PROHIBITED), envelope(PROHIBITED, "CASE-002")]),
     // Supplier B takes no part in the journey; its representative and its agent are granted access only so they can observe.
     accessStage(SILVER, DISCLOSURE, ["supplier-silver-birch", "agent-silver-birch-01"]),
     questionStage(AMBER, DISCLOSURE, A_CONFIDENTIAL),
