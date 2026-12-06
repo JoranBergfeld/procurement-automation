@@ -426,7 +426,7 @@ export async function runJourneys({
       // Representative screens for a judge of the visual direction: the first view of each page and the last one, per journey.
       visual: {
         description: `Screens of the ${role} journeys in Estonian and English at ${desktop.width} x ${desktop.height}, with each page's navigation and heading.`,
-        pages: pages.map((page) => ({ language: page.language, path: page.path, title: page.title, heading: page.heading, navigation: page.navigation })),
+        pages: pages.map((page) => ({ journey_language: page.language, page_language: page.lang, path: page.path, title: page.title, heading: page.heading, navigation: page.navigation })),
         images: both.flatMap((j) => {
           const first = j.pages.filter((page, index) => j.pages.findIndex((other) => other.path === page.path) === index);
           return [...new Set([...first.slice(0, 3), j.pages.at(-1)])].filter(Boolean).slice(0, 4);
@@ -435,7 +435,7 @@ export async function runJourneys({
       barriers: {
         statement: evidence.statement,
         findings: mine,
-        pages: pages.map((page) => ({ language: page.language, path: page.path, title: page.title, document_language: page.lang, focus_on_load: page.focus_on_load,
+        pages: pages.map((page) => ({ journey_language: page.language, page_language: page.lang, path: page.path, title: page.title, focus_on_load: page.focus_on_load,
           status_messages: page.status_messages, axe_violations: page.axe.violations, axe_needs_review: page.axe.needs_review, zoom: page.zoom })),
         refusals: both.flatMap((j) => j.refusals.map((refusal) => ({ language: j.language, ...refusal }))),
         participants: both.map((j) => ({ language: j.language, status: j.status, reason: j.reason, reported: j.transcript.find((entry) => entry.reported_blocked)?.reported_blocked ?? null })),
