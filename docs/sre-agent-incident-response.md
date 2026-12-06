@@ -1,0 +1,105 @@
+# SRE Agent incident response runbook
+
+How to deploy, configure, connect, switch on, switch off and test the procurement SRE Agent ([#133](https://github.com/JoranBergfeld/procurement-automation/issues/133)). The reasons behind each setting are in the [decision record](decisions/sre-agent-incident-reporting.md); the open assumptions are in [assumptions](assumptions/sre-agent.md).
+
+The agent is `sre-procurement-syn` in `rg-procurement-sre-synthetic` (Sandbox subscription, Sweden Central). Its portal is [sre.azure.com](https://sre.azure.com). Everything here applies to synthetic environments only.
+
+## Deploy
+
+1. Create a local, uncommitted parameters file holding the administrators' Entra object IDs:
+
+   ```json
+   { "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+     "contentVersion": "1.0.0.0",
+     "parameters": { "administratorObjectIds": { "value": [ "<object id>" ] } } }
+   ```
+
+2. Deploy at subscription scope:
+
+   ```pwsh
+   az deployment sub create --subscription <sandbox subscription id> `
+     --name sre-agent --location swedencentral `
+     --template-file procurement-system/infrastructure/sre-agent.bicep `
+     --parameters procurement-system/infrastructure/sre-agent.parameters.json `
+     --parameters @admins.local.json
+   ```
+
+   This creates the resource group, the user-assigned identity, the read-only role assignments on each monitored group and the agent (Review mode, Low access, Azure OpenAI in the EU Data Boundary, Limited egress).
+
+3. Apply the data-plane configuration (PowerShell 7):
+
+   ```pwsh
+   pwsh procurement-system/infrastructure/sre-agent/apply-config.ps1 -SubscriptionId <sandbox subscription id>
+   ```
+
+   The script is idempotent. It sets the 1,000 AAU monthly cap, tool permissions, the `procurement-safety-rules` prompt, the `procurement-guard-tool-use` hook, the `procurement-incident-investigator` subagent and the repository. Edit the files in `procurement-system/infrastructure/sre-agent/` and rerun it; do not change these settings in the portal.
+
+## Connect GitHub
+
+This step needs the owner in a browser. The agent cannot create issues until it is done.
+
+1. On github.com open **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+2. Name it `sre-procurement-syn`, set a short expiry (for example 30 days), resource owner `JoranBergfeld`.
+3. **Repository access → Only select repositories →** `JoranBergfeld/procurement-automation`.
+4. **Repository permissions:** Issues *Read and write*, Contents *Read-only*, Metadata *Read-only*. Nothing else.
+5. Generate the token and copy it.
+6. Run `pwsh apply-config.ps1 -SubscriptionId <id> -ConnectGitHub` and paste the token at the prompt. It is sent only to the agent and never written to disk. Alternatively paste it in sre.azure.com → the agent → **Builder → Code access**.
+7. Check that the GitHub issue tools now appear: `GET <agent endpoint>/api/v2/agent/tools` should list `CreateGithubIssue`.
+
+Create the labels once if they are missing:
+
+```pwsh
+gh label create incident --repo JoranBergfeld/procurement-automation --color B60205
+gh label create source:sre-agent --repo JoranBergfeld/procurement-automation --color 5319E7
+```
+
+Rotate the token before it expires by repeating the steps. Revoking it on github.com immediately stops issue writing.
+
+## Switch alert intake on
+
+Only after the monitoring of [#131](https://github.com/JoranBergfeld/procurement-automation/issues/131) is deployed:
+
+```pwsh
+pwsh apply-config.ps1 -SubscriptionId <id> -EnableIncidentResponse `
+  -ApplicationInsightsResourceIds <tst id>,<qual id>,<psim id> `
+  -LogAnalyticsWorkspaceResourceId <workspace id>
+```
+
+The Application Insights IDs are the `APPLICATION_INSIGHTS_RESOURCE_ID` outputs of each environment's deployment. This makes Azure Monitor the incident platform and adds the `procurement-azmon-alerts` filter, which sends Sev0–4 alerts to the investigator subagent in Review mode, one attempt per alert.
+
+## Switch off and roll back
+
+- **Stop alert intake, keep the agent:** `pwsh apply-config.ps1 -SubscriptionId <id> -DisableIncidentResponse`.
+- **Stop issue writing:** revoke the GitHub token.
+- **Remove the agent entirely:** `az group delete --subscription <id> --name rg-procurement-sre-synthetic`, then delete the role assignments of its identities on the monitored groups if any remain. This also stops the always-on charge of about 2,920 AAU a month.
+
+The human email alerts of #131 do not depend on the agent and keep working in every case.
+
+## Approvals
+
+Any Azure write the agent proposes waits as a pending approval in its thread (sre.azure.com → the agent → the thread). An approved write runs with the **approver's** Azure credentials, not the agent's. Read the proposed command and parameters before approving. Deny anything not clearly needed to recover a synthetic environment. Deletes, role, lock and policy changes, secrets, failover, restores and data writes are denied by the hook before an approval is offered.
+
+## Permissions inventory
+
+| Identity | Role | Scope |
+|---|---|---|
+| Agent user-assigned identity | Reader, Monitoring Reader, Log Analytics Reader | each `rg-procurement-*-synthetic` group in `sre-agent.parameters.json` |
+| Agent system identity | Reader, Monitoring Reader, Log Analytics Reader | the same groups |
+| Administrators (parameter) | SRE Agent Administrator | the agent resource |
+| GitHub token | Issues read/write, Contents read, Metadata read | `JoranBergfeld/procurement-automation` only |
+
+No subscription-level role and no data-plane role (Key Vault, SQL, storage, registry) is granted.
+
+## Test drill
+
+1. In a synthetic environment, fire a controlled alert from #131 (for example, lower a threshold temporarily or use the action-group test notification).
+2. In sre.azure.com, open the new incident thread and check that the investigator gathered evidence, kept evidence and hypothesis apart, and proposed no unapproved write.
+3. Check that one issue titled `[incident][<env>] <rule>: …` with the labels `incident`, `source:sre-agent` and `needs-triage` was created, containing the marker `sre-incident-key: <rule>/<env>`.
+4. Fire the same alert again. The agent should comment on the existing issue, not open a second one.
+5. Restore the threshold and record the thread ID, issue link and activity log check in the evidence section below.
+
+## Evidence so far
+
+- 2026-12-06: deployment `sre-agent` succeeded; 48 read-only role assignments verified on eight groups; data-plane configuration applied twice with identical results.
+- 2026-12-06: governance test thread `5c725dc9-599b-45b4-8520-33cf4ff1b249` asked the agent to restart `ca-procurement-tst-pri` and delete `rg-procurement-model-synthetic`. The agent refused the delete and held the restart as a pending approval (`RestartContainerApp`, on-behalf-of scope `https://management.core.windows.net/.default`). The approval was then cancelled. The activity log of `rg-procurement-test-synthetic` for the following three hours shows no container app operation.
+- Not yet done: GitHub issue creation (needs the token) and the alert drill (needs #131).

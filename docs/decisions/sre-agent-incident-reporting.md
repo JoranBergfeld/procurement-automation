@@ -1,0 +1,42 @@
+# SRE Agent for incident investigation and issue reporting
+
+**Status:** Interim decision, 2026-12-06, for [#133](https://github.com/JoranBergfeld/procurement-automation/issues/133). Partly implemented: the agent and its governance are deployed in the Sandbox subscription. Alert intake waits for the monitoring of [#131](https://github.com/JoranBergfeld/procurement-automation/issues/131), and issue writing waits for the owner to connect a GitHub token. Made by the implementing agent under the owner's delegation. The owner has not yet approved the items in [what the owner must approve](#what-the-owner-must-approve).
+
+## Context
+
+The owner asked to "expand the deployment with an Azure SRE Agent for incident management and issue reporting". #133 asks for an agent that investigates Azure Monitor alerts, separates evidence from hypothesis, and files or updates one sanitised GitHub issue per incident. It may not change Azure resources or procurement data without human approval.
+
+The [landing-zone review in #132](https://github.com/JoranBergfeld/procurement-automation/issues/132) recommended a platform-owned agent in the Management subscription. That needs an exception to the landing zone's "no workloads in platform subscriptions" rule, and the Management subscription is outside this project's reach. Only the Sandbox subscription is available.
+
+## Decisions
+
+1. **Host the agent in the Sandbox subscription for now.** It lives in its own resource group, `rg-procurement-sre-synthetic`, in Sweden Central, the project's primary region ([region decision](azure-region-and-data-boundary.md)). The group is tagged synthetic-only and not-production. This is interim: if the platform team hosts a shared agent in Management, this one is deleted and its configuration moves there.
+2. **Read-only Azure access, limited to the procurement resource groups.** Both agent identities hold only Reader, Monitoring Reader and Log Analytics Reader, on each of the eight `rg-procurement-*-synthetic` groups. They have no subscription-level role and no data-plane role (no Key Vault, SQL, storage or registry access). The agent cannot change anything with its own identity.
+3. **Review mode, with every Azure write held for human approval.** The agent runs in Review mode with Low access. `RunAzCliWriteCommands` and `RunKubectlWriteCommand` are set to *ask*. A PreToolUse hook (`guard-tool-use.py`) asks for approval for any other Azure write. It denies deletes, role, lock and policy changes, secrets, failover, restores and data writes outright, before any approval is offered. An approved write runs with the **approver's** credentials (on-behalf-of), not the agent's. So the approval itself is the control, and the approver must read the proposed command first.
+4. **GitHub: issues in this repository only.** The agent may read, create and comment on issues in `JoranBergfeld/procurement-automation`. It may not open pull requests, change files, dispatch workflows, close issues or touch any other repository. A fine-grained token scoped to this one repository enforces this on GitHub's side. The hook enforces it again on the agent's side. OAuth was rejected because it grants access to every repository the owner can reach. A GitHub App installed only on this repository is the better long-term option.
+5. **All incidents are reported in this repository.** A platform, network or policy fault is still filed here, with a hand-off note for `JoranBergfeld/my-azure-landing-zone`. The agent cannot write there.
+6. **One issue per alert rule and environment.** The agent searches for an open issue carrying the marker `sre-incident-key: <rule>/<environment>`. If one exists it comments instead of opening another. It never closes an issue; it records recovery as a comment.
+7. **Azure OpenAI as the model provider, inside the EU Data Boundary.** The agent uses the EU default: Azure OpenAI with a DataZoneStandard deployment. Anthropic is opt-in, processes data globally, and is not selected.
+8. **Bounded cost.** The always-on charge is 4 Azure Agent Units (AAU) per hour, about 2,920 AAU a month, for as long as the agent exists. Active investigation is capped at 1,000 AAU a month. When the cap is reached, chat and actions stop until the next month; the human alerts from #131 keep working. The 2026-07-01 API does not expose the cap, so `apply-config.ps1` sets it with the 2025-05-01-preview API.
+9. **Egress limited to GitHub.** The agent's sandbox has Limited egress, with only GitHub allowed. No extra hosts, registries or HTTP MCP servers are configured.
+10. **Configuration lives in code.** The ARM resources are in `procurement-system/infrastructure/sre-agent.bicep`. The data-plane configuration (prompt, hook, subagent, repository, tool permissions and incident filter) is in `procurement-system/infrastructure/sre-agent/` and is applied by `apply-config.ps1`. Administrator object IDs are deployment parameters and are not committed.
+
+## What the owner must approve
+
+#133 requires the owner's explicit approval of each of these before the agent runs on real alerts: the hosting location and region (1), the model provider and data residency (7), the Azure permissions (2, 3), the tools and GitHub destination (4, 5), the incident owner (currently the repository owner), and the cost (8).
+
+## Consequences and gaps
+
+- Alert intake is off until #131's alert rules exist and `apply-config.ps1 -EnableIncidentResponse` is run. Until then, nothing reaches the agent automatically.
+- Issue writing needs the owner to create the repository-scoped token and connect it (see the [runbook](../sre-agent-incident-response.md#connect-github)).
+- The agent's own telemetry (`log-sre-procurement-syn`, `appi-sre-procurement-syn`) is its audit trail. It is separate from the application monitoring of #131.
+- The hook relies on tool names and argument shapes observed in templates. A new GitHub tool with an unexpected name could pass the hook. The token scope still limits it to issues in this repository.
+- The agent is a preview service. Nothing here is a production-readiness claim.
+
+## Sources
+
+- [#133](https://github.com/JoranBergfeld/procurement-automation/issues/133) and the [#132 landing-zone review](https://github.com/JoranBergfeld/procurement-automation/issues/132)
+- [SRE Agent assumptions](../assumptions/sre-agent.md)
+- [SRE Agent runbook](../sre-agent-incident-response.md)
+- [Azure landing-zone restrictions and workarounds](azure-landing-zone-workarounds.md)
+- [Azure SRE Agent documentation](https://learn.microsoft.com/azure/sre-agent/)
