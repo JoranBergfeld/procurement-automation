@@ -21,8 +21,8 @@ Real mode is gated by:
 - [#202](https://github.com/JoranBergfeld/procurement-automation/issues/202):
   per-case encryption and erasure (crypto-shredding) and case isolation
 - [#154](https://github.com/JoranBergfeld/procurement-automation/issues/154):
-  privacy controls and the DPIA. The issue is closed after synthetic privacy
-  controls landed, but the DPIA is still a draft and no approval is claimed.
+  privacy controls and the DPIA. The DPIA is a draft and no approval is
+  claimed.
 - [#146](https://github.com/JoranBergfeld/procurement-automation/issues/146):
   no test fixtures in the product path
 - [#160](https://github.com/JoranBergfeld/procurement-automation/issues/160):
