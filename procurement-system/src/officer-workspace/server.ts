@@ -139,6 +139,7 @@ function requiredRole(principal: string, accessKind: string | undefined): EntraR
   if (accessKind === "administrator") return "Institution.Administrator";
   if (accessKind === "representative") return "Supplier.Representative";
   if (accessKind === "officer") return principal.startsWith("reviewer-") ? "Procurement.Reviewer" : "Procurement.Officer";
+  if (accessKind === "auditor") return "Procurement.Auditor";
   if (accessKind !== undefined || !Object.hasOwn(identities, principal)) return undefined;
   if (/^supplier-case-\d+$/.test(principal)) return "Supplier.Representative";
   if (principal === "officer-case-001") return "Procurement.Officer";
@@ -155,7 +156,7 @@ const principalDirectory: PrincipalDirectory = (db, principal) => {
   const landing = role === "Platform.Administrator" ? "/admin/accounts"
     : principal === "officer-case-001" ? "/workspace/officer"
     : principal === "supplier-amber-pine" ? "/workspace/supplier"
-    : person ? "/access"
+    : person && !Object.hasOwn(identities, principal) ? "/access"
     : principal.startsWith("supplier-") ? "/supplier/notices"
     : role === "Procurement.Officer" || role === "Procurement.Staff" ? "/cases" : "/workspace";
   return { role, landing };
@@ -403,7 +404,7 @@ async function handle(
     const workspace = url.searchParams.get("workspace") === "1";
     const location = workspace && identity === "officer-case-001" ? "/workspace/officer"
       : workspace && identity === "supplier-amber-pine" ? "/workspace/supplier"
-      : accessIdentity ? "/access" : identity.startsWith("supplier-") ? "/supplier/notices" : "/cases";
+      : accessIdentity && !Object.hasOwn(identities, identity) ? "/access" : identity.startsWith("supplier-") ? "/supplier/notices" : "/cases";
     res.writeHead(303, { location, "set-cookie": `mock_session=${token}; HttpOnly; SameSite=Strict; Path=/` });
     res.end();
     return;
