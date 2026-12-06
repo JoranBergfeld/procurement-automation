@@ -194,6 +194,28 @@ by mutating real procurements or scheduling the existing record-writing journey.
 The 24/7 contracted operations destination and named on-call rota remain owner
 actions; the interim email is not proof of receipt or round-the-clock staffing.
 
+### cost-alerts
+
+Disabled by default (`PROCUREMENT_COST_ALERTS_MODE=disabled`) pending owner
+ratification in [#192](https://github.com/JoranBergfeld/procurement-automation/issues/192);
+see the [cost decision](../decisions/cost-tags-and-alerts.md). When enabled, the
+daily job `job-procurement-<abbr>-cost` (or `job-c-…`) queries the environment
+resource group's actual cost for the day two days back and emits a `cost.daily`
+span; three severity-3 rules notify the monitoring action group:
+
+- `cost-daily-threshold`: the day's cost exceeds `PROCUREMENT_COST_DAILY_THRESHOLD`.
+- `cost-anomaly`: with at least 7 baseline days, the day exceeds both
+  `PROCUREMENT_COST_ANOMALY_FLOOR` and `PROCUREMENT_COST_ANOMALY_PERCENT`% of the
+  baseline mean.
+- `cost-collection`: no successful collection in 26 hours, or a newer
+  `cost.collection.failed` span. Inspect the job's execution logs and the span's
+  `cost.error`; a missing Cost Management Reader grant returns 403.
+
+Amounts cover only the environment resource group in the configured currency,
+not Container Apps managed (`ME_*`) groups, shared resources or other
+subscriptions. Cost data lags; a quiet alert is not proof of low spend. Check
+Cost Management directly before acting. Thresholds are provisional.
+
 ## Regional failover verification
 
 After an approved promotion, verify each workspace's final policy-modified

@@ -16,6 +16,7 @@ func environmentResourceNames(environmentName string, locations string[], suffix
     migration: empty(adoption) ? freshResourceName('id', environmentName, 'migration', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-migration'
     journey: empty(adoption) ? freshResourceName('id', environmentName, 'journey', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-journey'
     deployment: empty(adoption) ? freshResourceName('id', environmentName, 'deployment', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-deployment'
+    cost: empty(adoption) ? freshResourceName('id', environmentName, 'cost', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-cost'
   }
   regions: map(range(0, length(locations)), i => {
     network: empty(adoption) ? freshResourceName('vnet', environmentName, locations[i], suffix) : 'vnet-procurement-${environmentAbbreviation(environmentName)}-${locations[i]}'
@@ -40,4 +41,5 @@ func environmentResourceNames(environmentName string, locations string[], suffix
     'probe-mig': empty(adoption) ? freshResourceName('job-pm', environmentName, '', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-probe-mig'
   }
   actionGroup: empty(adoption) ? freshResourceName('ag', environmentName, 'owner', suffix) : 'ag-procurement-${environmentAbbreviation(environmentName)}-${adoption.suffix}-owner'
+  costJob: empty(adoption) ? freshResourceName('job-c', environmentName, '', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-cost'
 }

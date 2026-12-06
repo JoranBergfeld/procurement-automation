@@ -331,7 +331,7 @@ test("the private journey and storage jobs pass container cpu as the string the 
       JSON.stringify(node.properties.template ?? {}).includes('"Microsoft.App/jobs"')) jobs.push(node.properties.parameters.containers.value);
     Object.values(node).forEach(walk);
   })(template);
-  assert.equal(jobs.length, 4, "expected journey, campaign, test monitoring drill and looped storage job deployments");
+  assert.equal(jobs.length, 5, "expected journey, campaign, test monitoring drill, looped storage and gated cost collector job deployments");
   // A json() expression compiles to "[json('0.25')]" and reaches ARM as a Float, which the job module rejects.
   for (const containers of jobs) for (const container of containers) assert.match(container.resources.cpu, /^\d+(\.\d+)?$/);
 });
