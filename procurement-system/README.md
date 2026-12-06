@@ -1492,7 +1492,7 @@ What is deployed (`infrastructure/main.bicep`, Azure Verified Modules plus expli
   network access disabled, an internal-ingress single-replica app, a manual
   private journey job, and a Key Vault (RBAC, purge protection, private endpoint,
   no public access) holding the azd-generated synthetic access key.
-- Runtime, journey, schema-scoped migration and deployment managed identities.
+- Runtime, journey, schema-scoped migration, database bootstrap and deployment managed identities.
   The deployment identity trusts only `repo:JoranBergfeld/procurement-automation:environment:<env>`.
 - A private, Entra-only Basic 5-DTU Azure SQL database (2 GB). Two-region environments
   have an equal-sized active geo-secondary and a **manual** failover group. SQL
@@ -1634,12 +1634,13 @@ this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
 
 `src/storage/command.ts` provides explicit managed-identity jobs:
 
-- `bootstrap`: the separate deployment administrator creates the SQL checkpoint
+- `bootstrap`: a separate bootstrap identity creates the SQL checkpoint
   table, version/checksum ledger, initial synthetic SQLite image and contained
   users by managed-identity application/client SID (`WITH SID, TYPE = E`),
   not the service-principal object ID. It never replaces an existing checkpoint.
-  Bootstrap requires `ALLOW_SQL_BOOTSTRAP=true`; that administrator is not the
-  runtime or migration identity.
+  Bootstrap requires `ALLOW_SQL_BOOTSTRAP=true`; the owner must first grant this
+  identity `db_owner` on the database as described below. It is not the SQL
+  server administrator, runtime, migration, or deployment identity.
 - `migrate`: the migration identity executes the additive SQL migration once
   under a serializable ledger lock, verifies all applied version/checksum
   records, refuses a read-only database and logs a `schema-migration`
@@ -2064,11 +2065,10 @@ ABAC repository permissions. Do not silently change its role-assignment mode.
 Run this PowerShell from the repository root as the approved administrator,
 after signing into that tenant. Review grants first; none are subscription-wide
 for workflow identities. This creates **dedicated release identities**, separate
-from the template's `id-procurement-<abbreviation>-deployment` identities.
-The latter's existing conditional delegation only permits AcrPull and Key Vault
-Secrets User: it cannot replay the Contributor/RBAC-administrator assignments in
-`identities.bicep`, nor deploy the cross-resource-group registry module.
-Using those client IDs unchanged would fail, including on subsequent provisions.
+from the template's `id-procurement-<abbreviation>-deployment` identities. The
+latter no longer receive RBAC or registry pull in the template. ARM incremental
+deployment does not remove existing assignments; an administrator must remove
+them separately after reviewing the cutover below.
 
 ```powershell
 $subscription = 'fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77'
@@ -2080,6 +2080,7 @@ $contributor = 'b24988ac-6180-42a0-ab88-20f7382dd24c'
 $rbacAdmin = 'f58310d9-a9f6-439a-9e8d-f62e7b41a168'
 $acrPull = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
 $secretsUser = '4633458b-17de-408a-b874-0445c86b69e6'
+$metricsPublisher = '3913510d-42f4-4e42-8a64-420c390055eb'
 function Limit-Roles([string]$roles) {
   "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$roles})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$roles}))"
 }
@@ -2095,6 +2096,12 @@ $roleFile = Join-Path $env:TEMP 'procurement-shared-deployment-role.json'
 } | ConvertTo-Json -Depth 4 | Set-Content $roleFile
 az role definition create --role-definition $roleFile --subscription $subscription
 Remove-Item $roleFile
+
+foreach ($stage in @('test', 'qualification', 'prod-sim')) {
+  az group create --name "rg-procurement-$stage-synthetic" --location swedencentral --subscription $subscription --tags data-classification=synthetic-only not-production=true
+}
+# The assignable scopes in this file are the three existing synthetic RGs.
+az role definition create --role-definition 'procurement-system/infrastructure/release-role.json' --subscription $subscription
 
 foreach ($stage in @('build', 'test', 'qualification', 'prod-sim')) {
   $group = if ($stage -eq 'build') { 'rg-procurement-shared-synthetic' } else { "rg-procurement-$stage-synthetic" }
@@ -2113,8 +2120,8 @@ foreach ($stage in @('build', 'test', 'qualification', 'prod-sim')) {
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role Reader --scope $registry --subscription $subscription
   } else {
     $scope = "/subscriptions/$subscription/resourceGroups/$group"
-    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role Contributor --scope $scope --subscription $subscription
-    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $scope --condition-version '2.0' --condition (Limit-Roles "$contributor, $rbacAdmin, $acrPull, $secretsUser") --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role 'Procurement synthetic environment deployer' --scope $scope --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $scope --condition-version '2.0' --condition (Limit-Roles "$secretsUser, $metricsPublisher") --subscription $subscription
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $roleName --scope $shared --subscription $subscription
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role AcrPull --scope $registry --subscription $subscription
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $registry --condition-version '2.0' --condition (Limit-Roles $acrPull) --subscription $subscription
@@ -2135,15 +2142,97 @@ expects; the workflow does not log in with them. `deploy:collect` therefore
 reports, as `deployment.identity.oidc_subjects`, only the immutable,
 environment-scoped subject trusted by each `id-procurement-<stage>-release`
 identity; until the contract is amended this differs from its scenario
-expectation. The environment-scoped RBAC-administrator grant permits only the
-four role IDs the current templates replay; the ACR-scoped grant permits only
-AcrPull.
-These are powerful deployment identities even with role-ID restrictions
-(they can delegate those roles); protect environment approval and workflow
-changes accordingly. Do not grant the workflow Owner, subscription Contributor,
+expectation. The environment-scoped RBAC-administrator grant permits only Key
+Vault Secrets User and Monitoring Metrics Publisher; the ACR-scoped grant
+permits only AcrPull. The release identity still needs AcrPull to download and
+verify OCI attestations; the unused template deployment identity does not.
+
+**Important security limit:** the custom role is narrower than Contributor by
+provider, but is not a proven minimal role. It can write SQL servers, managed
+identities and Container Apps jobs. Consequently it can potentially change a
+SQL administrator or cause a privileged bootstrap job to run different code;
+it is not a boundary against a malicious release operator. It has no direct
+SQL database user by design, but this does not prove it cannot obtain database
+access indirectly. Protect environment approval and workflow changes; a
+separate, independently controlled infrastructure/bootstrap boundary is
+needed before claiming that stronger isolation. Do not grant the workflow Owner, subscription Contributor,
 unrestricted User Access Administrator, or Key Vault secret-data access.
-The custom role is a one-time creation; if it already exists, review it rather
-than creating a duplicate. The workflow never runs bootstrap commands.
+The custom roles are one-time creations; if either already exists, review it
+rather than creating a duplicate. The workflow never creates role definitions.
+
+**Owner cutover, per synthetic environment (not performed by the pipeline):**
+
+1. Create a dedicated Entra security group for SQL server administration with
+   PIM-controlled just-in-time membership; configure its object ID and display
+   name as `PROCUREMENT_SQL_ADMIN_GROUP_ID` and
+   `PROCUREMENT_SQL_ADMIN_GROUP_NAME` in the protected GitHub environment.
+   Verify membership and PIM independently. The approved promotion replaces
+   each SQL server's current Entra administrator with this group.
+2. Before dispatching, approve and assign the custom role. For an existing
+   release principal, the old RBAC Administrator assignment must be
+   **replaced**, not duplicated. Remove the old template deployment identity's
+   Contributor, RBAC Administrator and ACR pull assignments. The following
+   owner-run PowerShell removes only exact direct assignments at the specified
+   scopes; inspect them and inherited grants first. The variables and
+   `Limit-Roles` function come from the bootstrap block above:
+
+   ```powershell
+   $stage = 'test' # repeat for qualification and prod-sim
+   $abbr = @{ test='tst'; qualification='qual'; 'prod-sim'='psim' }[$stage]
+   $group = "rg-procurement-$stage-synthetic"
+   $scope = "/subscriptions/$subscription/resourceGroups/$group"
+   $release = (az identity show -g $group -n "id-procurement-$stage-release" --subscription $subscription | ConvertFrom-Json).principalId
+   $old = (az identity show -g $group -n "id-procurement-$abbr-deployment" --subscription $subscription | ConvertFrom-Json).principalId
+   $releaseGrants = @(az role assignment list --assignee-object-id $release --scope $scope --subscription $subscription --output json | ConvertFrom-Json)
+   $oldGrants = @(az role assignment list --assignee-object-id $old --scope $scope --subscription $subscription --output json | ConvertFrom-Json)
+   $oldRegistryGrants = @(az role assignment list --assignee-object-id $old --scope $registry --subscription $subscription --output json | ConvertFrom-Json)
+   $remove = @($releaseGrants | Where-Object { $_.scope -eq $scope -and $_.roleDefinitionId -match "/($contributor|$rbacAdmin)$" }) +
+     @($oldGrants | Where-Object { $_.scope -eq $scope -and $_.roleDefinitionId -match "/($contributor|$rbacAdmin)$" }) +
+     @($oldRegistryGrants | Where-Object { $_.scope -eq $registry -and $_.roleDefinitionId -match "/$acrPull$" })
+   $remove | Select-Object id, principalId, roleDefinitionName, scope, condition
+   # After owner review only:
+   foreach ($grant in $remove) { az role assignment delete --ids $grant.id --subscription $subscription }
+   az role assignment create --assignee-object-id $release --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $scope --condition-version '2.0' --condition (Limit-Roles "$secretsUser, $metricsPublisher") --subscription $subscription
+   ```
+
+   Do not remove the release identity's registry AcrPull: attestation
+   verification needs it. Role removal can interrupt promotions; perform this
+   cutover in an approved maintenance window. Check inherited assignments and
+   group membership separately; the commands above do not remove them.
+3. Dispatch the gated promotion. The first datastore provision creates the
+   bootstrap identity and switches the SQL server administrator to the group;
+   bootstrap fails until an owner connects to the private primary database as
+   a PIM-activated group member and provisions that identity. Use an approved
+   private-network workstation with the PowerShell `SqlServer` module and an
+   `az login` for the activated administrator. The following grants **database
+   owner**, not server administrator, because the bootstrap creates users,
+   grants permissions and creates the initial schema. It is powerful and must
+   not be assigned to the release identity:
+
+   ```powershell
+   $bootstrapClient = (az identity show -g $group -n "id-procurement-$abbr-bootstrap" --subscription $subscription | ConvertFrom-Json).clientId
+   $sid = '0x' + ((([guid]$bootstrapClient).ToByteArray() | ForEach-Object { $_.ToString('X2') }) -join '')
+   $server = '<primary-sql-server>.database.windows.net'
+   $token = az account get-access-token --resource https://database.windows.net/ --query accessToken -o tsv --subscription $subscription
+   $sql = @"
+   IF DATABASE_PRINCIPAL_ID('procurement_bootstrap') IS NULL
+     CREATE USER procurement_bootstrap WITH SID = $sid, TYPE = E;
+   IF (SELECT sid FROM sys.database_principals WHERE name = 'procurement_bootstrap') <> $sid
+     THROW 51006, 'Bootstrap principal mismatch', 1;
+   IF IS_ROLEMEMBER('db_owner', 'procurement_bootstrap') <> 1
+     ALTER ROLE db_owner ADD MEMBER procurement_bootstrap;
+   "@
+   Invoke-Sqlcmd -ServerInstance $server -Database procurement -AccessToken $token -Query $sql -AbortOnError
+   ```
+
+   Review contained users and group memberships, and remove any independently
+   granted deployment/release database user only after verifying ownership and
+   dependencies (`DROP USER [<verified-user-name>]` in the same database).
+   Verify each server's admin with `az sql server ad-admin list --resource-group
+   $group --server <server-name> --subscription $subscription`, and verify
+   effective SQL permissions and lack of inherited access. Rerun the gated
+   promotion and retain bootstrap, migration and probe evidence. A failed
+   first run is not successful promotion evidence.
 
 **GitHub setup (repository administrator):**
 create exactly `build`, `test`, `qualification`, and `prod-sim` under Settings >
@@ -2160,6 +2249,8 @@ variables**, not secrets, using that stage's client ID printed above:
 gh variable set AZURE_CLIENT_ID --env <stage> --body <that-stage-release-client-id> --repo JoranBergfeld/procurement-automation
 gh variable set AZURE_TENANT_ID --env <stage> --body 24eab5ed-cc38-4964-b9d4-e6c478353360 --repo JoranBergfeld/procurement-automation
 gh variable set AZURE_SUBSCRIPTION_ID --env <stage> --body fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77 --repo JoranBergfeld/procurement-automation
+gh variable set PROCUREMENT_SQL_ADMIN_GROUP_ID --env <stage> --body <group-object-id> --repo JoranBergfeld/procurement-automation
+gh variable set PROCUREMENT_SQL_ADMIN_GROUP_NAME --env <stage> --body <group-display-name> --repo JoranBergfeld/procurement-automation
 ```
 
 Repeat for all four stages. No image, location, resource-group, or registry

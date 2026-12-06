@@ -75,11 +75,40 @@ test("monitoring routing reaches the protected step and fails before provisionin
   ]) {
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", guard[1]], {
       encoding: "utf8",
-      env: { ...process.env, MONITORING_OWNER_EMAIL: email, MONITORING_ACTION_GROUP_ID: group },
+      env: {
+        ...process.env, MONITORING_OWNER_EMAIL: email, MONITORING_ACTION_GROUP_ID: group,
+        PROCUREMENT_SQL_ADMIN_GROUP_ID: "00112233-4455-6677-8899-aabbccddeeff",
+        PROCUREMENT_SQL_ADMIN_GROUP_NAME: "SQL administrators",
+      },
     });
     assert.equal(result.status, expected, result.stderr);
     if (expected === 1) assert.match(result.stderr, /::error::Configure MONITORING_OWNER_EMAIL or MONITORING_ACTION_GROUP_ID/);
     else assert.equal(result.stdout + result.stderr, "", "never print the notification destination");
+  }
+});
+
+test("SQL administrator group configuration is required before provisioning", () => {
+  const job = workflow("promote-environment").jobs.promote;
+  const initialize = job.steps.find((step) => step.name === "Initialize isolated azd environment");
+  for (const name of ["PROCUREMENT_SQL_ADMIN_GROUP_ID", "PROCUREMENT_SQL_ADMIN_GROUP_NAME"]) {
+    assert.equal(job.env[name], `\${{ vars.${name} }}`);
+    assert.match(initialize.run, new RegExp(`azd env set ${name} "\\$${name}"`));
+  }
+  const guard = /node --input-type=module -e '([^']+)'/s.exec(initialize.run);
+  for (const [id, name, expected] of [
+    ["", "SQL administrators", 1], ["not-a-guid", "SQL administrators", 1],
+    ["00112233-4455-6677-8899-aabbccddeeff", " ", 1],
+    ["00112233-4455-6677-8899-aabbccddeeff", "SQL administrators", 0],
+  ]) {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", guard[1]], {
+      encoding: "utf8",
+      env: {
+        ...process.env, MONITORING_OWNER_EMAIL: "owner@example.invalid",
+        PROCUREMENT_SQL_ADMIN_GROUP_ID: id, PROCUREMENT_SQL_ADMIN_GROUP_NAME: name,
+      },
+    });
+    assert.equal(result.status, expected, result.stderr);
+    if (expected) assert.match(result.stderr, /Configure the SQL administrator group ID and name/);
   }
 });
 

@@ -14,9 +14,10 @@ param runtimePrincipalId string
 param runtimeClientId string
 param migrationIdentityId string
 param migrationClientId string
-param deploymentIdentityId string
-param deploymentClientId string
-param deploymentPrincipalId string
+param bootstrapIdentityId string
+param bootstrapClientId string
+param sqlAdminGroupId string
+param sqlAdminGroupName string
 param journeyIdentityId string
 param journeyPrincipalId string
 param journeyClientId string
@@ -93,7 +94,8 @@ module datastore 'datastore.bicep' = {
     namePrefix: 'sql-procurement-${abbreviation}'
     privateEndpointSubnetIds: [for (location, i) in locations: networks[i].outputs.subnetResourceIds[1]]
     virtualNetworkIds: [for (location, i) in locations: networks[i].outputs.resourceId]
-    administratorPrincipalId: deploymentPrincipalId
+    administratorPrincipalId: sqlAdminGroupId
+    administratorLogin: sqlAdminGroupName
     tags: tags
   }
 }
@@ -169,8 +171,8 @@ module storageJobs 'storage-jobs.bicep' = {
     runtimeClientId: runtimeClientId
     migrationIdentityId: migrationIdentityId
     migrationClientId: migrationClientId
-    deploymentIdentityId: deploymentIdentityId
-    deploymentClientId: deploymentClientId
+    bootstrapIdentityId: bootstrapIdentityId
+    bootstrapClientId: bootstrapClientId
     tags: tags
   }
 }

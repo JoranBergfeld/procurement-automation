@@ -145,6 +145,49 @@ test("the deployment identity trusts only its own GitHub environment", () => {
   assert.deepEqual(credentials[0].audiences, ["api://AzureADTokenExchange"]);
 });
 
+test("compiled SQL and job identities do not grant the deployment identity database or registry access", async () => {
+  const deployments = nestedDeployments(template);
+  const find = (name) => {
+    const matches = deployments.filter((deployment) => deployment.name === name);
+    assert.equal(matches.length, 1, name);
+    return matches[0].deployment;
+  };
+  const identities = find("[format('procurement-{0}-identities', parameters('environmentName'))]");
+  assert.ok(!Object.values(identities.properties.template.resources).some((resource) =>
+    resource.type === "Microsoft.Authorization/roleAssignments"), "no Contributor or RBAC Administrator assignment");
+  const registry = find("[format('procurement-{0}-registry-access', parameters('environmentName'))]");
+  const pulls = registry.properties.parameters.pullPrincipalIds.value;
+  assert.deepEqual(pulls.map((value) => value.match(/outputs\.(\w+)\.value/)[1]),
+    ["runtimePrincipalId", "journeyPrincipalId", "bootstrapPrincipalId", "migrationPrincipalId"]);
+  const datastore = find("sql-datastore");
+  assert.equal(datastore.properties.parameters.administratorPrincipalId.value, "[parameters('sqlAdminGroupId')]");
+  const server = Object.values(datastore.properties.template.resources).find((resource) => resource.type === "Microsoft.Sql/servers");
+  assert.equal(server.properties.administrators.principalType, "Group");
+  assert.equal(server.properties.administrators.sid, "[parameters('administratorPrincipalId')]");
+  const jobs = find("sql-jobs").properties.template.variables.configurations;
+  assert.equal(jobs.find((job) => job.command === "bootstrap").identity, "[parameters('bootstrapIdentityId')]");
+  assert.equal(jobs.find((job) => job.command === "migrate").identity, "[parameters('migrationIdentityId')]");
+  assert.ok(jobs.every((job) => !job.identity.includes("deploymentIdentity")));
+  const parameters = JSON.parse(await readFile(resolve(root, "infrastructure", "main.parameters.json"), "utf8")).parameters;
+  assert.equal(parameters.sqlAdminGroupId.value, "${PROCUREMENT_SQL_ADMIN_GROUP_ID}");
+  assert.equal(parameters.sqlAdminGroupName.value, "${PROCUREMENT_SQL_ADMIN_GROUP_NAME}");
+});
+
+test("the release role is limited to the synthetic environment providers and carries no RBAC or data grants", async () => {
+  const role = JSON.parse(await readFile(resolve(root, "infrastructure", "release-role.json"), "utf8"));
+  assert.deepEqual(role.Actions, [
+    "Microsoft.Resources/deployments/*", "Microsoft.Resources/subscriptions/resourceGroups/read",
+    "Microsoft.Resources/subscriptions/resourceGroups/write", "Microsoft.App/*", "Microsoft.Network/*", "Microsoft.Sql/*",
+    "Microsoft.OperationalInsights/*", "Microsoft.Insights/*", "Microsoft.KeyVault/*", "Microsoft.ManagedIdentity/*",
+    "Microsoft.Authorization/roleAssignments/read", "Microsoft.Authorization/roleDefinitions/read",
+  ]);
+  assert.deepEqual(role.DataActions, []);
+  assert.deepEqual(role.NotActions, []);
+  assert.deepEqual(role.NotDataActions, []);
+  assert.deepEqual(role.AssignableScopes.map((scope) => scope.split("/").at(-1)),
+    ["rg-procurement-test-synthetic", "rg-procurement-qualification-synthetic", "rg-procurement-prod-sim-synthetic"]);
+});
+
 test("monitoring reuses the workspace with Entra-only ingestion and isolates drill and idle signals", () => {
   const deployments = nestedDeployments(template);
   const monitoring = deployments.find(({ name }) => name === "monitoring").deployment.properties.template;

@@ -15,6 +15,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 ## Current records
 
 - [Entra sign-in](entra-sign-in.md)
+- [CI and SQL identity separation](ci-sql-identity-separation.md) - conditional; group, bootstrap privileges and release role await live validation.
 - [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; first promotion exposed missing publisher-assignment permission and unresolved routing propagation.
 - [Front Door origin](front-door-origin.md)
 - [AI Act classification and logging](ai-act-classification.md)

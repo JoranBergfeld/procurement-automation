@@ -25,6 +25,15 @@ param containerRegistryResourceId string
 @description('GitHub repository trusted for OIDC deployment, as owner/name.')
 param githubRepository string = 'JoranBergfeld/procurement-automation'
 
+@description('Object ID of the externally managed Entra SQL administrator group, with PIM-controlled break-glass membership.')
+@minLength(36)
+@maxLength(36)
+param sqlAdminGroupId string
+
+@description('Display name of the externally managed Entra SQL administrator group.')
+@minLength(1)
+param sqlAdminGroupName string
+
 @description('Minimum replicas per region. Defaults to 0 for the single-region test environment and 1 where a warm standby must stay running.')
 @minValue(0)
 param minReplicas int = environmentName == 'test' ? 0 : 1
@@ -120,7 +129,7 @@ module registryAccess 'modules/registry-access.bicep' = {
   scope: resourceGroup(registrySubscription, registryResourceGroup)
   params: {
     registryName: registryName
-    pullPrincipalIds: [identities.outputs.runtimePrincipalId, identities.outputs.journeyPrincipalId, identities.outputs.deploymentPrincipalId, identities.outputs.migrationPrincipalId]
+    pullPrincipalIds: [identities.outputs.runtimePrincipalId, identities.outputs.journeyPrincipalId, identities.outputs.bootstrapPrincipalId, identities.outputs.migrationPrincipalId]
   }
 }
 
@@ -142,9 +151,10 @@ module environment 'modules/environment.bicep' = {
     runtimeClientId: identities.outputs.runtimeClientId
     migrationIdentityId: identities.outputs.migrationIdentityId
     migrationClientId: identities.outputs.migrationClientId
-    deploymentIdentityId: identities.outputs.deploymentIdentityId
-    deploymentClientId: identities.outputs.deploymentClientId
-    deploymentPrincipalId: identities.outputs.deploymentPrincipalId
+    bootstrapIdentityId: identities.outputs.bootstrapIdentityId
+    bootstrapClientId: identities.outputs.bootstrapClientId
+    sqlAdminGroupId: sqlAdminGroupId
+    sqlAdminGroupName: sqlAdminGroupName
     journeyIdentityId: identities.outputs.journeyIdentityId
     journeyPrincipalId: identities.outputs.journeyPrincipalId
     journeyClientId: identities.outputs.journeyClientId

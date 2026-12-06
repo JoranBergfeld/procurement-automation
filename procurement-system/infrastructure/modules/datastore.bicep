@@ -7,6 +7,7 @@ param namePrefix string
 param privateEndpointSubnetIds string[]
 param virtualNetworkIds string[]
 param administratorPrincipalId string
+param administratorLogin string
 param tags object
 
 // The standby name is region-scoped so moving the standby region never collides with a server name held elsewhere.
@@ -26,8 +27,8 @@ resource servers 'Microsoft.Sql/servers@2023-08-01' = [for (location, i) in loca
     publicNetworkAccess: 'Disabled'
     administrators: {
       administratorType: 'ActiveDirectory'
-      principalType: 'Application'
-      login: 'procurement-deployment-bootstrap'
+      principalType: 'Group'
+      login: administratorLogin
       sid: administratorPrincipalId
       tenantId: tenant().tenantId
       azureADOnlyAuthentication: true

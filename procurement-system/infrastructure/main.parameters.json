@@ -7,6 +7,8 @@
     "imageReference": { "value": "${PROCUREMENT_IMAGE_REFERENCE}" },
     "agentVersion": { "value": "${PROCUREMENT_AGENT_VERSION}" },
     "containerRegistryResourceId": { "value": "${PROCUREMENT_REGISTRY_RESOURCE_ID}" },
+    "sqlAdminGroupId": { "value": "${PROCUREMENT_SQL_ADMIN_GROUP_ID}" },
+    "sqlAdminGroupName": { "value": "${PROCUREMENT_SQL_ADMIN_GROUP_NAME}" },
     "deploymentPhase": { "value": "${PROCUREMENT_DEPLOYMENT_PHASE=application}" },
     "monitoringOwnerEmail": { "value": "${MONITORING_OWNER_EMAIL=}" },
     "monitoringActionGroupId": { "value": "${MONITORING_ACTION_GROUP_ID=}" },
