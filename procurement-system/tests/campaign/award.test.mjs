@@ -4,8 +4,9 @@ import { assertHonestObservations, judge, runContractScenario } from "./contract
 import { fakeProductInference } from "./support.mjs";
 
 // The AWARD-001 fixture tender takes offers for this long after its workspace is seeded; the journey waits it out.
-// The window is generous so that supplier stages still fit when the whole suite runs in parallel.
-process.env.SYNTHETIC_SUBMISSION_WINDOW_SECONDS = "25";
+// The window must cover every supplier stage, which under a parallel full-suite run took over 30 s (25 s let supplier
+// B's offer land after the deadline). The journey waits only for whatever remains of the window.
+process.env.SYNTHETIC_SUBMISSION_WINDOW_SECONDS = "90";
 
 const value = (observations, evidence) => observations.observations.find((item) => item.evidence === evidence);
 
