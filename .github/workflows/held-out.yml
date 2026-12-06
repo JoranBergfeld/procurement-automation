@@ -112,7 +112,7 @@ jobs:
           arguments=(--registry "$HELD_OUT_REGISTRY"
                      --adapter "${ADAPTER:-procurement-system/tests/end-to-end/held_out_adapter.py:open_journey}"
                      --target-url "$TARGET_URL" --release "${AGENT_VERSION:-$GITHUB_SHA}"
-                     --model-under-test gpt-4.1-mini
+                     --model-under-test gpt-5.4-mini
                      --deadline-seconds 1500 --public-out "$GITHUB_WORKSPACE/held-out-output/held-out-report.json")
           if [ -n "$VISIBLE_RESULTS_ARTIFACT" ]; then
             # A requested artifact that is missing must stop the run; silently dropping it would under-report visible cases.
