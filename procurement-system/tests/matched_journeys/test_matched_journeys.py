@@ -133,7 +133,7 @@ class MatchedJourneyTests(unittest.TestCase):
         report = run(self.evidence_dir, model)
 
         run_record = report["comparison"]["runs"]["model-driven"]
-        self.assertEqual(run_record["execution_status"], "completed", run_record["outcome_reason"])
+        self.assertEqual(run_record["execution_status"], "completed", run_record.get("outcome_reason"))
         self.assertIn("checkbox", model.fill_result["error"])
         self.assertIn({"action": "tick", "field": "evidence-A-match-spec", "checked": True,
                        "page": "/workspace/supplier/SYN-LIMIT-001/offer-A-match-v1", "http_status": 200},

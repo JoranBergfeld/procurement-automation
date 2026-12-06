@@ -36,7 +36,7 @@ export function workspaceImage(directory, name, fill) {
       if (inspectedAt) run("INSERT INTO award_inspections (comparison_id, officer, inspected_at) VALUES ('C1', ?, ?)", officer, inspectedAt);
       run(`INSERT INTO award_decisions (award_id, comparison_id, supplier_org, reason, officer, created_at)
         VALUES ('A1', 'C1', 'org-amber-pine', 'Synthetic reason', ?, ?)`, officer, decidedAt);
-      if (signedAt) run("INSERT INTO award_signatures VALUES ('A1', ?, ?)", officer, signedAt);
+      if (signedAt) run("INSERT INTO award_signatures (award_id, officer, signed_at) VALUES ('A1', ?, ?)", officer, signedAt);
     },
     effort(reference, subject, hours, kind, at, { supersedes = null, id = `${subject}-${at}-${hours}` } = {}) {
       run(`INSERT INTO effort_reports VALUES (?, ?, ?, ?, ?, 'synthetic stage', 'explicit self-declared report in the workspace', ?, ?, ?)`,
