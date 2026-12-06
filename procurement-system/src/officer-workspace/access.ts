@@ -212,7 +212,7 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
     const reason = person?.kind === "agent" && member === person.organisation
       ? authorization(db, user, caseId, "view-case") : "member-mismatch";
     log(db, user, person?.organisation ?? "", user, caseId, "view-case", "authorization", reason === "allowed" ? "allowed" : "denied", reason);
-    const disclosed = reason === "allowed" ? (cases[caseId]?.private ?? "Synthetic tender") : "Denied";
+    const disclosed = reason === "allowed" ? cases[caseId]?.private ?? "Synthetic tender" : "Denied";
     recordGatewayRead(db, { agent: user, supplier: person?.organisation ?? "", member: member ?? null, viaXroadStub: !!member, tender: caseId,
       outcome: reason === "allowed" ? "allowed" : "denied", reason, content: disclosed });
     response(res, reason === "allowed" ? 200 : 403, disclosed);
