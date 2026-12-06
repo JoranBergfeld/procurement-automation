@@ -4,7 +4,7 @@ param location string
 @allowed(['primary', 'warm-standby'])
 param role string
 param environmentName string
-param namePrefix string
+param resourceNames object
 param vaultName string
 param containerAppsSubnetId string
 param privateEndpointSubnetId string
@@ -21,7 +21,7 @@ param sqlGeoPartners string
 param journeyIdentityId string
 param journeyPrincipalId string
 param journeyClientId string
-param foundry { endpoint: string, deployment: string, modelName: string, modelVersion: string }
+param foundry { endpoint: string, deployment: string, modelName: string, modelVersion: string, campaignDeployment: string, campaignModelName: string, campaignModelVersion: string }
 param evidenceRegistryLoginServer string
 param imageReference string
 param registryLoginServer string
@@ -58,6 +58,7 @@ module vault 'br/public:avm/res/key-vault/vault:0.15.0' = {
     networkAcls: { bypass: 'AzureServices', defaultAction: 'Deny' }
     privateEndpoints: [
       {
+        name: resourceNames.vaultPrivateEndpoint
         subnetResourceId: privateEndpointSubnetId
         privateDnsZoneGroup: { privateDnsZoneGroupConfigs: [{ privateDnsZoneResourceId: vaultDnsZoneId }] }
         tags: regionTags
@@ -74,7 +75,7 @@ module vault 'br/public:avm/res/key-vault/vault:0.15.0' = {
 module containerEnvironment 'br/public:avm/res/app/managed-environment:0.17.1' = {
   name: 'cae-${location}'
   params: {
-    name: 'cae-${namePrefix}'
+    name: resourceNames.containerEnvironment
     location: location
     tags: regionTags
     internal: true
@@ -134,7 +135,7 @@ var authEnv = entraSignIn
   : [{ name: 'AUTH_MODE', value: 'mock' }]
 
 // The jobs speak to the fixture identities: the public port in mock mode, the internal harness port in entra mode.
-var jobTargetUrl = entraSignIn ? 'http://ca-${namePrefix}:${harnessPort}' : 'https://${app!.outputs.fqdn}'
+var jobTargetUrl = entraSignIn ? 'http://${resourceNames.app}:${harnessPort}' : 'https://${app!.outputs.fqdn}'
 
 // Added only with the opt-in so a disabled deployment leaves the running revision unchanged.
 var frontDoorOriginEnv = frontDoorOriginMode == 'enabled' ? [
@@ -147,7 +148,7 @@ var frontDoorOriginEnv = frontDoorOriginMode == 'enabled' ? [
 module app 'br/public:avm/res/app/container-app:0.23.1' = if (deployApplication) {
   name: 'ca-${location}'
   params: {
-    name: 'ca-${namePrefix}'
+    name: resourceNames.app
     location: location
     tags: regionTags
     environmentResourceId: containerEnvironment.outputs.resourceId
@@ -181,7 +182,7 @@ module app 'br/public:avm/res/app/container-app:0.23.1' = if (deployApplication)
 module journey 'br/public:avm/res/app/job:0.7.2' = if (deployApplication) {
   name: 'job-${location}'
   params: {
-    name: 'job-${namePrefix}-journey'
+    name: resourceNames.journeyJob
     location: location
     tags: regionTags
     environmentResourceId: containerEnvironment.outputs.resourceId
@@ -215,7 +216,7 @@ module campaign 'br/public:avm/res/app/job:0.7.2' = if (deployApplication) {
   name: 'campaign-${location}'
   params: {
     // Job names are capped at 32 characters.
-    name: 'job-${namePrefix}-tenders'
+    name: resourceNames.campaignJob
     location: location
     tags: regionTags
     environmentResourceId: containerEnvironment.outputs.resourceId
@@ -244,9 +245,9 @@ module campaign 'br/public:avm/res/app/job:0.7.2' = if (deployApplication) {
           { name: 'CAMPAIGN_EVIDENCE_REGISTRY', value: evidenceRegistryLoginServer }
           { name: 'CAMPAIGN_EVIDENCE_REPOSITORY', value: 'campaign-evidence/${environmentName}' }
           { name: 'CAMPAIGN_MODEL_ENDPOINT', value: foundry.endpoint }
-          { name: 'CAMPAIGN_MODEL_DEPLOYMENT', value: foundry.deployment }
-          { name: 'CAMPAIGN_MODEL_NAME', value: foundry.modelName }
-          { name: 'CAMPAIGN_MODEL_VERSION', value: foundry.modelVersion }
+          { name: 'CAMPAIGN_MODEL_DEPLOYMENT', value: foundry.campaignDeployment }
+          { name: 'CAMPAIGN_MODEL_NAME', value: foundry.campaignModelName }
+          { name: 'CAMPAIGN_MODEL_VERSION', value: foundry.campaignModelVersion }
         ]
       }
     ]
@@ -257,7 +258,7 @@ module campaign 'br/public:avm/res/app/job:0.7.2' = if (deployApplication) {
 module monitoringDrill 'br/public:avm/res/app/job:0.7.2' = if (deployApplication && environmentName == 'test') {
   name: 'monitoring-drill-${location}'
   params: {
-    name: 'job-${namePrefix}-monitor'
+    name: resourceNames.monitoringJob
     location: location
     tags: regionTags
     environmentResourceId: containerEnvironment.outputs.resourceId

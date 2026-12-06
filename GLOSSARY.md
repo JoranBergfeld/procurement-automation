@@ -25,6 +25,12 @@ A reduction in what a public buyer pays relative to the no-agent counterfactual,
 **Government financial view**:
 A perspective on procurement programme costs and benefits that accrue to government bodies. It excludes benefits that accrue only to suppliers.
 
+**Programme cost**:
+The cost of building, operating and supporting the procurement-agent programme, including direct and shared costs.
+
+**Inference cost estimate**:
+An estimated monetary cost of model use based on reported usage and applicable rates. It is not necessarily the invoiced amount.
+
 **Economy-wide view**:
 A perspective on procurement programme costs and benefits across affected parties, including government and suppliers.
 
@@ -104,6 +110,9 @@ Software acting for a supplier in a procurement, distinct from a supplier repres
 
 **Agent run**:
 A bounded, versioned task an agent performs for one procurement. Approval authorises that task; retries or continuation remain within the approval only while material inputs, policy, and authority are unchanged. A new task or material change requires fresh approval.
+
+**Agent autonomy level**:
+The project's classification of an agent's authority to act on a procurement without a human approving each action.
 
 **Agent qualification**:
 An evidence-backed determination that a specified procurement-agent configuration meets its applicable reliability requirements. It does not replace human procurement authority or operational guardrails.

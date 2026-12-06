@@ -4,36 +4,36 @@ targetScope = 'resourceGroup'
 param environmentName string
 param location string
 param githubRepository string
+param resourceNames object
 param tags object
 
-var abbreviation = { test: 'tst', qualification: 'qual', 'prod-sim': 'psim' }[environmentName]
 var oidcSubject = 'repo:${githubRepository}:environment:${environmentName}'
 
 module runtimeIdentity 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = {
   name: 'id-runtime'
-  params: { name: 'id-procurement-${abbreviation}-runtime', location: location, tags: tags }
+  params: { name: resourceNames.runtime, location: location, tags: tags }
 }
 
 // SQL bootstrap grants only the procurement schema's DDL and migration ledger access.
 module migrationIdentity 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = {
   name: 'id-migration'
-  params: { name: 'id-procurement-${abbreviation}-migration', location: location, tags: tags }
+  params: { name: resourceNames.migration, location: location, tags: tags }
 }
 
 module bootstrapIdentity 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = {
   name: 'id-bootstrap'
-  params: { name: 'id-procurement-${abbreviation}-bootstrap', location: location, tags: tags }
+  params: { name: resourceNames.bootstrap, location: location, tags: tags }
 }
 
 module journeyIdentity 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = {
   name: 'id-journey'
-  params: { name: 'id-procurement-${abbreviation}-journey', location: location, tags: tags }
+  params: { name: resourceNames.journey, location: location, tags: tags }
 }
 
 module deploymentIdentity 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = {
   name: 'id-deployment'
   params: {
-    name: 'id-procurement-${abbreviation}-deployment'
+    name: resourceNames.deployment
     location: location
     tags: tags
     federatedIdentityCredentials: [

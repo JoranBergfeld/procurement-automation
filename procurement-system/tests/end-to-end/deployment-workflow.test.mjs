@@ -57,6 +57,44 @@ test("release builds and attests a digest before sequential environment promotio
   }
 });
 
+test("container CI and promotion reject unpinned bases and keep the release build contract", () => {
+  const ci = workflow("container-image");
+  assert.ok(Object.hasOwn(ci.on, "pull_request"));
+  const steps = ci.jobs["container-image"].steps;
+  const guard = steps.find((step) => step.name === "Check Dockerfile image digests");
+  assert.match(guard.run, /check_dockerfile_digests\.py/);
+  assert.ok(steps.find((step) => step.name === "Test the digest check"));
+  assert.ok(steps.find((step) => step.name === "Verify release workflow contracts"));
+
+  const releaseSteps = workflow("attested-promotion").jobs.build.steps;
+  const releaseGuard = releaseSteps.findIndex((step) => step.name === guard.name);
+  assert.ok(releaseGuard > -1);
+  assert.ok(releaseGuard < releaseSteps.findIndex((step) => step.uses?.startsWith("azure/login@")));
+  const releaseBuild = releaseSteps.find((step) => step.id === "push");
+  const ciBuild = steps.find((step) => step.name === "Build the release image without publishing it");
+  assert.equal(ciBuild.uses, releaseBuild.uses);
+  assert.ok(steps.indexOf(guard) < steps.indexOf(ciBuild));
+  for (const key of ["context", "file", "platforms", "provenance", "sbom"]) {
+    assert.deepEqual(ciBuild.with[key], releaseBuild.with[key], `${key} must match the release build`);
+  }
+  assert.equal(ciBuild.with.push, false);
+  assert.equal(ciBuild.with.load, true);
+
+  const dependabot = parse(readFileSync(new URL("../../../.github/dependabot.yml", import.meta.url), "utf8"));
+  const docker = dependabot.updates.find((entry) => entry["package-ecosystem"] === "docker");
+  assert.equal(docker.directory, "/procurement-system");
+  assert.equal(docker.schedule.interval, "weekly");
+});
+
+test("locked npm tarballs use the public registry", () => {
+  const lock = JSON.parse(readFileSync(new URL("../../package-lock.json", import.meta.url), "utf8"));
+  for (const [name, entry] of Object.entries(lock.packages)) {
+    if (entry.resolved) {
+      assert.equal(new URL(entry.resolved).hostname, "registry.npmjs.org", name);
+    }
+  }
+});
+
 test("monitoring routing reaches the protected step and fails before provisioning when absent", () => {
   const release = workflow("attested-promotion");
   for (const environment of ["test", "qualification", "prod-sim"]) {
@@ -77,6 +115,7 @@ test("monitoring routing reaches the protected step and fails before provisionin
       encoding: "utf8",
       env: {
         ...process.env, MONITORING_OWNER_EMAIL: email, MONITORING_ACTION_GROUP_ID: group,
+        PROCUREMENT_COST_CENTER: "synthetic", PROCUREMENT_RESOURCE_OWNER: "procurement",
         PROCUREMENT_SQL_ADMIN_GROUP_ID: "00112233-4455-6677-8899-aabbccddeeff",
         PROCUREMENT_SQL_ADMIN_GROUP_NAME: "SQL administrators",
       },
@@ -85,6 +124,20 @@ test("monitoring routing reaches the protected step and fails before provisionin
     if (expected === 1) assert.match(result.stderr, /::error::Configure MONITORING_OWNER_EMAIL or MONITORING_ACTION_GROUP_ID/);
     else assert.equal(result.stdout + result.stderr, "", "never print the notification destination");
   }
+  assert.equal(job.env.PROCUREMENT_COST_CENTER, "${{ vars.PROCUREMENT_COST_CENTER || 'procurement-synthetic' }}");
+  assert.equal(job.env.PROCUREMENT_RESOURCE_OWNER, "${{ vars.PROCUREMENT_RESOURCE_OWNER || 'JoranBergfeld' }}");
+  for (const [costCenter, owner] of [[undefined, undefined], ["", ""], ["synthetic", "procurement"]]) {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", guard[1]], {
+      encoding: "utf8",
+      env: {
+        ...process.env, MONITORING_OWNER_EMAIL: "owner@example.invalid", PROCUREMENT_COST_CENTER: costCenter, PROCUREMENT_RESOURCE_OWNER: owner,
+        PROCUREMENT_SQL_ADMIN_GROUP_ID: "00112233-4455-6677-8899-aabbccddeeff", PROCUREMENT_SQL_ADMIN_GROUP_NAME: "SQL administrators",
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout + result.stderr, "");
+  }
+  assert.doesNotMatch(initialize.run, /cost-anomaly|deployment sub/);
 });
 
 test("SQL administrator group configuration is required before provisioning", () => {
@@ -161,4 +214,78 @@ test("each protected environment uses OIDC and the existing verifying, ledger-wr
     assert.deepEqual(secretReferences, step === initialize ? ["secrets.MONITORING_OWNER_EMAIL"] : [],
       "the notification destination is not an Azure login credential");
   }
+});
+
+test("shared resources use a signed bundle, an owner-reviewed plan, and a distinct protected deploy identity", () => {
+  const release = workflow("attested-promotion");
+  assert.deepEqual(release.on.workflow_dispatch.inputs.target.options, ["application", "shared"]);
+  assert.equal(release.on.workflow_dispatch.inputs.target.default, "application");
+  assert.equal(release.jobs.build.if, "inputs.target != 'shared'");
+  const preflight = release.jobs["shared-preflight"];
+  assert.equal(preflight.if, "inputs.target == 'shared'");
+  assert.match(preflight.steps[0].run, /refs\/heads\/main/);
+  assert.match(preflight.steps[0].run, /required_reviewers/);
+  assert.match(preflight.steps[0].run, /can_admins_bypass == false/);
+  assert.match(preflight.steps[0].run, /prevent_self_review == false/);
+  assert.match(preflight.steps[0].run, /\.reviewers \| length == 1/);
+  assert.match(preflight.steps[0].run, /deployment-branch-policies/);
+  assert.match(preflight.steps[0].run, /environments\/shared-preview/);
+  const build = release.jobs["build-shared"];
+  assert.deepEqual(build.needs, ["shared-preflight"]);
+  assert.equal(build.environment, "build");
+  assert.ok(build.steps.some((step) => step.uses?.startsWith("actions/attest-build-provenance@") &&
+    step.with["subject-path"].endsWith("/shared-resources.tar")));
+  const sbom = build.steps.find((step) => step.uses?.startsWith("actions/attest-sbom@"));
+  assert.ok(sbom.with["subject-path"].endsWith("/shared-resources.tar"));
+  assert.ok(sbom.with["sbom-path"].endsWith("/shared-sbom.spdx.json"));
+  assert.equal(build.steps.find((step) => step.uses?.startsWith("anchore/sbom-action@")).with.format, "spdx-json");
+  for (const [name, environment] of [["shared-plan", "shared-preview"], ["shared-deploy", "shared"]]) {
+    const job = release.jobs[name];
+    assert.equal(job.environment, environment);
+    const verification = job.steps.findIndex((step) => step.name === "Verify the exact bundle and its release signer");
+    const login = job.steps.findIndex((step) => step.uses?.startsWith("azure/login@"));
+    assert.ok(verification >= 0 && verification < login);
+    for (const constraint of ["--signer-workflow", "--source-digest", "--source-ref", "--deny-self-hosted-runners", "--predicate-type"]) {
+      assert.match(job.steps[verification].run, new RegExp(constraint));
+    }
+  }
+  assert.deepEqual(release.jobs["shared-deploy"].needs, ["shared-plan"]);
+  assert.equal(release.jobs["shared-plan"].outputs.preview_client_id, "${{ steps.identity.outputs.client_id }}");
+  const identityGuard = release.jobs["shared-deploy"].steps.findIndex((step) =>
+    step.name === "Require separate preview and deployment identities");
+  assert.ok(identityGuard >= 0 && identityGuard < release.jobs["shared-deploy"].steps.findIndex((step) =>
+    step.uses?.startsWith("azure/login@")));
+  assert.match(release.jobs["shared-deploy"].steps[identityGuard].run, /\$\{PREVIEW_CLIENT_ID,,\}.*!=.*\$\{DEPLOY_CLIENT_ID,,\}/);
+  assert.match(release.jobs["shared-deploy"].steps.at(-1).run, /apply[\s\S]*--approved-plan/);
+});
+
+test("shared deployment rejects matching or invalid Azure client IDs", () => {
+  const deploy = workflow("attested-promotion").jobs["shared-deploy"];
+  const guard = deploy.steps.find((step) => step.name === "Require separate preview and deployment identities").run;
+  const preview = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+  for (const [candidate, expected] of [
+    ["bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", 0],
+    [preview, 1], [preview.toUpperCase(), 1], ["", 1], ["not-a-uuid", 1],
+  ]) {
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", guard], {
+      encoding: "utf8", env: { ...process.env, PREVIEW_CLIENT_ID: preview, DEPLOY_CLIENT_ID: candidate },
+    });
+    assert.equal(result.status, expected, result.stderr || result.error?.message);
+  }
+});
+
+test("pull requests and scheduled drift use the preview identity, never the deploy identity", () => {
+  const preview = workflow("shared-resource-what-if");
+  assert.ok(Object.hasOwn(preview.on, "pull_request") && Object.hasOwn(preview.on, "schedule"));
+  assert.ok(preview.on.pull_request.paths.includes("procurement-system/infrastructure/**"));
+  assert.ok(preview.on.pull_request.paths.includes("procurement-system/scripts/shared-resources.mjs"));
+  assert.match(preview.jobs["fork-preview-unavailable"].steps[0].run, /exit 1/);
+  assert.match(preview.jobs["preview-preflight"].steps[0].run, /environments\/shared-preview/);
+  const job = preview.jobs["what-if"];
+  assert.deepEqual(job.needs, ["preview-preflight"]);
+  assert.equal(job.environment, "shared-preview");
+  assert.deepEqual(job.permissions, { contents: "read", "id-token": "write" });
+  assert.match(job.steps.find((step) => step.name === "Preview the candidate or check scheduled drift").run, /--drift/);
+  assert.ok(!job.steps.some((step) => /\bapply\b|deployment group create/.test(step.run ?? "")));
+  assert.ok(job.steps.every((step) => !step.uses || /^[\w-]+\/[\w-]+@[0-9a-f]{40}$/.test(step.uses)));
 });

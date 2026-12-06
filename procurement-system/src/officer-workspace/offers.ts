@@ -591,6 +591,7 @@ export function recordSnapshotEvaluation(db: DatabaseSync, caseId: string, trigg
  */
 export function recordOfferAction(
   db: DatabaseSync, caseId: string, member: string, user: string, values: URLSearchParams, confirmationMode: string,
+  signatureMode: "simulated" | "jws-ed25519" = "simulated",
 ): OfferActionResult {
   settleExpiredOfferActions(db);
   const procedure = db.prepare("SELECT * FROM offer_procedure WHERE tender_id = ?").get(caseId) as Row | undefined;
@@ -692,12 +693,13 @@ export function recordOfferAction(
     action_id: actionId, tender_id: caseId, supplier_org: member, actor_id: user, action_kind: action,
     offer_version: offerVersion, signed_version: signedVersion, amount_eur: amount, payload,
     evidence_ids_json: JSON.stringify(evidenceIds), request_hash: requestHash, status, accepted: Number(accepted),
-    signature_mode: action === "withdraw" ? "not-applicable" : "simulated", secondary_confirmation: blocked ? "not-requested" : confirmationStatus,
+    signature_mode: action === "withdraw" && signatureMode === "simulated" ? "not-applicable" : signatureMode,
+    secondary_confirmation: blocked ? "not-requested" : confirmationStatus,
     confirmation_within_timeout: Number(accepted && !singleRegion && (!confirmationRequired || confirmationMode === "positive")),
     acknowledged: Number(accepted), reason: blocked ?? (timedOut ? "secondary-confirmation-not-within-timeout" : ""),
     created_at: createdAt,
   };
-  db.exec("BEGIN");
+  db.exec("SAVEPOINT offer_action");
   try {
     db.prepare(`INSERT INTO offer_submissions
       (action_id, tender_id, supplier_org, actor_id, offer_version, signed_version, amount_eur, payload,
@@ -733,9 +735,9 @@ export function recordOfferAction(
           new Date(now.getTime() + (awaitsSecondary ? Number(scheduled.deadline_after_commit_ms) : 1)).toISOString(), caseId);
       }
     }
-    db.exec("COMMIT");
+    db.exec("RELEASE offer_action");
   } catch (error) {
-    db.exec("ROLLBACK");
+    db.exec("ROLLBACK TO offer_action; RELEASE offer_action");
     throw error;
   }
   return {

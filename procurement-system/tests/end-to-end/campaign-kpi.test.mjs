@@ -1,9 +1,87 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import { syntheticCampaign } from "./fixtures/campaign-export.mjs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { syntheticCampaign, workspaceImage } from "./fixtures/campaign-export.mjs";
 import { campaignKpis, loadCampaign } from "../../src/reporting/campaign.ts";
 import { compareWithRecompute, recomputeCampaignKpis } from "../../src/reporting/campaign-recompute.ts";
+
+test("comparison arms use recorded case assignments rather than manifest flags, with separate coverage", () => {
+  const directory = mkdtempSync(join(tmpdir(), "comparison-arms-"));
+  const units = ["off", "assisted", "unknown"].map((arm) => {
+    const reference = `ARM-${arm.toUpperCase()}-SYNTHETIC`;
+    const image = workspaceImage(directory, `${arm}.sqlite`, (w) => {
+      w.needCase(reference, "2026-12-01T08:00:00.000Z");
+      w.caseContext(reference, "2026-12-01T08:00:00.000Z",
+        { procedure: "open-procedure", buyerType: "local-authority", competitive: true });
+      if (arm !== "unknown") w.sql("INSERT INTO case_agent_assignments VALUES (?, ?, 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)",
+        reference, arm, "2026-12-01T08:00:00.000Z");
+      if (arm === "off") {
+        w.effort(reference, "buyer", 2, "measured", "2026-12-01T09:00:00.000Z");
+        w.effortComplete(reference, "buyer", "2026-12-01T09:00:00.000Z");
+      }
+    });
+    return { case: reference, workspace: arm, mode: "scripted", workflow: "wrong-manifest-workflow", unit: "procedure",
+      agentAssisted: arm === "off", fixtures: { needCase: reference, limitsTender: null, reviewTender: null }, ...image };
+  });
+  const manifestPath = join(directory, "manifest.json");
+  writeFileSync(manifestPath, JSON.stringify({ campaign: "TEST", synthetic: true, exportedAt: "2026-12-04T00:00:00Z", units }));
+  const report = campaignKpis(loadCampaign(manifestPath));
+  assert.equal(report.agentArms.scripted.off.workflows["open-procedure"].units, 1);
+  assert.equal(report.agentArms.scripted.off.workflows["open-procedure"].buyer.totalHours, 2);
+  assert.equal(report.agentArms.scripted.off.workflows["open-procedure"].buyer.coverage, 1);
+  assert.equal(report.agentArms.scripted.assisted.workflows["open-procedure"].units, 1);
+  assert.equal(report.agentArms.scripted.assisted.workflows["open-procedure"].buyer.coverage, 0);
+  assert.deepEqual(report.agentArmUnclassified.map((unit) => unit.id), ["unknown"]);
+  const out = join(directory, "report");
+  const script = fileURLToPath(new URL("../../scripts/campaign-report.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [script, `--manifest=${manifestPath}`, `--out=${out}`], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 0, result.stderr);
+  const summary = readFileSync(join(out, "summary.md"), "utf8");
+  assert.match(summary, /scripted \| off \| open-procedure \| 1 \| 1\/1 \| 2 \+ 0/);
+  assert.match(summary, /unknown \| scripted \| A linked case has no recorded agent assignment/);
+});
+
+test("a missing agent activity log leaves an agents-off run unclassified", () => {
+  const directory = mkdtempSync(join(tmpdir(), "comparison-missing-log-"));
+  const reference = "ARM-LOG-SYNTHETIC";
+  const image = workspaceImage(directory, "missing-log.sqlite", (w) => {
+    w.needCase(reference, "2026-12-01T08:00:00.000Z");
+    w.sql("INSERT INTO case_agent_assignments VALUES (?, 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)",
+      reference, "2026-12-01T08:00:00.000Z");
+    w.sql("DROP TABLE gateway_exchanges");
+  });
+  const manifestPath = join(directory, "manifest.json");
+  writeFileSync(manifestPath, JSON.stringify({ campaign: "TEST", synthetic: true, exportedAt: "2026-12-04T00:00:00Z",
+    units: [{ case: reference, workspace: "missing-log", mode: "scripted", fixtures: { needCase: reference, limitsTender: null, reviewTender: null }, ...image }] }));
+  const report = campaignKpis(loadCampaign(manifestPath));
+  assert.equal(report.agentArms.scripted.off.units.length, 0);
+  assert.match(report.agentArmUnclassified[0].reason, /activity.*evidence.*missing/i);
+});
+
+test("a run with an unassigned linked fixture or successful agent activity is not a no-agent comparison", () => {
+  const directory = mkdtempSync(join(tmpdir(), "comparison-gaps-"));
+  const reference = "ARM-GAP-SYNTHETIC";
+  const images = ["missing", "agent"].map((kind) => workspaceImage(directory, `${kind}.sqlite`, (w) => {
+    w.needCase(reference, "2026-12-01T08:00:00.000Z");
+    w.sql("INSERT INTO case_agent_assignments VALUES (?, 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)",
+      reference, "2026-12-01T08:00:00.000Z");
+    if (kind === "agent") w.sql(`INSERT INTO gateway_exchanges (caller, member, method, path, status, authorization, response, occurred_at)
+      VALUES ('agent-amber-pine-01', 'org-amber-pine', 'GET', ?, 200, 'allowed', '', ?)`,
+      `/gateway/v1/cases/${reference}`, "2026-12-01T09:00:00.000Z");
+  }));
+  const manifestPath = join(directory, "manifest.json");
+  writeFileSync(manifestPath, JSON.stringify({ campaign: "TEST", synthetic: true, exportedAt: "2026-12-04T00:00:00Z",
+    units: images.map((image, index) => ({ case: reference, workspace: index ? "agent" : "missing", mode: "scripted",
+      fixtures: { needCase: reference, limitsTender: index ? null : "SYN-LIMIT-001", reviewTender: null }, ...image })) }));
+  const report = campaignKpis(loadCampaign(manifestPath));
+  assert.equal(report.agentArms.scripted.off.units.length, 0);
+  assert.match(report.agentArmUnclassified.find((unit) => unit.id === "missing").reason, /no recorded agent assignment/i);
+  assert.match(report.agentArmUnclassified.find((unit) => unit.id === "agent").reason, /agent activity/i);
+});
 
 test("campaign KPIs come from the exported workspace images, separately for scripted and model-driven runs", () => {
   const { manifestPath } = syntheticCampaign();

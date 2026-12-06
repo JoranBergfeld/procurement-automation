@@ -1,8 +1,18 @@
 targetScope = 'resourceGroup'
 
+import { environmentResourceNames } from 'modules/resource-names.bicep'
+
 @description('Synthetic environment, promoted in this order: test, qualification, prod-sim. prod-sim is an isolated stand-in, not production.')
 @allowed(['test', 'qualification', 'prod-sim'])
 param environmentName string
+
+@description('Cost allocation identifier. The interim synthetic default is pending owner ratification.')
+@minLength(1)
+param costCenter string = 'procurement-synthetic'
+
+@description('Accountable team or role, not a personal email address.')
+@minLength(1)
+param owner string = 'JoranBergfeld'
 
 @description('Primary region. Decision #29/#39: Sweden Central.')
 param primaryLocation string = 'swedencentral'
@@ -46,15 +56,19 @@ param frontDoorOriginMode string = 'disabled'
 param frontDoorId string = ''
 
 @description('Foundry inference for the government agents and the synthetic actors of the campaign (decision: foundry-agent-runtime). Access is granted separately by foundry-access.bicep; an environment without it fails closed.')
-param foundryOpenAiEndpoint string = 'https://aif-procurement-syn-sgr7pk.openai.azure.com/'
+param foundryOpenAiEndpoint string = ''
 
 @description('Centrally configured model deployment. A change is a new release, never an automatic upgrade.')
 param foundryModelDeployment string = 'gpt-4.1-mini'
 param foundryModelName string = 'gpt-4.1-mini'
 param foundryModelVersion string = '2025-04-14'
+@description('Defaults to the existing product deployment until shared promotion creates the dedicated actor deployment. Opt in only after verifying that deployment.')
+param campaignModelDeployment string = foundryModelDeployment
+param campaignModelName string = foundryModelName
+param campaignModelVersion string = foundryModelVersion
 
 @description('Login server of the protected campaign evidence registry (evidence-registry.bicep). Without it the campaign job refuses to run: a campaign without preserved evidence is not run.')
-param evidenceRegistryLoginServer string = 'crprocevidysek22kr.azurecr.io'
+param evidenceRegistryLoginServer string = ''
 
 @secure()
 @description('Interim human notification destination. Supply through an environment secret, not committed parameters. Required unless monitoringActionGroupId is supplied.')
@@ -99,6 +113,15 @@ var imageRegistry = first(split(imageName, '/'))
 var registrySubscription = split(containerRegistryResourceId, '/')[2]
 var registryResourceGroup = split(containerRegistryResourceId, '/')[4]
 var registryName = last(split(containerRegistryResourceId, '/'))
+var sharedResources = loadJsonContent('shared-resources.json')
+var adoptionInventory = loadJsonContent('resource-adoptions.json')
+var adoptionKey = '${toLower(subscription().subscriptionId)}/${toLower(resourceGroup().name)}'
+var scopeAdoption = adoptionInventory.environments[?adoptionKey] ?? {}
+var namingAdoption = (scopeAdoption[?'environmentName'] ?? environmentName) != environmentName ? fail('The resource group is adopted for a different environment') : scopeAdoption
+var resourceSuffix = take(uniqueString(subscription().id, resourceGroup().id), 4)
+var resourceNames = environmentResourceNames(environmentName, deployStandby ? [primaryLocation, standbyLocation] : [primaryLocation], resourceSuffix, namingAdoption)
+var resolvedFoundryEndpoint = empty(foundryOpenAiEndpoint) ? 'https://${sharedResources.foundry.accountName}.openai.azure.com/' : foundryOpenAiEndpoint
+var resolvedEvidenceRegistry = empty(evidenceRegistryLoginServer) ? '${sharedResources.targets[1].expected[0].name}.azurecr.io' : evidenceRegistryLoginServer
 
 resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = {
   scope: resourceGroup(registrySubscription, registryResourceGroup)
@@ -106,6 +129,8 @@ resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing =
 }
 
 var tags = {
+  'cost-center': costCenter
+  owner: owner
   'azd-env-name': environmentName
   'procurement-environment': environmentName
   'data-classification': 'synthetic-only'
@@ -119,6 +144,7 @@ module identities 'modules/identities.bicep' = {
     environmentName: environmentName
     location: primaryLocation
     githubRepository: githubRepository
+    resourceNames: resourceNames.identities
     tags: tags
   }
 }
@@ -138,6 +164,7 @@ module environment 'modules/environment.bicep' = {
   dependsOn: [registryAccess]
   params: {
     environmentName: environmentName
+    namingAdoption: namingAdoption
     locations: deployStandby ? [primaryLocation, standbyLocation] : [primaryLocation]
     imageReference: imageIsDigestOnly ? imageReference : fail('imageReference must be <registry>/<repository>@sha256:<64 hex> without a tag')
     registryLoginServer: imageRegistry == registry.properties.loginServer ? registry.properties.loginServer : fail('imageReference must come from the configured container registry')
@@ -159,12 +186,15 @@ module environment 'modules/environment.bicep' = {
     journeyPrincipalId: identities.outputs.journeyPrincipalId
     journeyClientId: identities.outputs.journeyClientId
     foundry: {
-      endpoint: foundryOpenAiEndpoint
+      endpoint: resolvedFoundryEndpoint
       deployment: foundryModelDeployment
       modelName: foundryModelName
       modelVersion: foundryModelVersion
+      campaignDeployment: campaignModelDeployment
+      campaignModelName: campaignModelName
+      campaignModelVersion: campaignModelVersion
     }
-    evidenceRegistryLoginServer: evidenceRegistryLoginServer
+    evidenceRegistryLoginServer: resolvedEvidenceRegistry
     monitoringOwnerEmail: monitoringOwnerEmail
     monitoringActionGroupId: monitoringActionGroupId
     syntheticAccessKey: syntheticAccessKey
@@ -183,11 +213,13 @@ module environment 'modules/environment.bicep' = {
 
 output AZURE_LOCATION string = primaryLocation
 output PROCUREMENT_ENVIRONMENT string = environmentName
+output RESOURCE_NAMES object = resourceNames
+output AZURE_RESOURCE_GROUP string = resourceGroup().name
 output RELEASE_IMAGE string = imageReference
 output PRIMARY_APP_NAME string = environment.outputs.appNames[0]
 output JOURNEY_JOB_NAME string = environment.outputs.journeyJobNames[0]
 output CAMPAIGN_JOB_NAME string = environment.outputs.campaignJobNames[0]
-output CAMPAIGN_EVIDENCE_REGISTRY string = evidenceRegistryLoginServer
+output CAMPAIGN_EVIDENCE_REGISTRY string = resolvedEvidenceRegistry
 output STANDBY_APP_NAME string = deployStandby ? environment.outputs.appNames[1] : ''
 output STANDBY_JOURNEY_JOB_NAME string = deployStandby ? environment.outputs.journeyJobNames[1] : ''
 output DEPLOYMENT_IDENTITY_CLIENT_ID string = identities.outputs.deploymentClientId
@@ -199,7 +231,11 @@ output SQL_MIGRATION_JOB_NAME string = environment.outputs.storageJobNames[1]
 output SQL_RUNTIME_PROBE_JOB_NAME string = environment.outputs.storageJobNames[2]
 output SQL_MIGRATION_PROBE_JOB_NAME string = environment.outputs.storageJobNames[3]
 output APPLICATION_INSIGHTS_RESOURCE_ID string = environment.outputs.applicationInsightsResourceId
+output APPLICATION_INSIGHTS_RESOURCE_IDS string[] = environment.outputs.applicationInsightsResourceIds
+output MONITORING_WORKSPACE_RESOURCE_IDS string[] = environment.outputs.monitoringWorkspaceResourceIds
 output MONITORING_DRILL_JOB_NAME string = environment.outputs.monitoringDrillJobName
-output MONITORING_ALERT_RESOURCE_IDS string[] = environment.outputs.monitoringAlertResourceIds
+output MONITORING_DRILL_JOB_NAMES string[] = environment.outputs.monitoringDrillJobNames
+output MONITORING_ALERT_RESOURCE_IDS string[] = flatten(environment.outputs.monitoringAlertResourceIdsByRegion)
 output MONITORING_ACTION_GROUP_RESOURCE_ID string = environment.outputs.monitoringActionGroupResourceId
 output MONITORING_WORKBOOK_RESOURCE_ID string = environment.outputs.monitoringWorkbookResourceId
+output MONITORING_WORKBOOK_RESOURCE_IDS string[] = environment.outputs.monitoringWorkbookResourceIds

@@ -4,9 +4,9 @@
 
 This is the current index to the agent-to-agent public procurement business case. The agreed output is a planning thesis, illustrative model and KPI framework, not a validated national investment case. The national rollout decision follows a controlled implementation; no positive return has yet been established.
 
-A synthetic controlled implementation has now been built and measured with one synthetic campaign in a non-production environment (the final deployed campaign `C261206034708`, 2026-12-06; the first, `C261206004139`, is superseded). Its [validation record](decisions/business-case-validation.md) concludes that the evidence supports further controlled work only. It replaces none of the illustrative inputs below, because synthetic tenders are not measurements of Estonian procurement.
+A synthetic controlled implementation has now been built and measured with one synthetic campaign in a non-production environment (the final deployed campaign `C261206034708`, 2026-12-06; the first, `C261206004139`, is superseded). The intended destination is a successor to the current procurement system as real users are onboarded; synthetic users exercise the system and measurement pipeline until then, not real-world benefits. The [workflow order](decisions/successor-platform-purpose.md) is a delegated decision pending owner ratification. The [validation record](decisions/business-case-validation.md) concludes that the evidence supports further controlled work only. It replaces none of the illustrative inputs below, because synthetic tenders are not measurements of Estonian procurement.
 
-The [business case and KPI map](https://github.com/JoranBergfeld/procurement-automation/issues/1) remains open while its 15 decision tickets are closed. The separate [post-implementation validation issue](https://github.com/JoranBergfeld/procurement-automation/issues/14) is open and outside the map.
+The [business case and KPI map](https://github.com/JoranBergfeld/procurement-automation/issues/1) and the separate [post-implementation validation issue](https://github.com/JoranBergfeld/procurement-automation/issues/14) are closed for the first iteration. Closure did not validate the business case or resolve the outstanding evidence gaps.
 
 ## Current decisions
 
@@ -18,7 +18,7 @@ The [business case and KPI map](https://github.com/JoranBergfeld/procurement-aut
 
 ## Current model
 
-[Download the productivity and speed prototype](business-case-productivity-prototype.xlsx). It is an assumption-driven partial illustration, not observed performance or a financial return. It uses 2025 procedure counts re-banded to 2026 rules and transferred historical effort references for only two procedure groups; below-simple-threshold purchases and framework/DPS call-offs are excluded. At full adoption, its 35% scenario yields 198,415 hours of illustrative capacity, not cash savings. Its duration figures are pre-reform references, not the post-reform no-agent counterfactual.
+[Download the productivity and speed prototype](business-case-productivity-prototype.xlsx). It is an assumption-driven partial illustration, not observed performance or a financial return. It uses 2025 procedure counts re-banded to 2026 rules and transferred historical effort references for only two procedure groups; below-simple-threshold purchases and framework/DPS call-offs are excluded from this workbook, not from the intended successor. They remain unquantified until suitable denominators and evidence exist; extending the successor scope does not change the workbook's arithmetic. At full adoption, its 35% scenario yields 198,415 hours of illustrative capacity, not cash savings. Its duration figures are pre-reform references, not the post-reform no-agent counterfactual.
 
 The [older evidence pack](https://github.com/JoranBergfeld/procurement-automation/blob/joranbergfeld-business-case-wayfinder-map/docs/business-case-evidence.md) is retained on its original branch for historical research context. It predates the value-model and planning decisions: its forecast price effects, "base" case and full-production claims are not the current model and must not be used as agreed benefits.
 
@@ -42,7 +42,7 @@ What this does to the model:
 - **Returns stay unknown.** Government cash payback, five-year NPV and ROI are not computed. Freed hours are capacity, supplier effort is outside the government return, and purchase-price savings are not forecast.
 - **Costs are partial.** The Azure figure is an observation of consumption in the synthetic resource groups, read within the hour after the campaign. It is not the controlled-phase cost, which also includes labour.
 
-The campaign's reports are in the [evidence folder](evidence/controlled-implementation/README.md). A second campaign will run on the final build; its figures replace these by rerunning the report command.
+The final campaign's reports are in the [evidence folder](evidence/controlled-implementation/README.md); the first campaign is retained there as superseded evidence.
 
 The conclusion and its reasons are in the [validation record](decisions/business-case-validation.md). The evidence register is the first section of the [evidence pack](business-case-evidence.md).
 

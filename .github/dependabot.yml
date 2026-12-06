@@ -1,0 +1,6 @@
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /procurement-system
+    schedule:
+      interval: weekly

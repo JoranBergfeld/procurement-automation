@@ -5,9 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "synthetic-procurement-supplier-sdk"
 version = "0.1.0"
-description = "Local synthetic supplier gateway client"
+description = "Synthetic supplier gateway and signed X-Road prototype clients"
 requires-python = ">=3.10"
 
 [project.optional-dependencies]
+xroad = ["cryptography>=42"]
 agent-framework = ["agent-framework>=1.26,<2"]
 agent-framework-live = ["agent-framework>=1.26,<2", "agent-framework-openai>=1.18", "azure-identity>=1.17"]

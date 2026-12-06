@@ -134,6 +134,7 @@ class ReferenceSupplierAgentTests(unittest.TestCase):
         ])
         response = self.run_agent(agent, "Review the tender and ask what is unclear.")
         self.assertEqual(response.text, "Asked the buyer about partial delivery.")
+        self.assertEqual(len(response.user_input_requests), 0)
         self.assertEqual([(q["actor"], q["text"]) for q in self.server.officer_questions()],
                          [("agent-amber-pine-01", "Is partial delivery acceptable?")])
         tender_result = self.model.tool_results["read_tender"][0]

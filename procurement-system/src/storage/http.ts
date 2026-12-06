@@ -69,6 +69,9 @@ const RESOLUTION_ATTEMPTS = 3;
 /** Records the answer a request is about to be sent, in the last commit made before it is sent. */
 export type AnswerRecorder = (db: DatabaseSync, answer: { status: number; body: Buffer }) => void;
 
+export type BufferedAnswer = { status: number; headers: OutgoingHttpHeaders; body: Buffer };
+export type AnswerFinalizer = (db: DatabaseSync, answer: BufferedAnswer) => BufferedAnswer;
+
 async function confirm(store: WorkspaceStore, commit: CheckpointCommit | undefined, timeoutMs: number): Promise<SecondaryConfirmation> {
   const started = Date.now();
   const unconfirmed = (failure: string): SecondaryConfirmation => ({
@@ -89,6 +92,7 @@ export async function serveStoredRequest(
   store: WorkspaceStore, req: IncomingMessage, res: ServerResponse,
   handle: (db: DatabaseSync, response: ServerResponse) => Promise<void>,
   recordAnswer?: AnswerRecorder,
+  finalizeAnswer?: AnswerFinalizer,
 ): Promise<void> {
   const commit = <T>(operation: (db: DatabaseSync) => Promise<T>) => store.commit
     ? store.commit(operation)
@@ -143,7 +147,7 @@ export async function serveStoredRequest(
       }
     }
   }
-  let answer = { status: buffered.statusCode, headers: buffered.getHeaders(), body: buffered.body };
+  let answer: BufferedAnswer = { status: buffered.statusCode, headers: buffered.getHeaders(), body: buffered.body };
   if (buffered.gate) {
     const confirmation = await confirm(store, committed, buffered.gate.timeoutMs);
     if (!confirmation.confirmed) {
@@ -160,6 +164,16 @@ export async function serveStoredRequest(
         } catch (error) {
           if (attempt >= RESOLUTION_ATTEMPTS || !/Checkpoint conflict/.test(String((error as Error)?.message))) throw error;
         }
+      }
+    }
+  }
+  if (finalizeAnswer) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        answer = (await commit(async (db) => finalizeAnswer(db, answer))).output;
+        break;
+      } catch (error) {
+        if (attempt >= RESOLUTION_ATTEMPTS || !/Checkpoint conflict/.test(String((error as Error)?.message))) throw error;
       }
     }
   }

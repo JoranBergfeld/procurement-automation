@@ -20,12 +20,15 @@ is committed here.
 | Output | Resource |
 |---|---|
 | `APPLICATION_INSIGHTS_RESOURCE_ID` | `ai-procurement-{tst,qual,psim}-{RG suffix}` |
+| `APPLICATION_INSIGHTS_RESOURCE_IDS`, `MONITORING_WORKSPACE_RESOURCE_IDS` | Regional component and workspace IDs in deployment order (primary, then standby when deployed) |
 | `MONITORING_ACTION_GROUP_RESOURCE_ID` | Shared supplied ID, otherwise `ag-procurement-{abbreviation}-{suffix}-owner` |
-| `MONITORING_ALERT_RESOURCE_IDS` | Eight `alert-procurement-{abbreviation}-{suffix}-{signal}` IDs |
-| `MONITORING_WORKBOOK_RESOURCE_ID` | Shared workbook GUID derived from RG ID and `procurement-operational-monitoring` |
-| `MONITORING_DRILL_JOB_NAME` | Test only: `job-procurement-tst-pri-monitor` |
+| `MONITORING_ALERT_RESOURCE_IDS` | Local and cross-region rule IDs from every deployed region |
+| `MONITORING_WORKBOOK_RESOURCE_ID`, `MONITORING_WORKBOOK_RESOURCE_IDS` | Primary workbook and the regional workbook IDs |
+| `MONITORING_DRILL_JOB_NAME`, `MONITORING_DRILL_JOB_NAMES` | Primary and regional test-only drill job names; empty outside test |
 
-Each component reuses its existing `log-procurement-*` workspace. Runtime and
+Each component uses its regional `log-procurement-*` workspace. The primary
+keeps its existing name; standby workspace and component names end in `-sby`.
+Runtime and
 journey identities receive **Monitoring Metrics Publisher** on the component,
 not subscription-wide rights. Local auth is disabled. Never publish the
 connection string, notification destination, access key or raw exported spans.
@@ -54,7 +57,11 @@ never print the destination to establish it.
 
 ## Queries and dashboard
 
-Open the emitted workbook ID in Azure Monitor. AppRequests represent manually
+Open either regional workbook ID in Azure Monitor. Both query their local
+workspace and explicitly reference the other when deployed. Cross-workspace
+access requires query permissions on both. During an outage, check for query
+errors or partial results and use the surviving region's local workspace;
+absence from a combined view is not proof of health. AppRequests represent manually
 sanitized incoming requests; AppDependencies contain `agent.started`,
 `agent.run`, `model.dependency` and `workload.heartbeat`. Join by `OperationId`
 and `ParentId`. `Properties["run.id"]` links a lifecycle start to its completion;
@@ -130,9 +137,10 @@ failure must not cause a business retry or discard persisted procurement state.
 ### ingestion-budget
 
 Severity 3, billed request/dependency bytes exceed 0.8 GB in the last day.
-The component cap is 1 GB/day, retention 30 days. Review usage before a cap
-stops observability. Other workspace logs and alert-evaluation charges are not
-included; this is not a guaranteed currency ceiling.
+The component cap is 1 GB/day per region, retention 30 days. Review usage before
+a cap stops observability. The workspace daily quota remains unlimited, as in
+the prior template; other workspace logs and alert-evaluation charges are not
+included in the component cap. This is not a guaranteed currency ceiling.
 
 ### controlled-drill
 
@@ -155,7 +163,72 @@ instance is not proof of receipt. The drill's stateful alert prevents repeated
 pages while continuously firing; assess duplicate behaviour with actual alert
 history, not an assumption.
 
+### cross-region-failures
+
+Severity 2 when each of two regions exceeds the provisional agent-failure
+threshold in the same five-minute window. Both regions evaluate the query,
+which can produce duplicate notifications and may fail or return incomplete
+results if a workspace is inaccessible. It supplements, never replaces, the
+independent per-region rules. Disabled for a single-region deployment.
+
+### regional-health
+
+The [partial model](../decisions/regional-health-model.md) adds local
+severity-2 unhealthy and severity-3 degraded rules and one workbook query per
+region. Both use the existing human action group; the test rule name keeps the
+SRE Agent intake prefix. The prior signal rules stay enabled and may duplicate
+notifications. Open the regional workbook and inspect the component and flow
+rows, sample counts, data age and existing signal alerts before diagnosis.
+Unknown means there is not enough evidence, not that an asset is healthy.
+The rule can resolve when a bad observation becomes unknown; check actual
+telemetry and missing-heartbeat independently before calling an incident
+recovered. Query failures and missing cross-workspace permissions are not
+healthy results. Use the local workbook if the other workspace is unavailable.
+
+Before acceptance, run the exact deployed KQL in each workspace, then use an
+approved isolated fault plan to exercise each component, transition, recovery,
+action-group receipt and SRE intake. The current model has no individual
+component probes for SQL, failover group, Key Vault, X-Road, evidence registry
+or Fabric, and has no recurring private flow probes. Do not simulate coverage
+by mutating real procurements or scheduling the existing record-writing journey.
+The 24/7 contracted operations destination and named on-call rota remain owner
+actions; the interim email is not proof of receipt or round-the-clock staffing.
+
+## Regional failover verification
+
+After an approved promotion, verify each workspace's final policy-modified
+settings, local authentication, 30-day retention, component cap, local
+diagnostic destination, local connection string wiring and both publisher
+assignments. Execute all deployed alert and workbook queries against actual
+telemetry, including cross-workspace access; `skipQueryValidation` does not
+validate KQL. Confirm both workbooks show region-labelled signals and test the
+single-region and idle cases.
+
+In an owner-approved isolated environment, plan a primary-monitoring outage
+and recovery without changing RBAC, tenant settings or business data. Record
+the approved fault, timing and affected resources. Produce sanitized standby
+telemetry and a controlled standby-local rule violation; verify its local
+workspace, Fired and Resolved instances, and actual human receipt while the
+primary monitoring path is unavailable. Verify SRE intake separately, including
+the possibility that its primary-region host is unavailable. Restore the
+primary path and verify recovery. A controlled drill job exists in both
+regions only when test is explicitly deployed with standby enabled. The
+default single-region test and compilation/what-if cannot satisfy this drill.
+Record evidence without connection strings, notification addresses or payloads.
+
 ## Verification register
+
+- #161 regional templates: qualification what-if completed with placeholder
+  deployment inputs on 2026-12-06. ARM marked publisher and existing registry
+  and vault role assignments unsupported because their IDs depend on deployment
+  outputs; what-if does not establish release-identity authorization. No
+  deployment, regional ingestion, cross-workspace query, alert or outage drill
+  is claimed. Confirm the already-delegated Monitoring Metrics Publisher
+  assignment permissions cover the new standby component before promotion.
+- Shared action-group notification and the primary-hosted SRE Agent are not
+  independent failover paths. Human receipt and SRE investigation during
+  primary monitoring loss remain unverified; #162 owns the health model and
+  replacement routing.
 
 - Promotion [47634460350](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47634460350)
   on 2026-12-06 verified provenance and SBOM for
@@ -170,10 +243,38 @@ history, not an assumption.
   not a successful application release. The protected email secret existed,
   but the workflow exposed an empty routing value; inheritance/step resolution
   and fail-fast validation are added for the retry.
-- Source implementation: privacy/correlation, refusal and throttle tests,
-  TypeScript and Bicep validation are required before PR handoff.
-- Live promotion, real scripted/model-driven correlated requests, deployed KQL
-  validation, managed-identity ingestion and Fired/Resolved evidence: pending.
+- Promotion [47635938456](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47635938456)
+  from merge revision `ac83802` succeeded in test, qualification and prod-sim
+  after the landing-zone owner added Monitoring Metrics Publisher
+  (`3913510d-42f4-4e42-8a64-420c390055eb`) to each release identity's ABAC
+  role allowlist. All three environments run
+  `sha256:4f7ecca79609d0ec3548cd746a19bb69f8f97783e229eb096f9a35d049d9bb72`
+  (test `ca-procurement-tst-pri--0000011`, qualification `--0000007`, prod-sim
+  `--0000006`). Each component has local auth disabled, 30-day retention, the
+  owner action group and eight scheduled-query rules. `controlled-drill` is
+  enabled only in test. `missing-heartbeat` is disabled in test (`minReplicas=0`).
+- Managed-identity ingestion verified on 2026-12-06 in all three workspaces:
+  `AppRequests` and `workload.heartbeat` dependencies carry the expected
+  `deployment.environment`, `deployment.region` (both regions outside test)
+  and release digest. The promotion journey's `/cases` requests arrived.
+  Every rule's deployed query ran without KQL/schema errors in every
+  environment. Only test `controlled-drill` returned rows, which confirms that
+  normal rules exclude drill spans.
+- Test drill `job-procurement-tst-pri-monitor-b2a4642` started 10:22:34Z and
+  emitted 20 failed drill `model.dependency` spans. `controlled-drill` fired at
+  10:25:50Z and resolved at 10:41:51Z. Alert history records the
+  `ag-procurement-tst-zycb3j-owner` action group executing on both transitions.
+  Human email receipt is not verified. A second drill,
+  `job-procurement-tst-pri-monitor-4oyqwd9` (started 10:45:34Z), was run for
+  the #133 SRE Agent investigation check.
+- Observed noise: `missing-heartbeat` fires once on an environment's first
+  monitored deployment, because no heartbeat exists before first ingestion.
+  It fired in qualification from 10:24:43Z to 10:40:43Z, and in prod-sim at
+  10:38:54Z while its query already returned zero rows. Treat this as a
+  candidate for owner noise acceptance or a bootstrap grace period.
+- Not yet observed live: `agent.started`/`agent.run`/model-dependency spans
+  from a real scripted or model-driven agent run. The promotion journey made no
+  agent run, so cross-span correlation is proven only by tests.
 - Owner ratification of catalogue/destination/retention/cost, human email
   receipt, latency/stuck/availability fault drills and full healthy/idle
   noise acceptance: pending. Do not close #131 solely on the smoke drill.

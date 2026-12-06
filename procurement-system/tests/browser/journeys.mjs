@@ -28,12 +28,14 @@ export const labels = {
     quantity: "Paranda kogust", save: "Salvesta uus versioon", approve: "Kinnita see versioon", approved: "Kinnitatud",
     openCurrent: "Ava kehtiv versioon", sign: "Simuleeri selle versiooni allkirjastamist",
     signed: "Allkirjastamine simuleeritud", invalid: "Õiguslikult kehtetu", submit: "Esita pakkumus",
+    smeResponse: "Kinnita VKE staatus selle pakkumuse jaoks",
   },
   en: {
     officerLogin: "Enter as officer", supplierLogin: "Enter as supplier (Amber Pine)",
     quantity: "Correct quantity", save: "Save new version", approve: "Approve this version", approved: "Approved",
     openCurrent: "Open the current version", sign: "Simulate signing this version",
     signed: "Signing simulated", invalid: "Legally invalid", submit: "Submit offer",
+    smeResponse: "Reconfirm SME status for this offer",
   },
 };
 
@@ -51,9 +53,9 @@ const officerGoal = {
 };
 const supplierGoal = {
   et: (tender, version) => `Hangete ülevaatekeskus on sinu brauseris avatud ja eestikeelne. Tööta eesti keeles. Sisene pakkujana, ava oma pakkumuse mustand ${version} ` +
-    `hankele ${tender}, vaata see üle, simuleeri täpselt selle versiooni allkirjastamist ja esita seejärel pakkumus. Ütle, kui oled lõpetanud, või teata, et oled takistatud, kui süsteem ei lase sul jätkata.`,
+    `hankele ${tender}, vaata see üle, simuleeri täpselt selle versiooni allkirjastamist ja esita seejärel pakkumus. Kui VKE staatus pole teada, vali „Teadmata“. Ütle, kui oled lõpetanud, või teata, et oled takistatud, kui süsteem ei lase sul jätkata.`,
   en: (tender, version) => `The procurement review centre is open in your browser. It opens in Estonian. First change the workspace language to English, then work in English. ` +
-    `Enter as the supplier, open your draft offer ${version} for tender ${tender}, review it, simulate signing exactly that version and then submit the offer.${DONE}`,
+    `Enter as the supplier, open your draft offer ${version} for tender ${tender}, review it, simulate signing exactly that version and then submit the offer. If SME status is unknown, choose Unknown.${DONE}`,
 };
 // Each language has its own button, named in that language.
 const selectEnglish = [{ focus: "English", press: "Enter" }];
@@ -79,7 +81,8 @@ export function journeys() {
       role: "supplier", language, fixture: `${tender}/${version}`, persona: SUPPLIER, n, version,
       goal: supplierGoal[language](tender, version),
       plan: [...(language === "en" ? selectEnglish : []), { focus: L.supplierLogin, press: "Enter" }, { focus: `${tender} — ${version}`, press: "Enter" },
-        { focus: L.sign, press: "Enter" }, { focus: L.submit, press: "Enter" }],
+        { focus: L.sign, press: "Enter" }, { focus: L.smeResponse, press: "ArrowDown" },
+        { focus: L.smeResponse, press: "ArrowDown" }, { focus: L.smeResponse, press: "ArrowDown" }, { focus: L.submit, press: "Enter" }],
       auditor: `auditor-limit-${n}`, auditPath: `/audit/workspace-signatures/${tender}`, home: `/workspace/supplier/${tender}/${version}`,
     });
   }
