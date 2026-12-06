@@ -14,6 +14,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 
 ## Current records
 
+- [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md)
 - [Front Door origin](front-door-origin.md)
 - [AI Act classification and logging](ai-act-classification.md)
 - [Business case and counterfactual](business-case-and-counterfactual.md)

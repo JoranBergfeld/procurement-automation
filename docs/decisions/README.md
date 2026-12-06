@@ -6,6 +6,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 
 ## Current records
 
+- [Application Insights and application alerts](application-insights-and-alerts.md) - delegated implementation; Entra-only sanitized telemetry, interim owner-email routing and provisional thresholds; live acceptance tracked in the runbook.
 - [Front Door private-origin hand-off](front-door-origin-handoff.md) - conditional app/platform contract; public exposure, authentication and origin controls remain gated.
 - [Azure primary region and data boundary](azure-region-and-data-boundary.md) - partial decision; deployment qualification remains open.
 - [Azure deployment envelope](azure-deployment-envelope.md) - completed planning decision; qualification and controlled-implementation gates remain open.
