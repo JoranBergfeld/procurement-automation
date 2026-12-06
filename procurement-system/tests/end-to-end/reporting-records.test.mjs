@@ -11,6 +11,7 @@ import { calculateOutcomes } from "../../src/officer-workspace/outcomes.ts";
 import { calculateBusinessCase } from "../../src/officer-workspace/business-case.ts";
 import { smeByBidderAsOf, workspaceReportingEvidence } from "../../src/reporting/campaign.ts";
 import { evidenceFromObservations, sourceObservations } from "../../src/reporting/fabric-kpis.ts";
+import { initSourceRegisters, recordSourceRegister, sourceRegisterReport } from "../../src/reporting/source-registers.ts";
 
 const created = "2026-01-01T00:00:00Z";
 const early = "2026-01-04T12:00:00Z";
@@ -338,4 +339,35 @@ test("the separate gateway audit migration upgrades previously initialized synth
     initializeWorkspace(db, "test");
     assert.equal(db.prepare("SELECT status FROM gateway_audit_assignments WHERE view = 'client-routes'").get().status, "revoked");
   } finally { db.close(); }
+});
+
+test("source registers count a record only once it has occurred and been observed, with linked statuses timed by their observation", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE reporting_datasets (id TEXT PRIMARY KEY); INSERT INTO reporting_datasets VALUES ('T')");
+  initSourceRegisters(db);
+  const at = (day) => `2026-03-${String(day).padStart(2, "0")}T00:00:00Z`;
+  const rec = (kind, id, attributes, occurred, recorded = occurred) => ({ id, kind, caseId: "CASE-T", source: "test",
+    version: "1", occurredAt: at(occurred), recordedAt: at(recorded), actorRole: "observer", evidenceRef: null, attributes });
+  recordSourceRegister(db, { datasetId: "T", kind: "outcomes", scope: "test", description: "temporal", settings: {}, records: [
+    rec("case", "C", { workflow: "w", buyer: "b", competitive: true, challengeable: true, population: "outcome" }, 1),
+    // Recorded early as a planned bid, but it only occurs on day 10.
+    rec("bid", "BID-FUTURE", { bidder: "F", sme: "yes" }, 10, 2),
+    rec("bid", "BID-A", { bidder: "A", sme: "yes" }, 2),
+    rec("sme-observation", "SME-A", { bid: "BID-A", sme: "yes" }, 6),
+    rec("review", "REV-LATE", { status: "upheld" }, 8, 2),
+    rec("recommendation", "REC-A", { outcome: "changed" }, 2),
+    rec("recommendation-outcome", "OUT-A", { recommendation: "REC-A", outcome: "changed" }, 7),
+  ] }, at(1));
+  const view = (day) => sourceRegisterReport(db, "T", at(day), true).outcomes.w.b;
+  const early = view(5);
+  assert.equal(early.competition.submittedBidders, 1);
+  assert.deepEqual(early.competition.sme.observedStatuses, ["unknown"]);
+  assert.equal(early.disputes.applications, 0);
+  assert.deepEqual([early.agent.pending, early.agent.finalized], [1, 0]);
+  const late = view(12);
+  assert.equal(late.competition.submittedBidders, 2);
+  assert.deepEqual([late.competition.sme.yes, late.competition.sme.unknown], [1, 1]);
+  assert.equal(late.disputes.applications, 1);
+  assert.deepEqual([late.agent.pending, late.agent.changed], [0, 1]);
+  assert.throws(() => sourceRegisterReport(db, "T", "not-a-date", true), /Invalid reporting cutoff/);
 });

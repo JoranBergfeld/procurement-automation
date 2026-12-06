@@ -57,8 +57,10 @@ function loadRegister(db: DatabaseSync, datasetId: string, asOf: string) {
   const row = db.prepare("SELECT * FROM reporting_source_registers WHERE dataset_id = ?").get(datasetId);
   if (!row) throw new Error("No source register for this dataset");
   const cutoff = Date.parse(asOf);
+  if (Number.isNaN(cutoff)) throw new Error("Invalid reporting cutoff");
+  // A record counts only once it has both happened and been observed by the cutoff.
   const records = db.prepare("SELECT * FROM reporting_source_records WHERE dataset_id = ? ORDER BY ordinal").all(datasetId)
-    .filter((r) => Date.parse(String(r.recorded_at)) <= cutoff)
+    .filter((r) => Date.parse(String(r.occurred_at)) <= cutoff && Date.parse(String(r.recorded_at)) <= cutoff)
     .map((r): SourceRecord => ({ id: String(r.record_id), kind: String(r.kind), caseId: r.case_id === null ? null : String(r.case_id),
       source: String(r.source), version: String(r.version), occurredAt: String(r.occurred_at), recordedAt: String(r.recorded_at),
       actorRole: String(r.actor_role), evidenceRef: r.evidence_ref === null ? null : String(r.evidence_ref),
@@ -89,9 +91,22 @@ const source = (r: SourceRecord): Source => ({ id: r.id, source: r.source, versi
 
 function outcomeEvidence(records: SourceRecord[]): OutcomeEvidence {
   const of = (kind: string) => records.filter((r) => r.kind === kind);
+  const find = (kind: string, key: string, id: string) => of(kind).find((r) => r.attributes[key] === id);
   const linked = (kind: string, key: string, id: string) => {
-    const found = of(kind).find((r) => r.attributes[key] === id);
+    const found = find(kind, key, id);
     return found ? source(found) : null;
+  };
+  // An SME status or recommendation outcome is known only once its linked observation is visible at the cutoff; the
+  // observation's own value wins over the value carried on the earlier record.
+  const smeStatus = (bid: SourceRecord): Bid["sme"] => {
+    const observation = find("sme-observation", "bid", bid.id);
+    return observation ? (observation.attributes.sme ?? bid.attributes.sme) as Bid["sme"] : "unknown";
+  };
+  const recommendationOutcome = (rec: SourceRecord): Recommendation["outcome"] => {
+    const stated = rec.attributes.outcome as Recommendation["outcome"];
+    const decision = find("recommendation-outcome", "recommendation", rec.id);
+    if (decision) return (decision.attributes.outcome ?? stated) as Recommendation["outcome"];
+    return stated === "changed" || stated === "unchanged" ? "pending" : stated;
   };
   const allCases = of("case").map((r) => ({ population: r.attributes.population, value: { ...source(r),
     workflow: String(r.attributes.workflow), buyer: String(r.attributes.buyer),
@@ -100,12 +115,12 @@ function outcomeEvidence(records: SourceRecord[]): OutcomeEvidence {
   return {
     cases: allCases.filter((c) => c.population === "outcome").map((c) => c.value),
     guardCases: allCases.filter((c) => c.population === "guardrail").map((c) => c.value),
-    bids: of("bid").map((r) => ({ ...source(r), bidder: String(r.attributes.bidder), sme: r.attributes.sme as Bid["sme"],
+    bids: of("bid").map((r) => ({ ...source(r), bidder: String(r.attributes.bidder), sme: smeStatus(r),
       smeEvent: linked("sme-observation", "bid", r.id) })),
     reviews: of("review").map((r) => ({ ...source(r), status: r.attributes.status as Review["status"],
       ...(r.attributes.workflow ? { workflow: String(r.attributes.workflow) } : {}),
       ...(r.attributes.buyer ? { buyer: String(r.attributes.buyer) } : {}) })),
-    recommendations: of("recommendation").map((r) => ({ ...source(r), outcome: r.attributes.outcome as Recommendation["outcome"],
+    recommendations: of("recommendation").map((r) => ({ ...source(r), outcome: recommendationOutcome(r),
       outcomeEvent: linked("recommendation-outcome", "recommendation", r.id) })),
     responses: of("response").map((r) => ({ ...source(r), submitted: r.attributes.submitted === true,
       effort: linked("supplier-effort", "response", r.id) })),
