@@ -45,6 +45,18 @@ templates select the synthetic profile.
    If real registers record cases, comparators or effort differently, the
    generic calculators and projections need revalidation against those
    records before any operational use.
+6. **The membership index is authoritative for partitioned registers.**
+   A [partitioned report](../decisions/reporting-registers-across-partitions.md)
+   reads only the partitions of cases listed in `reporting_dataset_cases`.
+   Writes through the register input routes keep that index current. If
+   records reach a partition by some other path without the case becoming a
+   member, the report silently leaves them out. Detecting this would mean
+   scanning every partition.
+7. **The server's clock is an acceptable recording time.** The input routes
+   set `recordedAt` from the server clock so that no record can be backdated
+   into an earlier report. Clock skew between instances could misplace a
+   record near a cutoff. If records come from source systems with their own
+   trusted recording times, this choice needs revisiting.
 
 ## Validation
 

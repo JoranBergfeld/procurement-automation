@@ -136,9 +136,15 @@ ratification:**
   them onto contract field names in `src/campaign/reporting-projections.ts`.
   The former `/campaign/reporting/contract-views` adapter and its stored
   snapshots are removed.
-- There is no interface yet for recording registers, measurement facts,
-  guardrail checks, incidents or financial records. They can be recorded only
-  through seeds or the storage API.
+- Registers and their source records can be written through
+  `POST /reporting/registers` and `POST /reporting/registers/{id}/records`.
+  Source records include measurement facts, guardrail checks, incidents and
+  financial records. Both routes need a `reporting-register-writer` grant.
+  The server stamps the recording time and authorizes every case first. A
+  runtime-created case is reported end to end through these routes. Partition
+  handling and limitations are in
+  [reporting registers across partitions](reporting-registers-across-partitions.md).
+  No interface grants the writer permission yet.
 
 Locally, the campaign reporting test passed against the product routes. This
 is a compatibility check against existing contracts, not an independent

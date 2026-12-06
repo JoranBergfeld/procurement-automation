@@ -6,7 +6,8 @@ Each topic record identifies its status, decision, context, consequences, open q
 
 ## Current records
 
-- [Fixture seed boundary](fixture-seed-boundary.md) - delegated profile-gated synthetic seeds, strict recognized-identifier guard, recorded measurement facts and source-register reporting, pending owner ratification; register-entry interface, legacy award resolution and independent campaign remain open.
+- [Fixture seed boundary](fixture-seed-boundary.md) - delegated profile-gated synthetic seeds, strict recognized-identifier guard, recorded measurement facts and source-register reporting, pending owner ratification; legacy award resolution, writer-grant administration and independent campaign remain open.
+- [Reporting registers across case partitions, and register input](reporting-registers-across-partitions.md) - delegated decision pending owner ratification; copied case-free ancestors, authorize-read-fence partitioned reports that fail closed, observation and event cutoffs, typed projections and register input routes; Entra wiring stays with #203.
 - [Ledger retention and case isolation](ledger-retention-and-isolation.md) - partial synthetic #202 implementation pending owner ratification; opt-in case-partitioned server mode, registry-based migration and secondary/backup erasure reporting with disposable SQL evidence, while legacy plaintext, Azure qualification, observed backup erasure and Entra case roles remain open.
 
 - [Product measurement context and SME declarations](product-measurement-context.md) - synthetic implementation pending owner ratification; live register, real-use acceptance and single-case evidence remain open.
