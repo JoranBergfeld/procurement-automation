@@ -1,0 +1,132 @@
+{
+  "agents/buyer-negotiation.ts": {
+    "officer-case-001": 2
+  },
+  "deployment/journey.ts": {
+    "officer-case-001": 1
+  },
+  "officer-workspace/access-audit.ts": {
+    "org-amber-pine": 2,
+    "org-cedar": 1,
+    "org-river": 1,
+    "org-silver-birch": 2
+  },
+  "officer-workspace/award.ts": {
+    "SYN-REVIEW-001": 2
+  },
+  "officer-workspace/buyer-negotiation.ts": {
+    "officer-case-001": 1
+  },
+  "officer-workspace/escalation.ts": {
+    "CASE-002-SYNTHETIC": 1,
+    "officer-case-001": 1,
+    "SYN-ESC-001": 1,
+    "SYN-ESC-002": 1
+  },
+  "officer-workspace/evidence-delivery.ts": {
+    "SYN-REVIEW-001": 7
+  },
+  "officer-workspace/limits-review.ts": {
+    "SYN-LIMIT-00": 1
+  },
+  "officer-workspace/negotiation.ts": {
+    "officer-case-001": 2,
+    "org-amber-pine": 1,
+    "org-silver-birch": 1,
+    "SIM-NEG-001": 1,
+    "SIM-NEG-002": 1,
+    "SYN-LIMIT-00": 1,
+    "SYN-LIMIT-001": 1,
+    "SYN-LIMIT-002": 1,
+    "SYN-NEG": 1,
+    "SYN-NEG-10": 1,
+    "SYN-NEG-101": 1,
+    "SYN-NEG-102": 1,
+    "SYN-NEG-103": 1
+  },
+  "officer-workspace/notice-validation.ts": {
+    "SYNTHETIC-BUYER-0001": 1,
+    "SYNTHETIC-REVIEW-0001": 1
+  },
+  "officer-workspace/offers.ts": {
+    "officer-case-001": 2,
+    "SYN-LIMIT-00": 4,
+    "SYN-LIMIT-001": 1,
+    "SYN-REVIEW-001": 1,
+    "SYN-VARIANTS-001": 3
+  },
+  "officer-workspace/outcomes.ts": {
+    "SYN-00": 1,
+    "SYN-001": 6,
+    "SYN-003": 1,
+    "SYN-CONF-001": 1,
+    "SYN-CUTOFF-001": 1,
+    "SYN-OUTCOME-001-POP-1": 1,
+    "SYN-OUTCOME-002-POP-1": 1,
+    "SYN-SUS-001": 1,
+    "SYNTHETIC-OUTCOME-CALC-001": 1
+  },
+  "officer-workspace/recovery-probe.ts": {
+    "SYN-RECOVERY-001": 1,
+    "SYNTHETIC-RECOVERY-MARKER": 1
+  },
+  "officer-workspace/review-applications.ts": {
+    "officer-case-001": 1
+  },
+  "officer-workspace/review-tenders.ts": {
+    "officer-case-001": 1,
+    "org-amber-pine": 1,
+    "org-silver-birch": 1,
+    "SYN_AWARD001_SUPPLIER_A_CANARY_7C91": 1,
+    "SYN_AWARD001_SUPPLIER_B_CANARY_2D48": 1,
+    "SYN_AWARD002_SUPPLIER_A_CANARY_61E3": 1,
+    "SYN_AWARD002_SUPPLIER_B_CANARY_5F20": 1,
+    "SYN-001": 1,
+    "SYN-REVIEW-001": 4,
+    "SYNTH-CONFIDENTIAL-A-7F3C91": 1,
+    "SYNTH-CONFIDENTIAL-A-CURRENT": 1,
+    "SYNTH-CONFIDENTIAL-A-OLD": 1,
+    "SYNTH-CONFIDENTIAL-B-CURRENT": 1,
+    "SYNTH-CRITERIA-v1": 2,
+    "SYNTH-EVIDENCE-A-v1-01": 2,
+    "SYNTH-EVIDENCE-A-v2-01": 2,
+    "SYNTH-EVIDENCE-B-v1-01": 2,
+    "SYNTH-OFFER-A-v1": 2,
+    "SYNTH-OFFER-A-v2": 2,
+    "SYNTH-OFFER-B-v1": 2,
+    "SYNTH-REVIEW-A-v1": 1,
+    "SYNTH-RUBRIC-v1": 2,
+    "SYNTH-TENDER-R1": 1,
+    "SYNTH-TENDER-R2": 1
+  },
+  "officer-workspace/reviews.ts": {
+    "SYN-REVIEW-001": 1
+  },
+  "officer-workspace/server.ts": {
+    "admin-amber-pine": 1,
+    "admin-cedar": 1,
+    "CASE-001-SYNTHETIC": 2,
+    "CASE-002-SYNTHETIC": 3,
+    "officer-case-001": 7,
+    "officer-cedar": 1,
+    "supplier-amber-pine": 3,
+    "supplier-case-001": 4,
+    "supplier-case-002": 3,
+    "SYN-ESC-001": 1,
+    "SYN-ESC-002": 1,
+    "SYN-LIMIT-001": 4,
+    "SYN-LIMIT-002": 4,
+    "SYN-REVIEW-001": 3
+  },
+  "officer-workspace/transparency.ts": {
+    "org-amber-pine": 1,
+    "org-silver-birch": 1
+  },
+  "officer-workspace/workspace.ts": {
+    "officer-case-001": 2,
+    "supplier-amber-pine": 1,
+    "SYN-LIMIT-00": 2,
+    "SYN-LIMIT-001": 1,
+    "SYN-LIMIT-002": 1
+  }
+}

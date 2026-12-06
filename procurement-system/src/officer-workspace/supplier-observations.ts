@@ -1,27 +1,13 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { authorization, supplierIdentity } from "./access.ts";
+import { activeAssignment, authorization, supplierIdentity } from "./access.ts";
 
 // Read-only views of supplier-side activity for identities that never act: what the gateway decided, what the access
 // audit recorded, and an attributable history of each supplier's offer actions with the current offer after each one.
 // Nothing here changes an offer, a grant or a decision. All identities and data are synthetic.
 type Row = Record<string, any>;
 
-// Fixed fictional read-only identities. Each can sign in and read one kind of view; none has any other permission.
-const GATEWAY_AUDITOR = "gateway-auditor-001";
-const ACCESS_AUDITOR = "auditor-supplier-access-001";
-const VARIANTS_AUDITOR = "auditor-variants-001";
-const REGISTER_READER = "officer-offer-register-001";
-const readers: [string, string, string][] = [
-  [GATEWAY_AUDITOR, "synthetic-gateway-operations", "gateway-auditor"],
-  [ACCESS_AUDITOR, "synthetic-audit", "auditor"],
-  [VARIANTS_AUDITOR, "synthetic-audit", "auditor"],
-  [REGISTER_READER, "synthetic-contracting-authority", "offer-register-reader"],
-];
-const offerAuditors: Record<string, string> = {
-  "SYN-LIMIT-001": "auditor-limit-001", "SYN-LIMIT-002": "auditor-limit-002", "SYN-VARIANTS-001": VARIANTS_AUDITOR,
-};
 const UNSUPPORTED_VARIANTS = "unsupported-offer-variants-stop-and-escalate-before-proceeding";
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
@@ -32,6 +18,9 @@ function json(res: ServerResponse, status: number, body: unknown): void {
 
 export function initSupplierObservations(db: DatabaseSync): void {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS offer_observation_scopes (
+      tender_id TEXT PRIMARY KEY
+    );
     CREATE TABLE IF NOT EXISTS gateway_read_decisions (
       id INTEGER PRIMARY KEY, operation TEXT NOT NULL, agent_id TEXT NOT NULL, supplier_id TEXT NOT NULL, member_id TEXT,
       via_xroad_stub INTEGER NOT NULL, tender_id TEXT NOT NULL, permission TEXT NOT NULL, outcome TEXT NOT NULL,
@@ -71,14 +60,16 @@ export function initSupplierObservations(db: DatabaseSync): void {
     SELECT v.tender_id, v.supplier_org, 'baseline-current-version', v.offer_version, v.status, ${NOW} FROM offer_versions v
     WHERE v.current = 1 AND NOT EXISTS (SELECT 1 FROM offer_events e WHERE e.tender_id = v.tender_id AND e.supplier_org = v.supplier_org)
     ORDER BY v.tender_id, v.supplier_org`);
-  const reader = db.prepare("INSERT OR IGNORE INTO access_people VALUES (?, ?, ?)");
-  for (const [identity, organisation, kind] of readers) reader.run(identity, organisation, kind);
-  // The draft offer of the second matched-journey fixture (MATCH-002), beside the existing MATCH-001 draft.
-  db.prepare(`INSERT OR IGNORE INTO offer_versions (tender_id, supplier_org, offer_version, content, amount_eur, status, current)
-    VALUES ('SYN-LIMIT-001', 'org-amber-pine', 'offer-A-match2-v1', 'MATCH002-OFFER-2E61', 50600, 'draft', 0)`).run();
-  const evidence = db.prepare("INSERT OR IGNORE INTO offer_evidence VALUES (?, 'SYN-LIMIT-001', 'org-amber-pine', 'offer-A-match2-v1', ?, 1)");
-  evidence.run("evidence-A-match2-spec", "Synthetic second matched-journey specification");
-  evidence.run("evidence-A-match2-price", "Synthetic second matched-journey price");
+}
+
+function permitted(
+  db: DatabaseSync, subject: string, scope: string,
+  action: "audit-gateway-reads" | "audit-supplier-access" | "audit-offer-history" | "view-offer-register",
+): boolean {
+  const kind = supplierIdentity(db, subject)?.kind;
+  const kinds = action === "audit-gateway-reads" ? ["gateway-auditor"]
+    : action === "view-offer-register" ? ["officer", "offer-register-reader"] : ["auditor"];
+  return !!kind && kinds.includes(kind) && activeAssignment(db, subject, scope, action);
 }
 
 /** Called by the gateway for every tender read it decides, allowed or denied, before it answers. */
@@ -187,7 +178,7 @@ export async function handleSupplierObservations(
   const [, tenderAudit, tenderAuditId, auditTender, registerTender, supplierTender] = route;
 
   if (tenderAudit === "gateway/audit") {
-    if (user !== GATEWAY_AUDITOR) { json(res, 403, { status: "denied" }); return true; }
+    if (!permitted(db, user, "*", "audit-gateway-reads")) { json(res, 403, { status: "denied" }); return true; }
     const reads = db.prepare(`SELECT id AS sequence, operation, agent_id, supplier_id, member_id, via_xroad_stub, tender_id, permission, outcome,
       reason, response_content, response_sha256, created_at FROM gateway_read_decisions WHERE tender_id = ? ORDER BY id`).all(tenderAuditId) as Row[];
     json(res, 200, {
@@ -200,7 +191,7 @@ export async function handleSupplierObservations(
     return true;
   }
   if (tenderAudit === "audit/access") {
-    if (user !== ACCESS_AUDITOR) { json(res, 403, { status: "denied" }); return true; }
+    if (!permitted(db, user, "*", "audit-supplier-access")) { json(res, 403, { status: "denied" }); return true; }
     json(res, 200, {
       case_id: tenderAuditId, source: "access-audit", synthetic_only: true,
       events: db.prepare(`SELECT e.id AS sequence, e.actor, p.kind AS actor_kind, e.organisation, e.subject, e.case_id, e.action, e.event,
@@ -210,9 +201,11 @@ export async function handleSupplierObservations(
     return true;
   }
   const tender = auditTender ?? registerTender ?? supplierTender;
-  if (!Object.hasOwn(offerAuditors, tender)) { json(res, 404, { status: "unknown-tender" }); return true; }
+  if (!db.prepare("SELECT 1 FROM offer_observation_scopes WHERE tender_id = ?").get(tender)) {
+    json(res, 404, { status: "unknown-tender" }); return true;
+  }
   if (auditTender) {
-    if (user !== offerAuditors[tender]) { json(res, 403, { status: "denied" }); return true; }
+    if (!permitted(db, user, tender, "audit-offer-history")) { json(res, 403, { status: "denied" }); return true; }
     const only = url.searchParams.get("supplier");
     const scope = organisations(db, tender).filter((organisation) => only === null || organisation === only);
     json(res, 200, {
@@ -227,7 +220,7 @@ export async function handleSupplierObservations(
     return true;
   }
   if (registerTender) {
-    if (user !== REGISTER_READER && user !== "officer-case-001") { json(res, 403, { status: "denied" }); return true; }
+    if (!permitted(db, user, "*", "view-offer-register")) { json(res, 403, { status: "denied" }); return true; }
     json(res, 200, {
       case_id: tender, readiness: readiness(db, tender), synthetic_only: true,
       disclosure: "Offer version identifiers and status only; offer content, prices and evidence stay sealed.",

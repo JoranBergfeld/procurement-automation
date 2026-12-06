@@ -73,6 +73,12 @@ pinned to an earlier version cannot draft with it until that version is
 qualified and a named human moves the pin at an authorised checkpoint. There
 is no officer-facing checkpoint route yet; pins must not be changed silently.
 An assigned officer can still manually publish separately reviewed text.
+[#192](https://github.com/JoranBergfeld/procurement-automation/issues/192)
+tracks owner ratification and naming the human for the checkpoint; the
+officer-facing route remains unimplemented. Qualification and the authorised
+human checkpoint remain prerequisites, not assumed approvals. Under the
+coordinator's later instruction, that gap does not by itself hold the partial
+#146 pull request.
 
 The NEG-001/002 contracts were unapproved drafts when this was written and
 have since received approval assertions. NEG-001 expects a permitted

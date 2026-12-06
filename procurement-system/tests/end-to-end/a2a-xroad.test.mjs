@@ -241,6 +241,10 @@ test("signed A2A over an mTLS Security Server stand-in", async (t) => {
       assert.equal(question.status, 201);
       assert.equal(question.rpc.result.task.status.state, "TASK_STATE_COMPLETED");
       const questionId = artifact(question).question_id;
+      assert.equal((await officer(f, `/cases/${caseId}/clarification-clearances`, "officer-case-001", {
+        question_id: questionId, clarification: "Question: What is the delivery window? Answer: Ten working days.",
+        case_limits_version: "case-limits-v1", confirm_review: "yes",
+      })).status, 201);
       assert.equal((await officer(f, `/cases/${caseId}/clarifications`, "officer-case-001", {
         question_id: questionId, clarification: "Question: What is the delivery window? Answer: Ten working days.",
         case_limits_version: "case-limits-v1",

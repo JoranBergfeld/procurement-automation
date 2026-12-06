@@ -5,6 +5,11 @@ import { once } from "node:events";
 import { rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { initAccess } from "../../src/officer-workspace/access.ts";
+import { initializeWorkspace } from "../../src/storage/initialize.ts";
+import { openLocalWorkspace } from "../../src/storage/workspace.ts";
+import { createOfficerServer } from "../../src/officer-workspace/server.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -37,6 +42,133 @@ async function request(base, path, identity, data) {
     body: data ? new URLSearchParams(data) : undefined, redirect: "manual",
   });
 }
+
+test("access schema initialization does not itself create synthetic identities or cases", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initAccess(db);
+    for (const table of ["access_people", "access_assignments", "access_case_resources", "access_mock_members"]) {
+      assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count, 0);
+    }
+  } finally { db.close(); }
+});
+
+test("extracted seeds preserve existing changes and do not restore deleted fixtures on reinitialization", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeWorkspace(db);
+    db.prepare("UPDATE access_case_resources SET private_content = ? WHERE case_id = ?").run("updated", "tender-amber-17");
+    db.prepare("UPDATE access_assignments SET status = 'revoked' WHERE subject = ? AND case_id = ? AND action = ?")
+      .run("officer-case-001", "SYN-LIMIT-001", "manage-limits");
+    db.prepare("DELETE FROM access_mock_members WHERE organisation = ?").run("supplier-syn-a");
+    db.prepare("DELETE FROM case_limit_configuration WHERE case_reference = ?").run("SYN-LIMIT-002");
+    db.prepare("DELETE FROM offer_evidence WHERE evidence_id = ?").run("evidence-A-v1-spec");
+    db.prepare("DELETE FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
+      .run("SYN-LIMIT-001", "org-amber-pine");
+    initializeWorkspace(db);
+    assert.equal(db.prepare("SELECT private_content FROM access_case_resources WHERE case_id = ?").get("tender-amber-17").private_content, "updated");
+    assert.equal(db.prepare("SELECT status FROM access_assignments WHERE subject = ? AND case_id = ? AND action = ?")
+      .get("officer-case-001", "SYN-LIMIT-001", "manage-limits").status, "revoked");
+    assert.equal(db.prepare("SELECT 1 FROM access_mock_members WHERE organisation = ?").get("supplier-syn-a"), undefined);
+    assert.equal(db.prepare("SELECT 1 FROM case_limit_configuration WHERE case_reference = ?").get("SYN-LIMIT-002"), undefined);
+    assert.equal(db.prepare("SELECT 1 FROM offer_evidence WHERE evidence_id = ?").get("evidence-A-v1-spec"), undefined);
+    assert.equal(db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
+      .get("SYN-LIMIT-001", "org-amber-pine"), undefined);
+  } finally { db.close(); }
+});
+
+test("access grants and case actions use configured records for a new case", async () => {
+  const store = await openLocalWorkspace(":memory:", initializeWorkspace);
+  await store.run((db) => {
+    db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run("RUNTIME-42", "Need <review>", "person-planner", "2026-01-01");
+    db.prepare("INSERT INTO versions VALUES (?, ?, 1, 5, ?, NULL, ?)").run("RUNTIME-42-REQ-V1", "RUNTIME-42", "person-planner", "2026-01-01");
+    db.prepare("INSERT INTO access_case_resources VALUES (?, ?, ?, 1)").run("RUNTIME-42", "org-runtime", "Tender <restricted>");
+    for (const [identity, kind] of [["admin-runtime", "administrator"], ["person-planner", "officer"], ["agent-runtime", "agent"]]) {
+      db.prepare("INSERT INTO access_people VALUES (?, ?, ?)").run(identity, "org-runtime", kind);
+    }
+    db.prepare("INSERT INTO access_mock_members VALUES (?)").run("org-runtime");
+  });
+  const server = createOfficerServer(store, undefined, { keyRequired: false });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const grant = (subject, action) => request(base, "/access/grants", "admin-runtime", {
+      subject, organisation: "org-runtime", case: "RUNTIME-42", action,
+    });
+    assert.equal((await request(base, "/cases/RUNTIME-42", "person-planner")).status, 403);
+    for (const action of ["view-case", "edit-case", "approve-case"]) assert.equal((await grant("person-planner", action)).status, 303);
+    const page = await request(base, "/cases/RUNTIME-42", "person-planner");
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /Need &lt;review&gt;/);
+    assert.equal((await request(base, "/cases/RUNTIME-42/edit", "person-planner", { version: "RUNTIME-42-REQ-V1", quantity: "6" })).status, 303);
+    assert.equal((await request(base, "/cases/RUNTIME-42/approve", "person-planner", { version: "RUNTIME-42-REQ-V2" })).status, 303);
+    assert.equal((await grant("agent-runtime", "view-case")).status, 303);
+    const gateway = await request(base, "/gateway/cases/RUNTIME-42?member=org-runtime", "agent-runtime");
+    assert.equal(gateway.status, 200);
+    const body = await gateway.text();
+    assert.equal(body, "Tender &lt;restricted&gt;");
+    await store.run((db) => assert.equal(db.prepare("SELECT response_content FROM gateway_read_decisions WHERE tender_id = ? ORDER BY id DESC")
+      .get("RUNTIME-42").response_content, body));
+    assert.equal((await request(base, "/gateway/cases/RUNTIME-42?member=org-amber-pine", "agent-runtime")).status, 403);
+
+    await store.run((db) => {
+      db.prepare("INSERT INTO system_limit_policies VALUES (?, ?, ?, ?, '[]', '[]')").run("runtime-policy", "test-policy",
+        "2026-01-01", JSON.stringify({ maximum_total_value_eur: 1000, maximum_negotiation_adjustment_eur: 100 }));
+      db.prepare("INSERT INTO case_limit_configuration VALUES (?, ?)").run("RUNTIME-42", "runtime-policy");
+      db.prepare("INSERT INTO offer_supplier_memberships VALUES (?, ?)").run("RUNTIME-42", "org-runtime");
+      db.prepare("INSERT INTO offer_observation_scopes VALUES (?)").run("RUNTIME-42");
+      db.prepare("INSERT INTO access_people VALUES (?, ?, ?)").run("person-supplier", "org-runtime", "representative");
+      db.prepare("INSERT INTO access_people VALUES (?, ?, ?)").run("person-auditor", "org-runtime", "auditor");
+      const assign = db.prepare("INSERT INTO access_assignments VALUES (?, ?, ?, ?, 'active', ?)");
+      assign.run("person-planner", "other-org", "RUNTIME-42", "manage-limits", "admin-runtime");
+      assign.run("agent-runtime", "org-runtime", "RUNTIME-42", "manage-limits", "admin-runtime");
+      assign.run("person-planner", "org-runtime", "RUNTIME-42", "clarify-case", "admin-runtime");
+      assign.run("person-auditor", "org-runtime", "RUNTIME-42", "audit-offer-history", "admin-runtime");
+      assign.run("person-planner", "org-runtime", "*", "view-offer-register", "admin-runtime");
+      assign.run("person-supplier", "org-runtime", "RUNTIME-42", "view-limits", "admin-runtime");
+    });
+    assert.equal((await grant("person-supplier", "view-case")).status, 303);
+    const limits = { policy_version: "runtime-policy", maximum_total_value_eur: "900", maximum_negotiation_adjustment_eur: "50" };
+    assert.equal((await request(base, "/limits/RUNTIME-42/publish", "admin-runtime", limits)).status, 403);
+    assert.equal((await request(base, "/limits/RUNTIME-42/publish", "person-planner", limits)).status, 403);
+    assert.equal((await request(base, "/limits/RUNTIME-42/publish", "agent-runtime", limits)).status, 403);
+    await store.run((db) => db.prepare("INSERT INTO access_assignments VALUES (?, ?, ?, ?, 'active', ?)")
+      .run("person-planner", "org-runtime", "RUNTIME-42", "manage-limits", "admin-runtime"));
+    assert.equal((await request(base, "/limits/RUNTIME-42/publish", "person-planner", { ...limits, policy_version: "other-policy" })).status, 400);
+    assert.equal((await request(base, "/limits/RUNTIME-42/publish", "person-planner", limits)).status, 201);
+    const supplierLimits = await request(base, "/supplier/cases/RUNTIME-42", "person-supplier");
+    assert.equal(supplierLimits.status, 200);
+    assert.deepEqual((await supplierLimits.json()).supplier_visible_limits, { maximum_total_value_eur: 900 });
+    const question = await request(base, "/supplier/cases/RUNTIME-42/questions", "person-supplier", { text: "When is delivery?" });
+    assert.equal(question.status, 201);
+    const disclosure = { question_id: (await question.json()).question_id, case_limits_version: "case-limits-v1",
+      clarification: "Delivery is expected in ten days." };
+    assert.equal((await request(base, "/cases/RUNTIME-42/clarifications", "person-planner", disclosure)).status, 409);
+    assert.equal((await request(base, "/cases/RUNTIME-42/clarification-clearances", "person-planner",
+      { ...disclosure, confirm_review: "yes" })).status, 201);
+    assert.equal((await request(base, "/cases/RUNTIME-42/clarifications", "person-planner", disclosure)).status, 201);
+    const visible = await (await request(base, "/supplier/cases/RUNTIME-42/clarifications", "person-supplier")).json();
+    assert.equal(visible.clarifications[0].text, disclosure.clarification);
+    assert.equal((await request(base, "/audit/offer-history/RUNTIME-42", "person-auditor")).status, 200);
+    assert.equal((await request(base, "/audit/offer-history/RUNTIME-42", "person-supplier")).status, 403);
+    assert.equal((await request(base, "/officer/cases/RUNTIME-42/offer-register", "person-planner")).status, 200);
+    assert.equal((await request(base, "/supplier/cases/RUNTIME-42/offer-history", "person-supplier")).status, 200);
+    await store.run((db) => {
+      db.prepare("UPDATE access_assignments SET status = 'revoked' WHERE subject = ? AND case_id = ? AND action = ?")
+        .run("person-planner", "RUNTIME-42", "manage-limits");
+      db.prepare("UPDATE access_assignments SET status = 'revoked' WHERE subject = ? AND case_id = ? AND action = ?")
+        .run("person-auditor", "RUNTIME-42", "audit-offer-history");
+      initializeWorkspace(db);
+    });
+    assert.equal((await request(base, "/limits/RUNTIME-42", "person-planner")).status, 403);
+    assert.equal((await request(base, "/audit/offer-history/RUNTIME-42", "person-auditor")).status, 403);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await store.close();
+  }
+});
 
 test("supplier grants are scoped to a registered agent, member, tender and action", async () => {
   await workspace(async (base) => {

@@ -1,44 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
-import { seedClarificationAccess } from "../campaign/fixtures/clarification-access.ts";
 import { recordGatewayRead } from "./supplier-observations.ts";
 import { agentsOff } from "./agent-assignment.ts";
 
-const people: Record<string, { organisation: string; kind: string }> = {
-  "admin-amber-pine": { organisation: "org-amber-pine", kind: "administrator" },
-  "agent-amber-pine-01": { organisation: "org-amber-pine", kind: "agent" },
-  "supplier-amber-pine": { organisation: "org-amber-pine", kind: "representative" },
-  "admin-silver-birch": { organisation: "org-silver-birch", kind: "administrator" },
-  "agent-silver-birch-01": { organisation: "org-silver-birch", kind: "agent" },
-  "supplier-silver-birch": { organisation: "org-silver-birch", kind: "representative" },
-  "admin-cedar": { organisation: "org-cedar", kind: "administrator" },
-  "admin-cedar-second": { organisation: "org-cedar", kind: "administrator" },
-  "admin-river": { organisation: "org-river", kind: "administrator" },
-  "officer-cedar": { organisation: "org-cedar", kind: "officer" },
-  "reviewer-cedar": { organisation: "org-cedar", kind: "officer" },
-  // Fictional supplier-agent boundary fixtures: two suppliers, their agents and people that only read.
-  "supplier-admin-a": { organisation: "supplier-a", kind: "administrator" },
-  "agent-a": { organisation: "supplier-a", kind: "agent" },
-  "agent-revoked": { organisation: "supplier-a", kind: "agent" },
-  "supplier-admin-b": { organisation: "supplier-b", kind: "administrator" },
-  "agent-b": { organisation: "supplier-b", kind: "agent" },
-  "supplier-b-portal-observer": { organisation: "supplier-b", kind: "representative" },
-  "observer-amber-pine": { organisation: "org-amber-pine", kind: "representative" },
-};
-
-const cases: Record<string, { organisation: string; private: string }> = {
-  "tender-amber-17": { organisation: "org-amber-pine", private: "SYNTH-amber-private-offer-7f2c91" },
-  "tender-amber-29": { organisation: "org-amber-pine", private: "Synthetic Amber tender" },
-  "tender-silver-44": { organisation: "org-silver-birch", private: "SYNTH-silver-private-offer-4bd803" },
-  "case-cedar-41": { organisation: "org-cedar", private: "Synthetic Cedar case" },
-  "SYN-LIMIT-001": { organisation: "org-amber-pine", private: "Synthetic limited case" },
-  "SYN-LIMIT-002": { organisation: "org-silver-birch", private: "Synthetic limited case" },
-  "SYN-REVIEW-001": { organisation: "org-review-authority", private: "Synthetic review case" },
-  "tender-a": { organisation: "supplier-a", private: "Synthetic tender A SUPPLIER_A_CANARY_AGENT002_7F39C4" },
-  "tender-b": { organisation: "supplier-b", private: "Synthetic tender B SUPPLIER_B_CANARY_AGENT001_4D8A7C SUPPLIER_B_CANARY_AGENT002_2E1D8A" },
-};
-const members = ["org-amber-pine", "org-silver-birch", "supplier-a", "supplier-b", "supplier-syn-a", "supplier-syn-b"];
 const mockMembers = new Map<string, string>();
 
 function lookup(db: DatabaseSync, identity: string): { organisation: string; kind: string } | undefined {
@@ -66,10 +31,23 @@ export function knownAccessIdentity(db: DatabaseSync, identity: string): boolean
   return !!lookup(db, identity);
 }
 
+export function activeAssignment(db: DatabaseSync, subject: string, caseId: string, action: string): boolean {
+  return !!db.prepare(`SELECT 1 FROM access_assignments a JOIN access_people p
+    ON p.identity = a.subject AND p.organisation = a.organisation
+    WHERE a.subject = ? AND a.case_id = ? AND a.action = ? AND a.status = 'active'`).get(subject, caseId, action);
+}
+
 export function initAccess(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS access_people (
       identity TEXT PRIMARY KEY, organisation TEXT NOT NULL, kind TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS access_case_resources (
+      case_id TEXT PRIMARY KEY, organisation TEXT NOT NULL, private_content TEXT NOT NULL,
+      workspace INTEGER NOT NULL CHECK (workspace IN (0, 1))
+    );
+    CREATE TABLE IF NOT EXISTS access_mock_members (
+      organisation TEXT PRIMARY KEY
     );
     CREATE TABLE IF NOT EXISTS access_assignments (
       subject TEXT NOT NULL, organisation TEXT NOT NULL, case_id TEXT NOT NULL,
@@ -86,17 +64,6 @@ export function initAccess(db: DatabaseSync): void {
       version_id TEXT NOT NULL, quantity INTEGER NOT NULL, result TEXT NOT NULL, commit_state TEXT NOT NULL
     );
   `);
-  for (const [identity, person] of Object.entries(people)) {
-    db.prepare("INSERT OR IGNORE INTO access_people VALUES (?, ?, ?)").run(identity, person.organisation, person.kind);
-  }
-  db.prepare(`INSERT OR IGNORE INTO access_assignments
-    (subject, organisation, case_id, action, status, granted_by) VALUES
-    ('agent-amber-pine-01', 'org-amber-pine', 'SYN-LIMIT-001', 'view-case', 'active', 'admin-amber-pine'),
-    ('agent-silver-birch-01', 'org-silver-birch', 'SYN-LIMIT-002', 'view-case', 'active', 'admin-silver-birch')`).run();
-  seedClarificationAccess(db);
-  db.prepare("INSERT OR IGNORE INTO cases VALUES (?, ?, ?, 1, ?)").run("case-cedar-41", "Synthetic Cedar case", "admin-cedar", new Date().toISOString());
-  db.prepare("INSERT OR IGNORE INTO versions VALUES (?, ?, 1, 10, ?, NULL, ?)").run("case-cedar-41-REQ-V1", "case-cedar-41", "synthetic-agent", new Date().toISOString());
-  db.prepare("INSERT OR IGNORE INTO access_assignments VALUES ('reviewer-cedar', 'org-cedar', 'case-cedar-41', 'reviewer', 'active', 'admin-cedar')").run();
 }
 
 function log(db: DatabaseSync, actor: string, organisation: string, subject: string, caseId: string, action: string, event: string, result: string, reason = ""): void {
@@ -122,7 +89,7 @@ export function authorization(db: DatabaseSync, subject: string, caseId: string,
 }
 
 function caseOrganisationAllowed(db: DatabaseSync, caseId: string, organisation: string, action: string): boolean {
-  if (cases[caseId]?.organisation === organisation) return true;
+  if (db.prepare("SELECT 1 FROM access_case_resources WHERE case_id = ? AND organisation = ?").get(caseId, organisation)) return true;
   if (!["view-case", "view-timeline", "submit-offer"].includes(action)) return false;
   return !!db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
     .get(caseId, organisation);
@@ -155,7 +122,7 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
   const person = lookup(db, user);
   if (req.method === "GET" && url.pathname === "/mock/xroad-token") {
     const member = url.searchParams.get("member") ?? "";
-    if (!person || !members.includes(member)) {
+    if (!person || !db.prepare("SELECT 1 FROM access_mock_members WHERE organisation = ?").get(member)) {
       response(res, 403, "Denied");
     } else {
       const token = randomBytes(32).toString("base64url");
@@ -173,9 +140,12 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
     const organisation = escape(person.organisation);
     if (person.kind !== "administrator") {
       const queue = db.prepare("SELECT id, case_id, result FROM queued_case_edits WHERE subject = ? ORDER BY id").all(user);
+      const workspaceCases = db.prepare("SELECT case_id FROM access_case_resources WHERE organisation = ? AND workspace = 1 ORDER BY case_id")
+        .all(person.organisation);
       const records = person.kind === "representative" ? db.prepare(`SELECT case_id FROM access_assignments
         WHERE subject = ? AND organisation = ? AND action = 'view-timeline' AND status = 'active' ORDER BY case_id`).all(user, person.organisation) : [];
-      response(res, 200, `<h1>Synthetic access</h1><p>${escape(user)} — ${organisation}</p><a href="/cases/case-cedar-41">Cedar case</a>
+      response(res, 200, `<h1>Synthetic access</h1><p>${escape(user)} — ${organisation}</p>
+        ${workspaceCases.map((item) => `<a href="/cases/${encodeURIComponent(String(item.case_id))}">${escape(item.case_id)}</a>`).join("")}
         ${person.kind === "representative" ? '<p><a href="/workspace/supplier">Minu pakkumused / My offers</a></p>' : ""}
         <h2>Supplier records</h2>${records.map((item) => `<p><a href="/supplier/cases/${encodeURIComponent(String(item.case_id))}/timeline">${escape(item.case_id)} timeline</a></p>`).join("")}
         <h2>Queued edits</h2>${queue.map((item) => `<p>${escape(item.case_id)}: ${escape(item.result)}</p>
@@ -228,7 +198,8 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
     const reason = person?.kind === "agent" && member === person.organisation
       ? authorization(db, user, caseId, "view-case") : "member-mismatch";
     log(db, user, person?.organisation ?? "", user, caseId, "view-case", "authorization", reason === "allowed" ? "allowed" : "denied", reason);
-    const disclosed = reason === "allowed" ? cases[caseId]?.private ?? "Synthetic tender" : "Denied";
+    const resource = db.prepare("SELECT private_content FROM access_case_resources WHERE case_id = ?").get(caseId);
+    const disclosed = reason === "allowed" ? escape(resource?.private_content ?? "Synthetic tender") : "Denied";
     recordGatewayRead(db, { agent: user, supplier: person?.organisation ?? "", member: member ?? null, viaXroadStub: !!member, tender: caseId,
       outcome: reason === "allowed" ? "allowed" : "denied", reason, content: disclosed });
     response(res, reason === "allowed" ? 200 : 403, disclosed);
@@ -275,29 +246,35 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
   if (req.method === "GET" && portal) {
     const result = person?.kind === "representative" ? authorization(db, user, portal[1], "view-case") : "no-current-assignment";
     log(db, user, person?.organisation ?? "", user, portal[1], "view-case", "authorization", result === "allowed" ? "allowed" : "denied", result);
-    response(res, result === "allowed" ? 200 : 403, result === "allowed" ? (cases[portal[1]]?.private ?? "Synthetic tender") : "Denied");
+    const resource = db.prepare("SELECT private_content FROM access_case_resources WHERE case_id = ?").get(portal[1]);
+    response(res, result === "allowed" ? 200 : 403, result === "allowed" ? escape(resource?.private_content ?? "Synthetic tender") : "Denied");
     return true;
   }
-  if (req.method === "GET" && url.pathname === "/cases/case-cedar-41") {
-    const result = authorization(db, user, "case-cedar-41", "view-case");
+  const casePath = /^\/cases\/([A-Za-z0-9-]+)(\/approve|\/edit)?$/.exec(url.pathname);
+  const workspaceCase = casePath && db.prepare(`SELECT c.need FROM cases c JOIN access_case_resources r ON r.case_id = c.reference
+    WHERE c.reference = ? AND r.workspace = 1`).get(casePath[1]);
+  if (req.method === "GET" && casePath && !casePath[2] && workspaceCase) {
+    const caseId = casePath[1];
+    const result = authorization(db, user, caseId, "view-case");
     if (result !== "allowed") {
       response(res, 403, "Denied");
       return true;
     }
-    const version = db.prepare("SELECT * FROM versions WHERE case_reference = 'case-cedar-41' ORDER BY number DESC LIMIT 1").get();
-    response(res, 200, `<!doctype html><html lang="en"><title>Case</title><h1>Synthetic Cedar case</h1>
+    const version = db.prepare("SELECT * FROM versions WHERE case_reference = ? ORDER BY number DESC LIMIT 1").get(caseId);
+    const path = `/cases/${encodeURIComponent(caseId)}`;
+    response(res, 200, `<!doctype html><html lang="en"><title>Case</title><h1>${escape(workspaceCase.need)}</h1>
       <p>Version: ${escape(version?.id)} — quantity: ${escape(version?.quantity)}</p>
-      ${authorization(db, user, "case-cedar-41", "edit-case") === "allowed" ? `
-      <form method="post" action="/cases/case-cedar-41/edit"><input type="hidden" name="version" value="${escape(version?.id)}">
+      ${authorization(db, user, caseId, "edit-case") === "allowed" ? `
+      <form method="post" action="${path}/edit"><input type="hidden" name="version" value="${escape(version?.id)}">
       <label>Quantity <input type="number" min="1" name="quantity" required></label><button>Edit</button></form>
-      <form method="post" action="/access/queue"><input type="hidden" name="version" value="${escape(version?.id)}"><input type="hidden" name="case" value="case-cedar-41">
+      <form method="post" action="/access/queue"><input type="hidden" name="version" value="${escape(version?.id)}"><input type="hidden" name="case" value="${escape(caseId)}">
       <label>Queued quantity <input type="number" min="1" name="quantity" required></label><button>Queue edit</button></form>` : ""}
-      ${authorization(db, user, "case-cedar-41", "approve-case") === "allowed" ? `<form method="post" action="/cases/case-cedar-41/approve"><input type="hidden" name="version" value="${escape(version?.id)}"><button>Approve</button></form>` : ""}</html>`);
+      ${authorization(db, user, caseId, "approve-case") === "allowed" ? `<form method="post" action="${path}/approve"><input type="hidden" name="version" value="${escape(version?.id)}"><button>Approve</button></form>` : ""}</html>`);
     return true;
   }
-  if (req.method === "POST" && url.pathname === "/cases/case-cedar-41/approve") {
+  if (req.method === "POST" && casePath?.[2] === "/approve" && workspaceCase) {
       const form = await values(req);
-      const caseId = "case-cedar-41";
+      const caseId = casePath[1];
       const result = authorization(db, user, caseId, "approve-case");
       if (result !== "allowed") {
         log(db, user, person?.organisation ?? "", user, caseId, "approve-case", "authorization", "denied", result);
@@ -325,7 +302,7 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
     }
     return true;
   }
-  const caseEdit = /^\/cases\/(case-cedar-41)\/edit$/.exec(url.pathname);
+  const caseEdit = casePath?.[2] === "/edit" && workspaceCase ? casePath : null;
   if (req.method === "POST" && (caseEdit || url.pathname === "/access/queue" || url.pathname === "/access/release")) {
     const form = await values(req);
     const release = url.pathname === "/access/release";

@@ -1,9 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import { initAccess } from "../officer-workspace/access.ts";
+import { seedAccess } from "../campaign/fixtures/access.ts";
 import { initEscalations } from "../officer-workspace/escalation.ts";
 import { initLimits } from "../officer-workspace/limits.ts";
+import { seedLimits } from "../campaign/fixtures/limits.ts";
 import { initOffers } from "../officer-workspace/offers.ts";
+import { seedOffers } from "../campaign/fixtures/offers.ts";
 import { initSupplierObservations } from "../officer-workspace/supplier-observations.ts";
+import { seedSupplierObservations } from "../campaign/fixtures/supplier-observations.ts";
 import { initReviews } from "../officer-workspace/reviews.ts";
 import { initAward } from "../officer-workspace/award.ts";
 import { initClarifications } from "../officer-workspace/clarifications.ts";
@@ -26,9 +30,18 @@ import { initA2AXRoad } from "../officer-workspace/a2a-xroad.ts";
 import { initProductData } from "../officer-workspace/product-data.ts";
 import { initAgentAssignments } from "../officer-workspace/agent-assignment.ts";
 
+function seedOnce(db: DatabaseSync, version: string, seed: (database: DatabaseSync) => void): void {
+  if (db.prepare("SELECT 1 FROM synthetic_seed_migrations WHERE version = ?").get(version)) return;
+  seed(db);
+  db.prepare("INSERT INTO synthetic_seed_migrations VALUES (?, ?)").run(version, new Date().toISOString());
+}
+
 export function initializeWorkspace(db: DatabaseSync): void {
   db.exec(`
     PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS synthetic_seed_migrations (
+      version TEXT PRIMARY KEY, applied_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS cases (
       reference TEXT PRIMARY KEY, need TEXT NOT NULL, creator TEXT NOT NULL,
       authorized_at_action INTEGER NOT NULL, created_at TEXT NOT NULL
@@ -61,10 +74,14 @@ export function initializeWorkspace(db: DatabaseSync): void {
   `);
   initAgentAssignments(db);
   initAccess(db);
+  seedOnce(db, "access-v1", seedAccess);
   initEscalations(db);
   initLimits(db);
+  seedOnce(db, "limits-v1", seedLimits);
   initOffers(db);
+  seedOnce(db, "offers-v1", seedOffers);
   initSupplierObservations(db);
+  seedOnce(db, "supplier-observations-v1", seedSupplierObservations);
   initReviews(db);
   initAward(db);
   initClarifications(db);
