@@ -21,6 +21,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Regional monitoring](regional-monitoring.md) - conditional; standby failover, shared routing and per-region costs await validation.
 - [Front Door origin](front-door-origin.md)
 - [AI Act classification and logging](ai-act-classification.md)
+- [Agent autonomy and meaningful oversight](agent-autonomy.md) - conditional; human approval alone has not been shown to provide effective oversight.
 - [Business case and counterfactual](business-case-and-counterfactual.md)
 - [Successor platform sequencing](successor-platform-sequencing.md) - conditional sequencing premises; real-use approval and benefits remain unverified.
 - [Campaign measurement](campaign-measurement.md)

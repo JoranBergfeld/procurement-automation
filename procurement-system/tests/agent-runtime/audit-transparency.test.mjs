@@ -8,19 +8,25 @@ import { InferenceUnavailable } from "../../src/agent-runtime/inference.ts";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { handleAuditAgent } from "../../src/officer-workspace/audit-agent.ts";
+import { createOfficerServer } from "../../src/officer-workspace/server.ts";
+import { openLocalWorkspace } from "../../src/storage/workspace.ts";
 
 const reference = "AUDIT-SYNTHETIC";
 const citation = { entryId: "case-event:observed-block", field: "event_type", value: "policy-action-blocked" };
 
-function setup() {
-  const db = new DatabaseSync(":memory:");
-  initializeWorkspace(db);
+function seedAudit(db) {
   db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run(reference, "Fictional need", "officer-case-001", "2026-01-01T00:00:00Z");
   db.prepare(`INSERT INTO case_events
     (event_id, case_reference, event_type, event_type_version, actor_id, actor_role, source, occurrence_time, recording_time, payload)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("observed-block", reference, "policy-action-blocked",
     "escalation.policy-action-blocked.v1", "officer-case-001", "procurement-officer", "officer-portal",
     "2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z", '{"reason":"policy-indeterminate"}');
+}
+
+function setup() {
+  const db = new DatabaseSync(":memory:");
+  initializeWorkspace(db);
+  seedAudit(db);
   return db;
 }
 
@@ -79,12 +85,48 @@ test("protected officer routes enforce case scope and approval before publishing
     const review = await (await request(base, "reader")).json();
     assert.equal(review.publications.length, 1);
     assert.deepEqual(review.publications[0].output.summary, [citation]);
+    assert.equal((await request(base, "supplier")).status, 403);
     const denied = await request(base.replace(reference, "OTHER-SYNTHETIC"), "officer-case-001");
     assert.equal(denied.status, 403);
     assert.doesNotMatch(await denied.text(), /observed-block/);
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     db.close();
+  }
+});
+
+test("the real workspace keeps approved audit summaries internal", async () => {
+  const store = await openLocalWorkspace(":memory:", initializeWorkspace);
+  await store.run(seedAudit);
+  const server = createOfficerServer(store, inference());
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${server.address().port}/cases/${reference}/audit-agent`;
+  const request = (path, identity, data) => fetch(base + path, {
+    method: data === undefined ? "GET" : "POST",
+    headers: { cookie: `mock_session=${identity}`, "content-type": "application/x-www-form-urlencoded" },
+    body: data === undefined ? undefined : new URLSearchParams(data),
+  });
+  try {
+    const response = await request("", "officer-case-001", {});
+    assert.equal(response.status, 201);
+    const run = await response.json();
+    assert.equal(run.status, "proposed");
+    assert.equal((await request(`/${run.runId}/publish`, "officer-case-001", {})).status, 409);
+    assert.equal((await request(`/${run.runId}/decision`, "officer-case-001", {
+      decision: "approved", output_hash: run.record.outputHash,
+    })).status, 200);
+    assert.equal((await request(`/${run.runId}/publish`, "officer-case-001", {})).status, 201);
+    const staffView = await request("", "reviewer-esc-001");
+    assert.equal(staffView.status, 200);
+    assert.equal((await staffView.json()).audience, "authorised-internal-staff");
+    const supplierView = await request("", "supplier-case-001");
+    assert.equal(supplierView.status, 403);
+    assert.doesNotMatch(await supplierView.text(), /observed-block/);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await store.close();
   }
 });
 

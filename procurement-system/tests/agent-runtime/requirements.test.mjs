@@ -33,7 +33,7 @@ function setup(output = reply) {
   return { db, calls, context: { db, inference, caseReference: "CASE-001-SYNTHETIC", requestedBy: "officer-case-001", requesterAuthorised: true } };
 }
 
-test("L3 structures the buyer need into an editable requirement and locally valid notice proposal, never approval", async () => {
+test("L2 structures the buyer need into a requirement and notice proposal, never an applied draft or approval", async () => {
   const { db, calls, context } = setup();
   try {
     const run = await runAgent(requirementStructuringAgent, input, context);
@@ -59,7 +59,7 @@ test("a whitespace-only model notice fails local validation and cannot become a 
   } finally { db.close(); }
 });
 
-test("only an exact human-approved L3 proposal creates versioned drafts; requirement and publication approvals remain separate", async () => {
+test("only an exact human-approved L2 proposal creates versioned drafts; requirement and publication approvals remain separate", async () => {
   const { db, context } = setup();
   try {
     const run = await proposeRequirements(context, "fixture");
@@ -67,9 +67,17 @@ test("only an exact human-approved L3 proposal creates versioned drafts; require
     const request = { runId: run.runId, caseReference: context.caseReference, appliedBy: context.requestedBy, authorised: true };
     assert.deepEqual(await applyRequirementProposal(db, request), { status: "blocked", reason: "approval-missing" });
     assert.equal(db.prepare("SELECT count(*) AS n FROM versions WHERE case_reference = ?").get(context.caseReference).n, 0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM notices WHERE case_reference = ?").get(context.caseReference).n, 0);
+    assert.equal(decideProposal(db, {
+      runId: run.runId, decidedBy: "agent:requirement-structuring", authorised: true, decision: "approved", outputHash: run.record.outputHash,
+    }).reason, "approver-not-authorised");
+    assert.equal(decideProposal(db, {
+      runId: run.runId, decidedBy: context.requestedBy, authorised: true, decision: "approved", outputHash: "stale",
+    }).reason, "stale-output-hash");
     assert.equal(decideProposal(db, {
       runId: run.runId, decidedBy: context.requestedBy, authorised: true, decision: "approved", outputHash: run.record.outputHash,
     }).status, "recorded");
+    assert.equal((await applyRequirementProposal(db, { ...request, appliedBy: "agent:requirement-structuring" })).reason, "applier-not-authorised");
     assert.equal((await applyRequirementProposal(db, request)).status, "applied");
     const draft = db.prepare("SELECT * FROM versions WHERE case_reference = ?").get(context.caseReference);
     assert.equal(draft.id, "CASE-001-REQ-V1");
@@ -118,7 +126,7 @@ test("malformed, overreaching, incomplete and unavailable model results fail clo
   }
 });
 
-test("L3 policy denial escalates before approval and a newly denied action is rechecked before application", async () => {
+test("L2 policy denial escalates before approval and a newly denied action is rechecked before application", async () => {
   for (const phase of ["proposal", "application"]) {
     const { db, context } = setup();
     try {
@@ -151,7 +159,7 @@ test("L3 policy denial escalates before approval and a newly denied action is re
   }
 });
 
-test("#92 consumes L3 run evidence without inventing correctness, independent completion, cost or qualification", async () => {
+test("#92 consumes L2 run evidence without inventing correctness, independent completion, cost or qualification", async () => {
   const approval = JSON.parse(await readFile(new URL("../../../oracle/approvals/CASE-001.json", import.meta.url)));
   for (const output of [reply, new InferenceUnavailable("synthetic outage")]) {
     const { db, context } = setup(output);
