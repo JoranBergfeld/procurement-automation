@@ -1,6 +1,6 @@
 # Deployment, operations and recovery
 
-> **Status:** synthetic-only. Infrastructure-as-code, attested promotion, private journeys, health probes, alerts, monitoring drills and a planned SQL failover exercise are implemented and have run against the sandbox subscription. Front Door exposure, landing-zone-owned notification, an unplanned-outage recovery point, a production SLA and owner ratification of several decisions are still open. Availability, recovery time and recovery point figures are objectives, not demonstrated guarantees.
+> **Status:** synthetic mode only; [real mode](../../README.md#operating-modes) is under construction and refused at startup. Infrastructure-as-code, attested promotion, private journeys, health probes, alerts, monitoring drills and a planned SQL failover exercise are implemented and have run against the sandbox subscription. Front Door exposure, landing-zone-owned notification, an unplanned-outage recovery point, a production SLA and owner ratification of several decisions are still open. Availability, recovery time and recovery point figures are objectives, not demonstrated guarantees.
 
 ## Why this domain
 
