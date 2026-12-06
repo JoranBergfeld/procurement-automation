@@ -1,6 +1,6 @@
 # EU data-zone model deployments
 
-**Status:** Partial implementation under delegation for [#160](https://github.com/JoranBergfeld/procurement-automation/issues/160), pending owner ratification. No Azure resource or permissions were changed. The new deployments and removal of the legacy Global Standard deployment remain unverified and outstanding.
+**Status:** Partial implementation under delegation for [#160](https://github.com/JoranBergfeld/procurement-automation/issues/160), pending owner ratification. No Azure resource or permissions were changed. A gated retirement path for the legacy Global Standard deployment is implemented but has not run. The new deployments and the deletion remain unverified and outstanding, and need the owner setup in [#192](https://github.com/JoranBergfeld/procurement-automation/issues/192).
 
 ## Decision and rationale
 
@@ -48,13 +48,53 @@ can bypass an earlier result.
   application with the explicit dedicated-model opt-in and verify both actor
   profiles and browser personas. Application promotion before that step keeps
   the existing EU deployment binding.
-- Removing the legacy deployment needs a separately reviewed **gated**
-  deletion mechanism and appropriate scoped permission. The current pipeline
-  uses incremental deployments and explicitly has no deletion permissions;
-  this change does not bypass that boundary. Confirm all consumers have moved,
-  authorize the deletion path, remove the old deployment through that path,
-  and rerun `node scripts/check-model-inventory.mjs <subscription-id>` from
+- Removing the legacy deployment uses a separate **gated retirement** step
+  in the shared promotion, decided under delegation and pending owner
+  ratification. See [legacy model retirement](#legacy-model-retirement). The
+  deletion has not been run. After the owner approves it and the dedicated
+  deployments are created, rerun
+  `node scripts/check-model-inventory.mjs <subscription-id>` from
   `procurement-system`. Until then the audit fails and #160 remains open.
+
+## Legacy model retirement
+
+The shared manifest's `retirements` list names each non-EU deployment to
+delete. Each entry is pinned to its resource group, account, deployment,
+SKU, model and version. Its only entry is `gpt-41-mini` (GlobalStandard,
+`gpt-4.1-mini` `2025-04-14`) on `aoai-procmatch-mtzvs`. Validation rejects
+DataZoneStandard entries and entries on the managed Foundry account, so
+EU deployments cannot be retired this way.
+
+The shared plan inventories each entry and includes it in the reviewed plan
+fingerprint. It refuses an entry whose SKU, model or version differs or
+whose provisioning is not `Succeeded`. When an entry is present, the
+workflow runs `shared-retire` before `shared-deploy`. This job needs approval
+in its own protected `shared-retirement` environment and uses its own
+identity. That identity must differ from the preview and deploy identities.
+It verifies the bundle attestations and checks the approved plan's
+subscription and input digest. It then rechecks the inventory against the
+reviewed plan, deletes only the reviewed deployments, and verifies they
+are absent. The deploy job refuses to run while a reviewed retirement is
+still present. Deletion therefore precedes creation of the dedicated
+deployments, as requested.
+
+Consequences:
+
+- While the entry remains and the legacy deployment exists, **every** shared
+  promotion needs the retirement approval. The alternative is a reviewed pull
+  request that removes the entry. A rejected or failed retirement stops that
+  promotion before any deployment.
+- Deletion is irreversible for that deployment. Recreating it needs a new
+  decision, and Global Standard is excluded. No current code path names
+  `gpt-41-mini`: since #186, consumers fall back to the EU product
+  deployment. Ad hoc or external callers have not been audited.
+- The preview and deploy identities also need read access to the legacy
+  account to inventory it. This is described in
+  [shared-resource deployment](shared-resource-deployment.md). Scheduled
+  drift reports a difference while the legacy deployment exists.
+- After a successful retirement, the entry stays in the manifest and plans as
+  `absent`. This records that the deletion took place. Removing the entry
+  later is a normal reviewed change.
 - Model SKU and account region do not establish end-to-end residency,
   legal approval, or production qualification. Naming and endpoint discovery
   remain with [#155](https://github.com/JoranBergfeld/procurement-automation/issues/155).
