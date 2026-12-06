@@ -34,6 +34,33 @@ export const fabricSchemas: Record<string, Record<string, ColumnType>> = {
     seq: "double", dataset: "string", as_of: "string", calculation_version: "string", contract: "string", check_id: "string",
     kind: "string", passed: "bool", source_digest: "string",
   },
+  external_baseline_observations: {
+    seq: "double", dataset: "string", source: "string", source_url: "string", source_licence: "string",
+    source_licence_url: "string", source_query: "string", source_version: "string", publication_date_basis: "string",
+    as_of: "string", source_digest: "string", record_id: "string", record_reference: "string",
+    publication_date: "string", initiation_date: "string", procedure_type: "string", value_band: "string", contract_nature: "string",
+    buyer_type: "string", period: "string", agent_use: "string", agent_use_evidence: "string", metric: "string",
+    eligibility: "string", value: "double", definition: "string",
+  },
+  external_baseline_coverage: {
+    seq: "double", dataset: "string", source: "string", source_url: "string", source_licence: "string",
+    source_licence_url: "string", source_query: "string", source_version: "string", publication_date_basis: "string",
+    as_of: "string", source_digest: "string", metric: "string", records: "double", matching_dimensions_complete: "double",
+    eligible: "double", observed: "double", unknown_applicability: "double", coverage: "double", value: "double",
+    definition: "string", no_agent_sourced: "double", no_agent_unknown: "double", status: "string",
+  },
+  external_baseline_comparisons: {
+    seq: "double", dataset: "string", case_id: "string", metric: "string", as_of: "string", system_as_of: "string",
+    calculation_version: "string", context_source: "string", system_publication_date: "string", system_initiation_date: "string",
+    system_source_record_id: "string", system_agent_assisted: "bool", source: "string", source_url: "string", source_licence: "string",
+    source_licence_url: "string", source_query: "string", source_version: "string", publication_date_basis: "string",
+    procedure_type: "string", value_band: "string", contract_nature: "string", buyer_type: "string", period: "string",
+    system_value: "double", system_eligible: "double", system_observed: "double", system_coverage: "double",
+    system_definition: "string", baseline_value: "double", baseline_eligible: "double", baseline_observed: "double",
+    baseline_unknown_applicability: "double", baseline_coverage: "double", baseline_definition: "string",
+    definition_status: "string", matched_records: "double", no_agent_sourced: "double", no_agent_unknown: "double",
+    match_status: "string",
+  },
 };
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");

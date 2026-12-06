@@ -24,11 +24,13 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [AI Act classification and logging](ai-act-classification.md)
 - [Agent autonomy and meaningful oversight](agent-autonomy.md) - conditional; human approval alone has not been shown to provide effective oversight.
 - [Business case and counterfactual](business-case-and-counterfactual.md)
+- [Public-data no-agent baseline](public-data-no-agent-baseline.md) - conditional matching bands, quarter and post-reform publication proxy; comparability remains unverified.
 - [Successor platform sequencing](successor-platform-sequencing.md) - conditional sequencing premises; real-use approval and benefits remain unverified.
 - [Campaign measurement](campaign-measurement.md)
 - [Fabric KPI reporting](fabric-kpi-reporting.md)
 - [eForms notice validation](eforms-notice-validation.md)
 - [Foundry inference](foundry-inference.md)
+- [Shared synthetic resource deployment](shared-resource-deployment.md)
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)
 - [Negotiation policy](negotiation-policy.md)
