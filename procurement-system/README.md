@@ -393,7 +393,15 @@ change nothing and are as impersonable as every other mock identity.
 The optional `supplier-sdk/` Python package (SDK version `0.1.0`) supports
 supplier interface **v1** only: synchronous `read_tender` calls
 `GET /gateway/v1/cases/<tender>`. The unversioned gateway from #85 remains
-available for existing clients; other versioned paths are not supported. The
+available for fixture clients **only on the explicitly enabled synthetic
+harness**; other versioned paths are not supported. Set `HARNESS_PORT` to a
+distinct local port (for example, `3001`) before `npm start`, and point the
+legacy SDK at that harness port, not the product port. Tests may request
+`HARNESS_PORT=0` and use the reported `harness_port`. Synthetic-only controls
+and the private-deployment access key remain enforced. The product listener
+refuses unsigned supplier gateway traffic; use the
+[signed A2A/X-Road adapter](docs/a2a-xroad-profile.md) for product exchanges.
+Migrating the fixture harness to signing is follow-up work. The
 SDK accepts only a local HTTP origin, an opaque mock agent token and a mock
 member token, and does not follow redirects or fall back to a direct API.
 Obtain the tokens from the existing local `/login` and `/mock/xroad-token`

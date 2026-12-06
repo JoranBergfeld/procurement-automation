@@ -178,6 +178,9 @@ test("deployed Entra mode refuses client secrets and keeps the harness behind th
     assert.match(await home.text(), /Sign in with Microsoft/);
     assert.equal((await server.get("/deployment/release")).status, 401);
     assert.equal((await server.get("/login?identity=officer-case-001", { "x-synthetic-access-key": accessKey })).status, 404);
+    await assert.rejects(server.get("/gateway/v1/cases/tender-amber-17", {
+      "x-synthetic-access-key": accessKey, authorization: "Bearer agent-amber-pine-01",
+    }));
     const harness = `http://127.0.0.1:${server.started.harness_port}`;
     assert.equal((await fetch(`${harness}/login?identity=officer-case-001`, { redirect: "manual" })).status, 401);
     const fixture = await fetch(`${harness}/login?identity=officer-case-001`, { redirect: "manual", headers: { "x-synthetic-access-key": accessKey } });
