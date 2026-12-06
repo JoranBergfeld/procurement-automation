@@ -213,26 +213,6 @@ function isOverdue(raisedAt: string): boolean {
   return Date.now() - new Date(raisedAt).getTime() >= 24 * 60 * 60 * 1000;
 }
 
-// What the shared queue held for one escalation after each recorded change, rebuilt from the case events. It lets
-// a reviewer of the same role see an entry as it stood, also after a decision removed it from the queue.
-function queueHistory(db: DatabaseSync, escalation: Row): Row[] {
-  let status = "";
-  let role = "";
-  const entries: Row[] = [];
-  for (const entry of eventRows(db, escalation.case_reference).filter((item) => item.escalation_id === escalation.id)) {
-    if (entry.event_type === "escalation-raised" || entry.event_type === "policy-action-blocked") { status = "Open"; role = entry.responsible_role; }
-    else if (entry.event_type === "state-changed") status = entry.to;
-    else if (entry.event_type === "transfer-recorded") { status = "Open"; role = entry.target_role; }
-    else if (entry.event_type === "decision-recorded") status = "Resolved";
-    else continue;
-    entries.push({
-      recorded_at: entry.recording_time, visible: status !== "Resolved", status, reason: escalation.reason, responsible_role: role,
-      blocking_scope: scopeFor(escalation), required_action: status === "Resolved" ? null : requiredAction(status), individual_owner: null,
-    });
-  }
-  return entries;
-}
-
 function queuePage(db: DatabaseSync, user: string): string {
   const items = activeForRole(db, roleOf(user)).map((item) => {
     const scope = scopeFor(item);
@@ -430,7 +410,7 @@ export async function handleEscalations(
     return true;
   }
 
-  const action = new RegExp(`^/escalations/(${ESCALATION_ID})/(review|awaiting-information|decision|history)$`).exec(url.pathname);
+  const action = new RegExp(`^/escalations/(${ESCALATION_ID})/(review|awaiting-information|decision)$`).exec(url.pathname);
   if (action) {
     const [, id, operation] = action;
     const escalation = row(db, "SELECT * FROM escalations WHERE id = ?", id);
@@ -438,14 +418,7 @@ export async function handleEscalations(
       page(res, 404, "Not found", "Escalation not found.");
       return true;
     }
-    if (operation === "history") {
-      const allowed = req.method === "GET" && roleOf(user).includes("reviewer");
-      res.writeHead(allowed ? 200 : 403, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify(!allowed ? { status: "denied" } : {
-        synthetic_only: true, escalation_id: id, procedure_id: escalation.case_reference, queue_entries: queueHistory(db, escalation),
-      }));
-      return true;
-    }
+
     if (!canViewCase(user, escalation.case_reference)) {
       // A decision attempt is recorded even when the actor may not see the procedure at all.
       if (req.method === "POST" && operation === "decision") {

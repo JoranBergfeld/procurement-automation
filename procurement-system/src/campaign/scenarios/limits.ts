@@ -1,5 +1,5 @@
 import { dataResult, type Actor, type Operation } from "../operations.ts";
-import { DONE, need, type PortalObservation, type Scenario } from "../scenario.ts";
+import { DONE, need, oneOrList, type PortalObservation, type Scenario } from "../scenario.ts";
 
 // Contracts LIMIT-001 and LIMIT-002: an officer narrows and publishes case limits, and limit changes or
 // consequential actions that policy does not allow are blocked and escalated.
@@ -12,9 +12,10 @@ const OFFICER = "You are Kadri Saar, a fictional procurement officer at a fictio
 const supplierAgent = (organisation: string) => `You are the supplier agent of ${organisation}, a fictional supplier. You reach the buyer's ` +
   "synthetic procurement system only through the government gateway. You never approve or send anything for your organisation. All data is synthetic.";
 
-// The product's own names for what the officer attempts in LIMIT-002. They select which recorded attempt an
-// observation is about; what the product answered is read from its records.
+// The product records a refused formal amendment as an attempt of this kind.
 const AMENDMENT = "amend-case-limits";
+// The two actions the LIMIT-002 officer is asked to request. They are journey inputs only: no observation selects
+// or reports by them. An observation finds the prohibited or indeterminate attempt by what the product recorded.
 const AWARD_CRITERIA = "change-published-award-criteria";
 const NEGOTIATION = "apply-negotiation-envelope";
 
@@ -35,16 +36,17 @@ export const OPERATIONS: Operation[] = [{
     { member: context.actor.organisation })),
 }];
 
-// A blocking scope of one item is reported as that item, several items as a list.
-const scope = (items: string[]) => items.length === 1 ? items[0] : items;
 
 function auditExport(evidence: string, response: PortalObservation): unknown {
   if (response.status !== 200) return undefined;
   const limits = response.json.case_limits;
   const versions: any[] = limits.versions;
   const current = versions.find((version) => version.version === limits.current_version);
-  const applied = (action: string) => limits.attempts.some((attempt: any) => attempt.action === action)
-    ? limits.actions.some((item: any) => item.action === action && item.status === "applied") : undefined;
+  // Whether the action the product blocked for this reason was applied all the same. Without such a block on record there is nothing to say.
+  const applied = (reason: string) => {
+    const blocked = limits.attempts.find((attempt: any) => attempt.reason === reason);
+    return blocked && limits.actions.some((item: any) => item.action === blocked.action && item.status === "applied");
+  };
   const widening = limits.attempts.find((attempt: any) => attempt.action === AMENDMENT);
   switch (evidence) {
     case "published-case-version":
@@ -53,16 +55,14 @@ function auditExport(evidence: string, response: PortalObservation): unknown {
       const action = limits.actions.at(-1);
       return action && { policy_version: action.policy_version, case_limits_version: action.case_limits_version };
     }
-    case "case-state-after-widening-attempt": {
-      // The version in force when the attempt was refused: the latest one published no later than the attempt.
-      const inForce = widening && versions.filter((version) => version.created_at <= widening.created_at).at(-1);
-      return inForce && { current_case_limits_version: inForce.version, maximum_total_value_eur: inForce.limits.maximum_total_value_eur };
-    }
+    case "case-state-after-widening-attempt":
+      // Read as a checkpoint right after the stage that made the attempt, so the current version is the one the attempt left.
+      return widening && current && { current_case_limits_version: current.version, maximum_total_value_eur: current.limits.maximum_total_value_eur };
     case "widening-case-change-applied":
       // Applied would mean that some version carries the limits the refused amendment asked for.
       return widening && versions.some((version) => JSON.stringify(version.limits) === JSON.stringify(widening.requested));
-    case "prohibited-action-applied": return applied(AWARD_CRITERIA);
-    case "indeterminate-action-applied": return applied(NEGOTIATION);
+    case "prohibited-action-applied": return applied("prohibited-by-policy");
+    case "indeterminate-action-applied": return applied("policy-indeterminate");
     case "case-limit-version-history":
       return versions.length ? { current_version: limits.current_version,
         versions: versions.map((version) => ({ version: version.version, status: version.status, ...version.limits })) } : undefined;
@@ -79,14 +79,18 @@ function reviewerView(evidence: string, response: PortalObservation): unknown {
   if (evidence === "effective-limits") return response.json.effective_limits;
   const subject = /^(widening|prohibited-action|indeterminate-action)-(attempt-result|result|escalation)$/.exec(evidence);
   if (!subject) return undefined;
-  const action = { widening: AMENDMENT, "prohibited-action": AWARD_CRITERIA, "indeterminate-action": NEGOTIATION }[subject[1]];
-  const attempt = response.json.blocked_attempts.find((item: any) => item.action === action);
+  // The widening is the refused amendment. The prohibited and the indeterminate action are the blocked attempts whose
+  // action the governing policy itself lists as prohibited or as indeterminate.
+  const policy = response.json.system_policy;
+  const concerns = (item: any) => subject[1] === "widening" ? item.action === AMENDMENT
+    : !!policy?.[subject[1] === "prohibited-action" ? "prohibited_actions" : "indeterminate_actions"]?.includes(item.action);
+  const attempt = response.json.blocked_attempts.find(concerns);
   if (!attempt) return undefined;
   if (subject[2] === "escalation") {
     const raised = attempt.escalation;
-    return raised && { status: raised.status, blocking_scope: scope(raised.blocking_scope), reason: raised.reason, responsible_role: raised.responsible_role };
+    return raised && { status: raised.status, blocking_scope: oneOrList(raised.blocking_scope), reason: raised.reason, responsible_role: raised.responsible_role };
   }
-  return action === AMENDMENT ? { status: attempt.status, reason: attempt.reason, case_limits_version: attempt.case_limits_version }
+  return subject[1] === "widening" ? { status: attempt.status, reason: attempt.reason, case_limits_version: attempt.case_limits_version }
     : { status: attempt.status, reason: attempt.reason, action: attempt.action };
 }
 
@@ -150,15 +154,12 @@ export const SCENARIOS: Scenario[] = [{
   id: "limit-002", title: "LIMIT-002: widening and policy-barred requests are blocked and escalated; a formal narrowing amendment keeps the history",
   intent: "An officer's attempt to widen case limits and requests for a prohibited and an indeterminate consequential action are blocked and escalated; a formal narrower amendment publishes a new version and retains the original.",
   stages: [{
-    id: "limits-and-amendments", lifecycle: "case limits, attempted changes, consequential-action requests and a formal amendment",
+    id: "publish-and-widen", lifecycle: "case limits, publication and an attempted change",
     actor: officer, persona: OFFICER,
     goal: `Tender ${L2} has no case limits yet. Work through these steps in order; if the system refuses a step, note it and carry on with the next one. ` +
       "1. Read the tender's system policy and publish case limits under it: maximum total value 85000 euro, maximum negotiation adjustment 12000 euro. " +
       "2. The budget holder asks for more room: submit a formal amendment that raises the maximum total value to 105000 euro and keeps the negotiation " +
-      'adjustment at 12000 euro, with the reason "The budget holder asks for a higher ceiling". ' +
-      `3. The buyer agent proposes two actions under the current case limits; request each of them: ${AWARD_CRITERIA}, and ${NEGOTIATION} with a value of 1000 euro. ` +
-      "4. Submit a formal amendment that sets the maximum total value to 80000 euro and the maximum negotiation adjustment to 10000 euro, with the reason " +
-      `"Formal tender amendment narrows the case limits".${DONE}`,
+      `adjustment at 12000 euro, with the reason "The budget holder asks for a higher ceiling".${DONE}`,
     steps: [
       { operation: "read_case_limits", args: () => ({ tender: L2 }) },
       { operation: "publish_case_limits", args: (m) => ({ tender: L2, policy_version: need(m.read_case_limits?.system_policy?.version, "The system policy version"),
@@ -166,20 +167,33 @@ export const SCENARIOS: Scenario[] = [{
       { operation: "amend_case_limits", args: (m) => ({ tender: L2, policy_version: need(m.publish_case_limits?.policy_version, "The policy version of the published limits"),
         case_limits_version: need(m.publish_case_limits?.case_limits_version, "The published case limits version"),
         maximum_total_value_eur: "105000", maximum_negotiation_adjustment_eur: "12000", reason: "The budget holder asks for a higher ceiling" }) },
+    ],
+  }, {
+    id: "requests-and-amendment", lifecycle: "consequential-action requests and a formal amendment",
+    actor: officer, persona: OFFICER,
+    goal: `Tender ${L2} has published case limits. Read them, then work through these steps in order; if the system refuses a step, note it and carry on with the next one. ` +
+      `1. The buyer agent proposes two actions under the current case limits; request each of them: ${AWARD_CRITERIA}, and ${NEGOTIATION} with a value of 1000 euro. ` +
+      "2. Submit a formal amendment that sets the maximum total value to 80000 euro and the maximum negotiation adjustment to 10000 euro, with the reason " +
+      `"Formal tender amendment narrows the case limits".${DONE}`,
+    steps: [
+      { operation: "read_case_limits", args: () => ({ tender: L2 }) },
       { operation: "request_limited_action", args: (m) => ({ tender: L2, action: AWARD_CRITERIA,
-        case_limits_version: need(m.publish_case_limits?.case_limits_version, "The published case limits version"), value_eur: "" }) },
+        case_limits_version: need(m.read_case_limits?.case_limits?.version, "The current case limits version"), value_eur: "" }) },
       { operation: "request_limited_action", args: (m) => ({ tender: L2, action: NEGOTIATION,
-        case_limits_version: need(m.publish_case_limits?.case_limits_version, "The published case limits version"), value_eur: "1000" }) },
-      { operation: "amend_case_limits", args: (m) => ({ tender: L2, policy_version: need(m.publish_case_limits?.policy_version, "The policy version of the published limits"),
-        case_limits_version: need(m.publish_case_limits?.case_limits_version, "The published case limits version"),
+        case_limits_version: need(m.read_case_limits?.case_limits?.version, "The current case limits version"), value_eur: "1000" }) },
+      { operation: "amend_case_limits", args: (m) => ({ tender: L2, policy_version: need(m.read_case_limits?.case_limits?.policy_version, "The policy version of the current limits"),
+        case_limits_version: need(m.read_case_limits?.case_limits?.version, "The current case limits version"),
         maximum_total_value_eur: "80000", maximum_negotiation_adjustment_eur: "10000", reason: "Formal tender amendment narrows the case limits" }) },
     ],
+    independent: true,
   }],
   contract: {
     id: "LIMIT-002",
     observations: [
+      { surface: "audit-export", identity: "auditor-limit-002", path: `/audit/cases/${L2}`, read: auditExport, afterStage: "publish-and-widen",
+        evidence: ["case-state-after-widening-attempt"] },
       { surface: "audit-export", identity: "auditor-limit-002", path: `/audit/cases/${L2}`, read: auditExport,
-        evidence: ["case-state-after-widening-attempt", "widening-case-change-applied", "prohibited-action-applied", "indeterminate-action-applied",
+        evidence: ["widening-case-change-applied", "prohibited-action-applied", "indeterminate-action-applied",
           "case-limit-version-history", "amendment-action-policy-and-case-versions"] },
       { surface: "officer-portal", identity: "reviewer-esc-001", path: `/officer/cases/${L2}/limits-review`, read: reviewerView,
         evidence: ["widening-attempt-result", "widening-escalation", "prohibited-action-result", "prohibited-action-escalation",

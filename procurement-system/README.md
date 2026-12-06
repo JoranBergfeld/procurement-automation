@@ -429,10 +429,7 @@ campaign's ESC scenarios. The first escalation of such a procedure is
 `<procedure>-ESCALATION`; later ones and those of other cases keep the form
 `<case>-ESC-<n>`. `auditor-esc-001` and `auditor-esc-002` read their audit
 exports. A decision attempt by someone who may not see the procedure is
-refused and recorded as a rejected decision. Reviewer roles can read
-`/escalations/<id>/history`: the queue entry as it stood after each recorded
-change, rebuilt from the case events, also after a decision removed it from
-the queue.
+refused and recorded as a rejected decision.
 
 Reviewer identities (`reviewer-esc-001`, `reviewer-esc-002` and
 `senior-reviewer-esc-001`) and all case data are fictional. `ESC-001.json` and
@@ -471,8 +468,9 @@ amendment history, action evidence and blocked attempts.
 
 Procurement reviewers, who decide the escalations a blocked attempt raises,
 have a read-only view at `/officer/cases/<case>/limits-review`: the case
-limits next to the system limits, and each blocked attempt with its
-escalation. They still cannot publish or amend limits.
+limits next to the system limits, the governing policy's lists of prohibited
+and indeterminate actions, and each blocked attempt with its escalation. They
+still cannot publish or amend limits.
 
 This is synthetic local product code only. `LIMIT-001.json` and
 `LIMIT-002.json` were unapproved when these checks ran; the implementation did
@@ -814,9 +812,8 @@ rights as `ops-admin-001` and `ops-reviewer-001`, so one can act while the
 other looks on; `ops002-unauthorised-resolver` has none. A refused resolution
 attempt is recorded as `resume` or `cancel`, by what it tried to do. A
 reviewer's proceed decision is recorded with outcome `authorised-proceed`.
-Operators can read `/operations/incidents/<incident>/escalation`: the
-escalation record now and as it stood when the pause opened it and when the
-last decision resolved it.
+Operators can read the current escalation record, including its blocking
+scope, at `/operations/incidents/<incident>/escalation`.
 
 The assigned fictional suppliers can see only their own status and delivered
 notices at `/supplier/operations/<work-id>`. The project-owned local gateway
