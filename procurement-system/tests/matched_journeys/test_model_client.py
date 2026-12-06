@@ -80,6 +80,22 @@ class AzureOpenAIChatClientTest(unittest.TestCase):
         self.assertNotIn("secret-key", described)
         self.assertFalse(json.loads(described)["identity_verified"])
 
+    def test_reasoning_effort_is_sent_and_temperature_kept_only_without_reasoning(self):
+        AzureOpenAIChatClient(endpoint=self.endpoint, deployment="d", api_key="k", reasoning_effort="none").complete([], [])
+        AzureOpenAIChatClient(endpoint=self.endpoint, deployment="d", api_key="k", reasoning_effort="low").complete([], [])
+        self.client(api_key="k").complete([], [])
+        none, low, unset = (seen["body"] for seen in StubProvider.seen)
+        self.assertEqual((none["reasoning_effort"], none["temperature"]), ("none", 0))
+        self.assertEqual(low["reasoning_effort"], "low")
+        self.assertNotIn("temperature", low)
+        self.assertNotIn("reasoning_effort", unset)
+        configured = from_env({"MATCH_MODEL_ENDPOINT": self.endpoint, "MATCH_MODEL_DEPLOYMENT": "d",
+                               "MATCH_MODEL_API_KEY": "k", "MATCH_MODEL_REASONING_EFFORT": "low"})
+        self.assertEqual(configured.describe()["settings"]["reasoning_effort"], "low")
+        self.assertNotIn("temperature", configured.describe()["settings"])
+        with self.assertRaises(ValueError):
+            AzureOpenAIChatClient(endpoint=self.endpoint, deployment="d", api_key="k", reasoning_effort="extreme")
+
     def test_from_env_returns_none_when_unconfigured(self):
         self.assertIsNone(from_env({}))
         configured = from_env({"MATCH_MODEL_ENDPOINT": self.endpoint, "MATCH_MODEL_DEPLOYMENT": "d",

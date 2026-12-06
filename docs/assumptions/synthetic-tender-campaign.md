@@ -31,7 +31,7 @@
    product caps the number of workspaces at 40; when the cap is reached the campaign releases the oldest
    workspace of an earlier campaign. Not observed in a deployed environment, where the cap has not been reached.
 8. **The stand-in model is adequate for synthetic actors.** The model-driven actors use the sandbox
-   `gpt-4.1-mini` deployment, the same model as the product's agents. A different model may behave differently,
+   `gpt-5.4-mini` deployment (`gpt-4.1-mini` before #207), the same model as the product's agents. A different model may behave differently,
    and results do not carry over. The provider-served model identity is unverified.
 9. **Mock observers are acceptable for a first iteration.** Read-only observers are mock identities of the same
    application. This is why matched pairs are reported `inconclusive`; it is assumed the owner prefers that to a

@@ -4,6 +4,14 @@
 
 ## Decision and rationale
 
+> **Superseded model choice:** [#207](https://github.com/JoranBergfeld/procurement-automation/issues/207)
+> replaced `gpt-4.1-mini` with `gpt-5.4-mini` for the product, actor and
+> persona deployments (`gpt-5.4-mini`, `campaign-actors-gpt-5-4-mini`,
+> `journey-persona-gpt-5-4-mini`), pending owner ratification. See
+> [Successor to gpt-4.1-mini](model-successor-gpt-5-4-mini.md). The data-zone,
+> separation and retirement decisions below still apply. The model names below
+> describe the original #160 state.
+
 The owner's issue decision excludes Global Standard, even for synthetic data.
 Use the existing Sweden Central shared Foundry account and its gated shared
 promotion for separate pinned DataZoneStandard deployments: product

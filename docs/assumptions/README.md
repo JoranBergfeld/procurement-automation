@@ -39,6 +39,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Fabric KPI reporting](fabric-kpi-reporting.md)
 - [eForms notice validation](eforms-notice-validation.md)
 - [Foundry inference](foundry-inference.md) - conditional data boundary, served model and separate deployment quota assumptions.
+- [Model successor](model-successor.md) - conditional; gpt-5.4-mini determinism with reasoning off, campaign coverage, name-based parameter rules, list-price cost and retained rollback await owner validation.
 - [Shared synthetic resource deployment](shared-resource-deployment.md)
 - [Buyer clarification disclosure](buyer-clarification-disclosure.md) - conditional; human review, case authority and recipient eligibility need validation before non-synthetic use.
 - [KPI measurement evidence](kpi-measurement-evidence.md)

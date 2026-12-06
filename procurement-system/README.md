@@ -103,6 +103,9 @@ compiles the SDK rules into `.eforms-sdk/` (ignored by Git). The first run
 needs network access and takes about four minutes; later runs reuse the
 result. Run `npm run eforms:prepare` before `npm start` if you have not run
 the tests; without the prepared rules every notice validation is inconclusive.
+Running a test file directly with `node --test` skips that step, so run
+`node scripts/prepare-eforms-sdk.mjs --with-examples` once first; otherwise the
+eForms tests and every campaign journey that validates a notice fail.
 
 Open `http://127.0.0.1:3000`, select the fictional officer, and create a
 synthetic case. Choose an agent mode or
@@ -1282,8 +1285,16 @@ commit has them: with `auto` only when no scenario selection is given, with
 promoted, actors and personas default to the existing EU product deployment
 and share its quota. After verifying the dedicated deployments, set the
 protected environment's `PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT` to
-`campaign-actors-gpt-4-1-mini` before application promotion, and dispatch
+`campaign-actors-gpt-5-4-mini` before application promotion, and dispatch
 `dedicated_models=true` for the runner-based actors and browser personas.
+The product model is also a promotion parameter
+(`PROCUREMENT_FOUNDRY_MODEL_DEPLOYMENT`, `_NAME`, `_VERSION`). Rolling back to
+the retained `gpt-4.1-mini` deployment is a variable change; see
+[the successor decision](../docs/decisions/model-successor-gpt-5-4-mini.md).
+Request parameters follow the configured model name: GPT-5-family models get
+`max_completion_tokens` and `reasoning_effort` (default `none`, configurable
+through `FOUNDRY_MODEL_REASONING_EFFORT`, `CAMPAIGN_MODEL_REASONING_EFFORT` and
+`MATCH_MODEL_REASONING_EFFORT`), and temperature 0 only while reasoning is off.
 The deployed profile uses the promoted job's configuration, not that input.
 The `deployed` job starts the
 environment's private job, waits, and pulls the evidence artifact tagged with
