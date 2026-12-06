@@ -18,13 +18,13 @@ function id(target, item) {
     types.flatMap((type, index) => [type, names[index]]).join("/");
 }
 
-function fixture(t) {
+function fixture(t, input = manifest) {
   const directory = mkdtempSync(join(tmpdir(), "shared-resource-test-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const source = join(directory, "source");
   const bundle = join(directory, "bundle");
   mkdirSync(join(source, "infrastructure"), { recursive: true });
-  writeFileSync(join(source, "infrastructure", "shared-resources.json"), JSON.stringify(manifest));
+  writeFileSync(join(source, "infrastructure", "shared-resources.json"), JSON.stringify(input));
   buildBundle(source, bundle, (args) => {
     assert.deepEqual(args.slice(0, 3), ["bicep", "build", "--file"]);
     return JSON.stringify({ resources: {} });
@@ -176,6 +176,27 @@ test("inconsistent Foundry inventory and what-if results stop before any write",
   const { calls, runner } = azure({ missing: ["gpt-4.1-mini"] });
   assert.throws(() => planBundle(bundle, subscription, runner), /inventory disagrees with what-if/);
   assert.ok(!calls.some((args) => args[2] === "create"));
+});
+
+test("a reviewed new model is permitted only when inventory and what-if agree it is absent", (t) => {
+  const updated = clone(manifest);
+  const product = updated.targets.find((target) => target.name === "foundry-product");
+  product.expected.find((item) => item.type === "Microsoft.CognitiveServices/accounts/deployments").mustExist = false;
+  const { bundle } = fixture(t, updated);
+  const creation = (response, target) => {
+    if (target.name === product.name) {
+      response.changes.find((item) => item.resourceId.endsWith("/deployments/gpt-4.1-mini")).changeType = "Create";
+    }
+  };
+  const absent = azure({ missing: ["gpt-4.1-mini"], mutate: creation });
+  const plan = planBundle(bundle, subscription, absent.runner);
+  assert.deepEqual(plan.foundryInventory.missing, ["gpt-4.1-mini"]);
+  applyBundle(bundle, subscription, plan, absent.runner);
+  assert.equal(absent.calls.filter((args) => args[2] === "create").length, manifest.targets.length);
+
+  const present = azure({ mutate: creation });
+  assert.throws(() => planBundle(bundle, subscription, present.runner), /inventory disagrees with what-if/);
+  assert.ok(!present.calls.some((args) => args[2] === "create"));
 });
 
 test("a failed Azure deployment stops subsequent targets", (t) => {

@@ -2074,12 +2074,14 @@ gh workflow run attested-promotion.yml --ref main -f target=shared --repo JoranB
 ```
 
 `.github/workflows/shared-resource-what-if.yml` previews same-repository pull
-requests and checks drift daily at 04:37 UTC with the separate preview identity.
-Fork pull requests fail explicitly rather than receive that identity. Reports
+requests that change infrastructure or the shared workflows, and checks drift
+daily at 04:37 UTC with the separate preview identity. Fork pull requests in
+that scope fail explicitly rather than receive that identity. Reports
 show resource IDs, property paths and selected non-sensitive values; other values
-are hashed. The current ARM baseline reports differences for the shared registry
-and provider-managed Foundry fields, so the scheduled check will fail until those
-predictions are resolved; it must not be interpreted as a clean baseline.
+are hashed. The current ARM baseline predicts cost-tag changes to both registries
+and Foundry resources, plus shared-registry and provider-managed Foundry fields.
+The scheduled check will fail until those predictions are resolved; it must not
+be interpreted as a clean baseline.
 
 Before approving `shared`, inspect the full what-if privately with an authorised
 Azure identity. Use the run ID, attempt and full source SHA from the pending

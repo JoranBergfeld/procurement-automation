@@ -14,6 +14,12 @@ names are an adoption guard, not a new naming convention;
 [#155](https://github.com/JoranBergfeld/procurement-automation/issues/155)
 owns the naming and recreation plan.
 
+The templates use the interim cost-center and owner defaults from
+[#156](https://github.com/JoranBergfeld/procurement-automation/issues/156).
+Shared-resource overrides go in each reviewed manifest target's `costCenter`
+and `owner` parameters so the values are bound to the attested bundle. The
+protected variables used by application promotion do not override this bundle.
+
 The owner dispatches the `shared` target of the existing attested-promotion
 workflow from `main`. The already-protected `build` environment approves a
 compiled bundle. GitHub provenance and an SPDX SBOM are attested for its exact
@@ -33,9 +39,10 @@ avoids giving a workflow RBAC-administrator rights, but leaves access changes
 outside the pipeline until the owner decides otherwise.
 
 An independent preview identity runs what-if on same-repository pull requests
-and on a daily schedule. Fork pull requests fail explicitly because untrusted
-fork code must not receive the Azure identity. A failure or an ARM-predicted
-change is reported in the check and its artifact; the workflow never deploys.
+that change infrastructure or the shared workflows and on a daily schedule.
+Fork pull requests in that scope fail explicitly because untrusted fork code
+must not receive the Azure identity. A failure or an ARM-predicted change is
+reported in the check and its artifact; the workflow never deploys.
 The preview identity must not have resource-write or registry data access.
 The protected held-out registry and its custody identity are not managed by
 this pipeline, even though they share a resource group with the image registry.
@@ -75,7 +82,10 @@ to run unattended. The preview identity can read shared-resource metadata from
 same-repository pull-request code, so these branches are a trust boundary.
 Set the environment variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and
 `AZURE_SUBSCRIPTION_ID` separately in each environment; the client IDs must be
-the corresponding identities, not repository-wide fallback variables.
+the corresponding identities, not repository-wide fallback variables. GitHub
+can fall back to repository variables when environment variables are absent,
+so the owner must verify the scopes. The release rejects identical preview and
+deploy client IDs before signing in, but cannot verify their Azure grants.
 
 Grant the following at **each** of
 `rg-procurement-shared-synthetic`, `rg-procurement-evidence-synthetic` and
@@ -121,13 +131,15 @@ that these resources can be changed **only** by this pipeline is not enforced.
   Foundry account `aif-procurement-syn-sgr7pk` in Sweden Central. The product
   `gpt-4.1-mini` and judge `oracle-judge-gpt-6-1-sol` deployments were both
   `DataZoneStandard`; the Global Standard persona is on a different account.
-- Azure what-if against the compiled bundle targeted the existing names.
-  Evidence registry was `NoChange`; the image registry predicted changes to
-  `properties.encryption` and `properties.networkRuleBypassAllowedForTasks`.
-  Foundry predicted removal of provider-returned project/account metadata and
-  `properties.currentCapacity`. No registry task was listed. These predictions
-  are not proof that a deployment is safe; the owner must inspect the full
-  what-if and decide before approval. Two successive plans matched.
+- Azure what-if against the compiled bundle targeted the existing names. Before
+  the cost-tag change from #156, two plans matched and the evidence registry
+  was `NoChange`. After merging that change, two fresh plans matched and
+  predicted cost-center and owner tags on both registries and Foundry resources.
+  They also predicted changes to the image registry's `properties.encryption` and
+  `properties.networkRuleBypassAllowedForTasks`, removal of provider-returned
+  Foundry project/account metadata and `properties.currentCapacity`. No
+  registry task was listed. These predictions are not proof that a deployment
+  is safe; the owner must inspect the full what-if and decide before approval.
 - The scheduled drift job reports those predicted differences and therefore
   fails on the current baseline. ARM can report default or read-only values as
   deletions; none is silently suppressed. A failing check does not by itself

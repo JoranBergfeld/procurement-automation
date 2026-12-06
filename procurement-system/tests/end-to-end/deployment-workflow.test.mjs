@@ -217,12 +217,35 @@ test("shared resources use a signed bundle, an owner-reviewed plan, and a distin
     }
   }
   assert.deepEqual(release.jobs["shared-deploy"].needs, ["shared-plan"]);
+  assert.equal(release.jobs["shared-plan"].outputs.preview_client_id, "${{ steps.identity.outputs.client_id }}");
+  const identityGuard = release.jobs["shared-deploy"].steps.findIndex((step) =>
+    step.name === "Require separate preview and deployment identities");
+  assert.ok(identityGuard >= 0 && identityGuard < release.jobs["shared-deploy"].steps.findIndex((step) =>
+    step.uses?.startsWith("azure/login@")));
+  assert.match(release.jobs["shared-deploy"].steps[identityGuard].run, /\$\{PREVIEW_CLIENT_ID,,\}.*!=.*\$\{DEPLOY_CLIENT_ID,,\}/);
   assert.match(release.jobs["shared-deploy"].steps.at(-1).run, /apply[\s\S]*--approved-plan/);
+});
+
+test("shared deployment rejects matching or invalid Azure client IDs", () => {
+  const deploy = workflow("attested-promotion").jobs["shared-deploy"];
+  const guard = deploy.steps.find((step) => step.name === "Require separate preview and deployment identities").run;
+  const preview = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+  for (const [candidate, expected] of [
+    ["bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", 0],
+    [preview, 1], [preview.toUpperCase(), 1], ["", 1], ["not-a-uuid", 1],
+  ]) {
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", guard], {
+      encoding: "utf8", env: { ...process.env, PREVIEW_CLIENT_ID: preview, DEPLOY_CLIENT_ID: candidate },
+    });
+    assert.equal(result.status, expected, result.stderr || result.error?.message);
+  }
 });
 
 test("pull requests and scheduled drift use the preview identity, never the deploy identity", () => {
   const preview = workflow("shared-resource-what-if");
   assert.ok(Object.hasOwn(preview.on, "pull_request") && Object.hasOwn(preview.on, "schedule"));
+  assert.ok(preview.on.pull_request.paths.includes("procurement-system/infrastructure/**"));
+  assert.ok(preview.on.pull_request.paths.includes("procurement-system/scripts/shared-resources.mjs"));
   assert.match(preview.jobs["fork-preview-unavailable"].steps[0].run, /exit 1/);
   assert.match(preview.jobs["preview-preflight"].steps[0].run, /environments\/shared-preview/);
   const job = preview.jobs["what-if"];

@@ -167,6 +167,8 @@ jobs:
     needs: [build-shared]
     runs-on: ubuntu-latest
     environment: shared-preview
+    outputs:
+      preview_client_id: ${{ steps.identity.outputs.client_id }}
     permissions:
       contents: read
       id-token: write
@@ -195,6 +197,15 @@ jobs:
             --predicate-type https://spdx.dev/Document/v2.3
           mkdir "$RUNNER_TEMP/shared-bundle"
           tar -xf "$archive" -C "$RUNNER_TEMP/shared-bundle" --no-same-owner
+      - name: Record the preview identity
+        id: identity
+        env:
+          CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+        run: |
+          [[ "$CLIENT_ID" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]] || {
+            echo "::error::shared-preview must have a valid Azure client ID"; exit 1;
+          }
+          printf 'client_id=%s\n' "$CLIENT_ID" >> "$GITHUB_OUTPUT"
       - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -248,6 +259,16 @@ jobs:
             --predicate-type https://spdx.dev/Document/v2.3
           mkdir "$RUNNER_TEMP/shared-bundle"
           tar -xf "$archive" -C "$RUNNER_TEMP/shared-bundle" --no-same-owner
+      - name: Require separate preview and deployment identities
+        env:
+          PREVIEW_CLIENT_ID: ${{ needs.shared-plan.outputs.preview_client_id }}
+          DEPLOY_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+        run: |
+          uuid='^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$'
+          [[ "$PREVIEW_CLIENT_ID" =~ $uuid && "$DEPLOY_CLIENT_ID" =~ $uuid &&
+             "${PREVIEW_CLIENT_ID,,}" != "${DEPLOY_CLIENT_ID,,}" ]] || {
+            echo "::error::shared and shared-preview require different Azure client IDs"; exit 1;
+          }
       - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}

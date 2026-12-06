@@ -2,6 +2,11 @@ name: Shared-resource what-if and drift
 
 on:
   pull_request:
+    paths:
+      - ".github/workflows/attested-promotion.yml"
+      - ".github/workflows/shared-resource-what-if.yml"
+      - "procurement-system/infrastructure/**"
+      - "procurement-system/scripts/shared-resources.mjs"
   schedule:
     - cron: "37 4 * * *"
   workflow_dispatch:
