@@ -18,6 +18,11 @@ The advisory qualification report only ever saw self-reported counts, so it alwa
 - `qualified` is always `false`. The product owner's decision and any administrator override are recorded and shown beside the result; they never change it and never waive guardrails.
 - The agent runtime does not read qualification reports or held-out results. The only product code that touches the held-out lane is a test-side adapter that receives journey steps and reads the audit export.
 
+## Held-out variants of campaign scenarios (added 2026-12-06)
+
+The held-out lane needed journeys for scenario groups other than case creation, and those journeys and their observation logic live in the campaign scenario modules. A product-side bridge, `src/campaign/held-out-variant.ts`, runs a private variant of a public scenario: the variant document supplies other step arguments for some stages, and everything else (actors, operations, read-only observers) comes from the registered base scenario. The variant never carries checks or expected values, cannot add observations, and runs only under the local simulation. It is built against scenario definitions, not their internals, so it follows changes to the modules.
+
+Limits: variation is confined to step arguments within the seeded fixtures; the observers are the public scenario's, so a variant whose evidence the public observer does not look for stays inconclusive; and the product code that runs the variant sits in the same job that can read the private cases.
 ## Consequences
 
 - A report can now say what the protected run found for a group, instead of only that evidence is missing.

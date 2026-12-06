@@ -40,6 +40,10 @@ param foundryModelVersion string = '2025-04-14'
 @description('Login server of the protected campaign evidence registry (evidence-registry.bicep). Without it the campaign job refuses to run: a campaign without preserved evidence is not run.')
 param evidenceRegistryLoginServer string = 'crprocevidysek22kr.azurecr.io'
 
+@description('datastore provisions everything except the application revisions and the journey and campaign jobs, so the release can migrate the schema (and wait for geo-replication) before any revision of it exists; application then deploys the revisions. A manual provision deploys everything.')
+@allowed(['datastore', 'application'])
+param deploymentPhase string = 'application'
+
 @secure()
 @minLength(32)
 @metadata({ azd: { type: 'generate', config: { length: 48, noSpecial: true } } })
@@ -99,6 +103,7 @@ module environment 'modules/environment.bicep' = {
     registryLoginServer: imageRegistry == registry.properties.loginServer ? registry.properties.loginServer : fail('imageReference must come from the configured container registry')
     agentVersion: agentVersion
     minReplicas: minReplicas
+    deployApplication: deploymentPhase == 'application'
     runtimeIdentityId: identities.outputs.runtimeIdentityId
     runtimePrincipalId: identities.outputs.runtimePrincipalId
     runtimeClientId: identities.outputs.runtimeClientId

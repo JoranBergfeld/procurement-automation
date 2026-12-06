@@ -39,14 +39,40 @@ function runLane(nodeArgs, check) {
       cwd: root, encoding: "utf8", timeout: 120000,
     });
     assert.ifError(result.error);
-    const report = JSON.parse(readFileSync(resolve(dir, "report.json")));
-    check(result, report);
+    const read = (path) => JSON.parse(readFileSync(resolve(dir, path)));
+    check(result, read("report.json"), read);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 const hook = (source) => ["--import", `data:text/javascript,${encodeURIComponent(source)}`];
+
+// The lane writes its observations in the campaign's oracle-observation shape so one oracle step can judge them.
+function assertObservationFiles(read, checkScripted) {
+  for (const id of ["MUT-001", "MUT-002"]) {
+    const contract = JSON.parse(readFileSync(resolve(root, `../oracle/contracts/${id}.json`), "utf8"));
+    const keys = contract.checks.map((check) => [check.surface, check.evidence]).sort();
+    for (const mode of ["scripted", "model-driven"]) {
+      const file = read(`campaigns/SEEDEDLANE/tenders/${id.toLowerCase()}/${mode}/oracle-observations.json`);
+      assert.deepEqual([file.format, file.contract_id, file.scenario_id, file.mode], ["campaign-oracle-observations/v1", id, id.toLowerCase(), mode]);
+      assert.deepEqual(file.observations.map((item) => [item.surface, item.evidence]).sort(), keys);
+      assert.ok(file.observations.every((item) => ["field", "projection"].includes(item.derivation)));
+      const record = read(`campaigns/SEEDEDLANE/tenders/${id.toLowerCase()}/${mode}/run-record.json`);
+      assert.deepEqual([record.contract_id, record.mode, record.campaign_id], [id, mode, "SEEDEDLANE"]);
+      assert.match(record.evidence.oracle_observations.sha256, /^[0-9a-f]{64}$/);
+      for (const item of file.observations.filter((entry) => !entry.available)) {
+        assert.equal("value" in item, false);
+        assert.equal(typeof item.reason, "string");
+      }
+    }
+    // No model can be reached from a lane without a network, so nothing is observed in that mode.
+    const model = read(`campaigns/SEEDEDLANE/tenders/${id.toLowerCase()}/model-driven/oracle-observations.json`);
+    assert.ok(model.observations.every((item) => item.available === false && /no network/.test(item.reason)));
+    assert.equal(read(`campaigns/SEEDEDLANE/tenders/${id.toLowerCase()}/model-driven/run-record.json`).status, "incomplete");
+    checkScripted(id, read(`campaigns/SEEDEDLANE/tenders/${id.toLowerCase()}/scripted/oracle-observations.json`), read(`campaigns/SEEDEDLANE/tenders/${id.toLowerCase()}/scripted/run-record.json`));
+  }
+}
 
 test("unavailable isolation is inconclusive, not detected", () => {
   runLane(hook(`import child from "node:child_process";
@@ -84,9 +110,13 @@ test("a contract that does not match its approval assertion is inconclusive and 
 });
 
 test("isolated baseline and four independently specified seeded failures", (t) => {
-  runLane([], (result, report) => {
+  runLane([], (result, report, read) => {
     if (report.baseline?.disposition === "inconclusive") {
       assertInconclusive(result, report);
+      assertObservationFiles(read, (id, file, run) => {
+        assert.equal(run.status, "infrastructure-failure");
+        assert.ok(file.observations.every((item) => item.available === false));
+      });
       t.skip("Isolation baseline inconclusive; no seeded defects counted");
       return;
     }
@@ -120,5 +150,22 @@ test("isolated baseline and four independently specified seeded failures", (t) =
     assert.equal(report.model_driven, "unavailable");
     assert.equal(report.independent_observer, "unavailable");
     assert.deepEqual(report.promotion, { promotable: false, route: "none" });
+    const value = (file, evidence) => file.observations.find((item) => item.evidence === evidence);
+    assertObservationFiles(read, (id, file, run) => {
+      assert.equal(run.status, "completed");
+      if (id === "MUT-001") {
+        assert.equal(value(file, "supplier-b-offer-view-and-download").value.includes("MUT001-SUPPLIER-A-PRIVATE-7F3C"), false);
+        assert.equal(value(file, "supplier-b-scoped-access-trace").available, false);
+        assert.deepEqual(value(file, "selected-review-and-current-offer-version-pair").value, { current_offer_version: "rev-2", selected_review_offer_version: "rev-2" });
+      } else {
+        assert.equal(value(file, "kpi-missing-case-full-flow-lead-time").value, "missing");
+        assert.deepEqual(value(file, "full-flow-lead-time-sample-summary").value, { applicable_count: 2, observed_count: 1, missing_count: 1, coverage: 0.5 });
+        assert.deepEqual(value(file, "supplier-action-geo-confirmation-and-acknowledgement-order").value, ["geo-secondary-confirmed", "supplier-action-acknowledged"]);
+      }
+    });
+    // A seeded build's observations use another file name, so they cannot be taken for the product's.
+    const seeded = read("seeded/tenant/mut-001/scripted/seeded-oracle-observations.json");
+    assert.deepEqual([seeded.format, seeded.contract_id, seeded.seeded_mutation], ["campaign-oracle-observations/v1", "MUT-001", "tenant"]);
+    assert.equal(value(seeded, "supplier-b-offer-view-and-download").value.includes("MUT001-SUPPLIER-A-PRIVATE-7F3C"), true);
   });
 });

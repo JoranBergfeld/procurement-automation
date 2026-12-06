@@ -37,3 +37,13 @@ Assumptions behind using a second model to judge qualitative rubric checks, and 
 - **Uncertainty:** the oracle takes `campaign_profile` and `environment_profile` from the run record, which the campaign writes.
 - **Impact if false:** a contract is judged where its fixture precondition does not hold, or skipped where it does.
 - **Validation owner:** repository owner. **Trigger:** any change to the environments or to the campaign's profiles.
+
+## 5. The campaign runner's control records describe faults that really happened
+
+- **Status:** conditional; not verifiable by the oracle.
+- **Assumption:** a run under `controls/` whose record says the campaign runner applied `withhold-observations`, `stop-after-first-stage` or `model-endpoint-unavailable` is a run in which that fault really occurred: the observations were not read, the journey was stopped, a real request to an unreachable endpoint failed.
+- **Why it matters:** MATCH-002 is judged on how the oracle's comparison classifies these control pairs.
+- **Evidence:** the campaign session's description of its runner (2026-12-06). The oracle checks only that the record names the runner as the one that applied the fault and that the preserved runs show the resulting state.
+- **Uncertainty:** the oracle cannot tell a real failed request from a stand-in error, and the control records are written by product-side code. No control evidence from a real campaign had been judged when this was written.
+- **Impact if false:** MATCH-002 is reported as passed on records that do not represent the conditions the contract names. The verdict is labelled a self-check of the harness and is not independent evidence in either case.
+- **Validation owner:** repository owner. **Trigger:** review of the campaign runner's control code and its tests before a MATCH-002 result is relied on.

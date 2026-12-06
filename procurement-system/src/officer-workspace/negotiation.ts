@@ -32,7 +32,8 @@ export type NegotiationCheck =
   | NegotiationBlock;
 
 export const NEGOTIATION_POSITION_ACTION = "propose-negotiation-position";
-const NEGOTIATION_SCOPE = ["proposed-negotiation", "dependent-work"];
+// One scope item, in the words a reviewer reads in the queue: the blocked step and whatever depends on it.
+const NEGOTIATION_SCOPE = ["proposed negotiation and dependent work"];
 const LEGAL_STATUS = "synthetic-policy-pending-legal-review";
 export const negotiationCasePattern = "(SYN-LIMIT-00[12]|SYN-NEG-10[123])";
 const casePattern = negotiationCasePattern;
@@ -564,7 +565,7 @@ export async function handleNegotiation(
     }
     return true;
   }
-  const gatewayPath = new RegExp(`^/gateway/(?:v1/)?cases/${casePattern}/negotiation$`).exec(url.pathname);
+  const gatewayPath = new RegExp(`^/gateway/(?:v1/)?cases/${casePattern}/(negotiation|correspondence)$`).exec(url.pathname);
   if (gatewayPath) {
     const header = req.headers["x-mock-xroad-token"];
     const member = typeof header === "string" ? gatewayMember(header) : undefined;
@@ -574,7 +575,9 @@ export async function handleNegotiation(
     } else if (req.method !== "GET") {
       json(res, 405, { status: "method-not-allowed" });
     } else {
-      json(res, 200, { messages: messagesFor(db, gatewayPath[1], member), gateway_trace: { member, authorization: "allowed" } });
+      json(res, 200, { ...(gatewayPath[2] === "negotiation" ? { messages: messagesFor(db, gatewayPath[1], member) }
+        : { case_id: gatewayPath[1], ...supplierCorrespondence(db, gatewayPath[1], member) }),
+        gateway_trace: { member, authorization: "allowed" } });
     }
     return true;
   }

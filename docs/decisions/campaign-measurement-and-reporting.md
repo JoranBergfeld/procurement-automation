@@ -26,6 +26,12 @@ The six reporting contracts (KPI-001, KPI-002, OUTCOME-001, OUTCOME-002, VALUE-0
 11. **Outcome and business-case journeys are inspections.** OUTCOME-001/002 and VALUE-001/002 describe reviewing planted registers. The actor reads the report; the observations do not depend on what the actor does, so the two modes observe the same values.
 12. **Contract views take their shape from the contract and their values from the calculators.** `src/reporting/contract-views.ts` serves each contract's `kpi-view` and `audit-export` at `/reporting/contract-views/<contract>/<surface>`. Field names, and which fields appear, follow the contract's view. No expected value is copied. A pass therefore shows that the computed values agree with the independently calculated ones. It does not show that the view's shape was arrived at independently.
 13. **Attribution has one statement.** The business-case finance section now reports attribution as "not established" when a comparable comparator exists and "unknown" otherwise, the same as the comparison section. Before, finance always said "unknown", which contradicted contract VALUE-001. Returns stay unknown in both cases.
+14. **Observations follow the oracle's evidence conventions.** After the custody ruling on state projections, the views were audited:
+    - Statuses in the KPI-002 rows and audit states are now the ones the product writes to its unit-metric rows; the view no longer derives them itself.
+    - Source event identifiers are reported in the order the product's audit export records them. The planted guardrail register now lists its checks in the order the contract's fixture describes, so the view does no regrouping.
+    - Three projections remain, each emitting its phrase only on positive evidence: the two KPI-002 "not-applicable" statuses and the VALUE-001 `forecast_or_selected_target` flag, which is unavailable when the report does not say enough.
+    - Fields that appear only in some states are shape rules taken from the contracts' views. `tests/end-to-end/contract-views.test.mjs` shows another state for each projection and shape rule.
+    - Several checks observe product constants (`compliance_assessment`, `roi`, `payback`, `npv`, the "not cash" flags). They show the product makes no such claim and cannot fail unless the product changes.
 
 ## Context
 
@@ -38,14 +44,14 @@ The existing reports used closed fictional fixtures and stated that a future ada
 - The award stage of a run uses seeded review-tender offers, not the offers submitted in the same run. Competition counts and award records therefore describe different offers, and the reports say so.
 - Campaign figures have no oracle contract. They are checked by a separately written SQL recompute, which is not independent evidence. See [Fabric KPI reporting](fabric-kpi-reporting.md).
 - The reports measure the synthetic system's behaviour. They are not measurements of Estonian procurement.
-- Judged locally by the repository's oracle on 2026-12-05, in both modes: OUTCOME-001 6 of 6 checks pass, OUTCOME-002 6 of 6, VALUE-001 7 of 7, VALUE-002 7 of 7, KPI-001 2 of 3 and KPI-002 5 of 6. The two failing checks are the KPI workflow roll-ups. Their values are numerically equal to the contract's. They fail because the oracle compares JSON text, the KPI contracts write whole numbers as floats (`78.0`), and an observation file written by Node holds `78`. The same typing means the forbidden KPI checks that expect `0.0`, `24.0` or `48.0` could not detect a regression through this path. Fixing that needs a change to the campaign's oracle step or a reissued contract; neither is made here.
+- Judged by the oracle's campaign step (`python -m oracle.campaign`, profile `ci-local`) on 2026-12-06, in both modes: all six contracts pass (KPI-001 3 of 3 checks, KPI-002 6 of 6, OUTCOME-001 6 of 6, OUTCOME-002 6 of 6, VALUE-001 7 of 7, VALUE-002 7 of 7). An earlier run failed the two KPI roll-up checks only because the oracle compared `78` and `78.0` as text; the oracle now compares numbers by value.
+- The scenario module declares each observation's derivation. Four evidence items are declared as projections: the KPI-001 population, the KPI-002 roll-ups, the OUTCOME-002 guardrail summary and the VALUE-001 planning assumptions. The rest are fields.
 - A local oracle run is a cross-check on unprotected evidence. It is not acceptance of a ticket.
 
 ## Open questions
 
 - The deployed campaign's export has not been processed yet. Owner: coordinator session; trigger: the campaign export exists.
 - Contract acceptance for KPI-001/002, OUTCOME-001/002 and VALUE-001/002 needs journeys run in the deployed environment with real models and independently protected evidence. The local runs used a stand-in for the model-driven actor.
-- How the oracle step should treat `78` against `78.0`. Owner: campaign session and the contract owner.
 - See the [campaign measurement assumptions](../assumptions/campaign-measurement.md).
 
 ## Sources

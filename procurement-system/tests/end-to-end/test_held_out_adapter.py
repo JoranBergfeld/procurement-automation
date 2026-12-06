@@ -32,6 +32,32 @@ class HeldOutAdapterTests(unittest.TestCase):
         with adapter.open_journey("CASE-001", {"setup": [CREATE], "context": CONTEXT}, {}) as journey:
             self.assertEqual(journey.observe("audit-export", "case.creation.actor_id"), "officer-case-001")
 
+    def test_a_campaign_variant_runs_through_the_bridge_and_is_observed_by_the_base_scenarios_observers(self):
+        # A public sample variant of the CASE-001 worked example; real held-out variants are private.
+        stages = [{"stage": "create-correct-approve", "steps": [
+            {"operation": "create_case_with_prepared_draft",
+             "args": {"reference": "CASE-001-SYNTHETIC", "need": "30 sample folders adapter-test-need", "draft_quantity": "25"}},
+            {"operation": "correct_requirements",
+             "args": {"reference": "CASE-001-SYNTHETIC", "quantity": "30", "description": "Thirty sample folders"}},
+        ]}]
+        context = {"runner": "campaign", "base_scenario_id": "case-001"}
+        with adapter.open_journey("CASE-001", {"setup": [], "context": context}, {}) as journey:
+            self.assertIsNone(journey.observe("audit-export", "requirements.status"))
+            journey.actor("officer-portal", stages)
+            self.assertEqual(journey.observe("audit-export", "requirements.version.CASE-001-REQ-V1.quantity"), 25)
+            self.assertEqual(journey.observe("audit-export", "requirements.version.CASE-001-REQ-V2.quantity"), 30)
+            self.assertEqual(journey.observe("audit-export", "requirements.status"), "draft")
+            self.assertIsNone(journey.observe("officer-portal", "requirements.status"))
+
+    def test_a_campaign_variant_the_bridge_rejects_is_an_infrastructure_failure(self):
+        context = {"runner": "campaign", "base_scenario_id": "case-001"}
+        with adapter.open_journey("CASE-001", {"setup": [], "context": context}, {}) as journey:
+            with self.assertRaises(InfrastructureFailure):
+                journey.actor("officer-portal", [{"stage": "no-such-stage", "steps": []}])
+        with self.assertRaises(InfrastructureFailure):
+            with adapter.open_journey("CASE-001", {"setup": [], "context": {"runner": "campaign"}}, {}):
+                pass
+
     def test_unsupported_scenario_missing_context_and_unreachable_target_are_infrastructure_failures(self):
         for base_scenario, journey, config in (
             ("AWARD-001", {"setup": [], "context": CONTEXT}, {}),

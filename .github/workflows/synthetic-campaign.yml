@@ -55,6 +55,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     timeout-minutes: 300
+    env:
+      # AWARD-001's fixture tender keeps its submission window open this long after seeding; the deployed profile uses the product default.
+      SYNTHETIC_SUBMISSION_WINDOW_SECONDS: "240"
     permissions:
       contents: read
       id-token: write

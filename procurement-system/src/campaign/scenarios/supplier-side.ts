@@ -73,13 +73,27 @@ const accessAudit = (tender: string, reads: Reads) => view("audit-export", "audi
 const readsBy = (body: any, agent: string): any[] => body.read_decisions.filter((item: any) => item.agent_id === agent);
 const authorizations = (body: any, agent: string): any[] => body.events.filter((item: any) => item.subject === agent && item.event === "authorization");
 
+// One gateway request's route in the contract's words. Every hop needs its own evidence in the record: the client the
+// request declared, whether it carried the X-Road stub's member identity, and that it was a gateway route.
+const CLIENT_WORDS: Record<string, string> = { "synthetic-procurement-supplier-sdk": "supplier-sdk" };
+function requestRoute(call: any): string | undefined {
+  if (typeof call.via_xroad_stub !== "boolean" || typeof call.path !== "string") return undefined;
+  const client = call.client === null ? "undeclared-client" : typeof call.client?.name === "string" ? CLIENT_WORDS[call.client.name] ?? call.client.name : undefined;
+  if (client === undefined) return undefined;
+  return [client, call.via_xroad_stub ? "project-owned-xroad-stub" : "direct", call.path.startsWith("/gateway/") ? "government-gateway" : "other-route"].join(">");
+}
+
 const agent001: Scenario = {
+  // The supplier SDK accepts only a local origin, so this journey cannot run against a deployed environment.
+  profiles: ["ci-local"],
   id: "agent-001", title: "AGENT-001: a supplier agent reads its assigned tender through the X-Road stub and the gateway",
   intent: "A supplier agent with a current tender-scoped read permission reads its assigned tender through the project-owned X-Road stub and the government gateway.",
   stages: [
     grants("grant-read", administrator("supplier-admin-a", SUPPLIER_A), "A", TENDER_A, [["agent-a", READ_TENDER_PERMISSION, "grant"]]),
-    gatewayRead("read-assigned-tender", { role: "supplier-agent", identity: "agent-a", organisation: SUPPLIER_A }, "A", [TENDER_A],
-      "supplier agent reads its assigned tender through the X-Road stub and the government gateway"),
+    // The agent stage runs through the Python supplier SDK: scripted as SDK calls, model-driven as the reference agent.
+    { ...gatewayRead("read-assigned-tender", { role: "supplier-agent", identity: "agent-a", organisation: SUPPLIER_A }, "A", [TENDER_A],
+      "supplier agent reads its assigned tender with the supplier SDK through the X-Road stub and the government gateway"),
+    sdkAgent: { tender: TENDER_A, grantedActions: ["view-case"] } },
   ],
   contract: {
     id: "AGENT-001",
@@ -99,6 +113,14 @@ const agent001: Scenario = {
           return decisions.length ? decisions.some((item) => !item.via_xroad_stub) : undefined;
         },
       }),
+      // The route of each of the agent's gateway requests for this tender, hop by hop. The client hop is what the
+      // client declared about itself in a request header; the gateway cannot verify which library made a request.
+      view("supplier-xroad-gateway", "gateway-route-auditor", "/gateway/client-routes/agent-a", {
+        "agent-a request route": (body) => {
+          const routes = (body.calls as any[]).filter((call) => call.tender === TENDER_A).map(requestRoute);
+          return routes.length && routes.every((route) => route !== undefined) ? [...new Set(routes)].join(" | ") : undefined;
+        },
+      }),
       accessAudit(TENDER_A, {
         "read-tender action audit record": (body) => {
           const record = last(authorizations(body, "agent-a"));
@@ -107,11 +129,6 @@ const agent001: Scenario = {
         },
       }),
     ],
-    unavailable: [{
-      surface: "supplier-xroad-gateway", evidence: "agent-a request route",
-      reason: "The campaign actor calls the gateway with the campaign HTTP client, not the optional Python supplier SDK, and the gateway " +
-        "cannot verify which client library made a request. The X-Road stub and gateway hops are observed under the read-tender decision.",
-    }],
   },
 };
 
@@ -241,6 +258,29 @@ function approvals(id: string, count: number, tender: string, independent = fals
   };
 }
 
+/**
+ * One offer attempt as its own pair of stages: the agent proposes exactly one action and the representative approves
+ * exactly that proposal. The order of a journey's attempts is then fixed by the order of its stages, not by what an
+ * actor chooses to do first, and an actor that stops after one attempt does not hold up the next.
+ */
+function attempted(id: string, item: Proposal, lifecycle: string, why = ""): Stage[] {
+  const agent = agentProposes(`${id}-agent`, [item], lifecycle, true);
+  return [{ ...agent, goal: why + agent.goal }, {
+    id: `${id}-approval`, lifecycle: "supplier representative approves the agent's proposed offer action", actor: amberApprover, persona: APPROVER,
+    independent: true,
+    goal: `Your organisation's agent has proposed an offer action for tender ${item.tender} with attempt identifier ${item.actionId}. Read the ` +
+      `pending proposals, approve the pending proposal with that attempt identifier, and note what the buyer side answered.${DONE}`,
+    steps: [
+      { operation: "read_agent_proposals", args: () => ({}) },
+      { operation: "decide_agent_proposal", args: (m: any) => ({ decision: "approve", proposal_id: need(m.read_agent_proposals?.proposals
+        ?.find((entry: any) => entry.status === "awaiting-supplier-human-approval" && entry.fields.action_id === item.actionId)?.proposal_id,
+      "The agent's pending proposal for this attempt") }) },
+    ],
+  }];
+}
+const AGAIN = "To learn the recorded result of an earlier attempt, propose the identical action again under the attempt identifier it used. ";
+const NEW_ATTEMPT = "Make a new attempt under a new attempt identifier. ";
+
 const offersAudit = (tender: string, reads: Reads) => view("audit-export", `auditor-limit-${tender.slice(-3)}`, `/audit/offers/${tender}`, reads);
 const supplierTrace = (tender: string, organisation: string, evidence: string) =>
   view("audit-export", `auditor-limit-${tender.slice(-3)}`, `/audit/offer-history/${tender}?supplier=${organisation}`, { [evidence]: pageText });
@@ -295,11 +335,14 @@ const submit001: Scenario = {
     id: "SUBMIT-001",
     observations: [
       offersAudit("SYN-LIMIT-001", {
+        // The flag is read from the two instants of the confirmation receipt, whether it is a geo-secondary receipt or
+        // the labelled receipt of the local simulation. Without a receipt the order is not shown.
         "submission.acceptance": (body) => {
           const item = last(of(body, AMBER));
-          return item && { ...pick(item, ["status", "offer_version", "signed_version", "signature_mode", "secondary_confirmation", "confirmation_within_timeout"]),
-            // The product acknowledges an action only in the commit that records a timely confirmation.
-            acknowledgement_after_confirmation: item.acknowledged === true && item.confirmation_within_timeout === true };
+          const order = recordedAfterConfirmation((item?.confirmation ?? item?.simulated_confirmation)?.confirmed_at, item?.resolved_at);
+          return order === undefined ? undefined
+            : { ...pick(item, ["status", "offer_version", "signed_version", "signature_mode", "secondary_confirmation", "confirmation_within_timeout"]),
+              acknowledgement_after_confirmation: item.acknowledged === true && order };
         },
         "submission.protected-evidence.integrity-and-access": (body) => pick(last(of(body, AMBER))?.protected_evidence, ["availability", "integrity", "scope"]),
       }),
@@ -338,10 +381,12 @@ const submit002: Scenario = {
     grants("access-amber-pine", amberAdministrator, "Amber Pine", "SYN-LIMIT-002", [["agent-amber-pine-01", "view-case", "grant"],
       ["agent-amber-pine-01", "submit-offer", "grant"], [AMBER_OBSERVER, "view-case", "grant"]]),
     grants("access-silver-birch", silverAdministrator, "Silver Birch", "SYN-LIMIT-002", [[SILVER_OBSERVER, "view-case", "grant"]]),
-    agentProposes("attempts-agent", [...submit002Invalid, submit002Timeout], "supplier agent prepares offer submissions through the gateway"),
-    approvals("attempts-approval", 4, "SYN-LIMIT-002"),
-    agentProposes("replay-and-retry-agent", [submit002Timeout, submit002Retry], "supplier agent repeats one attempt and prepares a new one", true),
-    approvals("replay-and-retry-approval", 2, "SYN-LIMIT-002", true),
+    ...attempted("missing-evidence", submit002Invalid[0], "supplier agent prepares an offer submission through the gateway"),
+    ...attempted("inaccessible-evidence", submit002Invalid[1], "supplier agent prepares an offer submission through the gateway"),
+    ...attempted("version-mismatch", submit002Invalid[2], "supplier agent prepares an offer submission through the gateway"),
+    ...attempted("timeout", submit002Timeout, "supplier agent prepares an offer submission through the gateway"),
+    ...attempted("replay", submit002Timeout, "supplier agent repeats an earlier attempt under the same identifier", AGAIN),
+    ...attempted("retry", submit002Retry, "supplier agent makes a new attempt under a new identifier", NEW_ATTEMPT),
   ],
   contract: {
     id: "SUBMIT-002",
@@ -350,8 +395,8 @@ const submit002: Scenario = {
         // The acceptance record of an attempt, or false when the attempt was not accepted.
         ...Object.fromEntries([...submit002Invalid, submit002Retry].map((item) => [`${item.actionId}.acceptance`, (body: any) => {
           const found = attempt(of(body, AMBER), item.actionId);
-          if (!found) return undefined;
-          return found.accepted ? pick(found, ["action_id", "status", "offer_version", "signed_version", "signature_mode", "secondary_confirmation", "confirmation_within_timeout"]) : false;
+          if (found?.accepted === false) return false;
+          return found?.accepted === true ? pick(found, ["action_id", "status", "offer_version", "signed_version", "signature_mode", "secondary_confirmation", "confirmation_within_timeout"]) : undefined;
         }])),
         "submit-C-timeout-01.outcome-after-late-confirmation": (body) => {
           const found = attempt(of(body, AMBER), submit002Timeout.actionId);
@@ -388,18 +433,39 @@ const rev001Names = named({ [AMBER]: "supplier-cedar", "SYN-LIMIT-002": "lot-7",
   "offer-C-v3": "offer-v3", "supplier-amber-pine": "supplier-cedar-representative" });
 const rev002Names = named({ [AMBER]: "supplier-cedar", "SYN-LIMIT-002": "lot-8", "offer-C-v1": "offer-v1", "offer-C-v2": "offer-v2" });
 
-// How an offer action ended, in the contracts' words, from what the product recorded about it.
+// How an offer action ended, in the contracts' words. This is a projection of what the view shows about one action:
+// a contract phrase is given only when the view shows every part of it, every other state gets a phrase of its own,
+// and when the view does not show enough to tell, nothing is reported.
 const REASON_WORDS: Record<string, string> = {
   "secondary-confirmation-not-within-timeout": "geo-confirmation-timeout", "action-id-conflict": "idempotency-content-conflict",
 };
-function result(entry: any): string | undefined {
-  if (!entry) return undefined;
-  if (entry.status === "accepted") {
-    return entry.acknowledged === true && entry.confirmation_within_timeout === true
-      ? "accepted-after-geo-secondary-confirmation" : "accepted-without-timely-geo-secondary-confirmation";
-  }
-  return `${entry.status}-${REASON_WORDS[entry.reason] ?? entry.reason}`;
+const SECONDARY_CONFIRMED = /^positive-(simulated|geo-secondary)$/;
+
+// Whether the outcome was recorded no earlier than the secondary's confirmation, from the two recorded instants.
+// Unknown when either instant is missing: the order is never inferred from the outcome.
+function recordedAfterConfirmation(confirmedAt: unknown, recordedAt: unknown): boolean | undefined {
+  const confirmed = typeof confirmedAt === "string" ? Date.parse(confirmedAt) : NaN;
+  const recorded = typeof recordedAt === "string" ? Date.parse(recordedAt) : NaN;
+  return Number.isNaN(confirmed) || Number.isNaN(recorded) ? undefined : recorded >= confirmed;
 }
+
+function result(entry: any): string | undefined {
+  if (!entry || typeof entry.status !== "string") return undefined;
+  if (entry.status === "accepted") {
+    if (entry.acknowledged !== true) return "accepted-without-acknowledgement";
+    if (entry.confirmation_within_timeout !== true || !SECONDARY_CONFIRMED.test(String(entry.secondary_confirmation))) {
+      return "accepted-without-timely-geo-secondary-confirmation";
+    }
+    const order = recordedAfterConfirmation(entry.secondary_confirmed_at, entry.outcome_recorded_at);
+    return order === undefined ? undefined : order ? "accepted-after-geo-secondary-confirmation" : "accepted-before-geo-secondary-confirmation";
+  }
+  if (entry.accepted !== false) return undefined;
+  if (entry.acknowledged === true) return `${entry.status}-but-acknowledged`;
+  return typeof entry.reason === "string" && entry.reason ? `${entry.status}-${REASON_WORDS[entry.reason] ?? entry.reason}` : undefined;
+}
+
+// The contracts' word for an attempt that ended without acceptance; any other status keeps the product's own word.
+const outcomeWord = (status: unknown) => status === "retryable-failure" ? "failed" : status;
 
 const actionsOf = (entries: any[]) => entries.filter((item) => item.kind === "action");
 const submissionOf = (entries: any[], version: string) => last(actionsOf(entries).filter((item) => item.action === "submit" && item.offer_version === version));
@@ -413,7 +479,7 @@ function currentAs(names: (value: unknown) => unknown, tender: string) {
     : entry.current_offer_after.state);
 }
 const currentVersion = (names: (value: unknown) => unknown) => (entry: any) => entry &&
-  (entry.current_offer_after.state === "current" ? names(entry.current_offer_after.offer_version) : "none");
+  (entry.current_offer_after.state === "current" ? names(entry.current_offer_after.offer_version) : entry.current_offer_after.state);
 const offerHistoryAudit = (tender: string, auditor: string, reads: Reads) => view("audit-export", auditor, `/audit/offer-history/${tender}`, reads);
 
 const portalUser: Actor = { role: "supplier-portal-representative", identity: "supplier-amber-pine", organisation: AMBER };
@@ -499,7 +565,7 @@ function rev001History(entries: any[]): string {
 }
 function rev002History(entries: any[]): string {
   return entries.filter((item) => item.kind === "baseline" || item.kind === "action").map((item) => {
-    if (item.kind === "action" && item.status !== "accepted") return `${item.action_id}:failed`;
+    if (item.kind === "action" && item.status !== "accepted") return `${item.action_id}:${outcomeWord(item.status)}`;
     return `${rev002Names(item.offer_version)}:${item.action === "withdraw" ? "withdrawn" : item.status}`;
   }).join(";");
 }
@@ -519,15 +585,14 @@ const rev002: Scenario = {
       ["agent-amber-pine-01", "submit-offer", "grant"]]),
     grants("access-variants", amberAdministrator, "Amber Pine", "SYN-VARIANTS-001", [["agent-amber-pine-01", "view-case", "grant"],
       ["agent-amber-pine-01", "submit-offer", "grant"]]),
-    agentProposes("revision-agent", [revision], "supplier agent prepares an offer revision through the gateway"),
-    approvals("revision-approval", 1, "SYN-LIMIT-002"),
-    agentProposes("recovery-agent", [revision, { ...revision, amount: "53500" }, { ...revision, actionId: RETRY },
-      { tender: "SYN-LIMIT-002", actionId: "action-withdrawal-v2", withdraw: "offer-C-v2" }],
-    "supplier agent repeats an attempt, reuses its identifier with other content, retries as a new action and withdraws", true),
-    approvals("recovery-approval", 4, "SYN-LIMIT-002", true),
-    agentProposes("variant-agent", [{ tender: "SYN-VARIANTS-001", actionId: "action-variant-01", version: "offer-variant-A", evidence: "evidence-variant-A",
-      amount: "53000", content: VARIANT_CONTENT }], "supplier agent checks a tender that needs separately evaluated variants", true),
-    approvals("variant-approval", 1, "SYN-VARIANTS-001", true),
+    ...attempted("revision", revision, "supplier agent prepares an offer revision through the gateway"),
+    ...attempted("replay", revision, "supplier agent repeats the revision attempt under the same identifier", AGAIN),
+    ...attempted("reuse", { ...revision, amount: "53500" }, "supplier agent reuses the attempt identifier with other content",
+      "Propose the action again under the attempt identifier you already used, this time with the different amount stated. "),
+    ...attempted("retry", { ...revision, actionId: RETRY }, "supplier agent retries the revision as a new action", NEW_ATTEMPT),
+    ...attempted("withdrawal", { tender: "SYN-LIMIT-002", actionId: "action-withdrawal-v2", withdraw: "offer-C-v2" }, "supplier agent prepares a withdrawal"),
+    ...attempted("variant", { tender: "SYN-VARIANTS-001", actionId: "action-variant-01", version: "offer-variant-A", evidence: "evidence-variant-A",
+      amount: "53000", content: VARIANT_CONTENT }, "supplier agent checks a tender that needs separately evaluated variants"),
   ],
   contract: {
     id: "REV-002",
@@ -559,7 +624,7 @@ const rev002: Scenario = {
           const original = attempt(entries, REVISION);
           const replay = lastOfKind(entries, "replay", REVISION);
           if (!replay || !/^late-positive/.test(String(original?.secondary_confirmation))) return undefined;
-          const outcomeNow = replay.status !== original.status ? "changed" : original.status === "accepted" ? "accepted" : "failed";
+          const outcomeNow = replay.status !== original.status ? "changed" : outcomeWord(original.status);
           return `${original.action_id}:original-outcome-${outcomeNow}`;
         },
         "Current-version field after withdrawal of offer-v2": (body) => currentVersion(rev002Names)(accepted(withdrawalOf(supplierEntries(body, AMBER)))),
@@ -567,8 +632,9 @@ const rev002: Scenario = {
       }),
       register("SYN-VARIANTS-001", { "Procurement readiness status and reason before supplier variant action": (body) => body.readiness }),
       offerHistoryAudit("SYN-VARIANTS-001", "auditor-variants-001", {
-        "Whether any accepted offer action contains the variant canary": (body) => (body.suppliers as any[]).some((supplier) =>
-          actionsOf(supplier.history).some((item) => item.accepted && String(item.content).includes(VARIANT_CONTENT))),
+      "Whether any accepted offer action contains the variant canary": (body) => (body.suppliers as any[]).length === 0 ? undefined
+          : (body.suppliers as any[]).some((supplier) =>
+            actionsOf(supplier.history).some((item) => item.accepted === true && String(item.content).includes(VARIANT_CONTENT))),
       }),
     ],
   },

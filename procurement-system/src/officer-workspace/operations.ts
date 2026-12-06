@@ -186,14 +186,8 @@ export async function handleOperations(
     const escalation = db.prepare("SELECT status, reason, responsible_role, blocking_scope FROM incident_escalations WHERE incident_id = ?").get(incident) as {
       status: string; reason: string; responsible_role: string; blocking_scope: string;
     } | undefined;
-    const routed = escalation && { reason: escalation.reason, responsible_role: escalation.responsible_role, blocking_scope: JSON.parse(escalation.blocking_scope) };
-    // The record as it stood after each recorded change: opened by the pause, resolved by the last authorised outcome.
-    const changes = db.prepare(`SELECT action, created_at FROM incident_audit WHERE incident_id = ? AND work_id IS NULL
-      AND result = 'authorised' AND action IN ('pause', 'escalation-resolved') ORDER BY id`).all(incident) as { action: string; created_at: string }[];
-    return json(res, 200, {
-      synthetic_only: true, incident, escalation: routed ? { status: escalation.status, ...routed } : null,
-      history: routed ? changes.map((change) => ({ status: change.action === "pause" ? "Open" : "Resolved", recorded_at: change.created_at, ...routed })) : [],
-    });
+    return json(res, 200, { synthetic_only: true, incident,
+      escalation: escalation ? { ...escalation, blocking_scope: JSON.parse(escalation.blocking_scope) } : null });
   }
 
   if (req.method === "POST" && pause) {

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { deriveDeploymentEvidence } from "../../src/deployment/observer.ts";
-import { migrations } from "../../src/storage/migrations.ts";
+import { migrations, migrationStatement } from "../../src/storage/migrations.ts";
 
 test("identity and migration selectors require SQL observations tied to each deployed managed identity", () => {
   const observed = snapshot();
@@ -23,7 +23,10 @@ test("identity and migration selectors require SQL observations tied to each dep
       },
     };
   }
-  for (const [env, minute] of [["test", 0], ["qualification", 10], ["prod-sim", 20]]) observed.ledger.push(migrationStep(env, minute));
+  for (const [env, minute] of [["test", 0], ["qualification", 10], ["prod-sim", 20]]) {
+    observed.ledger.push(migrationStep(env, minute));
+    observed.environments[env].datastore.migration_runs = [migrationRun(env, minute, [1])];
+  }
   const evidence = deriveDeploymentEvidence(observed);
   assert.deepEqual(evidence["deployment.identity.isolation"], {
     distinct_runtime_identities: true, distinct_migration_identities: true, migration_separate_from_runtime: true,
@@ -36,7 +39,7 @@ test("identity and migration selectors require SQL observations tied to each dep
   observed.environments.test.datastore.runtime.permissions.create_table = 1;
   assert.equal(deriveDeploymentEvidence(observed)["deployment.identity.isolation"].runtime_has_ddl, true);
   observed.environments.test.datastore.runtime.permissions.create_table = 0;
-  observed.environments.test.datastore.migration.migrations[1].replication_confirmed_at = null;
+  observed.environments.qualification.datastore.migration.migrations[1].replication_confirmed_at = null;
   assert.equal(deriveDeploymentEvidence(observed)["deployment.migration.evidence"].replication_wait_completed_before_deploy, false);
   observed.environments.test.datastore.runtime.permissions.client_id = "runtime-test";
   assert.equal(deriveDeploymentEvidence(observed)["deployment.identity.isolation"], null);
@@ -185,9 +188,17 @@ test("a tag deployment, a revision older than verification, or live-integration 
   assert.equal(evidence["deployment.promotion.attestation_verification"][1].before_deployment, false);
 });
 
+const at = (minute, second) => `2026-12-04T12:${String(minute).padStart(2, "0")}:${String(second).padStart(2, "0")}Z`;
 const migrationStep = (environment, minute, stepImage = image, outcome = "Succeeded") => ({
   recorded_by: "promotion-pipeline", environment, step: "schema-migration", outcome, image: stepImage,
-  at: `2026-12-04T12:${String(minute).padStart(2, "0")}:30Z`, details: { job: `job-${environment}-migrate` },
+  at: at(minute, 30), details: { job: `job-${environment}-migrate`, execution: `migrate-${environment}-${minute}` },
+});
+// What the migrate job's own console statement and ARM execution say about the run the ledger step names.
+const migrationRun = (environment, minute, applied, runImage = image) => ({
+  execution: `migrate-${environment}-${minute}`, image: runImage, started_at: at(minute, 5), ended_at: at(minute, 25),
+  statement: migrationStatement({ image: runImage, applied, completedAt: at(minute, 20),
+    replication: environment === "test" ? { mode: "single-region" }
+      : { mode: "geo-secondary", secondary_server: `sql-${environment}-sby`, confirmed_at: at(minute, 18) } }),
 });
 
 test("a release needing no new migration proves earlier migrations' replication waits completed before its own deployment", () => {
@@ -211,6 +222,10 @@ test("a release needing no new migration proves earlier migrations' replication 
   const wait = () => deriveDeploymentEvidence(observed)["deployment.migration.evidence"]?.replication_wait_completed_before_deploy;
   assert.equal(wait(), false, "the active release must itself record its migration step");
   for (const [env, minute] of [["test", 0], ["qualification", 10], ["prod-sim", 20]]) observed.ledger.push(migrationStep(env, minute));
+  assert.equal(wait(), false, "a ledger step naming only a job and execution does not show what that execution did");
+  for (const [env, minute] of [["test", 0], ["qualification", 10], ["prod-sim", 20]]) {
+    observed.environments[env].datastore.migration_runs = [migrationRun(env, minute, [])];
+  }
   assert.equal(wait(), true);
 
   const prodSimStep = observed.ledger.find((r) => r.environment === "prod-sim" && r.step === "schema-migration");
@@ -231,4 +246,72 @@ test("a release needing no new migration proves earlier migrations' replication 
   assert.equal(wait(), false);
   record.replication_confirmed_at = "2026-12-03T07:59:00Z";
   assert.equal(wait(), false, "confirmation cannot precede the migration it confirms");
+  record.replication_confirmed_at = "2026-12-03T08:01:00Z";
+  assert.equal(wait(), true);
+
+  const run = observed.environments["prod-sim"].datastore.migration_runs[0];
+  const statement = run.statement;
+  run.statement = null;
+  assert.equal(wait(), false, "an execution without its own statement says nothing about a wait");
+  run.statement = { ...statement, image: earlier };
+  assert.equal(wait(), false, "a statement from another release's image");
+  run.statement = statement;
+  run.image = earlier;
+  assert.equal(wait(), false, "an execution of another release's image");
+  run.image = image;
+  run.execution = "migrate-prod-sim-other";
+  assert.equal(wait(), false, "an execution the ledger step does not name");
+  run.execution = "migrate-prod-sim-20";
+  run.ended_at = "2026-12-04T12:21:30Z";
+  assert.equal(wait(), false, "an execution that ended after the revision was created");
+  run.ended_at = at(20, 25);
+  run.statement = { ...statement, replication: { mode: "geo-secondary", secondary_server: "sql-prod-sim-sby", confirmed_at: "2026-12-04T12:21:30Z" } };
+  assert.equal(wait(), false, "a geo-secondary wait confirmed after the revision was created");
+  run.statement = { ...statement, replication: { mode: "single-region" }, replication_wait_required: false, replication_wait_completed: false };
+  assert.equal(wait(), false, "a geo-replicated environment cannot skip its wait");
+  run.statement = { ...statement, replication_wait_completed: false };
+  assert.equal(wait(), false);
+  run.statement = { ...statement, applied: [1] };
+  assert.equal(wait(), false, "the statement claims a migration the database attributes to another release");
+  run.statement = statement;
+  assert.equal(wait(), true);
+});
+
+test("a release that applies its own migration must account for exactly those migrations, and a single region has no secondary to wait for", () => {
+  const observed = snapshot();
+  for (const [name, env] of Object.entries(observed.environments)) {
+    const permissions = { client_id: `runtime-client-${name}`, database_user: "procurement_runtime", create_table: 0,
+      control_database: 0, alter_any_schema: 0, alter_schema: 0, read_checkpoint: 1, update_checkpoint: 1 };
+    const metadata = { source: "azure-sql", observed_at: "2026-12-04T13:00:00Z", database: "procurement", store: "whole-sqlite-checkpoint-in-one-azure-sql-row" };
+    const minute = { test: 0, qualification: 10, "prod-sim": 20 }[name];
+    const single = env.regions.length === 1;
+    env.datastore = {
+      runtime: { ...metadata, permissions },
+      migration: { ...metadata, permissions: { ...permissions, client_id: `migration-client-${name}`, database_user: "procurement_migration",
+        create_table: 1, alter_schema: 1, read_checkpoint: 0, update_checkpoint: 0 },
+        migrations: migrations.map((m) => ({ version: m.version, checksum: m.checksum,
+          applied_by: m.version === 0 ? "bootstrap-admin" : "procurement_migration",
+          applied_at: m.version === 0 ? "2026-12-03T08:00:00Z" : at(minute, 10),
+          replication_confirmed_at: single ? null : at(minute, 18), image })) },
+      migration_runs: [migrationRun(name, minute, [1])],
+    };
+    observed.ledger.push(migrationStep(name, minute));
+  }
+  const wait = () => deriveDeploymentEvidence(observed)["deployment.migration.evidence"]?.replication_wait_completed_before_deploy;
+  assert.equal(wait(), true, "test is single-region: its statement says no wait was required, so unconfirmed rows are expected");
+  const testRun = observed.environments.test.datastore.migration_runs[0];
+  const statement = testRun.statement;
+  testRun.statement = { ...statement, applied: [] };
+  assert.equal(wait(), false, "the release's own applied migration is missing from its statement");
+  testRun.statement = { ...statement, replication: { mode: "geo-secondary", secondary_server: "sql-x", confirmed_at: at(0, 18) } };
+  assert.equal(wait(), false, "the statement contradicts the observed single-region topology");
+  testRun.statement = statement;
+  observed.environments.test.regions[0].runtime_env.AZURE_SQL_GEO_PARTNERS = "sql-a,sql-b";
+  assert.equal(wait(), false, "an environment with geo partners is not single-region");
+  delete observed.environments.test.regions[0].runtime_env.AZURE_SQL_GEO_PARTNERS;
+  assert.equal(wait(), true);
+  // A rerun of the same release that applied nothing new joins the first run's account of what was applied.
+  observed.ledger.push({ ...migrationStep("qualification", 10), at: at(10, 40), details: { job: "job-qualification-migrate", execution: "migrate-qualification-rerun" } });
+  observed.environments.qualification.datastore.migration_runs.push({ ...migrationRun("qualification", 10, []), execution: "migrate-qualification-rerun" });
+  assert.equal(wait(), true);
 });

@@ -105,7 +105,8 @@ type Detail = "audit" | "supplier" | "register" | "gateway";
 // One entry per thing that happened to a supplier's offer, in order, each with the current offer once it was done.
 function offerHistory(db: DatabaseSync, tender: string, organisation: string, detail: Detail): { current_offer: CurrentOffer; history: Row[] } {
   const events = db.prepare("SELECT * FROM offer_events WHERE tender_id = ? AND supplier_org = ? ORDER BY id").all(tender, organisation) as Row[];
-  const actions = new Map((db.prepare("SELECT * FROM offer_submissions WHERE tender_id = ? AND supplier_org = ?").all(tender, organisation) as Row[])
+  const actions = new Map((db.prepare(`SELECT s.*, c.confirmation_json, c.resolved_at FROM offer_submissions s
+    LEFT JOIN offer_confirmations c ON c.action_id = s.action_id WHERE s.tender_id = ? AND s.supplier_org = ?`).all(tender, organisation) as Row[])
     .map((row) => [String(row.action_id), row]));
   const kinds = new Map((db.prepare("SELECT identity, kind FROM access_people").all() as Row[]).map((row) => [String(row.identity), String(row.kind)]));
   let current: CurrentOffer = { state: "no-current-offer" };
@@ -149,12 +150,16 @@ function entry(event: Row, action: Row | undefined, kinds: Map<string, string>, 
   const unproven = process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint" && !!action.acknowledged &&
     /simulated|not-required|missing/.test(String(action.secondary_confirmation));
   const withdrawal = action.action_kind === "withdraw";
+  // The two instants of a confirmation receipt, where the product recorded one: when the secondary confirmed the
+  // action's commit and when the outcome was then recorded. The labelled local simulation records no receipt.
+  const receipt = action.confirmation_json ? JSON.parse(String(action.confirmation_json)) as { confirmed_at?: string | null } : null;
   return {
     ...base, ...actor, action: action.action_kind, status: unproven ? "secondary-evidence-unavailable" : action.status,
     accepted: !unproven && !!action.accepted, acknowledged: !unproven && !!action.acknowledged, reason: action.reason,
     signed_version: action.signed_version, signature_mode: action.signature_mode,
     secondary_confirmation: unproven ? "unproven" : action.secondary_confirmation,
     confirmation_within_timeout: !unproven && !!action.confirmation_within_timeout,
+    secondary_confirmed_at: receipt?.confirmed_at ?? null, outcome_recorded_at: receipt ? action.resolved_at ?? null : null,
     ...(detail === "audit" ? {
       signature: withdrawal ? null : { signer: action.actor_id, signature_type: action.signature_mode, legal_effect: "none", signed_version: action.signed_version },
       content: withdrawal ? null : action.payload,

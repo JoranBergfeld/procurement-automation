@@ -43,10 +43,14 @@ had no such view for most checks:
 7. **Words.** The product says `view-case`, `retryable-failure` with reason `secondary-confirmation-not-within-timeout`,
    and `action-id-conflict`; the contracts say `read-tender`, `retryable-failure-geo-confirmation-timeout` and
    `rejected-idempotency-content-conflict`. The scenario module holds this translation in one place. It is applied to
-   what the product recorded and never consults an expected value.
+   what the product recorded and never consults an expected value. Where a contract describes a state in its own
+   phrase, the module follows the state-projection rule in `oracle/README.md` ("Evidence conventions"): the phrase is
+   given only when the view shows every part of it, every other state gets its own phrase, and too little shown means
+   unavailable. `tests/campaign/supplier-projections.test.mjs` shows the other states for each projection.
 8. **What is recorded.** An observation is always what the view showed. Evidence is reported unavailable only when
    the product cannot show it: when its name refers to a moment that did not happen in that run (after a timeout, after a
-   late confirmation, after an accepted retry or withdrawal), or for AGENT-001 `permitted-sdk-route` (below).
+   late confirmation, after an accepted retry or withdrawal), when an order of two events is asked for and the product
+   did not record both instants.
 9. **Boundary probes come from the environment, not the persona.** In AGENT-002 the member mismatch and the direct path
    are produced by how the stage's actor is routed (another supplier's member, or no X-Road stub). The agent is only
    asked to read a tender. The direct-path stage is the contract's controlled bypass attempt and the only place where an
@@ -57,6 +61,13 @@ had no such view for most checks:
 11. **Who acts.** Supplier agents propose through the gateway and a supplier representative approves each exact
     proposal (SUBMIT, REV-002). In REV-001 and MATCH the representative acts in the supplier portal through
     `POST /supplier/cases/<tender>/offers`, with their own operations and role (`supplier-portal-representative`).
+12. **One attempt per pair of stages.** In SUBMIT-002 and REV-002 every offer attempt is its own agent stage (one
+    proposal) followed by its own representative stage (one approval, of the proposal with that attempt identifier),
+    and each such stage may stop without holding up the next. The order of attempts that the contracts depend on is
+    then fixed by the order of stages, not by what a model-driven actor chooses to do first. The first real-model run
+    had a model-driven REV-002 whose content-conflict attempt was observed after a later attempt, and a model-driven
+    SUBMIT-002 that stopped in a stage the rest depended on; the run's transcripts are not kept, so the exact cause was
+    not seen.
 
 ## Alternatives rejected
 
@@ -71,8 +82,16 @@ had no such view for most checks:
 
 ## Consequences and gaps
 
-- AGENT-001 `permitted-sdk-route` is unavailable: the campaign actor is an HTTP client, not the Python supplier SDK,
-  and the gateway cannot verify which client library called it.
+- AGENT-001's agent stage runs through the Python supplier SDK (scripted as SDK calls, model-driven as the reference
+  agent on Microsoft Agent Framework), and `permitted-sdk-route` is read from `/gateway/client-routes/agent-a`. The
+  client hop is what the request declared about itself in a header; the gateway cannot verify which library made a
+  request. The SDK accepts only a local origin, so the scenario is limited to the `ci-local` profile; where no Python
+  runtime with the SDK is available the stage is incomplete and nothing is observed.
+- "Acknowledged after confirmation" is read from the two instants of a confirmation receipt (when the confirmation
+  was applied and when the outcome was recorded), never inferred from the outcome. The geo-confirmation path records
+  a receipt, and the labelled local simulation records a labelled one of its own (`simulated: true`). Without a
+  receipt, SUBMIT-001 `accepted-exact-signed-version`, the three REV-001 and the two REV-002 acknowledgement checks
+  are inconclusive.
 - REV-001 gave two checks the same surface and evidence name with different expected versions. This was reported as
   a contract dispute and not worked around. The contract was amended under custody to give each check its own
   evidence name (expected values unchanged); the scenario reports each action's own signature under those names.

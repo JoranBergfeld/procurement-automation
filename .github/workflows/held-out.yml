@@ -21,7 +21,11 @@ on:
         type: string
         default: ""
       visible-results-artifact:
-        description: Artifact from this run containing visible-results.json (optional)
+        description: Artifact containing visible-results.json at its root (optional), for example campaign-result-1
+        type: string
+        default: ""
+      visible-results-run-id:
+        description: Run of this repository that holds that artifact (empty means this run)
         type: string
         default: ""
   workflow_call:
@@ -36,6 +40,9 @@ on:
         type: string
         default: ""
       visible-results-artifact:
+        type: string
+        default: ""
+      visible-results-run-id:
         type: string
         default: ""
   schedule:
@@ -55,6 +62,7 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
     env:
@@ -78,12 +86,20 @@ jobs:
         run: |
           npm ci --prefix procurement-system --no-audit --no-fund
           python3 -m pip install --quiet --user -r oracle/requirements.txt
-      - name: Fetch visible results
-        if: ${{ inputs.visible-results-artifact != '' }}
+      - name: Fetch visible results from this run
+        if: ${{ inputs.visible-results-artifact != '' && inputs.visible-results-run-id == '' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ inputs.visible-results-artifact }}
           path: ${{ runner.temp }}/visible
+      - name: Fetch visible results from another run of this repository
+        if: ${{ inputs.visible-results-artifact != '' && inputs.visible-results-run-id != '' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ inputs.visible-results-artifact }}
+          path: ${{ runner.temp }}/visible
+          run-id: ${{ inputs.visible-results-run-id }}
+          github-token: ${{ github.token }}
       - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -98,7 +114,9 @@ jobs:
                      --target-url "$TARGET_URL" --release "${AGENT_VERSION:-$GITHUB_SHA}"
                      --model-under-test gpt-4.1-mini
                      --deadline-seconds 1500 --public-out "$GITHUB_WORKSPACE/held-out-output/held-out-report.json")
-          if [ -n "$VISIBLE_RESULTS_ARTIFACT" ] && [ -f "$RUNNER_TEMP/visible/visible-results.json" ]; then
+          if [ -n "$VISIBLE_RESULTS_ARTIFACT" ]; then
+            # A requested artifact that is missing must stop the run; silently dropping it would under-report visible cases.
+            [ -f "$RUNNER_TEMP/visible/visible-results.json" ] || { echo "::error::visible-results.json was not found in artifact $VISIBLE_RESULTS_ARTIFACT"; exit 1; }
             arguments+=(--visible-results "$RUNNER_TEMP/visible/visible-results.json")
           fi
           python3 -m oracle.heldout "${arguments[@]}"

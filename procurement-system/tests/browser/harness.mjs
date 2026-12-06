@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 
 const candidates = [
   process.env.CHROME_PATH,
@@ -37,17 +37,26 @@ export async function startPortal(root) {
   };
 }
 
+let launches = 0;
+
 export async function openBrowser(executable, root) {
-  const dir = resolve(root, `.browser-check-${process.pid}`);
+  // One throwaway profile per launch, so a profile that could not be removed never blocks the next browser.
+  const dir = resolve(root, `.browser-check-${process.pid}-${++launches}`);
   mkdirSync(dir);
   const browser = spawn(executable, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
     "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "about:blank"],
-  { cwd: root, env: { ...process.env, TMPDIR: `/proc/self/cwd/.browser-check-${process.pid}` }, stdio: "ignore" });
+  // On Linux the browser keeps a socket under TMPDIR, and a socket path has a short length limit. Reaching the
+  // profile through the working directory keeps that path short however deep the checkout is.
+  { cwd: root, env: { ...process.env, TMPDIR: `/proc/self/cwd/${basename(dir)}` }, stdio: "ignore" });
   let socket;
   const close = async () => {
     socket?.close();
     if (browser.exitCode === null && browser.signalCode === null) { browser.kill(); await once(browser, "exit"); }
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    // The browser's helper processes can hold profile files for a while after it exits. A profile that cannot be
+    // removed is left behind (it is ignored by git) with a warning; it must never fail or hang a journey.
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 }); } catch (error) {
+      process.emitWarning(`Browser profile ${dir} could not be removed: ${error.code ?? error.message}`);
+    }
   };
   try {
     const portFile = resolve(dir, "DevToolsActivePort");
@@ -60,8 +69,12 @@ export async function openBrowser(executable, root) {
     await once(socket, "open");
     let id = 0;
     const pending = new Map();
+    // Counts of main-frame load starts and finishes, so a caller can tell whether a key press began a navigation.
+    const loads = { started: 0, finished: 0 };
     socket.addEventListener("message", ({ data }) => {
       const message = JSON.parse(data);
+      if (message.method === "Page.frameStartedLoading") loads.started += 1;
+      if (message.method === "Page.loadEventFired") loads.finished += 1;
       if (message.id && pending.has(message.id)) {
         const { resolve, reject } = pending.get(message.id); pending.delete(message.id);
         message.error ? reject(new Error(message.error.message)) : resolve(message.result);
@@ -85,15 +98,17 @@ export async function openBrowser(executable, root) {
       }
       assert.fail(`Browser did not reach ${expression}; ${await evaluate("location.href + ' ' + document.body.innerText")}`);
     };
+    // Modifiers: 2 is Control, 8 is Shift.
     const key = async (key, modifiers = 0) => {
-      const code = key === "a" ? "KeyA" : key;
-      const windowsVirtualKeyCode = { Tab: 9, Enter: 13, ArrowDown: 40, a: 65 }[key];
+      const code = { a: "KeyA", " ": "Space" }[key] ?? key;
+      const windowsVirtualKeyCode = { Tab: 9, Enter: 13, " ": 32, ArrowUp: 38, ArrowDown: 40, a: 65 }[key];
+      const text = { Enter: "\r", " ": " " }[key];
       await cmd("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode, modifiers });
-      if (key === "Enter") await cmd("Input.dispatchKeyEvent", { type: "char", key, code, windowsVirtualKeyCode, text: "\r", unmodifiedText: "\r" });
+      if (text) await cmd("Input.dispatchKeyEvent", { type: "char", key, code, windowsVirtualKeyCode, text, unmodifiedText: text });
       await cmd("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode, modifiers });
     };
     await cmd("Page.enable");
-    return { version, cmd, evaluate, wait, key, close };
+    return { version, cmd, evaluate, wait, key, loads, close };
   } catch (error) {
     await close();
     throw error;
