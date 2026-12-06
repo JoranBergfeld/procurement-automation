@@ -10,6 +10,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 - [Front Door private-origin hand-off](front-door-origin-handoff.md) - conditional app/platform contract, deployed test edge inventory and the origin FDID control; public exposure remains gated on #130.
 - [Azure primary region and data boundary](azure-region-and-data-boundary.md) - partial decision; deployment qualification remains open.
 - [Azure deployment envelope](azure-deployment-envelope.md) - completed planning decision; qualification and controlled-implementation gates remain open.
+- [Network address plan per environment](network-address-plan.md) - decided by the owner; each environment has its own address space per region. Implemented in code; `qualification` and `prod-sim` must be recreated to adopt it.
 - [Fabric KPI reporting](fabric-kpi-reporting.md) - implemented for synthetic data; Fabric is rebuilt from code, accepts a campaign export, and reconciles figures and report visuals before reporting. Holds the final deployed campaign.
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md) - synthetic implementation decisions made under delegation; read-only views, contract-named fixtures and two changed incident audit values await the owner's review.
 - [Campaign measurement and reporting](campaign-measurement-and-reporting.md) - implemented for synthetic campaign exports; KPI, outcomes and business-case reports and the reporting contracts' journeys. Run on both deployed campaigns; the final one is current.
