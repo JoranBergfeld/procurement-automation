@@ -2201,13 +2201,25 @@ These reports describe the synthetic system. They are not measurements of Estoni
 `src/campaign/scenarios/reporting.ts` holds campaign scenarios for KPI-001, KPI-002, OUTCOME-001, OUTCOME-002, VALUE-001 and VALUE-002. The KPI journeys declare effort through `/measurement/effort`; the timing events and the other side's effort are planted, because the contracts' durations span days. The outcome and business-case journeys read reports over planted registers. The assurance owner, who never acts, reads each contract's views at `/reporting/contract-views/<contract>/kpi-view` and `/audit-export`.
 
 ```sh
-node --test tests/campaign/reporting.test.mjs
-# Judge the recorded observations with the repository's oracle (needs Python and jsonschema):
-KEEP_CAMPAIGN_EVIDENCE=/tmp/reporting-evidence node --test tests/campaign/reporting.test.mjs
-python tests/campaign/judge_observations.py /tmp/reporting-evidence
+node --test tests/campaign/reporting.test.mjs tests/end-to-end/contract-views.test.mjs
+# Judge the preserved evidence with the oracle's campaign step (needs Python and jsonschema), from the repository root:
+KEEP_CAMPAIGN_EVIDENCE=/tmp/reporting-evidence node --test procurement-system/tests/campaign/reporting.test.mjs
+python -m oracle.campaign --evidence-dir /tmp/reporting-evidence --campaign REPORT01 --out visible.json --report report.json
 ```
 
-Local oracle result on 2026-12-05, both modes: OUTCOME-001 6/6, OUTCOME-002 6/6, VALUE-001 7/7, VALUE-002 7/7, KPI-001 2/3, KPI-002 5/6. The two failing KPI roll-up checks are numerically equal to the contract; they fail because the oracle compares JSON text and the contracts write whole numbers as `78.0` while Node writes `78`. The local runs use a stand-in for the model-driven actor and unprotected evidence, so they are a cross-check, not acceptance.
+Oracle campaign step on 2026-12-06, profile `ci-local`, both modes: all six contracts pass (KPI-001 3/3, KPI-002 6/6, OUTCOME-001 6/6, OUTCOME-002 6/6, VALUE-001 7/7, VALUE-002 7/7). The local runs use a stand-in for the model-driven actor and unprotected evidence, so they are a cross-check, not acceptance.
+
+How each observation is derived, under the oracle's evidence conventions:
+
+- **Field observations.** Almost every entry renames a value a product calculator already computes: counts, hours, means, medians, fractions, source identifiers and the product's own status words (`missing`, `unavailable`, `not-applicable`, `unknown`, `not established`). Source event identifiers are reported in the order the product's audit export records them.
+- **Projections**, where `contract-views.ts` emits a phrase or flag itself:
+  - KPI-002 `status: "not-applicable"` on supplier effort, only when the class has no started response;
+  - KPI-002 `status: "not-applicable"` on the publication interval, only when every procedure in the class is recorded as not published;
+  - VALUE-001 `forecast_or_selected_target`: false only when the report says the scenarios are neither a forecast or expected return nor weighted, true when it says forecast, otherwise unavailable.
+- **Shape rules.** Some fields appear only in some states: `unavailable_missing_initiation` when it is not zero, `excluded_not_applicable_no_publication` when a class has non-published procedures, and a guardrail rule's coverage and compliance assessment when some applicable checks returned no result. These rules follow the contracts' views.
+- **Product constants.** `compliance_assessment`, `roi`, `payback`, `npv` and the "not cash" flags are fixed values in the calculators. Their checks show that the product makes no such claim; they cannot fail unless the product changes.
+
+`tests/end-to-end/contract-views.test.mjs` shows, for each projection and shape rule, another state that yields a different value or nothing. The scenario module declares a `derivation` for every evidence name: `projection` for the four that carry a projection or shape rule (the KPI-001 population, the KPI-002 roll-ups, the OUTCOME-002 guardrail summary and the VALUE-001 planning assumptions), `field` for the rest. A campaign runner that records derivations writes them into `oracle-observations.json`, where the oracle's campaign step reads them.
 
 ### Synthetic business case (#104)
 
