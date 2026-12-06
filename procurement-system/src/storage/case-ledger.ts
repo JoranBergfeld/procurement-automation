@@ -18,6 +18,12 @@ export interface CaseLedgerBackend {
    */
   retainKeyIds?(now: string): Promise<string[]>;
   /**
+   * Every key this copy has marked for shredding and no longer holds. Shred markers are never deleted, so this is
+   * durable: a later run still confirms an earlier run's shreds, even when it deletes nothing itself. Keys deleted at
+   * expiry need no such record, because a copy still holding one counts it as due.
+   */
+  shreddedKeyIds?(): Promise<string[]>;
+  /**
    * Marks for the retention job every key this partition holds for these ledger row ids; returns how many it holds.
    * The runtime only requests; deletion stays with the retention identity.
    */
@@ -176,6 +182,7 @@ export function createMemoryCaseLedger() {
       return removed;
     }),
     retain: async (now) => (await backend.retainKeyIds!(now)).length,
+    shreddedKeyIds: () => atomic(() => [...shreds].filter((id) => !keys.has(id))),
     expiredKeys: (now) => atomic(() => [...keys.values()].filter((key) => due(key.expiresAt, now) || shreds.has(key.id)).length),
     requestShred: (caseId, rowIds) => atomic(() => {
       validateCaseId(caseId);
@@ -190,6 +197,7 @@ export function createMemoryCaseLedger() {
     forCase: (caseId: string, retention?: CaseRetention) => caseLedgerRepository(backend, caseId, retention),
     retain: backend.retain,
     retainKeyIds: backend.retainKeyIds!,
+    shreddedKeyIds: backend.shreddedKeyIds!,
     expiredKeys: backend.expiredKeys!,
     shred: backend.requestShred!,
     /**

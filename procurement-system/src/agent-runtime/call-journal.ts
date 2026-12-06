@@ -11,11 +11,24 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import { DatabaseSync } from "node:sqlite";
 import type { InferenceClient, ModelBinding, TokenUsage } from "./inference.ts";
 import type { WorkspaceStore } from "../storage/workspace.ts";
-import { casePartitionOf, casePartitionsRequired } from "../storage/case-partition-map.ts";
+import { casePartitionId, casePartitionOf, casePartitionsRequired, isCaseReference } from "../storage/case-partition-map.ts";
+import { isTenderPartition, validTenderWorkspaceId } from "../storage/tender-workspaces.ts";
 import { recoverJournaledCall } from "./runtime.ts";
+
+/**
+ * The store a call runs in and must be recovered into: the shared workspace, a registered tender partition or the
+ * call's mapped case partition. It is set by the trusted workspace-routing context through `bindJournalToStore`, never
+ * from a request, and is sealed with the case reference under the call's key, so neither can be substituted without
+ * that key. An entry without one (legacy, or unbound) is unlocated.
+ */
+export type JournalStoreLocator =
+  | { kind: "shared" }
+  | { kind: "tender-partition"; workspaceId: string }
+  | { kind: "case-partition"; partitionId: string };
 
 export type JournaledCallStart = {
   callId: string; runId: string; caseReference: string; agentId: string; agentVersion: string; model: ModelBinding; startedAt: string;
+  store?: JournalStoreLocator;
 };
 export type JournaledCallOutcome = {
   outcome: "answered" | "failed"; servedModel: string | null; usage: TokenUsage | null; completedAt: string;
@@ -113,13 +126,15 @@ export function journalMetadataOf(event: JournalEvent, entry: EntryFields): Entr
   if (event === "started") {
     const model = entry.model as EntryFields | null;
     if (typeof model !== "object" || model === null) throw new Error("Journal field model is not call metadata");
+    const caseReference = metadataText(entry.caseReference, "caseReference") as string;
     return {
       callId: metadataText(entry.callId, "callId"), runId: metadataText(entry.runId, "runId"),
-      caseReference: metadataText(entry.caseReference, "caseReference"), agentId: metadataText(entry.agentId, "agentId"),
+      caseReference, agentId: metadataText(entry.agentId, "agentId"),
       agentVersion: metadataText(entry.agentVersion, "agentVersion"),
       model: Object.fromEntries((["provider", "deployment", "modelName", "modelVersion", "endpointHost"] as const)
         .map((field) => [field, metadataText(model[field], `model.${field}`)])),
       startedAt: metadataText(entry.startedAt, "startedAt"), instance: metadataText(entry.instance, "instance"),
+      ...(entry.store === undefined ? {} : { store: journalStoreLocatorOf(entry.store, caseReference) }),
     };
   }
   if (event === "answered" || event === "failed") {
@@ -178,6 +193,94 @@ export function journaledCall(
 }
 
 export const isErasedCall = (call: OpenJournaledCall): call is ErasedJournaledCall => "erased" in call;
+
+/**
+ * Validates a store locator for a call of `caseReference`. A case-partition locator must name that case's own
+ * partition, so a call cannot be journaled as owned by another case's store.
+ */
+export function journalStoreLocatorOf(value: unknown, caseReference: string): JournalStoreLocator {
+  const locator = value as Record<string, unknown> | null;
+  if (typeof locator !== "object" || locator === null || Array.isArray(locator)) throw new Error("Journal field store is not a store locator");
+  const fields = Object.keys(locator).length;
+  if (locator.kind === "shared" && fields === 1) return { kind: "shared" };
+  if (locator.kind === "tender-partition" && fields === 2 && typeof locator.workspaceId === "string"
+    && validTenderWorkspaceId(locator.workspaceId)) return { kind: "tender-partition", workspaceId: locator.workspaceId };
+  if (locator.kind === "case-partition" && fields === 2 && typeof locator.partitionId === "string") {
+    if (!isCaseReference(caseReference) || locator.partitionId !== casePartitionId(caseReference)) {
+      throw new Error("Journal store locator does not belong to the call's case");
+    }
+    return { kind: "case-partition", partitionId: locator.partitionId };
+  }
+  throw new Error("Journal field store is not a store locator");
+}
+
+const sameStore = (a: JournalStoreLocator, b: JournalStoreLocator) =>
+  a.kind === b.kind && (a.kind === "shared"
+    || (a.kind === "tender-partition" && a.workspaceId === (b as typeof a).workspaceId)
+    || (a.kind === "case-partition" && a.partitionId === (b as typeof a).partitionId));
+
+/**
+ * A journal whose every call is located in one store, as the workspace-routing context that opened that store knows
+ * it. A start that already names a different store is refused rather than overridden. A case-partition binding is
+ * also refused for any other case's call.
+ */
+export function bindJournalToStore(journal: InferenceCallJournal, store: JournalStoreLocator): InferenceCallJournal {
+  const kind = store.kind;
+  if (kind !== "shared" && kind !== "tender-partition" && kind !== "case-partition") throw new Error("Invalid journal store binding");
+  const bound = Object.freeze({ ...store }) as JournalStoreLocator;
+  return {
+    instance: journal.instance,
+    begin(start) {
+      if (start.store !== undefined && !sameStore(journalStoreLocatorOf(start.store, start.caseReference), bound)) {
+        return Promise.reject(new Error("Journal store locator does not match the store this journal is bound to"));
+      }
+      try { journalStoreLocatorOf(bound, start.caseReference); } catch (error) { return Promise.reject(error); }
+      return journal.begin({ ...start, store: bound });
+    },
+    settle: (callId, outcome) => journal.settle(callId, outcome),
+    open: (limit, after) => journal.open(limit, after),
+    reconciled: (callIds) => journal.reconciled(callIds),
+    eraseCase: (caseReference) => journal.eraseCase(caseReference),
+    retainKeys: (now) => journal.retainKeys(now),
+    expiredKeys: (now) => journal.expiredKeys(now),
+    close: () => journal.close(),
+  };
+}
+
+export type JournaledCallRoute =
+  | { route: "recover" }
+  | { route: "erase"; reason: "released" }
+  | { route: "defer"; reason: "unlocated" | "other-store" | "unknown-store" | "mismatched" | "unretained" };
+
+/**
+ * Where a readable open call may go, decided from its sealed store locator against the current authority: `root`, the
+ * shared workspace that holds the case partition map and tender registry. Nothing is decided from the case reference
+ * alone, because a tender store's case reference can equal a mapped case's: an unlocated call is deferred, sealed and
+ * unerased, never written, routed or erased. Only a call located in `self` is recovered, and only while that store
+ * still owns its case: a shared call whose case has since moved to a partition, a case-partition call whose case is not
+ * mapped there (or not active), and a tender call whose tender is no longer registered are all deferred, never
+ * redirected. A call located in a case partition that is now released is erased unrecorded by any reconciler, since
+ * its sealed locator, not its reference, names that partition.
+ */
+export function journaledCallRoute(root: DatabaseSync, call: JournaledCall, self: JournalStoreLocator): JournaledCallRoute {
+  if (call.store === undefined) return { route: "defer", reason: "unlocated" };
+  let store: JournalStoreLocator;
+  try { store = journalStoreLocatorOf(call.store, call.caseReference); } catch { return { route: "defer", reason: "mismatched" }; }
+  // A tender store's cases are its own: the shared case map does not describe them, so it neither erases nor redirects.
+  const partition = store.kind === "tender-partition" ? undefined : casePartitionOf(root, call.caseReference);
+  if (store.kind === "case-partition" && partition?.partition_id === store.partitionId && partition.status === "released") {
+    return { route: "erase", reason: "released" };
+  }
+  if (!sameStore(store, self)) return { route: "defer", reason: "other-store" };
+  if (store.kind === "case-partition") {
+    return partition?.partition_id === store.partitionId ? { route: "recover" } : { route: "defer", reason: "mismatched" };
+  }
+  if (partition) return { route: "defer", reason: "mismatched" };
+  if (store.kind === "tender-partition") {
+    return isTenderPartition(root, store.workspaceId) ? { route: "recover" } : { route: "defer", reason: "unknown-store" };
+  }
+  return casePartitionsRequired(root) ? { route: "defer", reason: "unretained" } : { route: "recover" };
+}
 
 /**
  * A shredded case's fence holds this digest, not its reference, so the fence keeps no case identifier in clear.
@@ -296,27 +399,24 @@ export const RECONCILE_BATCH = 500;
 export const RECONCILE_STALE_AFTER_MS = 15 * 60 * 1000;
 
 /**
- * Writes journaled calls that no committed operation recorded into the workspace, marked as recovered after a process
- * interruption, then erases their keys and marks them reconciled. A call this process started is reconciled as soon as
- * the store is idle, because the store serialises operations; another process's call waits until it is older than
- * `staleAfterMs`. A call whose case partition has been released is erased without being recorded, so the journal does
- * not outlive the case's shredding. A call that this store may not record is left open and sealed (`unrouted`) until
- * its case is shredded or its key expires: one for an active case partition, because this store is the shared
- * workspace and may not write that case's rows, and, once case partitions are required, one for an unmapped case,
- * because the shared workspace has no retention schedule for it. Each pass pages through every open call, so calls
- * left open never hold back newer ones.
+ * Writes journaled calls that no committed operation recorded into the shared workspace, marked as recovered after a
+ * process interruption, then erases their keys and marks them reconciled. A call this process started is reconciled as
+ * soon as the store is idle, because the store serialises operations; another process's call waits until it is older
+ * than `staleAfterMs`.
  *
- * Recovery into this store, and the same-process shortcut, are sound only when every call for a case without a
- * partition runs through this store (`sharedStoreHoldsUnmappedCases`). Case-ledger tender partitions run on their own
- * stores and share this process's journal, and the journal does not record which store a call ran in, so this store
- * can neither tell that such a call has settled nor that it belongs elsewhere. Unless the caller asserts the store is
- * exclusive, an unmapped call is therefore left open and unrouted, never recovered here and never erased early.
+ * Every call is routed by its sealed store locator alone (`journaledCallRoute`), never by its case reference: a tender
+ * store's case reference can equal a mapped case's, so a reference cannot say which store a call ran in. A call located
+ * in the shared workspace is recovered here while its case still belongs there. A call located in a case partition
+ * that has been released is erased without being recorded, so the journal does not outlive the case's shredding. Any
+ * other call is left open and sealed (`unrouted`) until its case is shredded or its key expires: one located in another
+ * store, one whose case has moved, once case partitions are required one for an unmapped case, and every unlocated
+ * call, including legacy entries written before locators. An unlocated call is never written, routed or erased here.
+ * Each pass pages through every open call, so calls left open never hold back newer ones.
  */
 export async function reconcileInferenceCallJournal(
   store: WorkspaceStore, journal: InferenceCallJournal,
-  options: { staleAfterMs?: number; now?: () => number; limit?: number; sharedStoreHoldsUnmappedCases?: boolean } = {},
+  options: { staleAfterMs?: number; now?: () => number; limit?: number } = {},
 ): Promise<{ recovered: number; confirmed: number; deferred: number; erased: number; unrouted: number }> {
-  const exclusive = options.sharedStoreHoldsUnmappedCases === true;
   const staleAfterMs = options.staleAfterMs ?? RECONCILE_STALE_AFTER_MS;
   const now = options.now ?? Date.now;
   const limit = options.limit ?? RECONCILE_BATCH;
@@ -330,9 +430,9 @@ export async function reconcileInferenceCallJournal(
       for (const call of calls) {
         if (isErasedCall(call)) { erased++; done.push(call.callId); continue; }
         if (call.instance !== journal.instance && now() - Date.parse(call.startedAt) < staleAfterMs) { deferred++; continue; }
-        const partition = casePartitionOf(db, call.caseReference);
-        if (partition?.status === "released") { erased++; done.push(call.callId); continue; }
-        if (partition || !exclusive || casePartitionsRequired(db)) { unrouted++; continue; }
+        const route = journaledCallRoute(db, call, { kind: "shared" });
+        if (route.route === "erase") { erased++; done.push(call.callId); continue; }
+        if (route.route === "defer") { unrouted++; continue; }
         if (recoverJournaledCall(db, call)) recovered++;
         done.push(call.callId);
       }

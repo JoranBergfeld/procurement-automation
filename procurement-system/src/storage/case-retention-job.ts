@@ -65,23 +65,26 @@ function backupErasure(env: NodeJS.ProcessEnv, now: string) {
   };
 }
 
+const HELD_KEY_BATCH = 1000;
+
 async function confirmSecondaryErasure(
   secondary: Required<Pick<SecondaryKeyCounts, "role" | "heldKeys">> & SecondaryKeyCounts, now: string,
-  deletedKeyIds: string[], journalErased: number | null, timeoutMs: number, pollMs: number,
+  erasedKeyIds: string[], deletedThisRun: number, journalErased: number | null, timeoutMs: number, pollMs: number,
 ) {
   const started = Date.now();
   let polls = 0;
   for (;;) {
     const before = await secondary.role();
     const remaining = await secondary.expiredKeys(now);
-    const held = deletedKeyIds.length ? await secondary.heldKeys(deletedKeyIds) : 0;
+    let held = 0;
+    for (let i = 0; i < erasedKeyIds.length; i += HELD_KEY_BATCH) held += await secondary.heldKeys(erasedKeyIds.slice(i, i + HELD_KEY_BATCH));
     const seen = journalErased === null ? null : await secondary.erasedJournalKeys!();
     // Read again after counting, so a failover between the reads cannot pass the primary's counts off as the secondary's.
     const after = await secondary.role();
     polls++;
     const elapsed = Date.now() - started;
     const counts = {
-      remaining, keys_deleted_on_primary: deletedKeyIds.length, deleted_keys_held_on_secondary: held, polls, elapsed_ms: elapsed,
+      remaining, keys_deleted_on_primary: erasedKeyIds.length, keys_deleted_this_run: deletedThisRun, deleted_keys_held_on_secondary: held, polls, elapsed_ms: elapsed,
       method: "secondary-key-absence",
       ...(seen === null ? {} : { journal_keys_erased_on_primary: journalErased, journal_keys_erased_on_secondary: seen }),
     };
@@ -95,7 +98,7 @@ async function confirmSecondaryErasure(
 }
 
 export async function runCaseRetention(
-  backend: Pick<CaseLedgerBackend, "retain" | "expiredKeys" | "retainKeyIds">, env: NodeJS.ProcessEnv, now = new Date().toISOString(),
+  backend: Pick<CaseLedgerBackend, "retain" | "expiredKeys" | "retainKeyIds" | "shreddedKeyIds">, env: NodeJS.ProcessEnv, now = new Date().toISOString(),
   options: RetentionOptions = {},
 ) {
   assertCaseLedgerSyntheticOnly(env);
@@ -113,6 +116,11 @@ export async function runCaseRetention(
   const retained = (cases as PromiseFulfilledResult<number | string[]>).value;
   const deletedKeyIds = Array.isArray(retained) ? retained : null;
   const deleted = deletedKeyIds ? deletedKeyIds.length : retained as number;
+  // The fence covers every shredded key the primary no longer holds, not only this run's deletions: an earlier run whose
+  // confirmation timed out would otherwise confirm on a run that deletes nothing, while the secondary, which counts
+  // only expired keys as due, still holds the shredded ones.
+  const erasedKeyIds = deletedKeyIds && backend.shreddedKeyIds && secondary
+    ? [...new Set([...deletedKeyIds, ...await backend.shreddedKeyIds()])] : null;
   // Shredded and reconciled journal keys carry no expiry, so only the erased counts can confirm them on the secondary;
   // without both counts that confirmation is impossible and is reported as failed, never inferred from expiry alone.
   const journalCountsMissing = Boolean(journal && secondary && !(journal.erasedKeys && secondary.erasedJournalKeys));
@@ -134,10 +142,10 @@ export async function runCaseRetention(
         : { confirmed: null, reason: "no-geo-secondary-configured" }
       : !secondary.role
       ? { confirmed: false, reason: "secondary-role-unverifiable" }
-      : !deletedKeyIds || !secondary.heldKeys
-      ? { confirmed: false, reason: "deleted-key-fence-unavailable", keys_deleted_on_primary: deleted }
-      : await confirmSecondaryErasure({ ...secondary, role: secondary.role, heldKeys: secondary.heldKeys }, now, deletedKeyIds,
-        journalErased, options.timeoutMs ?? 60_000, options.pollMs ?? 2_000),
+      : !erasedKeyIds || !secondary.heldKeys
+      ? { confirmed: false, reason: "deleted-key-fence-unavailable", keys_deleted_this_run: deleted }
+      : await confirmSecondaryErasure({ ...secondary, role: secondary.role, heldKeys: secondary.heldKeys }, now, erasedKeyIds,
+        deleted, journalErased, options.timeoutMs ?? 60_000, options.pollMs ?? 2_000),
     backup_erasure: backup,
   };
 }

@@ -75,7 +75,7 @@ test("the retention report confirms erasure on the geo-secondary and states the 
   assert.equal(report.keys_deleted, 2);
   assert.equal(report.primary_expired_keys_remaining, 0);
   assert.deepEqual({ ...report.secondary_erasure, elapsed_ms: undefined }, {
-    confirmed: true, remaining: 0, keys_deleted_on_primary: 2, deleted_keys_held_on_secondary: 0, polls: 2,
+    confirmed: true, remaining: 0, keys_deleted_on_primary: 2, keys_deleted_this_run: 2, deleted_keys_held_on_secondary: 0, polls: 2,
     elapsed_ms: undefined, method: "secondary-key-absence",
   });
   assert.deepEqual(report.backup_erasure, {
@@ -132,7 +132,37 @@ test("a shredded case key is confirmed erased on the secondary only once that co
 
   // A backend that cannot name the keys it deleted cannot be fenced, so its erasure is never confirmed.
   const counted = await runCaseRetention({ retain: ledger.retain }, {}, now, { secondary: ledger.replica(), pollMs: 1, timeoutMs: 10 });
-  assert.deepEqual(counted.secondary_erasure, { confirmed: false, reason: "deleted-key-fence-unavailable", keys_deleted_on_primary: 0 });
+  assert.deepEqual(counted.secondary_erasure, { confirmed: false, reason: "deleted-key-fence-unavailable", keys_deleted_this_run: 0 });
+  // Nor can one that cannot list the keys it has shredded in earlier runs.
+  const { shreddedKeyIds: _, ...unanchored } = ledger;
+  const runOnly = await runCaseRetention(unanchored, {}, now, { secondary: ledger.replica(), pollMs: 1, timeoutMs: 10 });
+  assert.equal(runOnly.secondary_erasure.reason, "deleted-key-fence-unavailable");
+});
+
+test("a later run that deletes nothing still does not confirm an earlier run's shred while the secondary lags", async () => {
+  const ledger = createMemoryCaseLedger();
+  const future = "2027-01-01T00:00:00.000Z", now = "2026-07-01T00:00:00.000Z";
+  await seed(ledger.forCase("tenant-a", () => future));
+  const replica = ledger.replica();
+  await ledger.shred("tenant-a", (await ledger.evidence("tenant-a")).rows.map((row) => row.rowId));
+  const first = await runCaseRetention(ledger, {}, now, { secondary: replica, pollMs: 1, timeoutMs: 10 });
+  assert.equal(first.keys_deleted, 1);
+  assert.equal(first.secondary_erasure.confirmed, false, "the lagging copy still holds the shredded key");
+
+  // The second run deletes nothing; the lagging copy counts no due key, since the shredded key has no expiry yet.
+  const second = await runCaseRetention(ledger, {}, now, { secondary: replica, pollMs: 1, timeoutMs: 10 });
+  assert.equal(second.keys_deleted, 0);
+  assert.equal(second.secondary_erasure.remaining, 0);
+  assert.equal(second.secondary_erasure.confirmed, false, "the earlier shred is still held on the secondary");
+  assert.equal(second.secondary_erasure.keys_deleted_on_primary, 1);
+  assert.equal(second.secondary_erasure.keys_deleted_this_run, 0);
+  assert.equal(second.secondary_erasure.deleted_keys_held_on_secondary, 1);
+
+  replica.catchUp();
+  const third = await runCaseRetention(ledger, {}, now, { secondary: replica, pollMs: 1, timeoutMs: 10 });
+  assert.equal(third.keys_deleted, 0);
+  assert.equal(third.secondary_erasure.confirmed, true);
+  assert.equal(third.secondary_erasure.deleted_keys_held_on_secondary, 0);
 });
 
 test("with a failover group configured, erasure is confirmed only by a reader that is still the geo-secondary", async () => {

@@ -9,13 +9,12 @@ import { initializeWorkspace } from "../../src/storage/initialize.ts";
 import { registerCasePartition, releaseCasePartition, requireCasePartitions } from "../../src/storage/case-partition-map.ts";
 import { createMemoryCaseLedger } from "../../src/storage/case-ledger.ts";
 import { runCaseRetention } from "../../src/storage/case-retention-job.ts";
+import { registerTenderPartition, releaseTenderWorkspace } from "../../src/storage/tender-workspaces.ts";
 import {
-  journaledCall, newJournalKey, reconcileInferenceCallJournal, sealJournalEntry, sqliteCallJournal, syntheticJournalKeyExpiry,
+  bindJournalToStore, journaledCallRoute, journalStoreLocatorOf, journaledCall, newJournalKey, reconcileInferenceCallJournal, sealJournalEntry, sqliteCallJournal, syntheticJournalKeyExpiry,
 } from "../../src/agent-runtime/call-journal.ts";
 
 const CASE = "SEALED-JOURNAL-CASE-7731";
-// A store that every call for an unmapped case runs through, as outside case-ledger mode.
-const exclusive = { sharedStoreHoldsUnmappedCases: true };
 const start = (callId, caseReference = CASE, startedAt = new Date().toISOString()) => ({
   callId, runId: randomUUID(), caseReference, agentId: "sealing-agent-x", agentVersion: "sealing-agent-x@1",
   model: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" },
@@ -30,17 +29,19 @@ async function setup(keyExpiry) {
   db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run(CASE, "synthetic need", "officer-case-001", "2026-12-01T08:00:00Z");
   const store = { run: async (work) => work(db) };
   const journal = sqliteCallJournal(join(directory, "calls.sqlite"), "this-process", keyExpiry);
+  // As the server binds it outside case-ledger mode, where every call runs in the shared store.
+  const located = bindJournalToStore(journal, { kind: "shared" });
   const files = async () => Buffer.concat(await Promise.all((await readdir(directory)).map((name) => readFile(join(directory, name)))));
   const raw = () => new DatabaseSync(join(directory, "calls.sqlite"));
-  return { directory, db, store, journal, files, raw,
+  return { directory, db, store, journal, located, files, raw,
     async cleanup() { await journal.close(); db.close(); await rm(directory, { recursive: true, force: true }); } };
 }
 
 test("journal entries are sealed, and reconciliation still attributes the call before erasing its key", async () => {
-  const { db, store, journal, files, raw, cleanup } = await setup();
+  const { db, store, journal, located, files, raw, cleanup } = await setup();
   try {
     const callId = randomUUID();
-    await journal.begin(start(callId));
+    await located.begin(start(callId));
     await journal.settle(callId, outcome);
     const check0 = raw();
     try {
@@ -50,7 +51,7 @@ test("journal entries are sealed, and reconciliation still attributes the call b
       assert.equal(check0.prepare("SELECT case_reference FROM inference_call_key").get().case_reference, CASE);
     } finally { check0.close(); }
 
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 1, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 });
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 1, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 });
     const bytes = (await files()).toString("latin1");
     for (const secret of [CASE, "sealing-agent-x", "served-model-x", "987654"]) assert.ok(!bytes.includes(secret), `${secret} is gone from disk`);
     assert.deepEqual({ ...db.prepare("SELECT case_reference, agent_id, served_model, outcome FROM inference_calls").get() },
@@ -69,13 +70,13 @@ test("a call whose key was erased before it was closed is closed without being r
     const check = raw();
     try { check.prepare("DELETE FROM inference_call_key WHERE call_id = ?").run(callId); } finally { check.close(); }
     assert.deepEqual(await journal.open(10), [{ callId, erased: true }]);
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 0, confirmed: 0, deferred: 0, erased: 1, unrouted: 0 });
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 0, confirmed: 0, deferred: 0, erased: 1, unrouted: 0 });
     assert.equal(db.prepare("SELECT count(*) AS n FROM inference_calls").get().n, 0);
     assert.deepEqual(await journal.open(10), []);
   } finally { await cleanup(); }
 });
 
-test("a legacy plaintext journal entry still reconciles", async () => {
+test("a legacy plaintext journal entry is never routed by its case reference", async () => {
   const { db, store, journal, raw, cleanup } = await setup();
   try {
     const callId = randomUUID();
@@ -84,25 +85,46 @@ test("a legacy plaintext journal entry still reconciles", async () => {
       check.prepare("INSERT INTO inference_call_journal VALUES (?, 'started', ?, ?)")
         .run(callId, JSON.stringify({ ...start(callId), instance: "this-process" }), new Date().toISOString());
     } finally { check.close(); }
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 1, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 });
-    assert.equal(db.prepare("SELECT outcome FROM inference_calls WHERE call_id = ?").get(callId).outcome, "interrupted");
+    // It names no owning store, and its reference alone cannot say which store it ran in: it is not written or erased.
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 1 });
+    assert.equal(db.prepare("SELECT count(*) AS n FROM inference_calls").get().n, 0);
+    assert.equal((await journal.open(10))[0].callId, callId, "it stays open");
   } finally { await cleanup(); }
 });
 
-test("a released case partition erases its calls unrecorded; an active one leaves them open and unrouted", async () => {
+test("a released case partition erases its own calls unrecorded; an active one leaves them open and unrouted", async () => {
   const { db, store, journal, raw, cleanup } = await setup();
   try {
     registerCasePartition(db, CASE, "officer-case-001");
+    const inPartition = bindJournalToStore(journal, { kind: "case-partition", partitionId: `case_${CASE}` });
     const callId = randomUUID();
-    await journal.begin(start(callId));
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 1 });
+    await inPartition.begin(start(callId));
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 1 });
     assert.equal((await journal.open(10)).length, 1, "the call stays open while its partition is active");
 
     assert.ok(releaseCasePartition(db, CASE));
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 0, confirmed: 0, deferred: 0, erased: 1, unrouted: 0 });
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 0, confirmed: 0, deferred: 0, erased: 1, unrouted: 0 });
     assert.equal(db.prepare("SELECT count(*) AS n FROM inference_calls").get().n, 0);
     const check = raw();
     try { assert.equal(check.prepare("SELECT count(*) AS n FROM inference_call_key").get().n, 0); } finally { check.close(); }
+  } finally { await cleanup(); }
+});
+
+test("a tender or unlocated call whose reference collides with a released case is neither erased nor written", async () => {
+  const { db, store, journal, raw, cleanup } = await setup();
+  try {
+    // A tender store's case reference equals a case mapped, then released, in the shared case map.
+    registerCasePartition(db, CASE, "officer-case-001");
+    assert.ok(releaseCasePartition(db, CASE));
+    const tender = bindJournalToStore(journal, { kind: "tender-partition", workspaceId: "TENDER-COLLIDE-SYNTHETIC" });
+    const tenderCall = randomUUID(), unlocated = randomUUID();
+    await tender.begin(start(tenderCall));
+    await journal.begin(start(unlocated));
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 2 });
+    assert.equal(db.prepare("SELECT count(*) AS n FROM inference_calls").get().n, 0, "nothing is written to the shared workspace");
+    const check = raw();
+    try { assert.equal(check.prepare("SELECT count(*) AS n FROM inference_call_key").get().n, 2, "no key is erased"); } finally { check.close(); }
+    assert.deepEqual((await journal.open(10)).map((call) => call.callId).sort(), [tenderCall, unlocated].sort());
   } finally { await cleanup(); }
 });
 
@@ -124,14 +146,14 @@ test("begin fails closed when the call's key cannot be written", async () => {
 });
 
 test("a shred erases the case's journal keys and references with the reconciler stopped", async () => {
-  const { db, store, journal, files, raw, cleanup } = await setup();
+  const { db, store, journal, located, files, raw, cleanup } = await setup();
   try {
     db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run("KEPT-JOURNAL-CASE-1", "kept need", "officer-case-001", "2026-12-01T08:00:00Z");
     registerCasePartition(db, CASE, "officer-case-001");
     const shredded = [randomUUID(), randomUUID()], kept = randomUUID();
-    for (const callId of shredded) await journal.begin(start(callId));
+    for (const callId of shredded) await located.begin(start(callId));
     await journal.settle(shredded[0], outcome);
-    await journal.begin(start(kept, "KEPT-JOURNAL-CASE-1"));
+    await located.begin(start(kept, "KEPT-JOURNAL-CASE-1"));
 
     assert.equal(await journal.eraseCase(CASE), 2);
     assert.equal(await journal.eraseCase(CASE), 0, "erasing again is a no-op");
@@ -143,13 +165,13 @@ test("a shred erases the case's journal keys and references with the reconciler 
     await assert.rejects(journal.settle(shredded[1], outcome), /erased/, "an in-flight call can no longer settle");
 
     // Whenever reconciliation runs again, the shredded calls close unread; the other case's call still recovers.
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 1, confirmed: 0, deferred: 0, erased: 2, unrouted: 0 });
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 1, confirmed: 0, deferred: 0, erased: 2, unrouted: 0 });
     assert.deepEqual(db.prepare("SELECT case_reference FROM inference_calls").all().map((row) => row.case_reference), ["KEPT-JOURNAL-CASE-1"]);
   } finally { await cleanup(); }
 });
 
 test("reconciliation pages past more open calls than one batch, so unrouted calls never starve newer ones", async () => {
-  const { db, store, journal, cleanup } = await setup();
+  const { db, store, journal, located, cleanup } = await setup();
   try {
     const recoverable = "RECOVER-JOURNAL-CASE", released = "RELEASED-JOURNAL-CASE";
     for (const reference of [recoverable, released]) {
@@ -159,11 +181,12 @@ test("reconciliation pages past more open calls than one batch, so unrouted call
     registerCasePartition(db, released, "officer-case-001");
     assert.ok(releaseCasePartition(db, released));
     // Five calls for an active partition sort first and stay open; the calls that can close sort after them.
-    for (let n = 1; n <= 5; n++) await journal.begin(start(`00000000-0000-4000-8000-00000000000${n}`));
-    await journal.begin(start("ffffffff-ffff-4fff-8fff-fffffffffffe", released));
-    await journal.begin(start("ffffffff-ffff-4fff-8fff-ffffffffffff", recoverable));
+    for (let n = 1; n <= 5; n++) await located.begin(start(`00000000-0000-4000-8000-00000000000${n}`));
+    await bindJournalToStore(journal, { kind: "case-partition", partitionId: `case_${released}` })
+      .begin(start("ffffffff-ffff-4fff-8fff-fffffffffffe", released));
+    await located.begin(start("ffffffff-ffff-4fff-8fff-ffffffffffff", recoverable));
 
-    const options = { limit: 2, ...exclusive };
+    const options = { limit: 2 };
     assert.deepEqual(await reconcileInferenceCallJournal(store, journal, options), { recovered: 1, confirmed: 0, deferred: 0, erased: 1, unrouted: 5 });
     assert.deepEqual(db.prepare("SELECT case_reference FROM inference_calls").all().map((row) => row.case_reference), [recoverable]);
     assert.deepEqual(await reconcileInferenceCallJournal(store, journal, options), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 5 });
@@ -193,13 +216,104 @@ test("a live call in a separate tender store is neither copied into the shared w
   } finally { await cleanup(); }
 });
 
-test("once partitions are required, an unmapped case's call stays sealed rather than entering the unretained shared workspace", async () => {
+test("a call's owning store is sealed with it, and only a call located in the shared workspace is recovered there", async () => {
   const { db, store, journal, raw, cleanup } = await setup();
+  try {
+    const keys = () => { const check = raw(); try { return check.prepare("SELECT count(*) AS n FROM inference_call_key").get().n; } finally { check.close(); } };
+    const shared = bindJournalToStore(journal, { kind: "shared" });
+    const tender = bindJournalToStore(journal, { kind: "tender-partition", workspaceId: "TENDER-LOCATOR-SYNTHETIC" });
+    const sharedCall = randomUUID(), tenderCall = randomUUID(), unlocated = randomUUID();
+    await shared.begin(start(sharedCall));
+    // Same case reference: only the routing context's locator, not the reference, says where each call ran.
+    await tender.begin(start(tenderCall));
+    await journal.begin(start(unlocated));
+    const check = raw();
+    try {
+      const entries = JSON.stringify(check.prepare("SELECT entry_json FROM inference_call_journal").all());
+      for (const secret of ["TENDER-LOCATOR-SYNTHETIC", "tender-partition", "shared"]) assert.ok(!entries.includes(secret), `${secret} is sealed`);
+    } finally { check.close(); }
+    const open = new Map((await journal.open(10)).map((call) => [call.callId, call.store]));
+    assert.deepEqual(open.get(tenderCall), { kind: "tender-partition", workspaceId: "TENDER-LOCATOR-SYNTHETIC" });
+    assert.equal(open.get(unlocated), undefined);
+
+    // Only the call located in the shared workspace is recovered; the tender and unlocated calls stay sealed.
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 1, confirmed: 0, deferred: 0, erased: 0, unrouted: 2 });
+    assert.deepEqual(db.prepare("SELECT call_id FROM inference_calls").all().map((row) => row.call_id), [sharedCall]);
+    assert.equal(keys(), 2, "the tender and unlocated calls keep their keys");
+  } finally { await cleanup(); }
+});
+
+test("a store binding cannot be substituted: another store's or another case's locator is refused at begin", async () => {
+  const { journal, raw, cleanup } = await setup();
+  try {
+    const shared = bindJournalToStore(journal, { kind: "shared" });
+    await assert.rejects(shared.begin({ ...start(randomUUID()), store: { kind: "tender-partition", workspaceId: "TENDER-OTHER-SYNTHETIC" } }),
+      /does not match the store/);
+    const otherCase = bindJournalToStore(journal, { kind: "case-partition", partitionId: "case_OTHER-CASE-1" });
+    await assert.rejects(otherCase.begin(start(randomUUID())), /does not belong to the call's case/);
+    // An unbound journal still refuses a client-supplied locator for another case's partition, and malformed ones.
+    await assert.rejects(journal.begin({ ...start(randomUUID()), store: { kind: "case-partition", partitionId: "case_OTHER-CASE-1" } }),
+      /does not belong to the call's case/);
+    await assert.rejects(journal.begin({ ...start(randomUUID()), store: { kind: "shared", workspaceId: "x" } }), /not a store locator/);
+    await assert.rejects(journal.begin({ ...start(randomUUID()), store: { kind: "tender-partition", workspaceId: "../shared" } }), /not a store locator/);
+    const check = raw();
+    try { assert.equal(check.prepare("SELECT count(*) AS n FROM inference_call_journal").get().n, 0, "nothing was journaled"); } finally { check.close(); }
+    assert.throws(() => bindJournalToStore(journal, { kind: "workspace" }), /Invalid journal store binding/);
+  } finally { await cleanup(); }
+});
+
+test("a located call is routed only to its own store while the case map and tender registry still assign it there", () => {
+  const root = new DatabaseSync(":memory:");
+  try {
+    initializeWorkspace(root);
+    const TENDER = "TENDER-ROUTE-SYNTHETIC", MAPPED = "ROUTE-MAPPED-1", RELEASED = "ROUTE-RELEASED-1";
+    registerTenderPartition(root, TENDER, "synthetic-test");
+    registerCasePartition(root, MAPPED, "officer-case-001");
+    registerCasePartition(root, RELEASED, "officer-case-001");
+    releaseCasePartition(root, RELEASED);
+    const shared = { kind: "shared" }, tender = { kind: "tender-partition", workspaceId: TENDER };
+    const mapped = { kind: "case-partition", partitionId: `case_${MAPPED}` };
+    const call = (caseReference, store) => ({ ...start(randomUUID(), caseReference), instance: "x", outcome: null, ...(store ? { store } : {}) });
+    const route = (caseReference, store, self) => journaledCallRoute(root, call(caseReference, store), self);
+
+    assert.deepEqual(route(CASE, shared, shared), { route: "recover" });
+    assert.deepEqual(route(CASE, tender, tender), { route: "recover" });
+    assert.deepEqual(route(MAPPED, mapped, mapped), { route: "recover" });
+    // Never redirected to the store doing the reconciling.
+    assert.deepEqual(route(CASE, tender, shared), { route: "defer", reason: "other-store" });
+    assert.deepEqual(route(MAPPED, mapped, shared), { route: "defer", reason: "other-store" });
+    // The authority no longer assigns the call's case to its store.
+    assert.deepEqual(route(MAPPED, shared, shared), { route: "defer", reason: "mismatched" });
+    assert.deepEqual(route(RELEASED, shared, shared), { route: "defer", reason: "mismatched" });
+    // A tender store's cases are its own: a colliding reference in the shared case map neither redirects nor erases them.
+    assert.deepEqual(route(MAPPED, tender, tender), { route: "recover" });
+    assert.deepEqual(route(RELEASED, tender, tender), { route: "recover" });
+    assert.deepEqual(route(RELEASED, tender, shared), { route: "defer", reason: "other-store" });
+    assert.deepEqual(route("ROUTE-UNMAPPED-1", { kind: "case-partition", partitionId: "case_ROUTE-UNMAPPED-1" },
+      { kind: "case-partition", partitionId: "case_ROUTE-UNMAPPED-1" }), { route: "defer", reason: "mismatched" });
+    // A sealed locator naming another case's partition is never trusted, even by that partition.
+    assert.deepEqual(journaledCallRoute(root, { ...call(CASE), store: mapped }, mapped), { route: "defer", reason: "mismatched" });
+    // A released tender is no longer registered.
+    releaseTenderWorkspace(root, TENDER);
+    assert.deepEqual(route(CASE, tender, tender), { route: "defer", reason: "unknown-store" });
+    // Legacy and unbound calls are never routed by their case reference.
+    assert.deepEqual(route(CASE, undefined, shared), { route: "defer", reason: "unlocated" });
+    // A call located in a released case partition is erased by any reconciler; an unlocated one never is.
+    assert.deepEqual(route(RELEASED, { kind: "case-partition", partitionId: `case_${RELEASED}` }, shared), { route: "erase", reason: "released" });
+    assert.deepEqual(route(RELEASED, undefined, shared), { route: "defer", reason: "unlocated" });
+    requireCasePartitions(root, "synthetic-test");
+    assert.deepEqual(route(CASE, shared, shared), { route: "defer", reason: "unretained" });
+    assert.throws(() => journalStoreLocatorOf(null, CASE), /not a store locator/);
+  } finally { root.close(); }
+});
+
+test("once partitions are required, an unmapped case's call stays sealed rather than entering the unretained shared workspace", async () => {
+  const { db, store, journal, located, raw, cleanup } = await setup();
   try {
     requireCasePartitions(db, "synthetic-test");
     const callId = randomUUID();
-    await journal.begin(start(callId));
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 1 });
+    await located.begin(start(callId));
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 1 });
     assert.equal(db.prepare("SELECT count(*) AS n FROM inference_calls").get().n, 0);
     const check = raw();
     try { assert.equal(check.prepare("SELECT count(*) AS n FROM inference_call_key").get().n, 1); } finally { check.close(); }
@@ -242,7 +356,7 @@ test("retention expiry erases an active mapped case's journal keys without the r
     assert.deepEqual(unconfigured.journal_keys, { covered: false, reason: "no-call-journal-configured" });
 
     // When reconciliation resumes, the expired call closes unread and the case's other call stays open.
-    assert.deepEqual(await reconcileInferenceCallJournal(store, journal, exclusive), { recovered: 0, confirmed: 0, deferred: 0, erased: 1, unrouted: 1 });
+    assert.deepEqual(await reconcileInferenceCallJournal(store, journal), { recovered: 0, confirmed: 0, deferred: 0, erased: 1, unrouted: 1 });
   } finally { await cleanup(); }
 });
 
@@ -281,6 +395,7 @@ test("retention erases journal and case keys independently in one run, and confi
   const ledger = (fail) => ({
     async retain() { throw new Error("the deleted key ids are used"); },
     async retainKeyIds() { calls.push("cases"); if (fail) throw new Error("case keys unavailable"); return [randomUUID(), randomUUID()]; },
+    async shreddedKeyIds() { return []; },
     async expiredKeys() { return 0; },
   });
   const verified = { async role() { return "geo-secondary"; }, async heldKeys() { return 0; } };
@@ -299,7 +414,7 @@ test("retention erases journal and case keys independently in one run, and confi
   const secondary = { ...verified, async expiredKeys() { return 0; }, async erasedJournalKeys() { return seen++; } };
   const report = await runCaseRetention(ledger(false), {}, due, { journal: journal(false), secondary, pollMs: 1, timeoutMs: 1000 });
   assert.deepEqual({ ...report.secondary_erasure, elapsed_ms: undefined }, {
-    confirmed: true, remaining: 0, keys_deleted_on_primary: 2, deleted_keys_held_on_secondary: 0, polls: 3,
+    confirmed: true, remaining: 0, keys_deleted_on_primary: 2, keys_deleted_this_run: 2, deleted_keys_held_on_secondary: 0, polls: 3,
     elapsed_ms: undefined, method: "secondary-key-absence",
     journal_keys_erased_on_primary: 7, journal_keys_erased_on_secondary: 7,
   });
@@ -310,7 +425,8 @@ test("retention erases journal and case keys independently in one run, and confi
 
 test("with journal retention configured, missing erased-key counts report the secondary as unconfirmed, never confirmed", async () => {
   const due = "2026-03-02T09:00:00.000Z";
-  const ledger = { async retain() { return 0; }, async retainKeyIds() { return []; }, async expiredKeys() { return 0; } };
+  const ledger = { async retain() { return 0; }, async retainKeyIds() { return []; }, async shreddedKeyIds() { return []; },
+    async expiredKeys() { return 0; } };
   const verified = { async role() { return "geo-secondary"; }, async heldKeys() { return 0; } };
   const counted = { async retainKeys() { return 0; }, async expiredKeys() { return 0; }, async erasedKeys() { return 3; } };
   const { erasedKeys: _, ...uncounted } = counted;

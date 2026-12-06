@@ -219,7 +219,7 @@ test("a model call survives when its checkpoint operation fails, conflicts or ca
 
 test("a model call is attributed to its case when the process stops before its checkpoint operation commits", async () => {
   const { runAgent } = await import("../../src/agent-runtime/runtime.ts");
-  const { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } = await import("../../src/agent-runtime/call-journal.ts");
+  const { bindJournalToStore, journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } = await import("../../src/agent-runtime/call-journal.ts");
   const directory = await mkdtemp(join(tmpdir(), "procurement-checkpoint-"));
   const path = join(directory, "seed.sqlite");
   const db = new DatabaseSync(path);
@@ -243,8 +243,9 @@ test("a model call is attributed to its case when the process stops before its c
     async complete() { return { content: "{}", servedModel: "m-served", usage: { inputTokens: 11, outputTokens: 4 } }; } };
   const context = (db, inference) => ({ db, caseReference: "CALL-JOURNAL-SYNTHETIC", requestedBy: "officer-case-001", requesterAuthorised: true, inference });
   const journalPath = join(directory, "calls.sqlite");
-  const crashedJournal = sqliteCallJournal(journalPath, "crashed-process");
-  const restartedJournal = sqliteCallJournal(journalPath, "restarted-process");
+  // Outside case-ledger mode every call runs in the shared store, so the server binds its journal there.
+  const crashedJournal = bindJournalToStore(sqliteCallJournal(journalPath, "crashed-process"), { kind: "shared" });
+  const restartedJournal = bindJournalToStore(sqliteCallJournal(journalPath, "restarted-process"), { kind: "shared" });
   try {
     // The first process makes the call, then stops before its operation commits: it never resolves and is never closed.
     const crashed = await openCheckpointWorkspace(repository, initializeWorkspace);
@@ -257,12 +258,12 @@ test("a model call is attributed to its case when the process stops before its c
     const restarted = await openCheckpointWorkspace(repository, initializeWorkspace);
     try {
       const startedAt = Date.now();
-      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal, { sharedStoreHoldsUnmappedCases: true }),
+      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal),
         { recovered: 0, confirmed: 0, deferred: 1, erased: 0, unrouted: 0 }, "another process's recent call may still be in flight");
       await restarted.run((db) => runAgent(agent, {}, context(db, journaledInference(model, restartedJournal))));
-      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal, { now: () => startedAt + 16 * 60 * 1000, sharedStoreHoldsUnmappedCases: true }),
+      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal, { now: () => startedAt + 16 * 60 * 1000 }),
         { recovered: 1, confirmed: 1, deferred: 0, erased: 0, unrouted: 0 });
-      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal, { sharedStoreHoldsUnmappedCases: true }), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 });
+      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal), { recovered: 0, confirmed: 0, deferred: 0, erased: 0, unrouted: 0 });
       const rows = await restarted.run((db) => db.prepare(`SELECT case_reference, outcome, served_model, usage_json, recovery_reason
         FROM inference_calls ORDER BY recovery_reason IS NULL, started_at`).all().map((row) => ({ ...row })));
       assert.deepEqual(rows, [

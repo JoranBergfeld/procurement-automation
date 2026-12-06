@@ -106,6 +106,7 @@ export function sqlCaseLedgerBackend(pool: sql.ConnectionPool): CaseLedgerBacken
     });
   };
   return {
+    shreddedKeyIds: () => sqlShreddedKeyIds(pool),
     read(caseId) {
       validateCaseId(caseId);
       return execute(async () => {
@@ -246,6 +247,19 @@ export async function sqlHeldKeyCount(pool: sql.ConnectionPool, keyIds: string[]
     SELECT COUNT(key_id) AS n FROM procurement.case_data_key
       WHERE key_id IN (SELECT CONVERT(uniqueidentifier, value) FROM OPENJSON(@ids));`);
   return Number(result.recordset[0].n);
+}
+
+/**
+ * Every key the primary has marked for shredding and already deleted. Markers are never deleted (the runtime is denied
+ * DELETE, retention may only read them), so this anchors confirmation on durable primary state, not on one run's output.
+ */
+export async function sqlShreddedKeyIds(pool: sql.ConnectionPool): Promise<string[]> {
+  const result = await pool.request().query<{ key_id: string }>(`
+    IF COALESCE(IS_MEMBER(N'procurement_retention'),0) <> 1
+      THROW 51023, 'Retention requires the dedicated retention role', 1;
+    SELECT DISTINCT CONVERT(char(36), s.key_id) AS key_id FROM procurement.case_key_shred s
+      WHERE NOT EXISTS (SELECT 1 FROM procurement.case_data_key k WHERE k.key_id = s.key_id);`);
+  return result.recordset.map((row) => String(row.key_id).toLowerCase());
 }
 
 /** What a connection currently reaches: its logical server and whether its database accepts writes. */
