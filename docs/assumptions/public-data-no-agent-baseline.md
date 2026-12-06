@@ -81,6 +81,26 @@ permission to publish every derived field.
 or operationally reusing the baseline, check applicable notice-specific
 exceptions and privacy requirements.
 
+## A recorded cohort review is sufficient to admit a comparator
+
+**Status:** Unverified; no review method has been chosen.
+
+**Assumption:** A record with sourced no-agent status, a known post-reform
+initiation date and a recorded cohort review (time, method and sanitized
+reference) is comparable enough to contribute to the reported baseline.
+
+**Evidence:** The code enforces those fields and excludes every other record
+from `baseline_*` values. **Inference:** the quality of the baseline depends on
+the review method, which the code cannot verify.
+
+**Impact if false:** Reviewed records could still include agent-assisted,
+pre-reform or non-equivalent cases. The report keeps the residual-confounding
+label and source definitions visible.
+
+**Validation:** Owner unknown; trigger: before the first cohort review is
+recorded, agree the review method, reviewer role and evidence retention
+outside this repository.
+
 ## Sources
 
 - [Source assessment](../research/issue-149-comparator-sources.md)

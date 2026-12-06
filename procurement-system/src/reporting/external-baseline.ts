@@ -26,8 +26,12 @@ export type ExternalRecord = {
   dimensions: MatchDimensions;
   agentUse: "unknown" | "none";
   agentUseEvidence?: string;
+  // A recorded review that no-agent status, original start and endpoint definitions were checked for this record.
+  // It is a measurement input, not data-use, reuse or legal approval; source ingestion never sets it.
+  cohortReview?: CohortReview;
   metrics: Partial<Record<BaselineMetric, ExternalMeasurement>>;
 };
+export type CohortReview = { reviewedAt: string; method: string; reference: string };
 export type BaselineSnapshot = {
   asOf: string;
   source: { id: string; url: string; licence: string; licenceUrl?: string; query?: string; version?: string;
@@ -49,6 +53,8 @@ export type SystemCase = {
 };
 
 export const baselineStartDate = "2026-11-01";
+// v2: baseline_* columns use reviewed no-agent comparators only; candidate_* columns carry every matched public record.
+export const baselineCalculationVersion = "external-baseline-v2";
 const dimensions: (keyof MatchDimensions)[] = ["procedureType", "valueBand", "contractNature", "buyerType", "period"];
 const boundaries = [0, 50000, 100000, 150000, 250000, 500000, 1000000, 5000000];
 
@@ -75,6 +81,30 @@ export function hasCompleteMatchDimensions(value: MatchDimensions, publicationDa
   return !!period && value.period === period && dimensions.every((field) => known(value[field]));
 }
 
+// Only reviewed records with sourced no-agent status and a known post-reform start count towards a baseline value.
+export function isVerifiedComparator(record: ExternalRecord): boolean {
+  return record.agentUse === "none" && !!record.agentUseEvidence && !!record.initiationDate &&
+    record.initiationDate >= baselineStartDate && !!record.cohortReview;
+}
+
+type Observation = ExternalMeasurement | undefined;
+export function summariseObservations(observations: Observation[], systemDefinition: string | null | undefined) {
+  const eligible = observations.filter((item) => item?.eligibility === "eligible");
+  const observed = eligible.filter((item): item is ExternalMeasurement => item?.value !== null && item?.value !== undefined);
+  const definitions = [...new Set(observed.map((item) => item.definition))];
+  const definition = definitions.length === 1 ? definitions[0] : null;
+  return {
+    value: definition && observed.length ? observed.reduce((sum, item) => sum + item.value!, 0) / observed.length : null,
+    eligible: eligible.length, observed: observed.length,
+    unknown: observations.length - eligible.length - observations.filter((item) => item?.eligibility === "ineligible").length,
+    coverage: eligible.length ? observed.length / eligible.length : null, definition,
+    definitionStatus: definitions.length > 1 ? "mixed source definitions; value withheld"
+      : !systemDefinition || !definition ? "definition comparison unavailable"
+        : systemDefinition === definition ? "same labelled definition; comparability unverified"
+          : "different definitions; not directly comparable",
+  };
+}
+
 function validate(snapshot: BaselineSnapshot, systems: SystemCase[]) {
   if (!snapshot || typeof snapshot !== "object" || !snapshot.source || !Array.isArray(snapshot.records))
     throw new Error("Invalid external baseline snapshot");
@@ -98,6 +128,15 @@ function validate(snapshot: BaselineSnapshot, systems: SystemCase[]) {
       (record.agentUseEvidence !== undefined && (typeof record.agentUseEvidence !== "string" || !record.agentUseEvidence.trim())) ||
       (record.agentUse === "none" && !record.agentUseEvidence))
       throw new Error(`No-agent status for ${record.id} needs sourced evidence`);
+    if (record.cohortReview !== undefined) {
+      const review = record.cohortReview;
+      if (!review || typeof review !== "object" || !isKpiTimestamp(review.reviewedAt) ||
+        new Date(review.reviewedAt).getTime() > new Date(snapshot.asOf).getTime() ||
+        typeof review.method !== "string" || !review.method.trim() || typeof review.reference !== "string" || !review.reference.trim())
+        throw new Error(`Invalid cohort review for ${record.id}`);
+      if (record.agentUse !== "none" || !record.initiationDate)
+        throw new Error(`A cohort review for ${record.id} needs sourced no-agent status and a known initiation date`);
+    }
     if (!record.dimensions || typeof record.dimensions !== "object" || !record.metrics || typeof record.metrics !== "object" || Array.isArray(record.metrics))
       throw new Error(`Invalid baseline dimensions or measurements for ${record.id}`);
     for (const field of dimensions) if (record.dimensions[field] !== null && typeof record.dimensions[field] !== "string")
@@ -144,28 +183,20 @@ export function compareExternalBaseline(snapshot: BaselineSnapshot, systems: Sys
     }) : [];
     const sourced = matched.filter((r) => r.agentUse === "none").length;
     const unknown = matched.length - sourced;
+    const verified = matched.filter(isVerifiedComparator);
     const status = unit.agentAssisted !== true ? "system agent assistance not confirmed"
       : missing.length ? `missing system dimensions: ${missing.join(", ")}`
         : !systemInPeriod ? "system publication outside post-reform as-of period or period inconsistent"
           : !matched.length ? "no matching public records"
-            : unknown ? "matched external candidates; no-agent status and reform timing may be unverified"
-              : matched.some((record) => !record.initiationDate) ? "matched records; post-reform initiation unverified"
-                : "sourced no-agent claim requires verification";
+            : !verified.length ? "external candidates only; no reviewed no-agent comparator, so no baseline value"
+              : verified.length < matched.length ? "baseline from reviewed no-agent comparators; unreviewed candidates excluded"
+                : "baseline from reviewed no-agent comparators; residual confounding not excluded";
     return baselineMetrics.map((metric) => {
       const system = unit.metrics[metric];
-      const observations = matched.map((record) => record.metrics[metric]);
-      const eligible = observations.filter((item) => item?.eligibility === "eligible");
-      const observed = eligible.filter((item): item is ExternalMeasurement => item?.value !== null && item?.value !== undefined);
-      const definitions = [...new Set(observed.map((item) => item.definition))];
-      const baselineDefinition = definitions.length === 1 ? definitions[0] : null;
-      const value = definitions.length === 1 && observed.length
-        ? observed.reduce((sum, item) => sum + item.value!, 0) / observed.length : null;
-      const definitionStatus = definitions.length > 1 ? "mixed source definitions; value withheld"
-        : !system?.definition || !baselineDefinition ? "definition comparison unavailable"
-          : system.definition === baselineDefinition ? "same labelled definition; comparability unverified"
-            : "different definitions; not directly comparable";
+      const candidate = summariseObservations(matched.map((record) => record.metrics[metric]), system?.definition);
+      const baseline = summariseObservations(verified.map((record) => record.metrics[metric]), system?.definition);
       return {
-        dataset: unit.dataset, case_id: unit.id, metric, as_of: snapshot.asOf, calculation_version: "external-baseline-v1",
+        dataset: unit.dataset, case_id: unit.id, metric, as_of: snapshot.asOf, calculation_version: baselineCalculationVersion,
         system_as_of: unit.asOf ?? null, context_source: unit.contextSource ?? null,
         system_publication_date: unit.publicationDate, system_initiation_date: unit.initiationDate ?? null,
         system_source_record_id: unit.sourceRecordId ?? null, system_agent_assisted: unit.agentAssisted,
@@ -177,11 +208,16 @@ export function compareExternalBaseline(snapshot: BaselineSnapshot, systems: Sys
         system_value: system?.value ?? null, system_eligible: system?.eligible ?? null,
         system_observed: system?.observed ?? null,
         system_coverage: system?.eligible ? system.observed / system.eligible : null,
-        system_definition: system?.definition ?? null, baseline_value: value, baseline_eligible: comparableContext ? eligible.length : null,
-        baseline_observed: comparableContext ? observed.length : null, baseline_unknown_applicability: comparableContext
-          ? observations.length - eligible.length - observations.filter((item) => item?.eligibility === "ineligible").length : null,
-        baseline_coverage: eligible.length ? observed.length / eligible.length : null,
-        baseline_definition: baselineDefinition, definition_status: definitionStatus, matched_records: comparableContext ? matched.length : null,
+        system_definition: system?.definition ?? null,
+        baseline_value: baseline.value, baseline_eligible: comparableContext ? baseline.eligible : null,
+        baseline_observed: comparableContext ? baseline.observed : null,
+        baseline_unknown_applicability: comparableContext ? baseline.unknown : null, baseline_coverage: baseline.coverage,
+        baseline_definition: baseline.definition, definition_status: baseline.definitionStatus,
+        candidate_value: candidate.value, candidate_eligible: comparableContext ? candidate.eligible : null,
+        candidate_observed: comparableContext ? candidate.observed : null,
+        candidate_unknown_applicability: comparableContext ? candidate.unknown : null, candidate_coverage: candidate.coverage,
+        candidate_definition: candidate.definition, candidate_definition_status: candidate.definitionStatus,
+        matched_records: comparableContext ? matched.length : null, verified_comparators: comparableContext ? verified.length : null,
         no_agent_sourced: comparableContext ? sourced : null, no_agent_unknown: comparableContext ? unknown : null, match_status: status,
       };
     });

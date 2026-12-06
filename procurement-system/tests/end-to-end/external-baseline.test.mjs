@@ -33,13 +33,12 @@ test("matching requires every dimension, the post-reform period, and a distinct 
   const rows = compareExternalBaseline(snapshot(records), [system]);
   const bids = rows.find((row) => row.metric === "bids");
   assert.equal(bids.matched_records, 1);
-  assert.equal(bids.baseline_observed, 1);
-  assert.equal(bids.baseline_value, 2);
+  assert.equal(bids.candidate_observed, 1);
+  assert.equal(bids.candidate_value, 2);
   assert.equal(bids.system_value, 3);
   assert.equal(bids.no_agent_sourced, 0);
   assert.equal(bids.no_agent_unknown, 1);
-  assert.match(bids.match_status, /unverified/);
-  assert.match(bids.definition_status, /different/);
+  assert.match(bids.candidate_definition_status, /different/);
   const startedBeforeReform = { ...system, initiationDate: "2026-10-30" };
   assert.equal(compareExternalBaseline(snapshot(records), [startedBeforeReform]).find((row) => row.metric === "bids").matched_records, null);
 });
@@ -51,22 +50,23 @@ test("unknown dimensions and unobservable data never become matching values or z
   } })];
   const rows = compareExternalBaseline(snapshot(records), [system]);
   const sme = rows.find((row) => row.metric === "sme-bids");
-  assert.equal(sme.baseline_value, 0);
-  assert.equal(sme.baseline_eligible, 2);
-  assert.equal(sme.baseline_observed, 1);
-  assert.equal(sme.baseline_coverage, 0.5);
+  assert.equal(sme.candidate_value, 0);
+  assert.equal(sme.candidate_eligible, 2);
+  assert.equal(sme.candidate_observed, 1);
+  assert.equal(sme.candidate_coverage, 0.5);
   assert.equal(sme.system_value, null);
   const effort = rows.find((row) => row.metric === "buyer-effort-hours");
   assert.equal(effort.system_value, 4);
-  assert.equal(effort.baseline_value, null);
-  assert.equal(effort.baseline_observed, 0);
-  assert.equal(effort.baseline_coverage, 0);
+  assert.equal(effort.candidate_value, null);
+  assert.equal(effort.candidate_observed, 0);
+  assert.equal(effort.candidate_coverage, 0);
 
   const missingDimension = { ...system, dimensions: { ...dimensions, buyerType: null } };
   const noMatch = compareExternalBaseline(snapshot(records), [missingDimension])[0];
   assert.equal(noMatch.matched_records, null);
   assert.equal(noMatch.baseline_value, null);
   assert.equal(noMatch.baseline_coverage, null);
+  assert.equal(noMatch.candidate_value, null);
   assert.match(noMatch.match_status, /missing.*buyerType/i);
 });
 
@@ -97,9 +97,39 @@ test("mixed source definitions and unknown applicability do not manufacture a KP
   } })];
   const rows = compareExternalBaseline(snapshot(records), [system]);
   const bids = rows.find((row) => row.metric === "bids");
-  assert.equal(bids.baseline_value, null);
-  assert.match(bids.definition_status, /mixed/);
+  assert.equal(bids.candidate_value, null);
+  assert.match(bids.candidate_definition_status, /mixed/);
   const sme = rows.find((row) => row.metric === "sme-bids");
-  assert.equal(sme.baseline_unknown_applicability, 1);
-  assert.equal(sme.baseline_observed, 1);
+  assert.equal(sme.candidate_unknown_applicability, 1);
+  assert.equal(sme.candidate_observed, 1);
+});
+
+test("unreviewed candidates never supply baseline values; only reviewed no-agent comparators do", () => {
+  const review = { reviewedAt: "2026-11-30T09:00:00+01:00", method: "buyer confirmation of tooling", reference: "review-001" };
+  const reviewed = record("reviewed", { agentUse: "none", agentUseEvidence: "buyer statement", initiationDate: "2026-11-02",
+    cohortReview: review, metrics: { bids: { value: 4, eligibility: "eligible", definition: "published-tenders-received" } } });
+  const sourcedOnly = record("sourced-only", { agentUse: "none", agentUseEvidence: "buyer statement", initiationDate: "2026-11-02" });
+  const candidatesOnly = compareExternalBaseline(snapshot([record("candidate"), sourcedOnly]), [system])
+    .find((row) => row.metric === "bids");
+  assert.equal(candidatesOnly.verified_comparators, 0);
+  assert.equal(candidatesOnly.baseline_value, null);
+  assert.equal(candidatesOnly.baseline_eligible, 0);
+  assert.equal(candidatesOnly.candidate_value, 2);
+  assert.match(candidatesOnly.match_status, /candidates only; no reviewed no-agent comparator/);
+
+  const mixed = compareExternalBaseline(snapshot([record("candidate"), sourcedOnly, reviewed]), [system])
+    .find((row) => row.metric === "bids");
+  assert.deepEqual([mixed.verified_comparators, mixed.baseline_value, mixed.baseline_observed, mixed.candidate_value],
+    [1, 4, 1, (2 + 2 + 4) / 3]);
+  assert.equal(mixed.calculation_version, "external-baseline-v2");
+  assert.match(mixed.match_status, /unreviewed candidates excluded/);
+
+  assert.throws(() => compareExternalBaseline(snapshot([record("unsourced-review", { cohortReview: review, initiationDate: "2026-11-02" })]),
+    [system]), /needs sourced no-agent status/);
+  assert.throws(() => compareExternalBaseline(snapshot([{ ...reviewed, initiationDate: undefined }]), [system]),
+    /needs sourced no-agent status and a known initiation date/);
+  assert.throws(() => compareExternalBaseline(snapshot([{ ...reviewed, cohortReview: { ...review, reviewedAt: "2026-12-02T00:00:00Z" } }]),
+    [system]), /Invalid cohort review/);
+  assert.throws(() => compareExternalBaseline(snapshot([{ ...reviewed, cohortReview: { ...review, reference: " " } }]), [system]),
+    /Invalid cohort review/);
 });

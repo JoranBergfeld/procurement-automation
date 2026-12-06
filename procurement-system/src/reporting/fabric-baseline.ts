@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
-import { baselineMetrics, baselineStartDate, compareExternalBaseline, hasCompleteMatchDimensions, type BaselineSnapshot, type SystemCase } from "./external-baseline.ts";
+import { baselineCalculationVersion, baselineMetrics, baselineStartDate, compareExternalBaseline, hasCompleteMatchDimensions,
+  isVerifiedComparator, type BaselineSnapshot, type SystemCase } from "./external-baseline.ts";
 import { coerceRow, toParquet, type FabricPort, type Row } from "./fabric-kpis.ts";
+import { baselineVisualTitles } from "./fabric-dashboard.ts";
 
 export type BaselineTables = Record<"external_baseline_observations" | "external_baseline_coverage" | "external_baseline_comparisons", Row[]>;
 
@@ -10,8 +12,9 @@ export function baselineFabricTables(snapshot: BaselineSnapshot | null, systems:
   const comparisons: Row[] = compareExternalBaseline(data, systems).map((row, seq) => ({
     seq, ...row, ...(snapshot ? {} : { as_of: null, source: null, source_url: null, source_licence: null,
       source_licence_url: null, source_query: null, source_version: null, publication_date_basis: null,
-      baseline_eligible: null, baseline_observed: null,
-      baseline_unknown_applicability: null, matched_records: null, no_agent_sourced: null, no_agent_unknown: null,
+      baseline_eligible: null, baseline_observed: null, baseline_unknown_applicability: null,
+      candidate_eligible: null, candidate_observed: null, candidate_unknown_applicability: null,
+      matched_records: null, verified_comparators: null, no_agent_sourced: null, no_agent_unknown: null,
       match_status: "external baseline not configured" }),
   }));
   const digest = snapshot ? createHash("sha256").update(JSON.stringify(snapshot)).digest("hex") : null;
@@ -28,9 +31,11 @@ export function baselineFabricTables(snapshot: BaselineSnapshot | null, systems:
       initiation_date: record.initiationDate ?? null,
       procedure_type: record.dimensions.procedureType, value_band: record.dimensions.valueBand,
       contract_nature: record.dimensions.contractNature, buyer_type: record.dimensions.buyerType, period: record.dimensions.period,
-      agent_use: record.agentUse, agent_use_evidence: record.agentUseEvidence ?? null, metric,
+      agent_use: record.agentUse, agent_use_evidence: record.agentUseEvidence ?? null,
+      verified_comparator: isVerifiedComparator(record), cohort_review_reference: record.cohortReview?.reference ?? null, metric,
       eligibility: item?.eligibility ?? "unknown", value: item?.value ?? null, definition: item?.definition ?? null };
   })).map((row, seq) => ({ ...row, seq }));
+  const verified = records.filter(isVerifiedComparator).length;
   const coverage = baselineMetrics.map((metric, seq) => {
     const items = observations.filter((row) => row.metric === metric);
     const eligible = items.filter((row) => row.eligibility === "eligible");
@@ -46,13 +51,15 @@ export function baselineFabricTables(snapshot: BaselineSnapshot | null, systems:
       definition: definitions.length === 1 ? definitions[0] : null,
       no_agent_sourced: snapshot ? records.filter((record) => record.agentUse === "none").length : null,
       no_agent_unknown: snapshot ? records.filter((record) => record.agentUse === "unknown").length : null,
-      status: snapshot ? definitions.length > 1 ? "mixed source definitions; value withheld" : "external candidates; no-agent status and reform timing may be unverified"
-        : "external baseline not configured" };
+      verified_comparators: snapshot ? verified : null,
+      status: !snapshot ? "external baseline not configured" : definitions.length > 1 ? "mixed source definitions; value withheld"
+        : verified ? "source candidates, including reviewed no-agent comparators; value describes all candidates"
+          : "source candidates only; none reviewed as no-agent comparators" };
   });
   if (!comparisons.length) {
     for (const [seq, metric] of baselineMetrics.entries()) comparisons.push({
       seq, dataset: "NO-SYSTEM-DATA", case_id: null, metric, as_of: snapshot?.asOf ?? null, system_as_of: null,
-      calculation_version: "external-baseline-v1", context_source: null, system_publication_date: null,
+      calculation_version: baselineCalculationVersion, context_source: null, system_publication_date: null,
       system_initiation_date: null, system_source_record_id: null, system_agent_assisted: null, source: snapshot?.source.id ?? null,
       source_url: snapshot?.source.url ?? null, source_licence: snapshot?.source.licence ?? null,
       source_licence_url: snapshot?.source.licenceUrl ?? null, source_query: snapshot?.source.query ?? null,
@@ -61,7 +68,10 @@ export function baselineFabricTables(snapshot: BaselineSnapshot | null, systems:
       system_value: null, system_eligible: null, system_observed: null, system_coverage: null, system_definition: null,
       baseline_value: null, baseline_eligible: null, baseline_observed: null, baseline_unknown_applicability: null,
       baseline_coverage: null, baseline_definition: null, definition_status: "definition comparison unavailable",
-      matched_records: null, no_agent_sourced: null, no_agent_unknown: null, match_status: "no system data supplied",
+      candidate_value: null, candidate_eligible: null, candidate_observed: null, candidate_unknown_applicability: null,
+      candidate_coverage: null, candidate_definition: null, candidate_definition_status: "definition comparison unavailable",
+      matched_records: null, verified_comparators: null, no_agent_sourced: null, no_agent_unknown: null,
+      match_status: "no system data supplied",
     });
   }
   return { external_baseline_observations: observations, external_baseline_coverage: coverage,
@@ -82,4 +92,46 @@ export function reconcileBaselineTable(table: keyof BaselineTables, expected: Ro
   const received = actual.map((row) => canonical(coerceRow(table, row))).sort();
   return { table, expectedRows: wanted.length, actualRows: received.length,
     passed: wanted.length === received.length && wanted.every((row, index) => row === received[index]) };
+}
+
+type EvidenceVisual = { visual?: unknown; passed?: unknown };
+type ReportEvidence = {
+  synthetic?: unknown; passed?: unknown; workspace?: { id?: unknown } | null; report?: { id?: unknown } | null;
+  external_baseline?: { records?: unknown; verified_comparators?: unknown } | null;
+  reconciliation?: { dataset?: unknown; calculation_version?: unknown; passed?: unknown }[];
+  dashboard?: { visuals?: EvidenceVisual[]; stored_report_matches_definition?: unknown; rendered?: { status?: unknown } } | null;
+};
+
+// Gates that evidence from a Fabric run cannot settle; they stay with the owner (#192) whatever the evidence says.
+export const baselineOwnerGates = [
+  "Owner-approved reuse terms and Fabric publication route for public-source data (#192); the exporter refuses external baselines until then",
+  "A named review establishing no-agent status, original start and endpoint equivalence for each cohort record",
+  "Human inspection of the rendered report by a named viewer",
+] as const;
+
+// Checks whether the evidence written by `fabric-kpis.mjs apply` shows the live report comparing a reviewed baseline with system KPIs.
+export function assessBaselineReportEvidence(evidence: ReportEvidence) {
+  const visual = (title: string) => (evidence.dashboard?.visuals ?? []).find((item) => item?.visual === title);
+  const external = (evidence.reconciliation ?? []).find((item) => item?.dataset === "EXTERNAL-BASELINE");
+  const verified = evidence.external_baseline?.verified_comparators;
+  const checks = [
+    { id: "live-report", passed: typeof evidence.workspace?.id === "string" && typeof evidence.report?.id === "string",
+      detail: "Fabric workspace and report identifiers are recorded" },
+    { id: "external-source-published", passed: evidence.synthetic === false && !!evidence.external_baseline,
+      detail: "an external source snapshot was published, not only the unconfigured placeholder" },
+    { id: "external-reconciliation", passed: external?.passed === true && external?.calculation_version === baselineCalculationVersion,
+      detail: `external tables round-tripped under ${baselineCalculationVersion}` },
+    { id: "coverage-visual", passed: visual(baselineVisualTitles.coverage)?.passed === true,
+      detail: "the served coverage-by-KPI visual matched its source rows" },
+    { id: "comparison-visual", passed: visual(baselineVisualTitles.comparison)?.passed === true,
+      detail: "the served baseline-versus-system visual matched its source rows" },
+    { id: "stored-report", passed: evidence.dashboard?.stored_report_matches_definition === true,
+      detail: "the report Fabric holds is the one whose visuals were checked" },
+    { id: "rendered-report", passed: evidence.dashboard?.rendered?.status === "exported",
+      detail: "a rendered image is available for human inspection" },
+    { id: "reviewed-comparators", passed: typeof verified === "number" && verified > 0,
+      detail: "at least one reviewed no-agent comparator supplies baseline values; candidates alone do not" },
+    { id: "run-passed", passed: evidence.passed === true, detail: "every reconciliation and dashboard check in the run passed" },
+  ];
+  return { evidencePassed: checks.every((check) => check.passed), checks, ownerGates: [...baselineOwnerGates] };
 }

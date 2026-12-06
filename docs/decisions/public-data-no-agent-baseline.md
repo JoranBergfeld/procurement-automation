@@ -44,6 +44,24 @@ or units remain labelled as different; never infer missing bid counts, SME
 status, review applications or human effort as zero. Public notice dates
 without time precision do not become fabricated elapsed hours.
 
+Candidates never populate the baseline column. Calculation version
+`external-baseline-v2` reports the candidate mean and coverage in separate
+`candidate_*` fields. A `baseline_*` value comes only from records that are
+**reviewed no-agent comparators**: sourced `agentUse: "none"`, a known initiation
+date on or after 1 November 2026 and a `cohortReview` (review time no later than
+the snapshot as-of, method and sanitized reference). The review is a recorded
+measurement input, not data-use, legal or owner approval. TED ingestion never
+sets it, so every live TED record remains a candidate and the baseline stays
+empty until a named review exists. Residual confounding is still reported.
+
+`assessBaselineReportEvidence` (CLI:
+`scripts/check-external-baseline-evidence.mjs`) checks an exporter evidence
+file mechanically for the report criterion: non-synthetic live workspace and
+report, external records published and reconciled at the current calculation
+version, both baseline visuals matched, the stored definition matched, a
+rendered export and at least one reviewed comparator. Passing it does not
+settle the owner gates below.
+
 The existing campaign and fixture KPIs remain synthetic. Supplemental matching
 context is a declared input, not a product record; product procedure and buyer
 categories are not automatically equated to public-source codes. The later

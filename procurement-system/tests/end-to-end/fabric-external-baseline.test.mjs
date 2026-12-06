@@ -6,8 +6,8 @@ import { parquetReadObjects } from "hyparquet";
 import { syntheticCampaign } from "./fixtures/campaign-export.mjs";
 import { loadCampaign } from "../../src/reporting/campaign.ts";
 import { campaignSystemCases, parseComparisonContexts } from "../../src/reporting/baseline-campaign.ts";
-import { baselineFabricTables, publishBaselineTables, reconcileBaselineTable } from "../../src/reporting/fabric-baseline.ts";
-import { reportDefinition, visualChecks, checkVisual } from "../../src/reporting/fabric-dashboard.ts";
+import { assessBaselineReportEvidence, baselineFabricTables, publishBaselineTables, reconcileBaselineTable } from "../../src/reporting/fabric-baseline.ts";
+import { baselineVisualTitles, reportDefinition, visualChecks, checkVisual } from "../../src/reporting/fabric-dashboard.ts";
 
 const asOf = "2026-12-04T00:00:00Z";
 const dimensions = { procedureType: "open", valueBand: "EUR:50000-100000", contractNature: "services",
@@ -80,9 +80,11 @@ test("baseline observations, coverage and comparisons round-trip with provenance
     assert.equal(reconcileBaselineTable(table, rows, fabric.tables.get(table)).passed, true, table);
   }
   const bid = fabric.tables.get("external_baseline_comparisons").find((row) => row.case_id === "ws-a-scripted" && row.metric === "bids");
-  assert.deepEqual([bid.system_value, bid.baseline_value, bid.baseline_coverage], [1, 2, 1]);
-  assert.match(bid.match_status, /unverified/);
-  assert.match(bid.definition_status, /different/);
+  assert.deepEqual([bid.system_value, bid.baseline_value, bid.candidate_value, bid.candidate_coverage, bid.verified_comparators],
+    [1, null, 2, 1, 0]);
+  assert.match(bid.match_status, /no reviewed no-agent comparator/);
+  assert.match(bid.candidate_definition_status, /different/);
+  assert.equal(fabric.tables.get("external_baseline_observations")[0].verified_comparator, false);
   const effort = fabric.tables.get("external_baseline_coverage").find((row) => row.metric === "buyer-effort-hours");
   assert.equal(effort.value, null);
   assert.equal(effort.unknown_applicability, 1);
@@ -90,8 +92,9 @@ test("baseline observations, coverage and comparisons round-trip with provenance
   assert.equal(effort.source_version, "test version");
   assert.equal(effort.publication_date_basis, "test publication basis");
 
-  const check = visualChecks(Object.fromEntries(fabric.tables)).find((item) => item.visual === "External candidates alongside system KPIs");
-  assert.equal(check.fields[check.fields.indexOf("system_value") + 1], "baseline_value");
+  const check = visualChecks(Object.fromEntries(fabric.tables)).find((item) => item.visual === baselineVisualTitles.comparison);
+  assert.deepEqual(check.fields.slice(check.fields.indexOf("system_value"), check.fields.indexOf("system_value") + 3),
+    ["system_value", "baseline_value", "candidate_value"]);
   const served = fabric.tables.get("external_baseline_comparisons").map((row) =>
     Object.fromEntries(check.fields.map((field) => [`external_baseline_comparisons[${field}]`, row[field]])));
   assert.equal(checkVisual(check, served).passed, true);
@@ -122,4 +125,22 @@ test("the Fabric command blocks external publication before any Azure operation"
   });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /blocked by the synthetic-only data gate/);
+});
+
+test("report evidence only passes with a live external publication, matching visuals and reviewed comparators", () => {
+  const passing = { synthetic: false, passed: true, workspace: { id: "ws" }, report: { id: "report" },
+    external_baseline: { records: 3, verified_comparators: 1 },
+    reconciliation: [{ dataset: "EXTERNAL-BASELINE", calculation_version: "external-baseline-v2", passed: true }],
+    dashboard: { stored_report_matches_definition: true, rendered: { status: "exported" },
+      visuals: Object.values(baselineVisualTitles).map((visual) => ({ visual, passed: true })) } };
+  const ok = assessBaselineReportEvidence(passing);
+  assert.equal(ok.evidencePassed, true);
+  assert.ok(ok.ownerGates.some((gate) => /#192/.test(gate)));
+  const failed = (evidence) => assessBaselineReportEvidence(evidence).checks.filter((check) => !check.passed).map((check) => check.id);
+  assert.deepEqual(failed({ ...passing, external_baseline: { records: 3, verified_comparators: 0 } }), ["reviewed-comparators"]);
+  assert.deepEqual(failed({ ...passing, synthetic: true, external_baseline: null }), ["external-source-published", "reviewed-comparators"]);
+  assert.deepEqual(failed({ ...passing, dashboard: { ...passing.dashboard, rendered: { status: "not-available" } } }), ["rendered-report"]);
+  assert.deepEqual(failed({ ...passing, reconciliation: [{ ...passing.reconciliation[0], calculation_version: "external-baseline-v1" }] }),
+    ["external-reconciliation"]);
+  assert.equal(assessBaselineReportEvidence({}).evidencePassed, false);
 });
