@@ -66,6 +66,43 @@ export function releaseAfterSecondaryConfirmation(res: ServerResponse, timeoutMs
 
 const RESOLUTION_ATTEMPTS = 3;
 
+/**
+ * Requests to a health-probe read send this header (value `read-only`). The header alone selects nothing: the server
+ * honours it only for the exact synthetic health-flow reads (see `healthProbeRead` in the officer workspace).
+ */
+export const READ_ONLY_PROBE_HEADER = "x-health-probe";
+
+/**
+ * Serves a health-probe read without a checkpoint commit. It fails closed: a handler that writes (including any audit
+ * record) throws on the read-only database, and answers that need recording, deferral or a confirmation gate are
+ * refused, so the probe reports a failure rather than dropping a required write. A checkpoint committed during the
+ * read refuses the answer, as a commit's compare-and-swap would.
+ */
+export async function serveReadOnlyRequest(
+  store: WorkspaceStore, req: IncomingMessage, res: ServerResponse,
+  handle: (db: DatabaseSync, response: ServerResponse) => Promise<void>,
+  recordAnswer?: AnswerRecorder,
+): Promise<void> {
+  if (!store.read) return serveStoredRequest(store, req, res, handle, recordAnswer);
+  if (recordAnswer) throw new Error("A recorded exchange cannot be served read-only");
+  for (let attempt = 1; ; attempt++) {
+    const buffered = new BufferedResponse(req);
+    try {
+      await store.read(async (db) => {
+        await handle(db, buffered);
+        if (buffered.deferred || buffered.gate) throw new Error("A deferred or gated answer cannot be served read-only");
+        if (!buffered.ended) throw new Error("Handler did not complete its response");
+      });
+    } catch (error) {
+      if (attempt < RESOLUTION_ATTEMPTS && /Checkpoint conflict/.test(String((error as Error)?.message))) continue;
+      throw error;
+    }
+    res.writeHead(buffered.statusCode, buffered.getHeaders());
+    res.end(buffered.body);
+    return;
+  }
+}
+
 /** Records the answer a request is about to be sent, in the last commit made before it is sent. */
 export type AnswerRecorder = (db: DatabaseSync, answer: { status: number; body: Buffer }) => void;
 
