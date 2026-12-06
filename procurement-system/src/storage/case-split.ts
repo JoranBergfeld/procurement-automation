@@ -51,6 +51,19 @@ function foreignKeys(db: DatabaseSync, table: string): ForeignKey[] {
   return [...grouped.values()];
 }
 
+/**
+ * Relationships the schema does not declare as foreign keys but that still bind a row to its parent's case. A split
+ * follows them like declared keys; any other undeclared reference to a moved row keeps the case unroutable.
+ */
+export const UNDECLARED_FOREIGN_KEYS: Record<string, ForeignKey[]> = {
+  clarification_recipients: [{ parent: "common_clarifications", from: ["clarification_id"], to: ["id"] }],
+  evidence_delivery_events: [{ parent: "evidence_delivery_requests", from: ["request_id"], to: ["request_id"] }],
+};
+
+function relationships(db: DatabaseSync, table: string, present: Set<string>): ForeignKey[] {
+  return [...foreignKeys(db, table), ...(UNDECLARED_FOREIGN_KEYS[table] ?? []).filter((fk) => present.has(fk.parent))];
+}
+
 const ids = (rows: unknown[]) => (rows as { id: number }[]).map((row) => Number(row.id));
 
 /**
@@ -72,10 +85,11 @@ export function planCaseSplit(db: DatabaseSync, reference: string): CaseSplit {
       .all(...keys.map(() => reference)));
     if (found.length) selected.set(table, new Set(found));
   }
+  const present = new Set(tableNames(db));
   for (let changed = true; changed;) {
     changed = false;
     for (const table of movable) {
-      for (const fk of foreignKeys(db, table)) {
+      for (const fk of relationships(db, table, present)) {
         const parentRows = selected.get(fk.parent);
         if (!parentRows?.size) continue;
         const found = ids(db.prepare(`SELECT rowid AS id FROM ${quote(table)} WHERE (${fk.from.map(quote).join(", ")}) IN
@@ -102,7 +116,10 @@ function assertForeignKeys(db: DatabaseSync, where: string): void {
 /** Copies a planned case into `partition` (already minimally initialised) from the attached schema `source`. */
 export function copyCaseSplit(partition: DatabaseSync, split: CaseSplit, source = "source"): void {
   partition.exec("PRAGMA foreign_keys = OFF");
-  for (const [table, rows] of Object.entries(split.rows)) {
+  // Undeclared parents go first: their guard triggers stay active while foreign keys are off.
+  const parents = new Set(Object.values(UNDECLARED_FOREIGN_KEYS).flat().map((fk) => fk.parent));
+  const ordered = Object.entries(split.rows).sort(([a], [b]) => Number(parents.has(b)) - Number(parents.has(a)));
+  for (const [table, rows] of ordered) {
     const target = new Set(columns(partition, table).map((column) => column.name));
     if (!target.size) throw new Error(`Case partition schema lacks table ${table}; migration stopped`);
     const shared = columns(partition, table, source).map((column) => column.name).filter((name) => target.has(name)).map(quote).join(", ");
@@ -168,6 +185,16 @@ export function installCasePartitionGuards(db: DatabaseSync): void {
     WHEN NEW.need IS NOT ${stub} AND EXISTS (SELECT 1 FROM case_partition_policy)
     BEGIN SELECT RAISE(ABORT, 'case-partition-required'); END;`);
   for (const table of tableNames(db)) {
+    for (const fk of UNDECLARED_FOREIGN_KEYS[table] ?? []) {
+      if (!tableNames(db).includes(fk.parent)) continue;
+      // The parent must exist in this workspace, so shared refuses children of a row that moved to a partition.
+      const parent = `NOT EXISTS (SELECT 1 FROM ${quote(fk.parent)} WHERE ${fk.to.map((to, i) => `${quote(to)} = NEW.${quote(fk.from[i])}`).join(" AND ")})`;
+      for (const event of ["INSERT", "UPDATE"]) {
+        db.exec(`CREATE TRIGGER IF NOT EXISTS ${quote(`undeclared_parent_guard_${table}_${fk.parent}_${event.toLowerCase()}`)}
+          BEFORE ${event} ON ${quote(table)} WHEN ${parent}
+          BEGIN SELECT RAISE(ABORT, 'undeclared-parent-missing'); END`);
+      }
+    }
     if (table === "cases" || SHARED_AUTHORIZATION_TABLES.has(table) || NEVER_MOVED.has(table) ||
       CASE_REFERENCE_DATA_TABLES.includes(table) || table === "case_partition_policy") continue;
     for (const column of columns(db, table).map((item) => item.name).filter((name) => KEY_COLUMNS.includes(name))) {
@@ -192,6 +219,32 @@ function tablesMentioning(db: DatabaseSync, reference: string, tables: string[])
   });
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Tables whose text column still holds, exactly, the UUID primary key of a moved row (an undeclared reference). */
+function tablesReferencing(db: DatabaseSync, keys: Set<string>, tables: string[]): string[] {
+  if (!keys.size) return [];
+  const values = JSON.stringify([...keys]);
+  return tables.filter((table) => columns(db, table).some((column) => db.prepare(`SELECT 1 FROM ${quote(table)}
+    WHERE typeof(${quote(column.name)}) = 'text' AND ${quote(column.name)} IN (SELECT value FROM json_each(?)) LIMIT 1`)
+    .get(values)));
+}
+
+/**
+ * Deletes rows already copied to the partition. Append-only tables refuse deletes by trigger; a split moves those rows
+ * rather than erasing them, so their delete triggers are lifted for this statement only and recreated unchanged.
+ */
+function deleteMovedRows(shared: DatabaseSync, table: string, rows: number[]): void {
+  const triggers = (shared.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?").all(table) as
+    { name: string; sql: string }[]).filter((trigger) => /\bDELETE\s+ON\b/i.test(trigger.sql));
+  for (const trigger of triggers) shared.exec(`DROP TRIGGER ${quote(trigger.name)}`);
+  try {
+    shared.prepare(`DELETE FROM ${quote(table)} WHERE rowid IN (SELECT value FROM json_each(?))`).run(JSON.stringify(rows));
+  } finally {
+    for (const trigger of triggers) shared.exec(trigger.sql);
+  }
+}
+
 /**
  * Removes a planned case's rows from the shared workspace, leaves a content-free `cases` stub, records the map entry
  * and reports what still mentions the case. Unassigned mentions keep the case unroutable rather than being dropped.
@@ -199,14 +252,24 @@ function tablesMentioning(db: DatabaseSync, reference: string, tables: string[])
 export function removeCaseSplit(shared: DatabaseSync, split: CaseSplit, actor: string) {
   const reference = split.case_reference;
   shared.exec("PRAGMA foreign_keys = OFF");
+  const movedKeys = new Set<string>();
   for (const [table, rows] of Object.entries(split.rows)) {
     if (table === "cases") continue;
-    shared.prepare(`DELETE FROM ${quote(table)} WHERE rowid IN (SELECT value FROM json_each(?))`).run(JSON.stringify(rows));
+    const keys = columns(shared, table).filter((column) => column.pk > 0);
+    if (keys.length === 1) {
+      for (const row of shared.prepare(`SELECT ${quote(keys[0].name)} AS value FROM ${quote(table)}
+        WHERE typeof(${quote(keys[0].name)}) = 'text' AND rowid IN (SELECT value FROM json_each(?))`).all(JSON.stringify(rows)) as
+        { value: string }[]) if (UUID.test(row.value)) movedKeys.add(row.value);
+    }
+    deleteMovedRows(shared, table, rows);
   }
   const all = tableNames(shared);
   const authorization_tables = tablesMentioning(shared, reference, all.filter((table) => SHARED_AUTHORIZATION_TABLES.has(table)));
-  const unassigned_tables = tablesMentioning(shared, reference,
-    all.filter((table) => !SHARED_AUTHORIZATION_TABLES.has(table) && !NEVER_MOVED.has(table) && !CASE_REFERENCE_DATA_TABLES.includes(table)));
+  const remaining = all.filter((table) => !SHARED_AUTHORIZATION_TABLES.has(table) && !NEVER_MOVED.has(table) &&
+    !CASE_REFERENCE_DATA_TABLES.includes(table));
+  const mentions = new Set(tablesMentioning(shared, reference, remaining));
+  for (const table of tablesReferencing(shared, movedKeys, remaining.filter((name) => name !== "cases"))) mentions.add(table);
+  const unassigned_tables = remaining.filter((table) => mentions.has(table));
   registerCasePartition(shared, reference, actor, { authorization_tables, unassigned_tables });
   assertForeignKeys(shared, "shared");
   shared.exec("PRAGMA foreign_keys = ON");

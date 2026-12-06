@@ -1956,9 +1956,10 @@ Previously exported plaintext, process-memory forensic erasure, SQL backups
 and lagging geo-secondary keys are not covered.
 
 The administrator's bootstrap creates the `procurement_retention` role.
-Rerun bootstrap after v3 and again after v5 to grant only key deletion,
-expiry-column reads and `key_id` reads of shred requests,
-and optionally supply a distinct `RETENTION_CLIENT_ID` to provision its
+Bootstrap must run again after v3 and after v5 to grant only key deletion,
+expiry-column reads and `key_id` reads of shred requests; promotion reruns it
+after every migration as its `storage-grants` step. It can
+optionally take a distinct `RETENTION_CLIENT_ID` to provision its
 contained job identity. Runtime key update/deletion, and update/deletion of
 shred requests, is explicitly denied.
 No live identities or deployment resources are changed by this PR.
