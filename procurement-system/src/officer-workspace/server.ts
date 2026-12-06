@@ -42,7 +42,7 @@ import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
 import { applyObservedEffortRetention, handleEffort } from "./effort.ts";
 import { caseProcedureTypes, caseProductContext, handleProductData, saveCaseProductContext,
   type BusinessRegisterAdapter } from "./product-data.ts";
-import { agentAssignment, agentsOff, linkWorkflow, workflowLinks } from "./agent-assignment.ts";
+import { agentAssignment, agentRestriction, agentsOff, linkWorkflow, workflowLinks } from "./agent-assignment.ts";
 import { contractViewIds, contractViews, type ContractViewId } from "../reporting/contract-views.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { inferenceCallPreservation } from "../agent-runtime/runtime.ts";
@@ -621,7 +621,7 @@ async function handle(
   if (requirementAgent) {
     const [, reference, operation = ""] = requirementAgent;
     if (!mayView(user, reference)) return send(res, 403, page("Denied", "No assignment for this case."));
-    if (agentsOff(db, reference)) return send(res, 409, page("Agents off", "Agent actions are unavailable for this case."));
+    if (agentRestriction(db, reference)) return send(res, 409, page("Agents off", "Agent actions are unavailable for this case."));
     return handleRequirementAgent(db, req, res, {
       caseReference: reference, user, canEdit: permissions.edit, canApprove: permissions.approve, inference,
     }, operation);

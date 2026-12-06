@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import { recordGatewayRead } from "./supplier-observations.ts";
-import { agentsOff } from "./agent-assignment.ts";
+import { agentRestriction } from "./agent-assignment.ts";
 
 const mockMembers = new Map<string, string>();
 
@@ -96,7 +96,8 @@ export function authorization(db: DatabaseSync, subject: string, caseId: string,
     return assignment?.status === "active" ? "allowed" : assignment?.status === "revoked" ? "revoked" : "no-current-assignment";
   }
   const person = lookup(db, subject);
-  if (person?.kind === "agent" && agentsOff(db, caseId)) return "agents-off";
+  const restriction = person?.kind === "agent" ? agentRestriction(db, caseId) : null;
+  if (restriction) return restriction;
   if (!person || !caseOrganisationAllowed(db, caseId, person.organisation, action)) return "no-current-assignment";
   const row = db.prepare("SELECT status FROM access_assignments WHERE subject = ? AND organisation = ? AND case_id = ? AND action = ?")
     .get(subject, person.organisation, caseId, action);
