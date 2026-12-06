@@ -287,6 +287,55 @@ module monitoringDrill 'br/public:avm/res/app/job:0.7.2' = if (deployApplication
   }
 }
 
+// Synthetic health probes every five minutes: read-only component checks and, where the app is always on, one
+// read per core flow. A scale-to-zero app isn't woken by the schedule; a manual start may set HEALTH_PROBE_FLOWS.
+// It runs as the runtime identity (SQL, vault metadata, telemetry) and the journey identity (evidence registry sign-in).
+module healthProbe 'br/public:avm/res/app/job:0.7.2' = if (deployApplication) {
+  name: 'health-probe-${location}'
+  params: {
+    name: resourceNames.healthJob
+    location: location
+    tags: regionTags
+    environmentResourceId: containerEnvironment.outputs.resourceId
+    workloadProfileName: 'Consumption'
+    triggerType: 'Schedule'
+    scheduleTriggerConfig: { cronExpression: '*/5 * * * *', parallelism: 1, replicaCompletionCount: 1 }
+    replicaTimeout: 240
+    replicaRetryLimit: 0
+    managedIdentities: { userAssignedResourceIds: [runtimeIdentityId, journeyIdentityId] }
+    registries: [{ server: registryLoginServer, identity: runtimeIdentityId }]
+    secrets: [{ name: accessKeySecret, keyVaultUrl: '${vault.outputs.uri}secrets/${accessKeySecret}', identity: runtimeIdentityId }]
+    containers: [{
+      name: 'health-probe'
+      image: imageReference
+      command: ['node', 'src/monitoring/probe.ts']
+      resources: { cpu: '0.25', memory: '0.5Gi' }
+      env: [
+        { name: 'PROBE_TARGET_URL', value: jobTargetUrl }
+        { name: 'SYNTHETIC_ACCESS_KEY', secretRef: accessKeySecret }
+        { name: 'HEALTH_PROBE_FLOWS', value: minReplicas > 0 ? 'true' : 'false' }
+        { name: 'AZURE_CLIENT_ID', value: runtimeClientId }
+        { name: 'AZURE_TENANT_ID', value: tenant().tenantId }
+        { name: 'AZURE_SQL_SERVER', value: sqlServer }
+        { name: 'AZURE_SQL_DATABASE', value: sqlDatabase }
+        { name: 'AZURE_SQL_GEO_PARTNERS', value: sqlGeoPartners }
+        { name: 'PROBE_VAULT_URI', value: vault.outputs.uri }
+        { name: 'PROBE_VAULT_SECRET', value: accessKeySecret }
+        { name: 'PROBE_REGISTRY', value: evidenceRegistryLoginServer }
+        { name: 'PROBE_REGISTRY_REPOSITORY', value: 'campaign-evidence/${environmentName}' }
+        { name: 'PROBE_REGISTRY_CLIENT_ID', value: journeyClientId }
+        { name: 'SYNTHETIC_PRIVATE_DEPLOYMENT', value: 'internal-container-apps' }
+        { name: 'DEPLOYMENT_ENVIRONMENT', value: environmentName }
+        { name: 'DEPLOYMENT_REGION', value: location }
+        { name: 'RELEASE_IMAGE', value: imageReference }
+        { name: 'AGENT_VERSION', value: agentVersion }
+        { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: applicationInsightsConnectionString }
+      ]
+    }]
+  }
+}
+
+output healthProbeJobName string = deployApplication ? healthProbe!.outputs.name : ''
 output monitoringDrillJobName string = deployApplication && environmentName == 'test' ? monitoringDrill!.outputs.name : ''
 output appName string = deployApplication ? app!.outputs.name : ''
 output campaignJobName string = deployApplication ? campaign!.outputs.name : ''

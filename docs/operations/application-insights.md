@@ -185,14 +185,44 @@ telemetry and missing-heartbeat independently before calling an incident
 recovered. Query failures and missing cross-workspace permissions are not
 healthy results. Use the local workbook if the other workspace is unavailable.
 
-Before acceptance, run the exact deployed KQL in each workspace, then use an
-approved isolated fault plan to exercise each component, transition, recovery,
-action-group receipt and SRE intake. The current model has no individual
-component probes for SQL, failover group, Key Vault, X-Road, evidence registry
-or Fabric, and has no recurring private flow probes. Do not simulate coverage
-by mutating real procurements or scheduling the existing record-writing journey.
-The 24/7 contracted operations destination and named on-call rota remain owner
-actions; the interim email is not proof of receipt or round-the-clock staffing.
+Before acceptance, run the exact deployed KQL in each workspace and the fault
+drills below, then verify action-group receipt and SRE intake. Do not simulate
+coverage by mutating real procurements or scheduling the existing
+record-writing journey. The 24/7 contracted operations destination and named
+on-call rota remain owner actions; the interim email is not proof of receipt or
+round-the-clock staffing.
+
+#### Probes
+
+Each region's health-probe job (`HEALTH_PROBE_JOB_NAMES` output) runs every
+five minutes. It probes SQL, the failover group, Key Vault and the evidence
+registry, and in always-on environments `/healthz` and one read of each core
+flow. Its results appear as `component.probe` and `flow.probe` dependencies
+with a coded `probe.reason`. A `not-configured` outcome shows as `not-deployed` (X-Road, Fabric refresh, and the
+failover group in single-region test) is ignored by the rollup. In test, the
+schedule doesn't wake the app, so the flows stay unknown. To probe them once,
+start the job with `HEALTH_PROBE_FLOWS=true`.
+
+#### Drills
+
+Test only. The operator needs rights to start the Container Apps job and to
+read Log Analytics and alerts; this work grants none. The plan reads only; `--execute` runs each
+drill in turn and records a JSON-lines log:
+
+```powershell
+cd procurement-system
+node scripts/health-drills.mjs --subscription <subscription>                    # plan
+node scripts/health-drills.mjs --subscription <subscription> --execute         # every component
+node scripts/health-drills.mjs --subscription <subscription> --execute --flows # and every flow
+node scripts/health-drills.mjs --subscription <subscription> --execute --entities key-vault
+```
+
+A drill passes when two faulted probe failures reach Log Analytics, the
+unhealthy alert fires, and it resolves after recovery. Each drill takes about
+15 to 30 minutes. A drill doesn't start while the unhealthy alert is already
+firing, and the run stops at the first failure. Check human receipt of each
+fired alert separately. Drills of X-Road, Fabric refresh and the single-region
+failover group prove only the path from a failure to the alert.
 
 ## Regional failover verification
 
