@@ -21,6 +21,15 @@ selects the future platform group. Switching it redirects all rules; explicitly
 remove the unreferenced interim group after a successful routing test, because
 incremental ARM deployment does not delete it.
 
+Resolve the destination at the protected initialization step and inherit secrets
+across reusable promotion calls. Missing email and shared-group configuration
+must stop initialization before any provisioning. The landing-zone/RBAC owner
+must supply publisher-assignment administration restricted to the workload's
+components, publisher role and intended runtime/journey principals. The failed
+first promotion established that the federated deployer's existing permissions
+are insufficient; no broader administrative grant is authorized by this record.
+The runbook records the partial deployment and outstanding retry verification.
+
 ## Telemetry and networking
 
 Use the standalone Azure Monitor OpenTelemetry trace exporter with

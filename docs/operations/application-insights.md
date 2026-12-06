@@ -36,6 +36,22 @@ until the first ingestion. After promotion, execute **every enabled rule's
 actual deployed query** against its workspace and check for KQL/schema errors.
 ARM compilation alone does not validate KQL or policy-modified properties.
 
+The promotion identity must be allowed to create the two **Monitoring Metrics
+Publisher** assignments on each Application Insights component. Contributor
+alone does not permit `Microsoft.Authorization/roleAssignments/write`.
+Ask the landing-zone/RBAC owner for role-definition- and principal-restricted
+delegation at the workload scope; do not grant subscription-wide Owner or
+unrestricted access administration as a deployment workaround. Template
+validation of the monitoring module as an owner does not prove that the
+federated promotion identity has this permission.
+
+Reusable promotion calls inherit secrets, and the owner destination is resolved
+in the protected environment's initialization step, not the job-level environment.
+Initialization fails before azd environment mutation when both routing settings
+are absent or whitespace-only. A shared group ID intentionally makes the email
+optional. Secret propagation must still be verified on the next gated run;
+never print the destination to establish it.
+
 ## Queries and dashboard
 
 Open the emitted workbook ID in Azure Monitor. AppRequests represent manually
@@ -141,6 +157,19 @@ history, not an assumption.
 
 ## Verification register
 
+- Promotion [47634460350](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47634460350)
+  on 2026-12-06 verified provenance and SBOM for
+  `sha256:efa48537a58ea6ea8eff7c0d77adbcdd9b8f19ca4ffb755827f92e9bbbffbcc4`
+  from merge revision `f0b98cfe3f80d1a918317d7d2a2ed18ca2d3118f`, but stopped in
+  the datastore provision phase. ARM `procurement-test/monitoring` rejected
+  publisher role-assignment writes by the federated promotion identity.
+  SQL datastore and DNS deployments succeeded; no Application Insights,
+  scheduled-query rules or action group existed in the test resource group
+  when inspected after the failure. The application provision/migration/
+  journey steps were not reached. This was a partial infrastructure deployment,
+  not a successful application release. The protected email secret existed,
+  but the workflow exposed an empty routing value; inheritance/step resolution
+  and fail-fast validation are added for the retry.
 - Source implementation: privacy/correlation, refusal and throttle tests,
   TypeScript and Bicep validation are required before PR handoff.
 - Live promotion, real scripted/model-driven correlated requests, deployed KQL

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { parse } from "yaml";
 
 const workflow = (name) => parse(readFileSync(new URL(`../../../.github/workflows/${name}.yml`, import.meta.url), "utf8"));
@@ -56,6 +57,32 @@ test("release builds and attests a digest before sequential environment promotio
   }
 });
 
+test("monitoring routing reaches the protected step and fails before provisioning when absent", () => {
+  const release = workflow("attested-promotion");
+  for (const environment of ["test", "qualification", "prod-sim"]) {
+    assert.equal(release.jobs[environment].secrets, "inherit");
+  }
+  const job = workflow("promote-environment").jobs.promote;
+  const initialize = job.steps.find((step) => step.name === "Initialize isolated azd environment");
+  assert.equal(initialize.env.MONITORING_OWNER_EMAIL, "${{ secrets.MONITORING_OWNER_EMAIL }}");
+  assert.equal(job.env.MONITORING_OWNER_EMAIL, undefined, "resolve the protected secret at step execution, not the reusable job boundary");
+  const guard = /node --input-type=module -e '([^']+)'/s.exec(initialize.run);
+  assert.ok(guard, "validate routing before any azd environment mutation");
+  assert.ok(guard.index < initialize.run.indexOf("azd env new"));
+  for (const [email, group, expected] of [
+    ["", "", 1], ["   ", " \t", 1], ["owner@example.invalid", "", 0],
+    ["", "/subscriptions/synthetic/resourceGroups/monitoring/providers/Microsoft.Insights/actionGroups/shared", 0],
+  ]) {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", guard[1]], {
+      encoding: "utf8",
+      env: { ...process.env, MONITORING_OWNER_EMAIL: email, MONITORING_ACTION_GROUP_ID: group },
+    });
+    assert.equal(result.status, expected, result.stderr);
+    if (expected === 1) assert.match(result.stderr, /::error::Configure MONITORING_OWNER_EMAIL or MONITORING_ACTION_GROUP_ID/);
+    else assert.equal(result.stdout + result.stderr, "", "never print the notification destination");
+  }
+});
+
 test("each protected environment uses OIDC and the existing verifying, ledger-writing promotion CLI", () => {
   const promotion = workflow("promote-environment");
   assert.deepEqual(Object.keys(promotion.on), ["workflow_call"]);
@@ -101,6 +128,8 @@ test("each protected environment uses OIDC and the existing verifying, ledger-wr
   for (const step of job.steps) {
     if (step.uses) assert.match(step.uses, /^[\w-]+\/[\w-]+@[0-9a-f]{40}$/);
     assert.equal(step["continue-on-error"], undefined);
-    assert.ok(!JSON.stringify(step).includes("secrets."));
+    const secretReferences = JSON.stringify(step).match(/secrets\.[A-Z_]+/g) ?? [];
+    assert.deepEqual(secretReferences, step === initialize ? ["secrets.MONITORING_OWNER_EMAIL"] : [],
+      "the notification destination is not an Azure login credential");
   }
 });
