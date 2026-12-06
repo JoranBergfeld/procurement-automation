@@ -4,7 +4,8 @@
 authority for [#86](https://github.com/JoranBergfeld/procurement-automation/issues/86),
 [#98](https://github.com/JoranBergfeld/procurement-automation/issues/98) and
 [#28](https://github.com/JoranBergfeld/procurement-automation/issues/28). Run twice
-against the isolated sandbox datastore group. Not yet run against qualification.
+against the isolated sandbox datastore group and once against qualification
+(2026-12-06).
 DEPLOY-002 and GEO-001/002 contract acceptance remain open.
 
 ## Context
@@ -52,7 +53,7 @@ SQL failover group (Sweden Central primary, France Central standby).
 8. **Two places to run it.** The qualification and prod-sim environments
    (Container Apps journey jobs, output read from Log Analytics) and the
    isolated datastore validation group (private container-instance runners that
-   start the release on loopback). Only the second was exercised.
+   start the release on loopback). Both have been exercised.
 9. **A real drill is measured evidence, bound to no contract.** DEPLOY-002
    fixes a controlled clock, so the custody review ruled that it is judged only
    on a controlled-clock exercise in the local simulation and is not judged in
@@ -97,6 +98,29 @@ While the drill still emitted DEPLOY-002 observations, the campaign oracle
 judged run 2 as 5 checks passed and 8 failed, all eight against fixture values.
 That comparison is why the drill is no longer bound to the contract.
 
+## Result of the qualification run (2026-12-06)
+
+Exercise `QUAL-RECOVERY-DRILL-01`, on the release built from main `eb519b5`,
+with an agent session as operator and the owner's delegated instruction of
+2026-12-05 recorded as the approval. Evidence:
+[`docs/evidence/controlled-implementation/recovery-drill-QUAL-RECOVERY-DRILL-01/`](../evidence/controlled-implementation/recovery-drill-QUAL-RECOVERY-DRILL-01/summary.md).
+
+- Planned failover 102 s, failback 63 s, both without data loss. The
+  environment was left restored: original primary, primary revision active.
+- The drill recorded 562 s from the outage to reading a successful standby
+  journey. The journey itself finished 149 s after the outage and accepted a new
+  offer 140 s after it; the rest was waiting for job output in Log Analytics.
+- The marker offer acknowledged 622 s before the outage was present after
+  failover with verified evidence, as was the sampled ordinary record. A new
+  offer was acknowledged in France Central with the Sweden Central server
+  confirming it. After failback all five earlier markers were readable and a
+  new offer was accepted with `positive-geo-secondary`.
+- The evidence-consistency check found nothing in any journey (22, 23 and 24
+  decisions).
+- All three journeys succeeded at the first attempt. Each journey's output took
+  7 to 9.5 minutes to appear in Log Analytics, so the whole exercise took 32
+  minutes and the primary application was stopped for 632 s.
+
 ## Consequences and gaps
 
 - A real drill is not judged against DEPLOY-002. The contract's controlled
@@ -107,12 +131,11 @@ That comparison is why the drill is no longer bound to the contract.
   submission is always found after the simulated failover. It cannot show
   replication, and the order "confirmed before acknowledged" rests on the
   simulation's own receipt.
-- The DEPLOY-002 definition file is authored on the custody branch (c19d901)
-  and is absent from this branch. Until the two are merged the campaign
-  scenario observes nothing here. Run against that file with that branch's
-  oracle, both modes were judged pass on all 13 checks under the controlled-clock
-  label; the model-driven run used the tests' scripted stand-in, not a live
-  model.
+- The DEPLOY-002 definition file is authored by the custody session and is on
+  main at `oracle/fixtures/DEPLOY-002/controlled-exercise.json`. Run locally on
+  main against that file and judged by main's oracle, the contract passed in
+  both modes under the controlled-clock label. The model-driven run used the
+  tests' scripted stand-in, not a live model.
 - The drill's GEO evidence (`recovery.geo.*`) covers a marker tender, not the
   contracts' GEO-T1/GEO-T2 journeys, so the contracts' `recovered-after-failover`
   checks are not observed as written.
@@ -121,7 +144,15 @@ That comparison is why the drill is no longer bound to the contract.
 - While it runs, the environment's primary application is stopped. Do not run a
   tender campaign against the same environment at the same time.
 - The Container Apps path (resource discovery, job start, Log Analytics read)
-  is covered by tests against a modelled Azure CLI only.
+  has run once against qualification. It has not run against prod-sim.
+- The drill's recovery time is measured to the moment it reads the standby
+  journey's output, so Log Analytics ingestion delay is counted as outage. The
+  failback also waits for that read, which keeps the primary stopped longer
+  than the recovery itself needs. Reading job output from a faster source is
+  not implemented.
+- The qualification run was operated, approved on record and read by one agent
+  session. It does not demonstrate an authorised-human control or an
+  independent observer.
 
 ## Open questions
 

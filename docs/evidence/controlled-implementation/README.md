@@ -1,6 +1,6 @@
 # Controlled-implementation evidence
 
-Evidence for the synthetic controlled implementation. Everything here comes from one synthetic campaign in a non-production environment, or from Azure consumption of the synthetic environments. Nothing is a measurement of Estonian procurement.
+Evidence for the synthetic controlled implementation. Everything here comes from one synthetic campaign in a non-production environment, from one recovery drill in the synthetic qualification environment, or from Azure consumption of the synthetic environments. Nothing is a measurement of Estonian procurement.
 
 **Campaign:** `C261206004139`, run by the deployed campaign job in prod-sim on 2026-12-06 (workflow run 47588977097, build `abd02cc`). 40 scenarios in two modes, 80 runs completed; six tenders in two modes give 12 measured tender runs. The raw evidence (run records, observations and one workspace image per run) is one OCI artifact in the evidence registry, repository `campaign-evidence/prod-sim`, tag `job-procurement-psim-pri-tenders-0hkkjnl`, digest `sha256:5caf79460d9180a25254e325dfd91cec3df6c311d0f95a5fadb4d82fce0068e6`. It is not copied here.
 
@@ -12,7 +12,15 @@ Evidence for the synthetic controlled implementation. Everything here comes from
 | `campaign-C261206004139/business-case.json` | Business-case view: observations, labelled estimates, assumptions and gaps, with attribution and returns unknown. | No comparator, no cash saving and only partial costs exist. |
 | `azure-cost-actuals.json` | Actual cost from Azure Cost Management for the resource groups whose names contain `procurement`, 2026-10-01 to 2026-12-06. | Read within the hour after the campaign, so most of its consumption is missing. Cost data lags usage. A resource group with no cost rows is absent. Excludes labour, licences and the Fabric trial capacity. |
 
-Reproduce from `procurement-system`, after pulling the evidence artifact to a directory:
+**Recovery drill:** `QUAL-RECOVERY-DRILL-01`, a real planned SQL failover and failback in the synthetic qualification environment on 2026-12-06, run by an agent session under the owner's delegated instruction.
+
+| File | What it is | Limits |
+|---|---|---|
+| `recovery-drill-QUAL-RECOVERY-DRILL-01/summary.md` | Readable summary: outcome, measured failover, failback and recovery times, what was found after failover, and the evidence-consistency result. | One planned failover. Measured evidence, not judged against DEPLOY-002. No unplanned-outage recovery point, no SLA, no independent observer. |
+| `recovery-drill-QUAL-RECOVERY-DRILL-01/recovery-exercise.jsonl` | Every event the drill recorded, including the three journeys' outputs. | Identifiers, times, statuses and resource names only. |
+| `recovery-drill-QUAL-RECOVERY-DRILL-01/recovery-evidence.json` | Evidence rebuilt from that log, labelled `measured-real-clock-drill`. | The recorded recovery time includes the wait for job output in Log Analytics. |
+
+Reproduce the campaign reports from `procurement-system`, after pulling the evidence artifact to a directory:
 
 ```sh
 npm run costs:azure -- --from=2026-10-01 --out=azure-cost-actuals.json

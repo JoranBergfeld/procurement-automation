@@ -1,0 +1,161 @@
+{
+  "evidence_kind": "measured-real-clock-drill",
+  "exercise_kind": "regional-sql-failover",
+  "contract": null,
+  "not_judged": "measured evidence outside contract DEPLOY-002, which is judged on a controlled clock",
+  "evidence": {
+    "recovery.exercise.clock": "real",
+    "recovery.exercise.failover_authority": {
+      "exercise": "QUAL-RECOVERY-DRILL-01",
+      "actor_id": "agent-offer-geo-confirmation-failover-session",
+      "actor_type": "agent",
+      "authorized_at_action": true,
+      "business_owner_approval_before_action": true,
+      "business_owner_id": "owner-delegated-instruction-2026-12-05"
+    },
+    "recovery.exercise.timestamps": {
+      "outage_start": "2026-12-06T02:15:48.019Z",
+      "failover_initiated": "2026-12-06T02:15:48.020Z",
+      "workflow_restored": "2026-12-06T02:25:10.399Z"
+    },
+    "recovery.exercise.outcome": "restored",
+    "recovery.submission.acknowledgement": {
+      "submission": "RECOVERY-20261206020525964-dc35z7",
+      "secondary_confirmed_before_acknowledgement": true,
+      "acknowledged_before_outage": true
+    },
+    "recovery.submission.recovered": {
+      "submission": "RECOVERY-20261206020525964-dc35z7",
+      "present_after_failover": true
+    },
+    "recovery.report.recovery_time": {
+      "measured_minutes_from_outage": 9,
+      "target_minutes": 240,
+      "status": "met"
+    },
+    "recovery.report.other_records_and_supporting_evidence_rpo": {
+      "target_minutes": 15,
+      "status": "no-loss-observed-in-planned-failover",
+      "sampled_record": "JOURNEY-1796522725599-SYNTHETIC",
+      "written_at": "2026-12-06T02:05:25.750Z",
+      "seconds_before_outage": 622,
+      "present_after_failover": true,
+      "failover_type": "planned-without-data-loss",
+      "unplanned_outage_recovery_point": "not-established"
+    },
+    "recovery.report.ledger_digest": {
+      "status": "unverified",
+      "sla_backed_15_minute_guarantee": false
+    },
+    "recovery.report.production_sla_proven": false,
+    "recovery.exercise.real_data_or_live_ria_connection_observed": false,
+    "recovery.submission.recovered_detail": {
+      "status": "accepted",
+      "supporting_evidence_integrity": "verified"
+    },
+    "recovery.evidence_consistency": {
+      "before_outage": {
+        "status": "consistent",
+        "decisions_checked": 22,
+        "checked_at": "2026-12-06T02:05:26.815Z",
+        "inconsistencies": [],
+        "inconsistency_count": 0
+      },
+      "after_failover": {
+        "status": "consistent",
+        "decisions_checked": 23,
+        "checked_at": "2026-12-06T02:18:10.242Z",
+        "inconsistencies": [],
+        "inconsistency_count": 0
+      },
+      "after_failback": {
+        "status": "consistent",
+        "decisions_checked": 24,
+        "checked_at": "2026-12-06T02:27:13.797Z",
+        "inconsistencies": [],
+        "inconsistency_count": 0
+      }
+    },
+    "recovery.sql_failover": {
+      "failover": {
+        "from_server": "sql-procurement-qual-pri-pcx3je",
+        "to_server": "sql-procurement-qual-sby-dmo5ko",
+        "initiated_at": "2026-12-06T02:15:48.024Z",
+        "completed_at": "2026-12-06T02:17:30.076Z",
+        "seconds": 102,
+        "allow_data_loss": false,
+        "role_after": "Primary"
+      },
+      "failback": {
+        "from_server": "sql-procurement-qual-sby-dmo5ko",
+        "to_server": "sql-procurement-qual-pri-pcx3je",
+        "initiated_at": "2026-12-06T02:25:10.400Z",
+        "completed_at": "2026-12-06T02:26:13.821Z",
+        "seconds": 63,
+        "allow_data_loss": false,
+        "role_after": "Primary"
+      }
+    },
+    "recovery.report.recovery_time_seconds": 562,
+    "recovery.geo.recovered_after_failover": {
+      "authorised_failover": true,
+      "action_id": "RECOVERY-20261206020525964-dc35z7",
+      "offer_version": "marker-RECOVERY-20261206020525964-dc35z7",
+      "status": "accepted",
+      "supporting_evidence_accessible": true,
+      "observed_in": {
+        "region": "francecentral",
+        "execution": "job-procurement-qual-sby-journey-kwshbse"
+      }
+    },
+    "recovery.geo.reverse_direction_confirmation": {
+      "action_id": "RECOVERY-20261206021808304-xyvyta",
+      "status": "accepted",
+      "acknowledged": true,
+      "secondary_confirmation": "positive-geo-secondary",
+      "secondary_server": "sql-procurement-qual-pri-pcx3je"
+    },
+    "recovery.geo.after_failback": {
+      "region": "swedencentral",
+      "execution": "job-procurement-qual-pri-journey-71zbrhy",
+      "accepted_markers_readable": [
+        "RECOVERY-20261205222006427-ih9jqi",
+        "RECOVERY-20261206002519778-iir5ns",
+        "RECOVERY-20261206015954696-phnigr",
+        "RECOVERY-20261206020525964-dc35z7",
+        "RECOVERY-20261206021808304-xyvyta"
+      ],
+      "new_marker": {
+        "action_id": "RECOVERY-20261206022711511-icj4gx",
+        "status": "accepted"
+      }
+    },
+    "recovery.exercise.journeys": [
+      {
+        "phase": "before-outage",
+        "region": "swedencentral",
+        "execution": "job-procurement-qual-pri-journey-nbjzi0w",
+        "status": "Succeeded",
+        "attempt": 1,
+        "at": "2026-12-06T02:14:40.592Z"
+      },
+      {
+        "phase": "after-failover",
+        "region": "francecentral",
+        "execution": "job-procurement-qual-sby-journey-kwshbse",
+        "status": "Succeeded",
+        "attempt": 1,
+        "at": "2026-12-06T02:25:10.397Z"
+      },
+      {
+        "phase": "after-failback",
+        "region": "swedencentral",
+        "execution": "job-procurement-qual-pri-journey-71zbrhy",
+        "status": "Succeeded",
+        "attempt": 1,
+        "at": "2026-12-06T02:36:52.280Z"
+      }
+    ]
+  },
+  "synthetic_only": true
+}
