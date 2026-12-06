@@ -75,12 +75,23 @@ test("monitoring routing reaches the protected step and fails before provisionin
   ]) {
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", guard[1]], {
       encoding: "utf8",
-      env: { ...process.env, MONITORING_OWNER_EMAIL: email, MONITORING_ACTION_GROUP_ID: group },
+      env: { ...process.env, MONITORING_OWNER_EMAIL: email, MONITORING_ACTION_GROUP_ID: group, PROCUREMENT_COST_CENTER: "synthetic", PROCUREMENT_RESOURCE_OWNER: "procurement" },
     });
     assert.equal(result.status, expected, result.stderr);
     if (expected === 1) assert.match(result.stderr, /::error::Configure MONITORING_OWNER_EMAIL or MONITORING_ACTION_GROUP_ID/);
     else assert.equal(result.stdout + result.stderr, "", "never print the notification destination");
   }
+  assert.equal(job.env.PROCUREMENT_COST_CENTER, "${{ vars.PROCUREMENT_COST_CENTER || 'procurement-synthetic' }}");
+  assert.equal(job.env.PROCUREMENT_RESOURCE_OWNER, "${{ vars.PROCUREMENT_RESOURCE_OWNER || 'JoranBergfeld' }}");
+  for (const [costCenter, owner] of [[undefined, undefined], ["", ""], ["synthetic", "procurement"]]) {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", guard[1]], {
+      encoding: "utf8",
+      env: { ...process.env, MONITORING_OWNER_EMAIL: "owner@example.invalid", PROCUREMENT_COST_CENTER: costCenter, PROCUREMENT_RESOURCE_OWNER: owner },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout + result.stderr, "");
+  }
+  assert.doesNotMatch(initialize.run, /cost-anomaly|deployment sub/);
 });
 
 test("each protected environment uses OIDC and the existing verifying, ledger-writing promotion CLI", () => {

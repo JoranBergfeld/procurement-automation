@@ -63,6 +63,7 @@ resource secondary 'Microsoft.Sql/servers/databases@2023-08-01' = if (length(loc
 
 resource failoverGroup 'Microsoft.Sql/servers/failoverGroups@2023-08-01' = if (length(locations) > 1) {
   name: '${serverNames[0]}/${failoverGroupName}'
+  tags: tags
   properties: {
     databases: [primary.id]
     partnerServers: [{ id: servers[length(locations) - 1].id }]
@@ -81,6 +82,7 @@ resource links 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2024-06-01
   parent: dns
   name: 'sql-${location}'
   location: 'global'
+  tags: tags
   properties: { registrationEnabled: false, virtualNetwork: { id: virtualNetworkIds[i] } }
 }]
 resource endpoints 'Microsoft.Network/privateEndpoints@2024-05-01' = [for (location, i) in locations: {

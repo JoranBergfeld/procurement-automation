@@ -4,6 +4,14 @@ targetScope = 'resourceGroup'
 @allowed(['test', 'qualification', 'prod-sim'])
 param environmentName string
 
+@description('Cost allocation identifier. The interim synthetic default is pending owner ratification.')
+@minLength(1)
+param costCenter string = 'procurement-synthetic'
+
+@description('Accountable team or role, not a personal email address.')
+@minLength(1)
+param owner string = 'JoranBergfeld'
+
 @description('Primary region. Decision #29/#39: Sweden Central.')
 param primaryLocation string = 'swedencentral'
 
@@ -97,6 +105,8 @@ resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing =
 }
 
 var tags = {
+  'cost-center': costCenter
+  owner: owner
   'azd-env-name': environmentName
   'procurement-environment': environmentName
   'data-classification': 'synthetic-only'

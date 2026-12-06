@@ -1129,7 +1129,7 @@ deployments belong to it and were made on 2026-12-06:
 
 ```sh
 az deployment group create --subscription <id> --resource-group rg-procurement-evidence-synthetic \
-  --template-file infrastructure/evidence-registry.bicep
+  --template-file infrastructure/evidence-registry.bicep --parameters costCenter=<approved-cost-center> owner=<accountable-team>
 az deployment group create --subscription <id> --resource-group rg-procurement-foundry-synthetic \
   --template-file infrastructure/foundry-access.bicep
 ```
@@ -1586,6 +1586,13 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 - Real recovery timing is wall-clock and is not a production SLA.
 
 Bootstrap order (only after an approved target subscription):
+
+Cost allocation tags use interim delegated defaults `cost-center=procurement-synthetic`
+and `owner=JoranBergfeld`, pending owner ratification. Protected environment variables
+`PROCUREMENT_COST_CENTER` and `PROCUREMENT_RESOURCE_OWNER` optionally override them;
+unset or empty variables do not block promotion. Current deployments and alert gaps are described in the
+[cost decision](../docs/decisions/cost-tags-and-alerts.md); do not use manual
+deployment commands in place of the gated, attested-promotion workflow.
 
 1. Create `rg-procurement-shared-synthetic` and deploy `shared-registry.bicep`.
 2. Bootstrap the protected GitHub environments and Azure OIDC identities below.
