@@ -75,6 +75,7 @@ jobs:
   test:
     needs: [build]
     uses: ./.github/workflows/promote-environment.yml
+    secrets: inherit
     permissions:
       contents: read
       id-token: write
@@ -87,6 +88,7 @@ jobs:
   qualification:
     needs: [build, test]
     uses: ./.github/workflows/promote-environment.yml
+    secrets: inherit
     permissions:
       contents: read
       id-token: write
@@ -99,6 +101,7 @@ jobs:
   prod-sim:
     needs: [build, qualification]
     uses: ./.github/workflows/promote-environment.yml
+    secrets: inherit
     permissions:
       contents: read
       id-token: write

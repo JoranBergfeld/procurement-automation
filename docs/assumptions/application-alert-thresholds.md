@@ -22,6 +22,16 @@ owner ratification.
    weaken controls: require an approved private monitoring path before
    promotion. Owner: landing-zone team. Trigger: ARM policy validation and live
    managed-identity ingestion.
+
+   The gated promotion on 2026-12-06 failed before monitoring resources were
+   created: ARM denied the federated deployer's publisher role-assignment writes.
+   The SQL/DNS portion succeeded. This demonstrates a missing deployer RBAC
+   prerequisite, not a monitoring-network deny or proof of permitted ingestion.
+   The owner destination secret existed but resolved empty in the reusable
+   workflow; secret inheritance and protected-step resolution remain unverified
+   until the next approved run. Validation owner for scoped RBAC delegation:
+   landing-zone/RBAC owner. Trigger: before redispatching the attested promotion.
+   See the runbook for the immutable run and release reference.
 4. Lifecycle telemetry plus process heartbeat is an adequate first operational
    stuck-run signal. It is not authoritative persisted lifecycle state and can
    lose events on process failure or exporter failure. If false, add a
