@@ -28,7 +28,7 @@ test("SQL case ledger encrypts, denies unscoped/cross-case queries and shreds wi
       CREATE LOGIN [${login}] WITH PASSWORD = '${password}';`);
     const admin = await new sql.ConnectionPool(config(name)).connect();
     pools.push(admin);
-    await admin.request().batch("EXEC(N'CREATE SCHEMA procurement'); CREATE ROLE procurement_retention;");
+    await admin.request().batch("EXEC(N'CREATE SCHEMA procurement'); EXEC(N'CREATE SCHEMA procurement_security'); CREATE ROLE procurement_retention;");
     await admin.request().batch(caseLedgerSchema);
     await admin.request().batch(`CREATE USER case_runtime WITHOUT LOGIN;
       GRANT SELECT, INSERT, UPDATE ON SCHEMA::procurement TO case_runtime;
