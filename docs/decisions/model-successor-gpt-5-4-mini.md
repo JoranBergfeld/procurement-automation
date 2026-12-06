@@ -1,6 +1,6 @@
 # Successor to gpt-4.1-mini
 
-**Status:** Delegated decision for [#207](https://github.com/JoranBergfeld/procurement-automation/issues/207), pending owner ratification. The three new deployments exist in Azure. They were created directly because the shared promotion environments are not configured ([#192](https://github.com/JoranBergfeld/procurement-automation/issues/192)). The comparative campaign run against the `gpt-4.1-mini` baseline is pending post-deployment verification. No campaign, promotion or held-out run is started until the code is merged.
+**Status:** Delegated decision for [#207](https://github.com/JoranBergfeld/procurement-automation/issues/207), pending owner ratification. The three new deployments exist in Azure. They were created directly because the shared promotion environments are not configured ([#192](https://github.com/JoranBergfeld/procurement-automation/issues/192)). The code is merged ([#225](https://github.com/JoranBergfeld/procurement-automation/pull/225), [#226](https://github.com/JoranBergfeld/procurement-automation/pull/226)). No comparative campaign against the `gpt-4.1-mini` baseline, application promotion or held-out run has been recorded on #207.
 
 ## Decision
 
@@ -23,7 +23,7 @@ the model under test, and no oracle contract changes.
 
 ## Rationale
 
-- **EU availability and quota.** On 2026-12-07 the subscription quota for
+- **EU availability and quota.** On 2026-12-06 the subscription quota for
   Sweden Central DataZoneStandard listed `gpt-5.4-mini` at 1,000 thousand
   tokens per minute. The 930 needed for the three roles fit within that.
   `gpt-5-mini` offered 670, and `gpt-5.4`, `gpt-5.5` and the `gpt-5.6`
@@ -71,15 +71,15 @@ runner-side rollback is a one-line workflow change.
 ## Consequences
 
 - **Cost.** Azure retail list prices for Sweden Central data-zone tokens
-  were checked on 2026-12-07 (USD, before any agreement discount):
+  were checked on 2026-12-06 (USD, before any agreement discount):
 
   | Model | Input per 1M tokens | Output per 1M tokens |
   |---|---|---|
   | `gpt-4.1-mini` | 0.44 | 1.76 |
   | `gpt-5.4-mini` | 0.825 | 4.95 |
 
-  That is about 1.9× for input and 2.8× for output per token. Measured token
-  use per campaign is on #207.
+  That is about 1.9× for input and 2.8× for output per token. Token use per
+  campaign has not been measured.
 - **Latency.** Single-call probes were slower: about 0.9–1.3 s warm, against
   about 0.6 s for `gpt-4.1-mini`.
 - **Quota.** The new deployments use 930 of the 1,000 quota. A capacity
