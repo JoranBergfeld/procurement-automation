@@ -105,7 +105,7 @@ test("focused active time is recorded once per user, case, activity and supplier
     for (const path of ["/workspace/officer/EFFORT-OBS-001-SYNTHETIC", "/officer/cases/SYN-REVIEW-001/award/portal"]) {
       const page = await fetch(`${base}${path}`, { headers: officer });
       assert.equal(page.status, 200);
-      assert.match(await page.text(), /data-observed-effort-tracker/);
+      assert.match(await page.text(), /data-observed-effort-tracker[\s\S]*data-observed-effort-notice/);
     }
 
     const buyerEvent = { event_id: "75e4c945-2041-41c4-86b8-8ded4f0ef951", case: "EFFORT-OBS-001-SYNTHETIC",
@@ -122,7 +122,7 @@ test("focused active time is recorded once per user, case, activity and supplier
     assert.ok(granted.status < 400, await granted.text());
     const supplierPage = await fetch(`${base}/workspace/supplier/SYN-LIMIT-001/offer-A-v1`, { headers: supplier });
     assert.equal(supplierPage.status, 200);
-    assert.match(await supplierPage.text(), /data-observed-effort-tracker/);
+    assert.match(await supplierPage.text(), /data-observed-effort-tracker[\s\S]*data-observed-effort-notice/);
     const supplierEvent = { event_id: "20a42f26-8aa2-4c53-8ce7-539124ae14e4", case: "SYN-LIMIT-001",
       activity: "response-preparation", response_reference: "OFFER-V2", active_seconds: "15" };
     assert.equal((await postObserved(base, supplier, supplierEvent)).status, 201);
@@ -215,4 +215,30 @@ test("effort declared through the workspace reaches the campaign KPI report from
     units: [{ case: "EFFORT-002-SYNTHETIC", mode: "scripted", workflow: "below-threshold", publicationApplicable: false, image: "run.sqlite" }] }));
   const buyer = campaignKpis(loadCampaign(manifestPath)).datasets.scripted.workflows["below-threshold"].buyer;
   assert.deepEqual([buyer.eligible, buyer.observed, buyer.totalHours, buyer.measuredHours, buyer.estimatedHours], [1, 1, 1, 0.25, 0.75]);
+});
+
+test("whenever observed capture is enabled, its tracker shows the assumption-based privacy notice in both languages", async () => {
+  const { observedEffortTracking } = await import("../../src/officer-workspace/effort.ts");
+  const previous = process.env.OBSERVED_EFFORT_ENABLED;
+  try {
+    process.env.OBSERVED_EFFORT_ENABLED = "true";
+    const english = observedEffortTracking("CASE-1", "case-review");
+    const notice = english.match(/<section[^>]*data-observed-effort-notice[^>]*>([\s\S]*?)<\/section>/)?.[1];
+    assert.ok(notice, "the tracker must carry a privacy notice");
+    for (const required of [/public authority responsible for this procurement/, /Article 6\(1\)\(e\)/, /not consent/,
+      /your user identifier, case, activity, supplier response version, active seconds and time/,
+      /not used to assess individual performance/, /12 months/, /object/, /Andmekaitse Inspektsioon/,
+      /assumptions recorded in place of a data protection officer or legal review/, /not an approval/]) {
+      assert.match(notice, required);
+    }
+    const estonian = observedEffortTracking("CASE-1", "case-review", undefined, "et");
+    assert.match(estonian, /data-observed-effort-notice/);
+    for (const required of [/artikli 6 lõike 1 punkt e/, /12 kuud/, /Andmekaitse Inspektsioon/, /ei ole kinnitus/]) {
+      assert.match(estonian, required);
+    }
+    process.env.OBSERVED_EFFORT_ENABLED = "false";
+    assert.equal(observedEffortTracking("CASE-1", "case-review"), "");
+  } finally {
+    if (previous === undefined) delete process.env.OBSERVED_EFFORT_ENABLED; else process.env.OBSERVED_EFFORT_ENABLED = previous;
+  }
 });

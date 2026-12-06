@@ -176,12 +176,26 @@ test("regional monitoring keeps ingestion controls and local alerts independent 
   const query = (id) => catalogue.find((rule) => rule.id === id).query;
   assert.match(query("agent-failures"), /completed >= 20 and 100\.0 \* failed \/ completed > 10/);
   assert.match(query("agent-failures"), /in \("proposed", "failed"\)/, "guardrail blocks and approval waits must not become outages");
-  assert.match(query("dependency-failures"), /!= "refused"/);
-  assert.match(query("request-failures"), /!endswith "\/healthz/);
-  assert.match(monitoring.variables.liveFilter, /monitoring\.drill/);
+  assert.match(monitoring.variables.dependencyFailuresBody, /!= "refused"/);
+  assert.match(monitoring.variables.requestFailuresBody, /!endswith "\/healthz/);
+  assert.match(monitoring.variables.liveFilter, /monitoring\.drill"\]\) != "true"/);
+  assert.match(monitoring.variables.drillFilter, /monitoring\.drill"\]\) == "true"/);
+  // Each test-only twin must evaluate exactly its live rule's body, but only over drill-marked telemetry.
+  for (const [live, twin, body] of [["dependency-failures", "controlled-drill", "dependencyFailuresBody"],
+    ["agent-latency", "controlled-drill-latency", "agentLatencyBody"], ["agent-stuck", "controlled-drill-stuck", "agentStuckBody"],
+    ["request-failures", "controlled-drill-availability", "requestFailuresBody"]]) {
+    assert.match(query(live), new RegExp(`variables\\('liveFilter'\\), variables\\('${body}'\\)`), live);
+    assert.match(query(twin), new RegExp(`variables\\('drillFilter'\\), variables\\('${body}'\\)`), twin);
+    assert.equal(catalogue.find((rule) => rule.id === twin).enabled, "[equals(parameters('environmentName'), 'test')]", twin);
+  }
+  assert.equal(catalogue.find((rule) => rule.id === "controlled-drill-stuck").window, "PT30M", "the stuck twin must age out and resolve");
+  assert.equal(monitoring.parameters.deployedAt.defaultValue, "[utcNow('o')]");
+  assert.match(query("missing-heartbeat"), /now\(\) > datetime\(\{0\}\) \+ \{1\}m.*parameters\('deployedAt'\).*variables\('heartbeatGraceMinutes'\)/s);
+  assert.equal(monitoring.variables.heartbeatGraceMinutes, 30);
   assert.doesNotMatch(JSON.stringify(monitoring.variables), /\$\{/, "KQL must not contain uninterpolated Bicep placeholders");
   assert.match(catalogue.find((rule) => rule.id === "missing-heartbeat").enabled, /alwaysOnRegions/);
-  for (const id of ["agent-failures", "agent-latency", "agent-stuck", "dependency-failures", "request-failures", "missing-heartbeat", "ingestion-budget", "controlled-drill"]) {
+  for (const id of ["agent-failures", "agent-latency", "agent-stuck", "dependency-failures", "request-failures", "missing-heartbeat", "ingestion-budget",
+    "controlled-drill", "controlled-drill-latency", "controlled-drill-stuck", "controlled-drill-availability"]) {
     assert.doesNotMatch(query(id), /crossDependencies|otherWorkspaceIds|workspace\(/, `${id} must not require the remote workspace`);
   }
   assert.match(query("cross-region-failures"), /crossDependencies/);
