@@ -38,7 +38,7 @@ function nestedDeployments(template) {
 
 const template = compile("main.bicep");
 
-test("a datastore-phase provision creates everything the migration needs but no application revision or journey", async () => {
+test("a datastore-phase provision creates everything the migration needs but no application revision, journey or campaign job", async () => {
   assert.deepEqual(template.parameters.deploymentPhase.allowedValues, ["datastore", "application"]);
   assert.equal(template.parameters.deploymentPhase.defaultValue, "application", "a manual azd provision still deploys the application");
   const parameters = JSON.parse(await readFile(resolve(root, "infrastructure", "main.parameters.json"), "utf8")).parameters;
@@ -54,7 +54,7 @@ test("a datastore-phase provision creates everything the migration needs but no 
   assert.match(JSON.stringify(environment.properties.parameters.deployApplication), /equals\(parameters\('deploymentPhase'\), 'application'\)/);
   const regions = find("regions", ({ key }) => key === "regions");
   assert.equal(regions.properties.parameters.deployApplication.value, "[parameters('deployApplication')]");
-  for (const gated of ["ca", "job"]) assert.equal(find(gated, named(`[format('${gated}-{0}', parameters('location'))]`)).condition, "[parameters('deployApplication')]", gated);
+  for (const gated of ["ca", "job", "campaign"]) assert.equal(find(gated, named(`[format('${gated}-{0}', parameters('location'))]`)).condition, "[parameters('deployApplication')]", gated);
   for (const [label, match] of [
     ["vault", named("[format('kv-{0}', parameters('location'))]")], ["container environment", named("[format('cae-{0}', parameters('location'))]")],
     ["storage jobs", ({ key }) => key === "storageJobs"], ["datastore", ({ key }) => key === "datastore"], ["regions", ({ key }) => key === "regions"],
