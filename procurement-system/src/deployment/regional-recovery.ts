@@ -6,7 +6,9 @@ import type { CommandRunner } from "./promotion.ts";
 
 export type MarkerRecord = {
   action_id: string; status: string; acknowledged: boolean; secondary_confirmation: string;
-  evidence_integrity?: string | null; primary_committed_at?: string | null; confirmed_at?: string | null; secondary_server?: string | null;
+  evidence_integrity?: string | null; primary_committed_at?: string | null; secondary_server?: string | null;
+  // The two instants of the product's own confirmation receipt, both on the product's clock.
+  confirmed_at?: string | null; outcome_recorded_at?: string | null;
 };
 export type JourneyOutput = {
   status: string;
@@ -59,6 +61,12 @@ export type RegionalExerciseInput = {
   sleep?: (ms: number) => Promise<void>;
   journeyAttempts?: number;
   failback?: boolean;
+  // A controlled clock is a simulation of time; the evidence says which kind was used.
+  clockKind?: "real" | "controlled";
+  // How long the operator takes to decide on failover after the outage; nothing waits by default.
+  decisionDelayMs?: number;
+  // Whether the journeys are expected to sample an ordinary record for the recovery point.
+  sampleRecoveryPoint?: boolean;
 };
 
 const accepted = (marker: MarkerRecord | undefined) =>
@@ -106,7 +114,7 @@ export async function runRegionalRecoveryExercise(input: RegionalExerciseInput) 
     return { status, reason };
   };
 
-  await input.record({ type: "exercise-opened", exercise: input.exercise, environment: input.environment, clock: "real", at: input.clock(), synthetic_only: true, real_ria_connection: false });
+  await input.record({ type: "exercise-opened", exercise: input.exercise, environment: input.environment, clock: input.clockKind ?? "real", at: input.clock(), synthetic_only: true, real_ria_connection: false });
   await input.record({ type: "business-owner-approval", business_owner_id: input.approval.business_owner_id, at: input.approval.at });
   const before = await group("show", input.primaryServer);
   await input.record({ type: "topology-observed", failover_group: input.failoverGroup, primary_server: input.primaryServer, standby_server: input.standbyServer,
@@ -119,12 +127,14 @@ export async function runRegionalRecoveryExercise(input: RegionalExerciseInput) 
     return stop("no marker offer was acknowledged in the primary region, so nothing was failed over", "aborted-before-outage");
   }
   // An older release does not report these, and the exercise would then stop after the failover instead of before it.
-  if (first.output?.evidence_consistency?.status !== "consistent" || !first.output.case_reference || !first.output.journey_cases_readable_before) {
+  const sampled = input.sampleRecoveryPoint === false || (!!first.output?.case_reference && !!first.output.journey_cases_readable_before);
+  if (first.output?.evidence_consistency?.status !== "consistent" || !sampled) {
     return stop("the primary journey did not report a consistent evidence check and its sampled record, so nothing was failed over", "aborted-before-outage");
   }
 
   const outage = await input.platform.injectOutage();
   await input.record({ type: "outage-injected", region: input.platform.primaryRegion, at: input.clock(), revision: outage });
+  if (input.decisionDelayMs) await sleep(input.decisionDelayMs);
   await input.record({ type: "failover-initiated", actor_id: input.operator.id, actor_type: input.operator.type, authorized: true, at: input.clock() });
   await moveTo("failover", input.primaryServer, input.standbyServer);
 
@@ -167,9 +177,12 @@ export function buildRegionalRecoveryEvidence(log: RegionalEvent[]) {
   const marker = before?.output?.offer_recovery?.marker;
   const listed = (journey: typeof after, id: string | undefined) => journey?.output?.offer_recovery?.readable_before_marker?.latest.find((m) => m.action_id === id);
   const recovered = listed(after, marker?.action_id);
-  const acknowledged = accepted(marker) && marker!.secondary_confirmation === "positive-geo-secondary";
-  // The receipt read back in the standby region carries the confirmation time; without it the order is not shown.
-  const confirmedFirst = recovered?.confirmed_at ? Date.parse(recovered.confirmed_at) <= Date.parse(marker!.responded_at) : null;
+  // A confirmed acknowledgement: by the geo-secondary in a deployed exercise, by the labelled simulation in a local one.
+  const acknowledged = accepted(marker) && ["positive-geo-secondary", "positive-simulated"].includes(marker!.secondary_confirmation);
+  // The order is read from the two instants of the product's own receipt, as listed after the failover. Both are on
+  // the product's clock; where either is missing the order is not shown.
+  const confirmedFirst = recovered?.confirmed_at && recovered.outcome_recorded_at
+    ? Date.parse(recovered.confirmed_at) <= Date.parse(recovered.outcome_recorded_at) : null;
   const sampled = before?.output?.case_reference;
   const sampledPresent = sampled && after ? after.output?.journey_cases_readable_before?.latest.includes(sampled) ?? null : null;
   const reverse = after?.output?.offer_recovery?.marker;
@@ -182,7 +195,7 @@ export function buildRegionalRecoveryEvidence(log: RegionalEvent[]) {
         ? "restored" : "restored-with-evidence-gap",
     "recovery.submission.acknowledgement": marker && outage ? {
       submission: marker.action_id,
-      secondary_confirmed_before_acknowledgement: acknowledged && confirmedFirst !== false ? (confirmedFirst ?? acknowledged) : false,
+      secondary_confirmed_before_acknowledgement: acknowledged ? confirmedFirst : false,
       acknowledged_before_outage: acknowledged && Date.parse(marker.responded_at) < Date.parse(outage.at),
     } : null,
     "recovery.submission.recovered": marker && after ? { submission: marker.action_id, present_after_failover: accepted(recovered) } : null,

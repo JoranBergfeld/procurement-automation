@@ -53,11 +53,32 @@ SQL failover group (Sweden Central primary, France Central standby).
    (Container Apps journey jobs, output read from Log Analytics) and the
    isolated datastore validation group (private container-instance runners that
    start the release on loopback). Only the second was exercised.
-9. **Oracle observations.** The exercise writes its DEPLOY-002 selectors as a
-   `campaign-oracle-observations/v1` file, and on request as a one-run campaign
-   directory that the campaign oracle step reads unchanged. It lists only the
-   checks' surface and evidence names. A drill that ran to its end is a
-   completed journey; one that stopped is incomplete.
+9. **A real drill is measured evidence, bound to no contract.** DEPLOY-002
+   fixes a controlled clock, so the custody review ruled that it is judged only
+   on a controlled-clock exercise in the local simulation and is not judged in
+   deployed profiles. The drill therefore writes its evidence labelled
+   `measured-real-clock-drill`, and on request as a one-run campaign directory
+   with no contract, which the campaign oracle step lists as unjudged. An
+   earlier version emitted DEPLOY-002 observations from the drill; that was
+   removed.
+10. **Controlled-clock exercise for DEPLOY-002.** In the local simulation the
+    product runs the same exercise logic on a simulated clock against simulated
+    infrastructure: a failover group whose roles move when asked, and regional
+    journeys that use the workspace's real offer lifecycle under the labelled
+    simulation. The exercise definition (identities, who is authorised, the
+    clock schedule, the seeded submission, whether recovery-point evidence
+    exists) is an input file. For DEPLOY-002 it is authored from the contract by
+    the oracle custody session and kept with the oracle's fixtures; the product
+    and its tests contain none of the contract's values. Authorisation, approval
+    order, the event record, elapsed time, met or unmet and the outcome are all
+    produced by the product from events. The product refuses the exercise
+    outside the local simulation, and both read-only views are labelled
+    `controlled-clock-simulation`.
+11. **Who acts.** A fictional controller opens the exercise from the prepared
+    definition, the named business owner approves it, and an operator initiates
+    the failover. The same three operations serve scripted and model-driven
+    actors in the campaign scenario `deploy-002`, which runs in the `ci-local`
+    profile only.
 
 ## Result of the two runs (isolated sandbox group, 2026-12-05)
 
@@ -72,14 +93,26 @@ the standby region with the former primary confirming it, and all markers were
 readable after failback. The evidence check existed only in run 2 and was
 consistent in all three journeys. The group was left with its original primary.
 
-The campaign oracle judged run 2 against DEPLOY-002: 5 checks passed, 8 failed,
-for the reasons under "Consequences and gaps".
+While the drill still emitted DEPLOY-002 observations, the campaign oracle
+judged run 2 as 5 checks passed and 8 failed, all eight against fixture values.
+That comparison is why the drill is no longer bound to the contract.
 
 ## Consequences and gaps
 
-- A real drill will not pass DEPLOY-002 as written. That contract fixes a
-  controlled clock, a 245-minute outage, fictional identities, an offer
-  identifier and an evidence-gap outcome. The drill reports its own values.
+- A real drill is not judged against DEPLOY-002. The contract's controlled
+  clock, identities and outcome can only be met by the controlled-clock
+  exercise, which shows the product's exercise logic and reporting, not
+  recovery of real infrastructure.
+- In the controlled-clock exercise both "regions" are one local workspace, so a
+  submission is always found after the simulated failover. It cannot show
+  replication, and the order "confirmed before acknowledged" rests on the
+  simulation's own receipt.
+- The DEPLOY-002 definition file is authored on the custody branch (c19d901)
+  and is absent from this branch. Until the two are merged the campaign
+  scenario observes nothing here. Run against that file with that branch's
+  oracle, both modes were judged pass on all 13 checks under the controlled-clock
+  label; the model-driven run used the tests' scripted stand-in, not a live
+  model.
 - The drill's GEO evidence (`recovery.geo.*`) covers a marker tender, not the
   contracts' GEO-T1/GEO-T2 journeys, so the contracts' `recovered-after-failover`
   checks are not observed as written.
@@ -100,4 +133,5 @@ for the reasons under "Consequences and gaps".
 
 - [#86](https://github.com/JoranBergfeld/procurement-automation/issues/86), [#98](https://github.com/JoranBergfeld/procurement-automation/issues/98), [#28](https://github.com/JoranBergfeld/procurement-automation/issues/28), [#45 service window](https://github.com/JoranBergfeld/procurement-automation/issues/45)
 - [Offer geo-confirmation decision](offer-geo-confirmation.md), [assumptions](../assumptions/regional-recovery-exercise.md)
+- [Oracle custody decision](oracle-custody-and-held-out-set.md) and `oracle/README.md` for the evidence conventions and profiles
 - [Active geo-replication: failover and forced failover](https://learn.microsoft.com/en-us/azure/azure-sql/database/active-geo-replication-overview?view=azuresql)

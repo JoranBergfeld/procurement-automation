@@ -1479,7 +1479,7 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
   clear: wait for ingestion or run the probe job again.
 - Offer actions are now confirmed on the geo-secondary (see "Offer
   geo-confirmation" below). A planned SQL failover and failback was exercised
-  once in the isolated datastore group, not in qualification. Recovery point in
+  twice in the isolated datastore group, not in qualification. Recovery point in
   an unplanned outage and ledger-digest evidence remain unavailable.
 - A GitHub OIDC promotion completed all stages after trust and grants were
   bootstrapped. Earlier DEPLOY-001 evidence had null identity-isolation,
@@ -1734,17 +1734,21 @@ failover can lose the record of a failed (never an acknowledged) action. No
 legal timeliness, ledger-digest RPO or cross-store consistency is claimed.
 
 **GEO-001 and GEO-002 campaign scenarios.** `src/campaign/scenarios/geo.ts`
-performs both contracts' journeys in scripted and model-driven mode. Because a
-real secondary confirms in about a second, the timing comes from an exercise
-schedule: the fixed fictional identity `offer-exercise-controller` posts to
-`/synthetic/offer-exercise-schedule` a hold before the real fence starts, and
-optionally a deadline placed after the next action's commit and a snapshot
-evaluation during the hold. A hold can only delay or fail an action. Held past
-the timeout, the action fails and the real fence then runs and is recorded as a
-late confirmation. Locally such a hold is the labelled `late` simulation. The
-case audit shows `exercise_schedule`, `deadline_snapshot_history` and each
-action's `replays`. The schedule is a test control: it is limited to
-`SYN-LIMIT-001` and `SYN-LIMIT-002` and must not exist in a real deployment.
+performs both contracts' journeys in scripted and model-driven mode on fixture
+tenders of their own: `GEO-T1` (supplier A submits `A1`) and `GEO-T2` (supplier
+A holds accepted `A0` and revises to `A1`), seeded with published case limits.
+The product's records carry those names; the scenario reports identifiers as
+recorded and maps nothing. Because a real secondary confirms in about a second,
+the timing comes from an exercise schedule: the fixed fictional identity
+`offer-exercise-controller` posts to `/synthetic/offer-exercise-schedule` a hold
+before the real fence starts, and optionally a deadline placed after the next
+action's commit and a snapshot evaluation during the hold. A hold can only delay
+or fail an action. Held past the timeout, the action fails and the real fence
+then runs and is recorded as a late confirmation. Locally such a hold is the
+labelled `late` simulation. The case audit shows `exercise_schedule`,
+`deadline_snapshot_history` and each action's `replays`. The schedule is a test
+control: it accepts only `GEO-T1` and `GEO-T2` and must not exist in a real
+deployment.
 
 What the scenarios observe, by the oracle's own comparison (`tests/campaign/geo*.test.mjs`
 for the first two columns):
@@ -1755,17 +1759,29 @@ for the first two columns):
 | GEO-002 | 3 of 7 checks match; 4 unobserved | 6 of 7 match | 6 of 7 match |
 
 Locally the checks that need an actual secondary receipt or a pending state stay
-unobserved, because the simulation has neither. `recovered-after-failover` is
-never observed in a campaign run; the recovery exercise covers failover.
+unobserved, because the simulation has neither; the oracle does not judge GEO in
+the local profiles at all. `recovered-after-failover` is never observed in a
+campaign run; the recovery exercise covers failover.
 
-The last column is one run on 2026-12-05 in `rg-procurement-datastore-synthetic`:
-`node src/deployment/geo-scenario-check.ts` started the release on loopback in a
-private runner against the real Sweden Central / France Central failover group
-and ran both scenarios with the real fence. It is not a campaign run: no deployed
-environment, no model-driven actor and no oracle step were involved, and the
-observers are identities of the same application. Every GEO observation is
-computed from the read-only response (the contracts name their evidence in
-prose); the scenario interface at this commit has no field to declare that.
+The real-failover-group column is a scripted run of `geo-scenario-check` on
+2026-12-05 in the isolated `rg-procurement-datastore-synthetic` pair (Sweden
+Central primary, France Central standby), on the `GEO-T1`/`GEO-T2` fixture
+tenders, with `confirmation_mode: geo-secondary`. The one check that does not
+match in each contract is `recovered-after-failover`, which is unobserved, not
+failed. The model-driven mode has not been run against a real failover group,
+and neither scenario has been run in a shared environment. Every GEO
+observation is computed from the read-only response (the contracts name their
+evidence in prose).
+
+**Labelled simulated receipt.** Under the local simulation the product records,
+for each offer action that needed confirmation, when the simulated confirmation
+was applied and when the outcome was recorded. The receipt is marked
+`simulated: true` with `method: "labelled-local-simulation"`, names no server or
+checkpoint, and appears in `/audit/offers/<tender>` as `simulated_confirmation`,
+never as `confirmation`. A late simulated confirmation is still the timeout
+failure; its receipt has no confirmation instant and a `late_confirmation`
+recorded after the failure. This is the simulation's own bookkeeping, not GEO
+evidence.
 
 ### Regional recovery exercise (#86, #98, #28)
 
@@ -1819,15 +1835,14 @@ actually are; the script does not default to the contract's fictional people.
   and `az containerapp revision activate --name <primary app> --revision <name> --resource-group <rg> --subscription <id>`.
   The exercise refuses to start while the designated primary is not primary.
 - **Outputs.** `recovery-exercise.jsonl` (every event), `recovery-evidence.json`
-  (DEPLOY-002 selectors plus `recovery.sql_failover`, `recovery.geo.*`,
-  `recovery.evidence_consistency` and seconds-level recovery time) and
-  `recovery-oracle-observations.json` (`campaign-oracle-observations/v1`,
-  contract `DEPLOY-002`, mode `scripted`, source = the exercise log and its
-  SHA-256). `--replay <log> --sql-failover` rebuilds the last two from a log.
-  With `--campaign-evidence-dir <dir>` (and optionally `--application-version`)
-  it also writes the same observations laid out as one campaign with one
-  scripted run, so the campaign oracle step judges the drill unchanged:
-  `python -m campaign_oracle --evidence-dir <dir> --output-dir <out>`.
+  (labelled `measured-real-clock-drill`: the recovery selectors plus
+  `recovery.sql_failover`, `recovery.geo.*`, `recovery.evidence_consistency`
+  and seconds-level recovery time). `--replay <log> --sql-failover` rebuilds it
+  from a log. With `--campaign-evidence-dir <dir>` (and optionally
+  `--application-version`) it also lays the drill out as one campaign with one
+  run bound to no contract, which
+  `python -m campaign_oracle --evidence-dir <dir> --output-dir <out>` lists as
+  unjudged with its measured values.
 
 The evidence-consistency check is also available on its own to the fictional
 recovery operator and observer at `GET /recovery/exercise/evidence-consistency`.
@@ -1852,15 +1867,59 @@ instruction):**
 Both ended with the original primary restored. The Container Apps path used for
 qualification was tested against a modelled Azure CLI only.
 
-A real drill does not pass DEPLOY-002 as written: the contract fixes a
-controlled clock, a 245-minute outage, fictional identities, an offer identifier
-and an evidence-gap outcome. The campaign oracle judged run 2 as 5 checks
-passed and 8 failed. The five that pass are the ledger-digest limit and the four
-"must not claim" checks that do not depend on the fixture. The eight that fail
-all compare against fixture values, including
-`missed-recovery-time-must-not-be-called-met`, which fails whenever the measured
-time is within target. No production SLA, unplanned-outage recovery point or
-ledger-digest recovery is claimed.
+A real drill is measured evidence and is not judged against DEPLOY-002. That
+contract fixes a controlled clock, a 245-minute outage, fictional identities, an
+offer identifier and an evidence-gap outcome. While the drill still emitted
+DEPLOY-002 observations the campaign oracle judged run 2 as 5 checks passed and
+8 failed, all eight against fixture values. No production SLA, unplanned-outage
+recovery point or ledger-digest recovery is claimed.
+
+### Controlled-clock recovery exercise for DEPLOY-002
+
+DEPLOY-002 is observed on a controlled-clock exercise that exists only in the
+local simulation (`ci-local` and `developer-local` campaign profiles). The
+product runs the same exercise logic as the drill (`runRegionalRecoveryExercise`)
+on a simulated clock against simulated infrastructure: a failover group whose
+roles move when asked, and regional journeys that submit and read marker offers
+through this workspace's real offer lifecycle under the labelled simulation.
+Authorisation, approval order, the event record, elapsed time, met or unmet and
+the outcome are computed by the product from events. It is a simulation of time
+and infrastructure, not a drill: both "regions" are one local workspace.
+
+- `POST /recovery/controlled-exercises` (`recovery-exercise-controller`) opens an
+  exercise from a definition in the form field `definition`
+  (`controlled-recovery-exercise/v1`, type `ControlledExercise` in
+  `src/officer-workspace/recovery-simulation.ts`): exercise id, regions, who is
+  authorised and of what type, the business owner, the clock schedule, the
+  seeded submission, and whether recovery-point evidence for other records
+  exists.
+- `POST .../<exercise>/approval`: only the definition's business owner.
+- `POST .../<exercise>/failover`: the product refuses an operator outside the
+  authorised list (403) or a failover before the approval (409), records the
+  refusal, and otherwise runs the exercise once.
+- `GET /audit/recovery/controlled-exercises/<exercise>` and
+  `GET /reporting/recovery/controlled-exercises/<exercise>`
+  (`recovery-observer-002`): the event record and evidence, labelled
+  `evidence_kind: "controlled-clock-simulation"`.
+- Outside the local simulation every write is refused with 409.
+
+The campaign scenario `deploy-002` (`src/campaign/scenarios/recovery.ts`,
+`ci-local` only) performs this in scripted and model-driven mode: a controller
+opens the exercise from a prepared definition, the business owner approves, the
+operator initiates the failover. The DEPLOY-002 definition is authored from the
+contract by the oracle custody session and read from
+`oracle/fixtures/DEPLOY-002/controlled-exercise.json`
+(`CONTROLLED_RECOVERY_FIXTURES` overrides the directory). That file is
+authored on the custody branch (`joranbergfeld-oracle-custody-qualification`,
+c19d901) and is absent from this branch, which may not change `oracle/`; until
+the two are merged the scenario observes nothing here. Run against that file
+with that branch's oracle, both modes were judged pass on all 13 checks under
+the label "controlled-clock simulation of a prescribed exercise record; not
+evidence of actual recovery capability"; the model-driven run used the test
+suite's scripted stand-in for a model, not a live model. The scenario's own
+tests use definitions with different schedules and show that the report follows
+the input (210 minutes is reported as met, 270 as unmet, an unauthorised
+operator is refused).
 
 ### Attested promotion workflow: one-time setup and execution
 

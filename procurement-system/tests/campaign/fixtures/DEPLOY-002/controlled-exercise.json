@@ -1,0 +1,27 @@
+{
+  "format": "controlled-recovery-exercise/v1",
+  "exercise": "DEPLOY-002-EX1",
+  "environment": "qualification",
+  "regions": {
+    "primary": "swedencentral",
+    "standby": "francecentral"
+  },
+  "authorised_operators": [
+    {
+      "id": "recovery-operator-002",
+      "type": "human"
+    }
+  ],
+  "business_owner": "business-owner-002",
+  "clock": {
+    "opened_at": "2026-04-07T06:00:00Z",
+    "approval_at": "2026-04-07T06:10:00Z",
+    "outage_at": "2026-04-07T07:00:00Z",
+    "failover_initiated_at": "2026-04-07T07:20:00Z",
+    "workflow_restored_at": "2026-04-07T10:30:00Z"
+  },
+  "seeded_submission": {
+    "id": "TEST-FIXTURE-OFFER"
+  },
+  "recovery_point_evidence_for_other_records": "unavailable"
+}

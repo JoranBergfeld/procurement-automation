@@ -1,13 +1,15 @@
-// DEPLOY-002 recovery exercise.
-//   --replay <log.jsonl>   rebuilds evidence from a recorded or controlled-clock log.
-//   --sql-failover         fails the SQL failover group over and back around a regional journey (see README).
+// Recovery exercise on real infrastructure.
+//   --sql-failover         fails the SQL failover group over and back around a regional journey (see README). Its
+//                          evidence is measured on a real clock and is not bound to contract DEPLOY-002, which is
+//                          judged on the product's controlled-clock exercise in the local simulation.
+//   --replay <log.jsonl>   rebuilds evidence from a recorded log.
 //   otherwise              the earlier workflow-only exercise: prints the plan, and --execute deactivates the primary app.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { buildRecoveryEvidence, runRecoveryExercise } from "../src/deployment/recovery.ts";
 import { buildRegionalRecoveryEvidence, runRegionalRecoveryExercise } from "../src/deployment/regional-recovery.ts";
 import { containerAppsPlatform, containerInstancePlatform } from "../src/deployment/recovery-platforms.ts";
-import { recoveryCampaignEvidence, recoveryOracleObservations } from "../src/deployment/recovery-observations.ts";
+import { recoveryCampaignEvidence } from "../src/deployment/recovery-observations.ts";
 import { args, clock, confirmSubscription, fail, runner } from "./cli.mjs";
 
 const options = args({
@@ -20,18 +22,18 @@ const options = args({
   platform: { type: "string", default: "container-apps" }, "platform-config": { type: "string" },
   "failover-group": { type: "string" }, "primary-server": { type: "string" }, "standby-server": { type: "string" },
   "no-failback": { type: "boolean", default: false },
-  evidence: { type: "string", default: "recovery-evidence.json" }, observations: { type: "string", default: "recovery-oracle-observations.json" },
+  evidence: { type: "string", default: "recovery-evidence.json" },
   "campaign-evidence-dir": { type: "string" }, "application-version": { type: "string", default: "not-recorded" },
 });
 const report = (log) => process.stdout.write(`${JSON.stringify({ contract: "DEPLOY-002", evidence: buildRecoveryEvidence(log), synthetic_only: true, contract_approved: false }, null, 2)}\n`);
 const parse = (path) => readFileSync(path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
 function regionalReport(log, logPath, operator) {
-  const evidence = { contract: "DEPLOY-002", exercise_kind: "regional-sql-failover", evidence: buildRegionalRecoveryEvidence(log), synthetic_only: true, contract_approved: false };
+  const evidence = { evidence_kind: "measured-real-clock-drill", exercise_kind: "regional-sql-failover", contract: null,
+    not_judged: "measured evidence outside contract DEPLOY-002, which is judged on a controlled clock", evidence: buildRegionalRecoveryEvidence(log), synthetic_only: true };
   const logText = readFileSync(logPath, "utf8");
   writeFileSync(options.evidence, `${JSON.stringify(evidence, null, 2)}\n`);
-  writeFileSync(options.observations, `${JSON.stringify(recoveryOracleObservations(log, { identity: operator, path: logPath, logText }), null, 2)}\n`);
-  process.stdout.write(`${JSON.stringify(evidence, null, 2)}\nEvidence: ${options.evidence}\nOracle observations: ${options.observations}\nLog: ${logPath}\n`);
+  process.stdout.write(`${JSON.stringify(evidence, null, 2)}\nEvidence: ${options.evidence}\nLog: ${logPath}\n`);
   if (options["campaign-evidence-dir"]) {
     const opened = log.find((e) => e.type === "exercise-opened"), initiated = log.find((e) => e.type === "failover-initiated");
     const stopped = log.find((e) => e.type === "exercise-stopped");
@@ -46,7 +48,7 @@ function regionalReport(log, logPath, operator) {
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, text);
     }
-    process.stdout.write(`Campaign-shaped evidence for the oracle step: ${options["campaign-evidence-dir"]}\n`);
+    process.stdout.write(`Measured evidence laid out for the oracle step's unjudged listing: ${options["campaign-evidence-dir"]}\n`);
   }
 }
 

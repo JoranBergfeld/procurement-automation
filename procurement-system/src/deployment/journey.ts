@@ -57,7 +57,8 @@ export async function runJourney(options: JourneyOptions): Promise<{ status: "su
       action_id: s.action_id, status: s.status, acknowledged: s.acknowledged, secondary_confirmation: s.secondary_confirmation,
       evidence_integrity: (s.protected_evidence as Details | undefined)?.integrity ?? null,
       primary_committed_at: (s.confirmation as Details | undefined)?.primary_committed_at ?? null,
-      confirmed_at: (s.confirmation as Details | undefined)?.confirmed_at ?? null,
+      confirmed_at: ((s.confirmation ?? s.simulated_confirmation) as Details | undefined)?.confirmed_at ?? null,
+      outcome_recorded_at: s.resolved_at ?? null,
       secondary_server: (s.confirmation as Details | undefined)?.secondary_server ?? null,
     }));
     const actionId = `RECOVERY-${new Date().toISOString().replace(/[^0-9]/g, "")}-${Math.random().toString(36).slice(2, 8)}`;

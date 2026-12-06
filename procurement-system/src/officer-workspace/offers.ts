@@ -345,15 +345,6 @@ export async function handleOffers(
     return true;
   }
   settleExpiredOfferActions(db);
-  // A representative's own offers across every review tender they are assigned to, never another supplier's.
-  if (req.method === "GET" && url.pathname === "/supplier/tenders/offers") {
-    const person = supplierIdentity(db, user);
-    if (person?.kind !== "representative") { json(res, 403, { status: "denied" }); return true; }
-    json(res, 200, { supplier_organisation: person.organisation, tenders: REVIEW_TENDERS
-      .filter((tender) => authorization(db, user, tender.id, "view-case") === "allowed")
-      .map((tender) => supplierEvidence(db, tender.id, person.organisation)) });
-    return true;
-  }
   if (url.pathname === "/synthetic/offer-exercise-schedule") {
     if (user !== EXERCISE_CONTROLLER) { json(res, 403, { status: "denied" }); return true; }
     if (req.method !== "POST") { json(res, 405, { status: "method-not-allowed" }); return true; }
@@ -369,6 +360,15 @@ export async function handleOffers(
       VALUES (?, ?, ?, ?, ?, ?)`).run(tenderId, hold, deadlineAfter, snapshotAfter, user, new Date().toISOString());
     json(res, 201, { status: "scheduled", tender: tenderId, applies_to: "next-offer-action", hold_ms: hold,
       deadline_after_commit_ms: deadlineAfter, snapshot_after_commit_ms: snapshotAfter });
+    return true;
+  }
+  // A representative's own offers across every review tender they are assigned to, never another supplier's.
+  if (req.method === "GET" && url.pathname === "/supplier/tenders/offers") {
+    const person = supplierIdentity(db, user);
+    if (person?.kind !== "representative") { json(res, 403, { status: "denied" }); return true; }
+    json(res, 200, { supplier_organisation: person.organisation, tenders: REVIEW_TENDERS
+      .filter((tender) => authorization(db, user, tender.id, "view-case") === "allowed")
+      .map((tender) => supplierEvidence(db, tender.id, person.organisation)) });
     return true;
   }
   const anySupplierPath = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
