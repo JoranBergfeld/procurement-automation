@@ -30,7 +30,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Campaign measurement](campaign-measurement.md)
 - [Fabric KPI reporting](fabric-kpi-reporting.md)
 - [eForms notice validation](eforms-notice-validation.md)
-- [Foundry inference](foundry-inference.md)
+- [Foundry inference](foundry-inference.md) - conditional data boundary, served model and separate deployment quota assumptions.
 - [Shared synthetic resource deployment](shared-resource-deployment.md)
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)

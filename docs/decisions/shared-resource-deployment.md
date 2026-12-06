@@ -6,10 +6,9 @@
 
 The existing synthetic image registry, campaign evidence registry, and shared
 Foundry account are adopted in place. `infrastructure/shared-resources.json`
-names the current targets and the two already-running model deployments. The
-model template is deployed once for the product deployment and once for the
-judge; [#160](https://github.com/JoranBergfeld/procurement-automation/issues/160)
-owns the separate persona account and any model changes. The manifest's current
+names the current targets, the existing product and judge deployments, and the
+new actor and persona deployments proposed by [#160](eu-model-deployments.md).
+The new deployments have not been promoted. The manifest's current
 names are an adoption guard, not a new naming convention;
 [#155](https://github.com/JoranBergfeld/procurement-automation/issues/155)
 owns the naming and recreation plan.

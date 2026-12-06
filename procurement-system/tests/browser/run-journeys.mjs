@@ -3,8 +3,6 @@
 //   node tests/browser/run-journeys.mjs --mode model-driven --evidence-dir <directory>
 // A model-driven run needs the campaign's model settings (CAMPAIGN_MODEL_ENDPOINT, CAMPAIGN_MODEL_DEPLOYMENT,
 // CAMPAIGN_MODEL_NAME, CAMPAIGN_MODEL_VERSION) and an Entra sign-in; without them it is recorded as incomplete.
-// Where those are not set it uses the product's Foundry deployment (FOUNDRY_OPENAI_ENDPOINT, FOUNDRY_MODEL_*), the
-// same mapping the campaign's ci-local profile uses.
 // The command exits 0 whenever it has kept its evidence, including when a participant did not finish: the scenario
 // oracle decides the verdicts. It exits 2 when it could not run. Pass --strict to exit 1 unless every run completed.
 import { parseArgs } from "node:util";
@@ -24,13 +22,7 @@ if (!["scripted", "model-driven"].includes(values.mode) || !values["evidence-dir
 }
 const executable = findBrowser();
 const env = process.env;
-const model = values.mode === "model-driven" ? createModelFromEnv({
-  ...env,
-  CAMPAIGN_MODEL_ENDPOINT: env.CAMPAIGN_MODEL_ENDPOINT ?? env.FOUNDRY_OPENAI_ENDPOINT,
-  CAMPAIGN_MODEL_DEPLOYMENT: env.CAMPAIGN_MODEL_DEPLOYMENT ?? env.FOUNDRY_MODEL_DEPLOYMENT,
-  CAMPAIGN_MODEL_NAME: env.CAMPAIGN_MODEL_NAME ?? env.FOUNDRY_MODEL_NAME,
-  CAMPAIGN_MODEL_VERSION: env.CAMPAIGN_MODEL_VERSION ?? env.FOUNDRY_MODEL_VERSION,
-}) : null;
+const model = values.mode === "model-driven" ? createModelFromEnv(env) : null;
 if (!executable && (values.mode === "scripted" || model)) {
   process.stderr.write("No Chromium-based browser found; set CHROME_PATH\n");
   process.exit(2);
