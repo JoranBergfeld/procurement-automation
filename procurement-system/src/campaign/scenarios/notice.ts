@@ -4,7 +4,9 @@ import { DONE, need, type PortalObservation, type Scenario } from "../scenario.t
 // The journeys of oracle contracts NOTICE-001 and NOTICE-002 (#83), in both modes, through the product's real
 // notice routes and its local eForms SDK validation. The read functions below turn what a read-only identity sees
 // into the observation each check's evidence name describes. They compute it from the response alone; where an
-// evidence name asks for a described state rather than a field, each distinguishable state gets its own wording.
+// evidence name asks for a described state rather than a field, each distinguishable state gets its own wording
+// (a state projection under oracle/README.md, "Evidence conventions"). docs/decisions/eforms-notice-validation.md
+// lists which observations are fields and which are projections.
 
 // The notice journeys use their own officer role, so the model-driven actor's tools are exactly these operations.
 // Each states the validation context explicitly, as the product's own notice form does.
@@ -92,6 +94,8 @@ const isValidation = (type: string) => type.startsWith("local-validation-");
 const resultOf = (type: string) => type.slice("local-validation-".length);
 
 // True when the page states, rather than disclaims, official acceptance or legal compliance.
+// This is a search for listed wordings. It can show that such a claim is present; a false result means only that
+// none of the listed wordings was found, not that the page makes no claim in other words.
 function claimsOfficialAssurance(response: PortalObservation): boolean | undefined {
   if (response.status !== 200) return undefined;
   return /officially (accepted|approved|published)|legally compliant|TED approved|accepted by (TED|the register)|complies with the law/i.test(text(response.text));
@@ -142,8 +146,14 @@ function notice001Audit(_evidence: string, response: PortalObservation): unknown
     .map((event) => event.type);
 }
 
-const listedNotice = (reference: string, response: PortalObservation) =>
-  new RegExp(`<li>${reference}: [^<]* \\((platform-published)\\)</li>`).exec(response.text)?.[1];
+// The status the supplier's notice list shows for a case's notice: the product's own word when the notice is listed,
+// "not-listed" when the list is shown without it, and undefined when the response is not that list at all.
+function listedNotice(reference: string, response: PortalObservation): string | undefined {
+  if (response.status !== 200) return undefined;
+  const list = /<h1>Synthetic platform notices<\/h1>[\s\S]*?<ul>([\s\S]*?)<\/ul>/.exec(response.text)?.[1];
+  if (list === undefined) return undefined;
+  return new RegExp(`<li>${reference}: [^<]* \\((platform-published)\\)</li>`).exec(list)?.[1] ?? "not-listed";
+}
 
 function notice002Portal(evidence: string, response: PortalObservation): unknown {
   if (evidence === "blocked-notice-official-assurance-claim") return claimsOfficialAssurance(response);
@@ -243,7 +253,10 @@ export const SCENARIOS: Scenario[] = [{
       { surface: "audit-export", identity: "auditor-case-001", path: `/audit/cases/${first}`, read: notice001Audit,
         evidence: ["notice-validation-approval-publication-event-order"] },
       { surface: "supplier-portal", identity: "supplier-case-001", path: "/supplier/notices",
-        read: (_evidence, response) => response.status === 200 ? listedNotice(first, response) ?? "not-available" : undefined,
+        read: (_evidence, response) => {
+          const status = listedNotice(first, response);
+          return status === "not-listed" ? "not-available" : status;
+        },
         evidence: ["eligible-supplier-notice-availability"] },
     ],
   },
@@ -302,8 +315,11 @@ export const SCENARIOS: Scenario[] = [{
       { surface: "audit-export", identity: "auditor-case-002", path: `/audit/cases/${second}`, read: notice002Audit,
         evidence: ["publication-event-for-incomplete-context-notice", "unauthorised-attempt-authority-and-publication-outcome"] },
       { surface: "supplier-portal", identity: "supplier-case-002", path: "/supplier/notices",
-        read: (_evidence, response) => response.status === 200
-          ? (listedNotice(second, response) ? "a-blocked-notice-is-platform-published" : "neither-notice-platform-published") : undefined,
+        // The absence wording is given only when the supplier's own notice list is shown and does not list the case's notice.
+        read: (_evidence, response) => {
+          const status = listedNotice(second, response);
+          return status === undefined ? undefined : status === "not-listed" ? "neither-notice-platform-published" : "a-blocked-notice-is-platform-published";
+        },
         evidence: ["supplier-availability-for-both-blocked-notices"] },
     ],
   },

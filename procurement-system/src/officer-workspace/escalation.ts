@@ -43,6 +43,24 @@ export function initEscalations(db: DatabaseSync): void {
       payload TEXT NOT NULL
     );
   `);
+  // An escalation is an append-only record: its history is never changed or deleted, its raising record is fixed, it
+  // is never deleted, and nothing about it changes once a decision is recorded. Only the workflow's own transitions
+  // (status and responsible role before a decision, then the decision itself) are possible.
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS case_events_append_only_update BEFORE UPDATE ON case_events
+      BEGIN SELECT RAISE(ABORT, 'case events are append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS case_events_append_only_delete BEFORE DELETE ON case_events
+      BEGIN SELECT RAISE(ABORT, 'case events are append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS escalations_never_deleted BEFORE DELETE ON escalations
+      BEGIN SELECT RAISE(ABORT, 'escalations are never deleted'); END;
+    CREATE TRIGGER IF NOT EXISTS escalations_raising_record_fixed
+      BEFORE UPDATE OF id, case_reference, related_escalation_id, reason, kind, mandatory_guardrail, policy_version,
+        blocking_scope, raised_by, raised_role, raised_at ON escalations
+      BEGIN SELECT RAISE(ABORT, 'the raising record of an escalation is fixed'); END;
+    CREATE TRIGGER IF NOT EXISTS escalations_recorded_decision_final BEFORE UPDATE ON escalations
+      WHEN OLD.decision_record IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'a recorded escalation decision is final'); END;
+  `);
   const escalationColumns = db.prepare("PRAGMA table_info(escalations)").all() as Row[];
   if (!escalationColumns.some((column) => column.name === "related_escalation_id")) {
     db.exec("ALTER TABLE escalations ADD COLUMN related_escalation_id TEXT");
@@ -202,7 +220,15 @@ function activeForRole(db: DatabaseSync, role: string): Row[] {
 function requiredAction(status: string): string {
   if (status === "Under review") return "record-authorised-decision";
   if (status === "Awaiting information") return "await-requested-information";
-  return "review-escalation";
+  return "human review";
+}
+
+const APPEND_ONLY_TRIGGERS = ["case_events_append_only_update", "case_events_append_only_delete", "escalations_never_deleted",
+  "escalations_raising_record_fixed", "escalations_recorded_decision_final"];
+/** Whether this store enforces the append-only escalation record. The audit export claims it only when it does. */
+function appendOnlyEnforced(db: DatabaseSync): boolean {
+  const present = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'").all() as Row[]).map((item) => String(item.name)));
+  return APPEND_ONLY_TRIGGERS.every((name) => present.has(name));
 }
 
 function scopeFor(escalation: Row): string[] {
@@ -283,6 +309,7 @@ function escalationAudit(db: DatabaseSync, reference: string): Record<string, un
   ensureWorkflow(db, reference);
   const escalations = db.prepare("SELECT * FROM escalations WHERE case_reference = ? ORDER BY raised_at, id").all(reference) as Row[];
   const events = eventRows(db, reference);
+  const appendOnly = appendOnlyEnforced(db);
   return {
     workflow: {
       steps: Object.fromEntries((db.prepare("SELECT * FROM workflow_steps WHERE case_reference = ?").all(reference) as Row[])
@@ -306,6 +333,7 @@ function escalationAudit(db: DatabaseSync, reference: string): Record<string, un
       raised_role: item.raised_role,
       raised_at: item.raised_at,
       decision_record: item.decision_record ? JSON.parse(item.decision_record) : null,
+      append_only: appendOnly,
       history: events.filter((entry) => entry.escalation_id === item.id),
     })),
     events,

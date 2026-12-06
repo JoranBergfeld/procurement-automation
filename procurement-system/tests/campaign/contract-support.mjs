@@ -11,8 +11,8 @@ import { fakePersonModel, fakeProductInference, withProduct } from "./support.mj
 // loopback and returns what was recorded for the oracle.
 const contractFile = (id) => new URL(`../../../oracle/contracts/${["TRANS-001", "TRANS-002"].includes(id) ? id.toLowerCase() : id}.json`, import.meta.url);
 
-export async function runContractScenario(id, { inference = fakeProductInference() } = {}) {
-  const scenario = scenarioById(id);
+export async function runContractScenario(id, { inference = fakeProductInference(), vary = (scenario) => scenario, modes: wanted = ["scripted", "model-driven"] } = {}) {
+  const scenario = vary(scenarioById(id));
   assert.ok(scenario?.contract, `${id} is a contract scenario`);
   const contract = JSON.parse(await readFile(contractFile(scenario.contract.id), "utf8"));
   const model = fakePersonModel([scenario]);
@@ -23,9 +23,9 @@ export async function runContractScenario(id, { inference = fakeProductInference
       const summary = await runCampaign({
         campaignId: "TEST0001", target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
         environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios: [scenario],
-        modes: ["scripted", "model-driven"], model, evidence: new DirectoryEvidenceStore(directory),
+        modes: wanted, model, evidence: new DirectoryEvidenceStore(directory),
       });
-      for (const mode of ["scripted", "model-driven"]) {
+      for (const mode of wanted) {
         const read = async (name) => JSON.parse(await readFile(join(directory, "campaigns", "TEST0001", "tenders", id, mode, name), "utf8"));
         modes[mode] = { summary: summary.runs.find((run) => run.mode === mode), record: await read("run-record.json"),
           observations: await read("oracle-observations.json"), transcript: await read("actor-transcript.json") };

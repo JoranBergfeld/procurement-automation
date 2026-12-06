@@ -102,6 +102,17 @@ function reviewIsStale(db: DatabaseSync, review: Row): boolean {
     !!later || !!manual || !!officerAssessment || contextHash(offer, procedure, evidence) !== review.context_hash;
 }
 
+// The Evaluation agent's advisory flag and scores exactly as it gave them. They stay with the review for its whole
+// life, next to and never instead of the officer's own assessment.
+function aiAdvice(db: DatabaseSync, runId: unknown): Row | null {
+  if (!runId) return null;
+  const run = db.prepare("SELECT output_json, output_hash FROM agent_runs WHERE run_id = ?").get(String(runId)) as Row | undefined;
+  const output = run?.output_json ? JSON.parse(String(run.output_json)) as Partial<EvaluationAssessment> : null;
+  if (!output) return null;
+  return { advisory: true, run_id: String(runId), output_hash: run!.output_hash,
+    eligibility_flag: output.advisoryEligibility ?? null, scores: output.advisoryScores ?? [] };
+}
+
 function publicReview(row: Row, selectedId?: string): Row {
   return {
     review_id: row.review_id, supplier_organisation: row.supplier_org, offer_version: row.offer_version,
@@ -146,7 +157,8 @@ export function reviewState(db: DatabaseSync, caseId: string = defaultTender): R
   return { case_id: caseId, opening_authorized: !!procedure.opened_at, opened_at: procedure.opened_at,
     opened_by: procedure.opened_by, criteria_version: procedure.criteria_version,
     criteria_published_at: procedure.criteria_published_at, published_criteria: procedure.criteria_text, suppliers,
-    reviews: rows.map((r) => publicReview(r, selected.has(r.review_id) ? r.review_id : undefined)) };
+    // The review history carries each agent review's original advice once; the per-supplier views refer to it by review.
+    reviews: rows.map((r) => ({ ...publicReview(r, selected.has(r.review_id) ? r.review_id : undefined), ai_advice: aiAdvice(db, r.agent_run_id) })) };
 }
 
 export async function handleReviews(
@@ -164,6 +176,12 @@ export async function handleReviews(
     json(res, 403, { status: "denied" }); return true;
   }
   const procedure = db.prepare("SELECT * FROM review_procedures WHERE tender_id = ?").get(caseId) as Row;
+  if (req.method === "GET" && url.pathname === `${prefix}/window`) {
+    // The submission window as the product's own clock sees it, so an officer knows when opening becomes possible.
+    const at = new Date().toISOString();
+    json(res, 200, { case_id: caseId, deadline_at: procedure.deadline_at, now: at, submission_window_closed: at >= procedure.deadline_at,
+      opened: !!procedure.opened_at }); return true;
+  }
   if (req.method === "POST" && url.pathname === `${prefix}/open`) {
     const now = new Date().toISOString();
     // Opening is the deadline snapshot in use: it waits for supplier actions still awaiting their secondary outcome.
@@ -253,6 +271,7 @@ export async function handleReviews(
         now, contextHash(offer, procedure, evidence), user);
     const result = await runAgent(evaluationAgent, {
       offerVersion: version, criteriaVersion: procedure.criteria_version, publishedCriteria: procedure.criteria_text,
+      publishedRubric: tender.rubricText,
       offerContent: offer.content, amountEur: offer.amount_eur,
       evidence: evidence.map((e) => ({ evidenceId: e.evidence_id, content: e.content_snapshot })),
     }, { db, caseReference: caseId, requestedBy: user, requesterAuthorised: user === officer, inference });

@@ -41,11 +41,60 @@ and entered the supplier role by address rather than by keyboard.
 8. **One product defect was fixed.** On a refusal page the language selector posted a return address that
    did not exist, so changing language there ended in an empty error. Refusal pages now return to the case
    or offer they concern.
-
+9. **Two kinds of participant, one observer.** `tests/browser/journeys.mjs` separates who acts from who
+   observes. The scripted participant follows fixed steps by visible label. The model-driven participant
+   is a language model that receives only a persona, a goal and four keyboard tools: press a key, type into
+   the focused field, look at the page, or report that it is blocked. It is never given check names,
+   evidence names or expected outcomes. The observer inspects every page either participant reaches and
+   reads the scoped audit exports; completion is decided from the audit record, not from what the
+   participant says.
+10. **The keyboard tools give what a sighted keyboard user has.** Looking at the page returns its text and
+    its controls in Tab order. Tab, Shift+Tab and the arrow keys may be repeated in one request and each
+    control that received focus is reported; Enter and Space act once, and only the first request of a turn
+    is carried out. This followed two real runs: with free batching the model activated controls without
+    seeing where focus was, and with one key per turn it exhausted the model's rate limit.
+11. **Observations are kept in the layout the oracle's campaign step reads.** For each UI contract and mode
+    the runner writes `campaigns/UIJOURNEYS/tenders/<contract>/<mode>/oracle-observations.json` and
+    `run-record.json`, keyed by the contract's own surface and evidence names, so `python -m oracle.campaign`
+    judges them next to the campaign's. The pipeline runs that step. The test's own comparison with the
+    contracts is a local cross-check, not the judgement. Following the oracle's rule on state projections,
+    every boolean the observer works out is declared a projection. It is computed only from the observer's
+    findings and the audit records, never from a contract's expected value, the participant's own account
+    or the mode: `true` needs positive evidence for every part, an observed barrier or a missing record is
+    reported as `false`, and when the records do not show enough to tell, the observation is unavailable.
+    A test shows each projection reporting another state. The captured screens and the barrier record are
+    passed as fields for a qualitative judge.12. **Real model-driven runs happen outside the read-only workflow.** `tests/browser/run-journeys.mjs` runs
+    either mode and keeps the evidence. The model comes from the campaign's settings
+    (`CAMPAIGN_MODEL_*`) with an Entra sign-in. The pipeline workflow has no cloud identity, so it records
+    the model-driven mode as not run. A stand-in model in the test proves the plumbing and keeps no
+    evidence, so it cannot be mistaken for a real run.
+13. **The persona model for the delegated runs was the matched-journey deployment, not the product's
+    Foundry.** The runs on 2026-12-05 used `gpt-4.1-mini` on the synthetic persona resource created for
+    [#84](https://github.com/JoranBergfeld/procurement-automation/issues/84), so that a test participant
+    does not compete with the product's own agents for quota. That deployment is `GlobalStandard`; only
+    synthetic page text was sent to it. A rate limit is waited out and counted, never treated as a product
+    failure.
+14. **Four more product defects were fixed, all met by the model-driven participant.** A visitor who had
+    not entered in a role was offered the officer's navigation, which led to a refusal page with no way
+    forward. A participant who entered in the wrong role had no keyboard way back to the start. The
+    officer's list offered cases the workspace could not open. And after a refused save or approval the
+    only way on was a link that said "Back to workspace", which two participants read as a dead end. A
+    visitor now sees only the start link, refusal pages for a missing role link back to the start, every
+    role's navigation includes the start link, the officer's list offers only cases it can open, and the
+    link on a refused requirements action says it opens the current version.
+15. **A participant is given the task in the language of the journey.** Early runs gave an English task to
+    a participant working in the Estonian interface, and it repeatedly mixed up the Estonian words for
+    buyer and supplier. The Estonian journeys now give the task in Estonian. The wording of those tasks,
+    like the interface wording, has had no language review.
+16. **Tuning stopped at the participant's own errors.** In the run of record the Estonian journeys of both
+    roles completed with matching audit records. The English journeys did not: the model did not complete
+    the two-step language change and then stopped at a refusal or could not find its offer. Those runs are
+    recorded as incomplete. The language chooser and the refusal text are listed as open barriers; the
+    product was not changed further to suit one model.
 ## Consequences
 
 - A new accessibility violation on a visited page fails `npm test` wherever a browser is installed.
-- The contracts report `inconclusive`, not `pass`, until a language reviewer and a qualitative judge exist.
+- The UI-001 contracts report `inconclusive`, not `pass`, until a language reviewer assesses the wording. The qualitative rubrics are judged only when the oracle's second-model judge is configured; it was not configured for these runs.
 - Focus handling after a confirmation was left unchanged; see the open questions.
 
 ## Open questions
@@ -53,7 +102,6 @@ and entered the supplier role by address rather than by keyboard.
 - After a confirmation the page reloads with focus at the start of the page. Whether to move focus to the
   outcome, and how to do so without stealing focus on ordinary page loads, is undecided.
 - The legacy `/`, `/cases`, `/access` and escalation pages remain English-only and outside these journeys.
-- No model-driven journey runs against the UI contracts.
 - Evidence is a 30-day workflow artifact from the same application, not independently protected.
 
 ## Sources

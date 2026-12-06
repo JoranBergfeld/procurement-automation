@@ -1,0 +1,38 @@
+// Runs the bilingual keyboard journeys outside the test runner and keeps the evidence.
+//   node tests/browser/run-journeys.mjs --mode scripted --evidence-dir <directory>
+//   node tests/browser/run-journeys.mjs --mode model-driven --evidence-dir <directory>
+// A model-driven run needs the campaign's model settings (CAMPAIGN_MODEL_ENDPOINT, CAMPAIGN_MODEL_DEPLOYMENT,
+// CAMPAIGN_MODEL_NAME, CAMPAIGN_MODEL_VERSION) and an Entra sign-in; without them it is recorded as incomplete.
+import { parseArgs } from "node:util";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createModelFromEnv } from "../../src/campaign/model.ts";
+import { findBrowser } from "./harness.mjs";
+import { runJourneys } from "./journeys.mjs";
+
+const { values } = parseArgs({ options: {
+  mode: { type: "string", default: "scripted" }, "evidence-dir": { type: "string" }, "max-turns": { type: "string", default: "80" },
+} });
+if (!["scripted", "model-driven"].includes(values.mode) || !values["evidence-dir"]) {
+  process.stderr.write("Usage: node tests/browser/run-journeys.mjs --mode scripted|model-driven --evidence-dir <directory> [--max-turns <n>]\n");
+  process.exit(2);
+}
+const executable = findBrowser();
+const model = values.mode === "model-driven" ? createModelFromEnv(process.env) : null;
+if (!executable && (values.mode === "scripted" || model)) {
+  process.stderr.write("No Chromium-based browser found; set CHROME_PATH\n");
+  process.exit(2);
+}
+const evidence = await runJourneys({
+  root: resolve(dirname(fileURLToPath(import.meta.url)), "../.."), executable, mode: values.mode, model,
+  evidenceDir: resolve(values["evidence-dir"]), maxTurns: Number(values["max-turns"]),
+});
+for (const journey of evidence.journeys) {
+  process.stdout.write(`${journey.role}/${journey.language}: ${journey.status}${journey.reason ? ` (${journey.reason})` : ""}; audit record matches: ${journey.record_matches}\n`);
+}
+for (const [id, { observations, run }] of Object.entries(evidence.observation_files)) {
+  const unavailable = observations.observations.filter((item) => !item.available).map((item) => item.evidence);
+  process.stdout.write(`${id} ${values.mode}: run ${run.status}; unavailable observations: ${unavailable.join(", ") || "none"}\n`);
+}
+process.stdout.write(`Findings: ${evidence.findings.length}. The scenario oracle judges the observation files; this command does not.\n`);
+process.exitCode = Object.values(evidence.observation_files).every(({ run }) => run.status === "completed") ? 0 : 1;

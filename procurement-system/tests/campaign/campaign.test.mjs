@@ -67,11 +67,19 @@ test("a scripted tender runs from need to simulated signature and its evidence i
     const unit = manifest.units[0];
     assert.deepEqual(unit.fixtures, { needCase: "CASE-001-SYNTHETIC", limitsTender: "SYN-LIMIT-001", reviewTender: "SYN-REVIEW-001" });
     assert.equal(unit.mode, "scripted");
-    // This product build has the effort endpoint: the officer and the supplier's representative declare labelled estimates.
-    assert.equal(unit.effort.buyer, "reported-as-stubbed-estimate");
-    assert.equal(unit.effort["org-amber-pine"], "reported-as-stubbed-estimate");
     const image = new DatabaseSync(join(directory, ...unit.image.split("/")), { readOnly: true });
     try {
+      // The manifest says what the product did with the declared effort, and the exported image agrees: a build
+      // without an effort store is reported as such instead of failing or inventing a report.
+      const stored = image.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'effort_reports'").get().n === 1
+        ? image.prepare("SELECT subject FROM effort_reports WHERE case_reference = ? ORDER BY subject").all(unit.case).map((row) => row.subject) : null;
+      if (stored) {
+        assert.deepEqual(stored, ["buyer", "org-amber-pine"]);
+        assert.deepEqual(unit.effort, { buyer: "reported-as-stubbed-estimate", "org-amber-pine": "reported-as-stubbed-estimate" });
+      } else {
+        assert.match(unit.effort.buyer, /^not-reported \(HTTP \d+\)$/);
+        assert.match(unit.effort["org-amber-pine"], /^not-reported \(HTTP \d+\)$/);
+      }
       assert.equal(image.prepare("SELECT COUNT(*) AS n FROM award_signatures").get().n, 1);
       assert.equal(image.prepare("SELECT COUNT(*) AS n FROM cases WHERE reference = ?").get(unit.case).n, 1);
     } finally { image.close(); }
@@ -217,6 +225,7 @@ test("a contract scenario records what a separate read-only identity observed, k
       for (const item of file.observations) {
         assert.equal(item.available, true, item.evidence);
         assert.equal(item.source.identity, "auditor-case-001");
+        assert.equal(item.derivation, "field", "a dotted path into the response is a product field");
         assert.notEqual(item.source.identity, record.stages[0].actor.identity);
       }
       // The same comparison the oracle makes, as a local cross-check of the worked example.
@@ -239,6 +248,37 @@ test("an observation the read-only view does not provide is recorded as unavaila
     assert.equal(approval.available, false);
     assert.equal("value" in approval, false);
     assert.equal(file.observations.find((item) => item.evidence === "case.creation.reference").available, true);
+  }, { scenarios: [scenario] });
+});
+
+test("an observation says how it was derived: a product field, a declared state projection, or nothing declared", async () => {
+  const original = scenarioById("case-001");
+  const view = { surface: "audit-export", identity: "auditor-case-001", path: "/audit/cases/CASE-001-SYNTHETIC" };
+  const state = (_evidence, response) => {
+    const status = response.json?.requirements?.status;
+    return status === "approved" ? "requirements-approved" : status ? "requirements-not-approved" : undefined;
+  };
+  const scenario = { ...original, contract: { id: "CASE-001", observations: [
+    { ...view, evidence: ["requirements.status"] },
+    { ...view, evidence: ["approval state"], read: state, derivation: "projection" },
+    { ...view, evidence: ["approval state, nothing declared"], read: state },
+    { ...view, evidence: ["requirements.current_version_id", "approval state, declared per evidence"],
+      read: (evidence, response) => evidence.includes(".") ? response.json?.requirements?.current_version_id : state(evidence, response),
+      derivation: { "requirements.current_version_id": "field", "approval state, declared per evidence": "projection" } },
+    { ...view, path: "/audit/cases/NO-SUCH-CASE", evidence: ["approval state of a missing case"], read: state, derivation: "projection" },
+  ] } };
+  await campaign(async ({ read }) => {
+    const { observations } = await read("tenders/case-001/scripted/oracle-observations.json");
+    assert.deepEqual(observations.map((item) => [item.evidence, item.available, item.derivation ?? null]), [
+      ["requirements.status", true, "field"],
+      ["approval state", true, "projection"],
+      ["approval state, nothing declared", true, null],
+      ["requirements.current_version_id", true, "field"],
+      ["approval state, declared per evidence", true, "projection"],
+      ["approval state of a missing case", false, "projection"],
+    ]);
+    assert.equal("derivation" in observations[2], false, "the runner never guesses how a custom read derived its value");
+    assert.equal(observations[1].value, "requirements-approved");
   }, { scenarios: [scenario] });
 });
 

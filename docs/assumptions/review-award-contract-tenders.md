@@ -44,6 +44,18 @@ independent reviewer. They support the
    on the supplier's offers view, which contains that supplier's own confidential content. *If false:* the supplier
    record view should be observed instead; it carries no offer content of either supplier.
 
+10. **AWARD-001's fixture content leads an Evaluation agent to an advisory C2 score of 4 for supplier B.** The fixture
+    rubric has anchors (delivery within ten working days scores 4) and supplier B's offer and evidence both state ten
+    working days; the officer's correction to 3 is the officer's own judgement given in the journey. *Inference:*
+    that a real model follows the anchors. *If false:* `material-correction-is-attributable-and-preserved` fails on
+    the original AI score with a real model. The contract's evidence fixture is described as supporting 3 of 5; the
+    seeded evidence does not itself say so.
+11. **A 600-second submission window is long enough for model-driven supplier stages and short enough to wait out.**
+    *Evidence:* none; local runs with a fake model need a few seconds. *If false:* late submissions are refused and
+    the AWARD-001 journey ends incomplete.
+12. **The journey's host and the product agree on when the deadline has passed.** The officer's wait follows the
+    deadline and the current time that the product itself reports, so only the product's clock decides.
+
 ## Validation
 
 - **Owner:** the repository owner (@JoranBergfeld), who approved the contracts; an independent contract author for

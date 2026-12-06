@@ -6,23 +6,34 @@ import { join } from "node:path";
 import { runCampaign } from "../../src/campaign/runner.ts";
 import { scenarioById } from "../../src/campaign/registry.ts";
 import { DirectoryEvidenceStore } from "../../src/campaign/evidence.ts";
+import { spawnSync } from "node:child_process";
 import { fakePersonModel, withProduct } from "./support.mjs";
+
+// AGENT-001's agent stage runs through the Python supplier SDK. Only the model behind the reference agent is replaced
+// by a scripted chat client here; the SDK, the agent, the X-Road stub and the gateway are the real ones.
+const python = process.env.CAMPAIGN_PYTHON ?? (process.platform === "win32" ? "python" : "python3");
+const probe = (code) => spawnSync(python, ["-c", code], { cwd: new URL("../..", import.meta.url), encoding: "utf8" }).status === 0;
+const sdkWithFramework = probe("import supplier_agent_actor, agent_framework");
+const SCRIPTED_AGENT_MODEL = { supplierAgentModel: { endpoint: "", deployment: "", scripted: [[["read_tender", {}]], "I read the tender."] },
+  env: { CAMPAIGN_SDK_ACTOR_COMMAND: JSON.stringify([python, "tests/campaign/sdk_actor_scripted_model.py"]) } };
 
 // The supplier-side contract scenarios. Each test runs the journey in both modes against the real server and then
 // makes the oracle's own comparison on the recorded observations, naming every check that is not a pass and why.
 const MODES = ["scripted", "model-driven"];
 
 // `confirmationFaults: false` runs the journey as an environment that cannot make an action miss its confirmation.
-async function contractRun(scenarioId, run, { confirmationFaults = true } = {}) {
+async function contractRun(scenarioId, run, { confirmationFaults = true, supplierAgentModel = null, env = {} } = {}) {
   const registered = scenarioById(scenarioId);
   assert.ok(registered, `${scenarioId} is a registered scenario`);
   const scenario = confirmationFaults ? registered : { ...registered, simulatedConfirmationFaults: undefined };
   const contract = JSON.parse(await readFile(new URL(`../../../oracle/contracts/${scenario.contract.id}.json`, import.meta.url), "utf8"));
   const directory = await mkdtemp(join(tmpdir(), "supplier-contract-"));
+  const saved = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, env);
   try {
     await withProduct(async (target) => {
       const summary = await runCampaign({
-        campaignId: "SUPP0001", target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
+        campaignId: "SUPP0001", profile: "ci-local", supplierAgentModel, target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
         environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios: [scenario], modes: MODES,
         model: fakePersonModel([scenario]), evidence: new DirectoryEvidenceStore(directory),
       });
@@ -34,7 +45,10 @@ async function contractRun(scenarioId, run, { confirmationFaults = true } = {}) 
       }
       await run({ scenario, contract, summary, runs });
     });
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  } finally {
+    for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
 // The comparison oracle/__init__.py makes for one run, for every check that is not judged on the pair.
@@ -90,22 +104,45 @@ function assertIndependentAndComplete({ scenario, contract, runs }) {
   }
 }
 
-test("AGENT-001: a supplier agent reads its assigned tender through the X-Road stub and gateway, observed by auditors that did not act", async () => {
+test("AGENT-001: a supplier agent reads its assigned tender with the Python SDK through the X-Road stub and gateway", { skip: !sdkWithFramework && "no Python runtime with the supplier SDK and Microsoft Agent Framework" }, async () => {
   await contractRun("agent-001", async (context) => {
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
-      assert.deepEqual(notPassing(judge(context.contract, context.runs[mode].file)), {
-        // The campaign actor is an HTTP client; the gateway cannot tell which client library called it.
-        "permitted-sdk-route": "inconclusive",
-      }, mode);
-      const gateway = context.runs[mode].record.stages.find((stage) => stage.actor.role === "supplier-agent");
-      assert.ok(gateway.actions.length > 0);
+      const run = context.runs[mode];
+      assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
+      const agent = run.record.stages.find((stage) => stage.actor.role === "supplier-agent");
+      assert.equal(agent.supplier_agent_runtime.kind, "python-supplier-sdk");
+      assert.ok(agent.actions.some((action) => action.operation === "read_tender"));
+      // The route rests on what each request declared and carried, as the gateway recorded it.
+      const calls = JSON.parse(run.raw.find((item) => item.path === "/gateway/client-routes/agent-a").body).calls;
+      assert.ok(calls.length > 0 && calls.every((call) => call.client.name === "synthetic-procurement-supplier-sdk" && call.via_xroad_stub === true));
     }
-    const content = context.runs.scripted.file.observations.find((item) => item.evidence === "agent-a response content");
-    assert.match(content.value, /Synthetic tender A/, "the canary check is made on what the gateway actually returned");
-  });
+    assert.ok(context.runs["model-driven"].record.stages.find((stage) => stage.actor.role === "supplier-agent").supplier_agent_runtime.agent_framework,
+      "the model-driven agent is the reference agent on Microsoft Agent Framework");
+    assert.match(valueOf(context.runs.scripted, "agent-a response content"), /Synthetic tender A/, "the canary check is made on what the gateway actually returned");
+  }, SCRIPTED_AGENT_MODEL);
 });
 
+test("AGENT-001: where the SDK cannot run, the agent stage is incomplete, nothing falls back to another client and nothing is observed", async () => {
+  const scenario = scenarioById("agent-001");
+  const contract = JSON.parse(await readFile(new URL("../../../oracle/contracts/AGENT-001.json", import.meta.url), "utf8"));
+  const directory = await mkdtemp(join(tmpdir(), "supplier-contract-"));
+  const saved = process.env.CAMPAIGN_PYTHON;
+  process.env.CAMPAIGN_PYTHON = "no-such-python-runtime";
+  try {
+    await withProduct(async (target) => {
+      await runCampaign({ campaignId: "SUPP0002", profile: "ci-local", target: { target, warmupSeconds: 0 }, environmentProfile: "local-loopback",
+        applicationVersion: "test", release: null, scenarios: [scenario], modes: ["scripted"], model: null, evidence: new DirectoryEvidenceStore(directory) });
+      const read = async (name) => JSON.parse(await readFile(join(directory, "campaigns", "SUPP0002", "tenders", "agent-001", "scripted", name), "utf8"));
+      const record = await read("run-record.json");
+      assert.equal(record.stages.find((stage) => stage.actor.role === "supplier-agent").status, "incomplete");
+      assert.equal(Object.values(judge(contract, await read("oracle-observations.json"))).every((status) => status === "inconclusive"), true);
+    });
+  } finally {
+    if (saved === undefined) delete process.env.CAMPAIGN_PYTHON; else process.env.CAMPAIGN_PYTHON = saved;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 test("AGENT-002: a mismatched member, a revoked permission, a direct path and another supplier's tender are all denied", async () => {
   await contractRun("agent-002", async (context) => {
     assertIndependentAndComplete(context);
@@ -133,6 +170,7 @@ test("SUBMIT-001: the exact signed version is accepted after confirmation and ne
     assertIndependentAndComplete(context);
     for (const mode of MODES) {
       const run = context.runs[mode];
+      // The acknowledgement order is read from the two instants of the simulation's labelled receipt.
       assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
       // Each supplier-scoped view and trace holds that supplier's own offer, so the absence of the other's is observed, not assumed.
       for (const [evidence, own] of [["supplier-a.authorised-view", /OFFER-A-7f31c4/], ["supplier-b.authorised-view", /OFFER-B-2a90d6/],
@@ -175,6 +213,10 @@ test("REV-001: revision, withdrawal and resubmission are each observed with the 
     for (const mode of MODES) {
       const run = context.runs[mode];
       assert.deepEqual(notPassing(judge(context.contract, run.file)), {}, mode);
+      // Each accepted action has a receipt whose outcome was recorded no earlier than its confirmation.
+      const own = JSON.parse(run.raw.find((item) => item.path === "/supplier/cases/SYN-LIMIT-002/offer-history").body).history.filter((item) => item.kind === "action");
+      assert.equal(own.length, 3);
+      for (const item of own) assert.ok(Date.parse(item.outcome_recorded_at) >= Date.parse(item.secondary_confirmed_at), item.action_id);
       // Each signed action carries its own signature, bound to its own version; the withdrawal carries none.
       const history = JSON.parse(run.raw.find((item) => item.path === "/audit/offer-history/SYN-LIMIT-002").body).suppliers
         .find((item) => item.supplier_organisation === "org-amber-pine").history;

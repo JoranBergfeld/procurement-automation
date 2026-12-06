@@ -20,6 +20,28 @@ export function planMigrations(applied: { version: number; checksum: string }[])
   return migrations.filter((m) => !applied.some((a) => a.version === m.version));
 }
 
+export type MigrationReplication =
+  | { mode: "geo-secondary"; secondary_server: string; confirmed_at: string }
+  | { mode: "single-region" };
+
+// The migrate job's own account of one run, logged to its console so deployment evidence can tie it to the
+// execution the promotion ledger names. A single-region database has no secondary, so no wait is required.
+export function migrationStatement(input: { image: string; applied: number[]; replication: MigrationReplication; completedAt: string }) {
+  const geo = input.replication.mode === "geo-secondary";
+  return {
+    source: "schema-migration" as const,
+    image: input.image,
+    completed_at: input.completedAt,
+    applied: input.applied,
+    primary_only: true,
+    additive: true,
+    replication: input.replication,
+    replication_wait_required: geo,
+    replication_wait_completed: geo,
+  };
+}
+export type MigrationStatement = ReturnType<typeof migrationStatement>;
+
 export async function migrateDatabase(pool: sql.ConnectionPool, image: string) {
   const transaction = new sql.Transaction(pool);
   await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);

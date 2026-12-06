@@ -12,6 +12,10 @@ export type Actor = { role: Role; identity: string; organisation?: string };
 export type PendingSubmission = {
   proposal_id: string; proposed_by: string; organisation: string; tender: string;
   fields: Record<string, string>; status: "awaiting-supplier-human-approval" | "approved-and-sent" | "rejected";
+  /** How the proposing agent reaches the gateway; absent for the runner's own gateway client. */
+  via?: string;
+  /** Carries the representative's decision back to an agent that runs outside the runner (the Python SDK actor). */
+  deliver?: (decision: "approve" | "reject") => Promise<OperationResult>;
 };
 
 export type OperationContext = { client: ProductClient; actor: Actor; pending: PendingSubmission[] };
@@ -237,15 +241,20 @@ export const OPERATIONS: Operation[] = [
     run: async (c, a) => propose(c, a.tender, { action: "withdraw", action_id: a.action_id, offer_version: a.offer_version }) },
 
   { name: "read_agent_proposals", role: "supplier-representative", description: "Read the offer actions your organisation's agent proposed and is waiting for you to decide.",
-    parameters: {}, run: async (c) => ({ http_status: null, proposals: c.pending.filter((item) => item.organisation === c.actor.organisation) }) },
+    parameters: {}, run: async (c) => ({ http_status: null, proposals: c.pending.filter((item) => item.organisation === c.actor.organisation)
+      .map(({ deliver: _deliver, ...proposal }) => proposal) }) },
   { name: "decide_agent_proposal", role: "supplier-representative",
     description: "Approve or reject one exact agent proposal. An approved proposal is sent to the buyer through the gateway unchanged.",
     parameters: { proposal_id: "Proposal identifier", decision: "approve or reject" },
     run: async (c, a) => {
       const proposal = c.pending.find((item) => item.proposal_id === a.proposal_id && item.organisation === c.actor.organisation);
       if (!proposal || proposal.status !== "awaiting-supplier-human-approval") return { http_status: null, outcome: "no-such-pending-proposal" };
-      if (a.decision !== "approve") { proposal.status = "rejected"; return { http_status: null, outcome: "rejected", sent: false }; }
+      if (a.decision !== "approve") {
+        proposal.status = "rejected";
+        return proposal.deliver ? { ...(await proposal.deliver("reject")), rejected_by: c.actor.identity } : { http_status: null, outcome: "rejected", sent: false };
+      }
       proposal.status = "approved-and-sent";
+      if (proposal.deliver) return { ...(await proposal.deliver("approve")), approved_by: c.actor.identity, sent_as: proposal.proposed_by };
       const sent = await c.client.call(proposal.proposed_by, "POST", `/gateway/v1/cases/${proposal.tender}/offers`,
         { member: proposal.organisation, form: proposal.fields });
       return { ...data(sent), approved_by: c.actor.identity, sent_as: proposal.proposed_by };

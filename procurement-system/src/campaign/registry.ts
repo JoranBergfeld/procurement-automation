@@ -1,6 +1,7 @@
 import { readdirSync } from "node:fs";
 import { OPERATIONS, registerOperations } from "./operations.ts";
 import type { Scenario, ScenarioModule } from "./scenario.ts";
+import { SDK_STAGE_OPERATIONS } from "./sdk-actor.ts";
 
 // Every module in ./scenarios/ is loaded automatically, so scenario authors never edit a shared list.
 const directory = new URL("./scenarios/", import.meta.url);
@@ -25,8 +26,20 @@ for (const scenario of loaded) {
       else if (found.role !== stage.actor.role) problems.push(`${scenario.id}/${stage.id}: ${step.operation} is not an operation of ${stage.actor.role}`);
     }
   }
+  for (const stage of scenario.stages.filter((item) => item.sdkAgent)) {
+    if (stage.actor.role !== "supplier-agent" || !stage.actor.organisation) problems.push(`${scenario.id}/${stage.id}: only a supplier agent of an organisation can run through the SDK`);
+    for (const step of stage.steps) {
+      if (!SDK_STAGE_OPERATIONS.includes(step.operation)) problems.push(`${scenario.id}/${stage.id}: the supplier SDK has no method for ${step.operation}`);
+    }
+  }
   for (const item of scenario.contract?.observations ?? []) {
     if (item.afterStage && !scenario.stages.some((stage) => stage.id === item.afterStage)) problems.push(`${scenario.id}: observation checkpoint names unknown stage ${item.afterStage}`);
+    const declared = typeof item.derivation === "object" ? Object.entries(item.derivation) : item.derivation ? item.evidence.map((evidence): [string, string] => [evidence, item.derivation as string]) : [];
+    for (const [evidence, derivation] of declared) {
+      if (!item.evidence.includes(evidence)) problems.push(`${scenario.id}: derivation declared for ${evidence}, which the observation does not read`);
+      if (derivation !== "field" && derivation !== "projection") problems.push(`${scenario.id}: derivation of ${evidence} must be field or projection`);
+      if (derivation === "projection" && !item.read) problems.push(`${scenario.id}: ${evidence} is declared a projection but the observation has no read that computes it`);
+    }
   }
   const observers = new Set(scenario.contract?.observations.map((item) => item.identity));
   for (const stage of scenario.stages) {

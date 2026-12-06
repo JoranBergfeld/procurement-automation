@@ -6,12 +6,13 @@ import { args, clock, confirmSubscription, fail, runner } from "./cli.mjs";
 const options = args({ image: { type: "string" }, "agent-version": { type: "string" }, environments: { type: "string", default: PROMOTION_ORDER.join(",") }, ledger: { type: "string", default: "promotion-ledger.jsonl" } });
 
 // Prints each command and returns placeholders so the whole plan is visible. Nothing runs and nothing is recorded.
+// Every placeholder job "succeeds" and every provision reports the requested digest, so the plan shows each stage in full.
 const planRunner = async (command, commandArgs) => {
   process.stdout.write(`[dry-run] ${command} ${commandArgs.join(" ")}\n`);
   const environment = commandArgs[commandArgs.indexOf("-e") + 1];
-  if (commandArgs.includes("get-values")) return { exitCode: 0, stdout: JSON.stringify({ AZURE_RESOURCE_GROUP: `rg-procurement-${environment}-synthetic`, SQL_BOOTSTRAP_JOB_NAME: "<bootstrap-job>", SQL_MIGRATION_JOB_NAME: "<migration-job>", SQL_RUNTIME_PROBE_JOB_NAME: "<runtime-probe-job>", SQL_MIGRATION_PROBE_JOB_NAME: "<migration-probe-job>", JOURNEY_JOB_NAME: "<journey-job>" }), stderr: "" };
+  if (commandArgs.includes("get-values")) return { exitCode: 0, stdout: JSON.stringify({ AZURE_RESOURCE_GROUP: `rg-procurement-${environment}-synthetic`, RELEASE_IMAGE: options.image, SQL_BOOTSTRAP_JOB_NAME: "<bootstrap-job>", SQL_MIGRATION_JOB_NAME: "<migration-job>", SQL_RUNTIME_PROBE_JOB_NAME: "<runtime-probe-job>", SQL_MIGRATION_PROBE_JOB_NAME: "<migration-probe-job>", JOURNEY_JOB_NAME: "<journey-job>" }), stderr: "" };
   if (commandArgs.includes("start")) return { exitCode: 0, stdout: JSON.stringify({ name: "<execution>" }), stderr: "" };
-  if (commandArgs.includes("execution")) return { exitCode: 0, stdout: JSON.stringify({ properties: { status: "<not-run>" } }), stderr: "" };
+  if (commandArgs.includes("execution")) return { exitCode: 0, stdout: JSON.stringify({ properties: { status: "Succeeded" } }), stderr: "" };
   return { exitCode: 0, stdout: "[]", stderr: "" };
 };
 
@@ -20,7 +21,6 @@ try {
   if (!options["agent-version"]) throw new Error("--agent-version is required");
   const environments = options.environments.split(",");
   if (!options.execute) {
-    // The placeholder job status stops the plan at the first job of the first environment, exactly like a job that did not succeed.
     await promote({ image: options.image, agentVersion: options["agent-version"], subscriptionId: options.subscription ?? "<subscription-id>", environments, runner: planRunner, clock, record: () => {}, signerWorkflow: PROMOTION_SIGNER_WORKFLOW });
     process.stdout.write("Dry run only: nothing executed, no evidence recorded. Re-run with --execute --subscription <id> after approval.\n");
   } else {
