@@ -1751,6 +1751,36 @@ The runtime can rewrite the embedded SQLite audit history along with the rest
 of its checkpoint. Durability is not independent protection or tamper resistance;
 this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
 
+### SQL ledger system of record (#153)
+
+`WORKSPACE_STORAGE=azure-sql-ledger` replaces the checkpoint with SQL ledger
+tables in the same database ([decision](../docs/decisions/system-of-record-real-use.md),
+pending owner ratification; not deployed). Each replica keeps a disposable
+SQLite cache restored from `procurement.workspace_row`. Every domain operation
+first catches up from `procurement.workspace_change`, then runs in a SQLite
+session; the changeset's rows are appended as one numbered, hash-chained change
+(`src/storage/ledger-store.ts`, `azure-sql-ledger.ts`). `workspace_change` is an
+append-only ledger table and `workspace_row` an updatable, system-versioned
+ledger table, both created by additive migration v2. A change must follow the
+head directly, so a stale writer gets a `Checkpoint conflict` and the HTTP
+layer retries it as before. More than one replica can write safely; writes are
+still globally sequenced, so they cap at roughly one per SQL round-trip.
+`checkpoint.format_version` (1 checkpoint, 2 ledger) says which store is
+authoritative; the other store fails closed. The offer fence confirms the
+committed ledger head on the geo-secondary.
+
+`npm run load:ledger` runs the load test against an in-memory ledger
+(`LOAD_REPLICAS`, `LOAD_OPERATIONS`, `LOAD_HOT_SHARE`, `LOAD_READ_SHARE`,
+`LOAD_MAX_ATTEMPTS`, `LOAD_BACKOFF_MS`, `LOAD_LATENCY_MS`). With
+`LOAD_TARGET=azure-sql-ledger` and `ALLOW_LEDGER_LOAD_TEST=true` it targets the
+configured database; the append-only ledger keeps its rows, so run it only
+against an approved environment. Results and limits are in the
+[assumption record](../docs/assumptions/system-of-record-ledger.md).
+`tests/end-to-end/ledger-sql.test.mjs` runs the full import, race, verify and
+export path against a real SQL Server when `LEDGER_SQL_TEST_SERVER`,
+`LEDGER_SQL_TEST_PORT`, `LEDGER_SQL_TEST_USER` and `LEDGER_SQL_TEST_PASSWORD`
+are set; otherwise it is skipped.
+
 `src/storage/command.ts` provides explicit managed-identity jobs:
 
 - `bootstrap`: the separate deployment administrator creates the SQL checkpoint
@@ -1764,13 +1794,26 @@ this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
   records, refuses a read-only database and logs a `schema-migration`
   statement of what it applied (see below). It has `CREATE TABLE` and `ALTER`
   only within the `procurement` schema, plus DML on the migration ledger.
-  Checkpoint DML is explicitly denied to it. The runtime has only
-  `SELECT`/`UPDATE` on the checkpoint, no schema DDL, and no ledger DML.
+  Checkpoint DML is explicitly denied to it; it also holds `ENABLE LEDGER`
+  for the ledger tables. The runtime has `SELECT`/`UPDATE` on the checkpoint,
+  `SELECT`/`INSERT`/`UPDATE` (no `DELETE`) on the `procurement` schema for the
+  ledger tables, `VIEW LEDGER CONTENT` and `GENERATE LEDGER DIGEST`, no schema
+  DDL, and no access to the migration ledger.
   These intended grants are not live evidence until probed.
-- `verify-ledger`: verifies a Ledger-enabled database against its configured
-  external digest locations and prints content-free verification evidence.
-  It fails if Ledger or digest storage is not configured. This command is not
-  wired into promotion, and has not run against a live Ledger database.
+- `verify-ledger`: runs `sp_verify_database_ledger_from_digest_storage` when
+  external digest locations are configured, otherwise verifies against a
+  freshly generated digest and reports `independent_digest: false`. Requires
+  the procurement ledger tables or a Ledger-enabled database. Not wired into
+  promotion, and not yet run against live Azure SQL.
+- `verify-ledger-chain`: recomputes the application hash chain over
+  `workspace_change`.
+- `import-checkpoint` (`ALLOW_LEDGER_CUTOVER=true`): with writes stopped,
+  copies the checkpoint image into ledger change 1 and makes the ledger
+  authoritative in one transaction. Idempotent; a second import into tables
+  that already hold history is refused.
+- `export-ledger-to-checkpoint` (`ALLOW_LEDGER_ROLLBACK=true`): rebuilds the
+  image from the ledger, writes it to the checkpoint (16 MiB limit) and makes
+  the checkpoint authoritative again if the head did not move.
 - `probe`: each identity reports its own effective SQL permissions and SID;
   the runtime also attempts a transactional `CREATE TABLE` which must be
   rejected. The migration probe exports its ledger. The collector reads only

@@ -6,7 +6,7 @@ import { isAbsolute } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { TLSSocket } from "node:tls";
 import { serveStoredRequest, type BufferedAnswer } from "../storage/http.ts";
-import type { WorkspaceStore } from "../storage/workspace.ts";
+import { durableSqlStorage, type WorkspaceStore } from "../storage/workspace.ts";
 import { supplierIdentity, xroadAuthorization } from "./access.ts";
 import { commonFor, recordQuestion } from "./clarifications.ts";
 import { messagesFor } from "./negotiation.ts";
@@ -114,7 +114,7 @@ export function loadXRoadAdapterConfig(path: string, loopback: boolean): XRoadAd
     throw new Error("syntheticConfirmation must be a boolean");
   }
   const syntheticConfirmation = input.syntheticConfirmation === true;
-  if (syntheticConfirmation && (!loopback || process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint" ||
+  if (syntheticConfirmation && (!loopback || durableSqlStorage() ||
       process.env.NODE_ENV === "production")) {
     throw new Error("Simulated confirmation is restricted to local synthetic SQLite");
   }
