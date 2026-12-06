@@ -65,8 +65,23 @@ test("private deployment mode refuses to start unless synthetic-only controls ar
   }
 });
 
+test("data handling settings fail closed before startup in loopback and private modes", async () => {
+  for (const mode of [{ SYNTHETIC_PRIVATE_DEPLOYMENT: undefined }, privateMode]) {
+    for (const override of [
+      { DATA_HANDLING_MODE: "real-data" }, { DATA_HANDLING_MODE: "" }, { DATA_HANDLING_MODE: "synthetic" },
+      { SYNTHETIC_ONLY: "false" }, { REAL_RIA_CONNECTION: "true" },
+    ]) {
+      const server = await start({ ...mode, ...override });
+      await server.stop();
+      assert.equal(server.started, undefined, JSON.stringify(override));
+      assert.notEqual(server.exitCode, 0);
+      assert.match(server.stderr, /Refusing data handling mode/);
+    }
+  }
+});
+
 test("without private deployment configuration the server stays on loopback", async () => {
-  const server = await start({ SYNTHETIC_PRIVATE_DEPLOYMENT: undefined });
+  const server = await start({ SYNTHETIC_PRIVATE_DEPLOYMENT: undefined, DATA_HANDLING_MODE: "synthetic-only" });
   await server.stop();
   assert.equal(server.started.host, "127.0.0.1");
 });

@@ -6,6 +6,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 
 ## Current records
 
+- [Personal-data release gate](personal-data-release-gate.md) - synthetic-only startup gate under delegation, pending owner ratification; DPIA, retention and AI classification remain unapproved.
 - [Microsoft Entra sign-in and accounts](entra-sign-in.md) - implemented for #130, off by default; enabling waits on user creation (User Administrator) and the Front Door host. Role mapping awaits the owner's review.
 - [Application Insights and application alerts](application-insights-and-alerts.md) - delegated implementation; Entra-only sanitized telemetry, interim owner-email routing and provisional thresholds; first promotion blocked by deployer RBAC, with partial deployment and routing retry tracked in the runbook.
 - [Front Door private-origin hand-off](front-door-origin-handoff.md) - conditional app/platform contract, deployed test edge inventory and the origin FDID control; public exposure remains gated on #130.
@@ -15,6 +16,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md) - synthetic implementation decisions made under delegation; read-only views, contract-named fixtures and two changed incident audit values await the owner's review.
 - [Campaign measurement and reporting](campaign-measurement-and-reporting.md) - implemented for synthetic campaign exports; KPI, outcomes and business-case reports and the reporting contracts' journeys. Run on both deployed campaigns; the final one is current.
 - [Business case validation after the synthetic controlled implementation](business-case-validation.md) - conclusion: further controlled work; neither a national rollout decision nor stopping is supported. Holds the measured values of one synthetic campaign. For the owner to confirm.
+- [Successor platform purpose and workflow order](successor-platform-purpose.md) - delegated workflow sequence and partial amendment of the earlier integration exclusion; pending owner ratification.
 - [CI/CD pipeline identity, access control, and supply-chain security](cicd-pipeline-and-supply-chain.md) - design decisions only; not implemented or verified.
 - [Agent autonomy levels](agent-autonomy.md) - per-action pilot and proposed production targets, including the supplier reference boundary and restricted transparency; pending owner ratification and legal review.
 - [Foundry agent runtime](foundry-agent-runtime.md) - shared sandbox runtime, scoped local CLI authentication, human-approved proposals and extractive Audit & Transparency summaries; inference observed in the deployed prod-sim campaigns with managed identity; private networking and production qualification remain open.
@@ -41,3 +43,4 @@ Each topic record identifies its status, decision, context, consequences, open q
 - [SRE Agent for incident investigation and issue reporting](sre-agent-incident-reporting.md) - interim decision for #133; a read-only agent in the Sandbox subscription, Azure writes held for approval, GitHub issues in this repository only. Alert intake is on for test; issue writing waits for the owner's GitHub token; every item awaits the owner's approval.
 - [Decisions made under the owner's delegation (first iteration)](first-iteration-delegated-decisions.md) - decided by the coordinating agent while the owner was unavailable; every item awaits the owner's ratification or reversal.
 - [First-iteration closure and known gaps](first-iteration-closure.md) - what was deployed and run, the oracle verdicts of the final campaigns, how each issue was closed, and the register of known gaps for the next round.
+- [System of record for real use](system-of-record-real-use.md) - delegated relational SQL Ledger target and side-by-side migration plan for #153; pending owner ratification, implementation, load testing and Ledger verification.
