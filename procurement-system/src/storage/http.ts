@@ -66,6 +66,9 @@ export function releaseAfterSecondaryConfirmation(res: ServerResponse, timeoutMs
 
 const RESOLUTION_ATTEMPTS = 3;
 
+/** Records the answer a request is about to be sent, in the last commit made before it is sent. */
+export type AnswerRecorder = (db: DatabaseSync, answer: { status: number; body: Buffer }) => void;
+
 async function confirm(store: WorkspaceStore, commit: CheckpointCommit | undefined, timeoutMs: number): Promise<SecondaryConfirmation> {
   const started = Date.now();
   const unconfirmed = (failure: string): SecondaryConfirmation => ({
@@ -85,6 +88,7 @@ async function confirm(store: WorkspaceStore, commit: CheckpointCommit | undefin
 export async function serveStoredRequest(
   store: WorkspaceStore, req: IncomingMessage, res: ServerResponse,
   handle: (db: DatabaseSync, response: ServerResponse) => Promise<void>,
+  recordAnswer?: AnswerRecorder,
 ): Promise<void> {
   const commit = <T>(operation: (db: DatabaseSync) => Promise<T>) => store.commit
     ? store.commit(operation)
@@ -93,6 +97,8 @@ export async function serveStoredRequest(
   let committed = (await commit(async (db) => {
     await handle(db, buffered);
     if (!buffered.ended && !buffered.deferred) throw new Error("Handler did not complete its response");
+    // A deferred request has no answer yet, and a gated one may still be withheld; neither is recorded here.
+    if (!buffered.deferred && !buffered.gate) recordAnswer?.(db, { status: buffered.statusCode, body: buffered.body });
   })).commit;
   if (buffered.deferred) {
     const { timeoutMs, resolve, hold } = buffered.deferred;
@@ -128,6 +134,7 @@ export async function serveStoredRequest(
         committed = (await commit(async (db) => {
           await resolve(db, confirmation, response);
           if (!response.ended) throw new Error("Handler did not complete its response");
+          if (!response.gate) recordAnswer?.(db, { status: response.statusCode, body: response.body });
         })).commit;
         buffered = response;
         break;
@@ -136,14 +143,26 @@ export async function serveStoredRequest(
       }
     }
   }
+  let answer = { status: buffered.statusCode, headers: buffered.getHeaders(), body: buffered.body };
   if (buffered.gate) {
     const confirmation = await confirm(store, committed, buffered.gate.timeoutMs);
     if (!confirmation.confirmed) {
-      res.writeHead(503, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      res.end(JSON.stringify(buffered.gate.withheld));
-      return;
+      answer = { status: 503, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+        body: Buffer.from(JSON.stringify(buffered.gate.withheld)) };
+    }
+    if (recordAnswer) {
+      // Whether the answer is released or withheld is known only now, so it is recorded in a commit of its own
+      // before it is sent. That commit is a record of the exchange, not an acknowledgement, and is not confirmed.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await commit(async (db) => { recordAnswer(db, answer); });
+          break;
+        } catch (error) {
+          if (attempt >= RESOLUTION_ATTEMPTS || !/Checkpoint conflict/.test(String((error as Error)?.message))) throw error;
+        }
+      }
     }
   }
-  res.writeHead(buffered.statusCode, buffered.getHeaders());
-  res.end(buffered.body);
+  res.writeHead(answer.status, answer.headers);
+  res.end(answer.body);
 }

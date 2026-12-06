@@ -537,7 +537,9 @@ function awardState(db: DatabaseSync, tender: ReviewTender, audit = true): Row {
 }
 
 // The accepted submission behind each current offer version, with the exchange the X-Road stub's message log holds
-// for it. An offer that was seeded, or submitted on another route, has no exchange.
+// for it: the one that told the caller it was accepted, or failing that the first one that carried the action (an
+// acknowledgement withheld and not yet released by a replay). An offer that was seeded, or submitted on another
+// route, has no exchange.
 function currentSubmissions(db: DatabaseSync, caseId: string): Row[] {
   const rows = db.prepare(`SELECT s.supplier_org, s.offer_version, s.action_id, s.actor_id, s.created_at FROM offer_versions v
     JOIN offer_submissions s ON s.tender_id = v.tender_id AND s.supplier_org = v.supplier_org AND s.offer_version = v.offer_version
@@ -545,11 +547,12 @@ function currentSubmissions(db: DatabaseSync, caseId: string): Row[] {
     WHERE v.tender_id = ? AND v.current = 1 AND v.status = 'accepted' ORDER BY v.supplier_org, s.created_at`).all(caseId) as Row[];
   const logged = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gateway_exchanges'").get();
   return rows.map((row) => {
-    const exchange = logged ? (db.prepare(`SELECT member, method, path, status, authorization, response, occurred_at FROM gateway_exchanges
+    const answers = !logged ? [] : (db.prepare(`SELECT member, method, path, status, authorization, response, occurred_at FROM gateway_exchanges
       WHERE caller = ? AND method = 'POST' AND path IN (?, ?) ORDER BY id`).all(row.actor_id, `/gateway/v1/cases/${caseId}/offers`,
-      `/gateway/cases/${caseId}/offers`) as Row[]).find((item) => {
-        try { return JSON.parse(String(item.response)).action_id === row.action_id; } catch { return false; }
-      }) : undefined;
+      `/gateway/cases/${caseId}/offers`) as Row[]).flatMap((item) => {
+        try { const answer = JSON.parse(String(item.response)); return answer.action_id === row.action_id ? [{ item, answer }] : []; } catch { return []; }
+      });
+    const exchange = (answers.find(({ item, answer }) => Number(item.status) >= 200 && Number(item.status) < 300 && answer.accepted === true) ?? answers[0])?.item;
     return { supplier_organisation: row.supplier_org, offer_version: row.offer_version, action_id: row.action_id, submitted_by: row.actor_id,
       accepted_at: row.created_at,
       exchange: exchange ? { message_log: "x-road-stub", xroad_member: exchange.member, gateway_route: exchange.path, method: exchange.method,

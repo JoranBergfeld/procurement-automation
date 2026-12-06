@@ -3,7 +3,9 @@
 **Status:** Synthetic implementation decision, 2026-12-05, made under delegated
 authority for [#98](https://github.com/JoranBergfeld/procurement-automation/issues/98).
 Validated against the isolated sandbox datastore only. GEO-001/002 contract
-acceptance, legal timing and independent evidence remain open.
+acceptance, legal timing and independent evidence remain open. Item 15 was added
+on 2026-12-06 after the final deployed campaign; it is tested against a modelled
+two-region datastore only and has not been deployed.
 
 ## Context
 
@@ -96,6 +98,26 @@ confirmed a specific commit on the secondary.
     late simulated confirmation is still the timeout failure. This lets a
     contract that judges the simulation observe "acknowledged after
     confirmation" from two recorded instants; it is not GEO evidence.
+15. **The gateway message log records the answer that was sent.** The X-Road
+    stub's message log used to be written when the request handler returned.
+    Under this policy an offer action has no answer at that point, so the log
+    held status 200, `allowed` and an empty answer, written in the action's
+    first commit, whatever the caller was later told. The award export could
+    not find the action in the log and reported no exchange, which failed
+    AWARD-001's exchange-boundary check in the final deployed campaign. The
+    exchange is now recorded from the answer actually sent, in the last commit
+    made before it is sent:
+    - a request answered at once: the same commit as before;
+    - an action that fails or is blocked after waiting (a timeout, for
+      example): the commit that records its outcome;
+    - an acceptance: a commit of its own after the release decision, holding
+      either the acceptance or the 503 `acknowledgement-withheld` answer.
+
+    If that last commit cannot be made, the answer is not sent: the caller
+    gets an error and replays the same action ID, and the replay is answered
+    and logged. The award export names, for an accepted submission, the
+    exchange that told the caller it was accepted, or failing that the first
+    exchange that carried the action.
 
 ## Alternatives rejected
 
@@ -106,12 +128,26 @@ confirmed a specific commit on the secondary.
 - **Fail closed in `test`.** Keeps the rule literal but leaves the first
   promotion stage unable to exercise any offer journey.
 - **Synchronous commit.** Not available for Azure SQL active geo-replication.
+- **Log the acceptance in the outcome commit and correct it if withheld.** One
+  commit fewer, but the log would say `allowed` for an answer that was withheld
+  until the correction landed, and for good if the correction failed.
+- **Send the answer even when its exchange cannot be recorded.** The log would
+  then silently lack exchanges that were answered.
 
 ## Consequences and gaps
 
 - Each offer action costs two checkpoint round trips and two fences. Measured
   once in the sandbox: about 1.0 s for a fence and 1.5 s for a whole marker
   offer. This is not a benchmark.
+- An accepted or withheld offer action on a gateway route costs a third
+  checkpoint commit for its message-log entry. Its cost has not been measured.
+  That commit is not confirmed on the secondary, so after an unplanned
+  failover an acknowledged offer can lack its log entry, and the award export
+  then reports no exchange for it.
+- In a two-region environment the message log now holds the answers to offer
+  actions, which were empty before. Campaign checks that read an agent's whole
+  trace therefore see more than they did; the effect on deployed verdicts has
+  not been observed.
 - Offer reads (supplier timeline, audit, officer review) are not gated. Between
   a withheld acknowledgement and replication of its outcome they can show
   `accepted` on the primary.

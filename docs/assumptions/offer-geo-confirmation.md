@@ -38,6 +38,15 @@ the qualification and prod-sim runtime probes; none is validated for real use.
    are two readings of the same clock within one request and can be equal to
    the millisecond. They show the order the code applies them in, not a
    confirmation by any second system.
+9. **The message log need not be as durable as the acknowledgement.** The
+   commit that records a gateway exchange is not confirmed on the secondary.
+   The log is taken to be an observation of what callers were told, not part
+   of the acknowledgement. Unverified with the product owner.
+10. **An error and a replay are acceptable when an exchange cannot be logged.**
+    The offer is already accepted and confirmed; the caller gets an error
+    instead of the acknowledgement and must replay the same action ID. This
+    prefers a complete log over a first-time answer. *Evidence:* a replay
+    returns the recorded outcome in the tests against a modelled datastore.
 
 ## Impact if false
 
@@ -49,12 +58,16 @@ the qualification and prod-sim runtime probes; none is validated for real use.
   `retryable-failure`.
 - 6: `test` evidence would be mistaken for regional durability.
 - 8: an ordering check judged on the simulation would be read as more than the simulation's own bookkeeping.
+- 9: after a failover, exports that rely on the log would under-report exchanges for acknowledged offers.
+- 10: a supplier client that does not replay on an error would not learn that its offer was accepted.
 
 ## Validation
 
 Owner: Unknown. Triggers: the first promotion of this change to qualification
 (the runtime probe reports the fence result for each environment); approval of a
-product timeout; legal review of deadline timing before any real use.
+product timeout; legal review of deadline timing before any real use; for 9 and
+10, the first deployed campaign after the message-log change and a decision on
+what the log is evidence of.
 
 ## Sources
 

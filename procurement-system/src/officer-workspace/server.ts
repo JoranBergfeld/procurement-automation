@@ -14,7 +14,7 @@ import {
 } from "./escalation.ts";
 import { handleLimits } from "./limits.ts";
 import { handleLimitsReview } from "./limits-review.ts";
-import { handleGatewayLog, recordGatewayExchange } from "./gateway-log.ts";
+import { handleGatewayLog, gatewayExchangeRecorder } from "./gateway-log.ts";
 import { handleOperations } from "./operations.ts";
 import { EXERCISE_CONTROLLER, GEO_AUDITOR, handleOffers } from "./offers.ts";
 import { handleSupplierObservations } from "./supplier-observations.ts";
@@ -644,10 +644,8 @@ export function createOfficerServer(store: WorkspaceStore, inference: InferenceC
     if (guardRequest(runtimeMode, req, res)) return;
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
     const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
-    serveStoredRequest(target, req, res, async (database, response) => {
-      await handle(database, req, response, inference, tender !== undefined);
-      recordGatewayExchange(database, req, response, actor(req));
-    }).catch((error: unknown) => {
+    serveStoredRequest(target, req, res, (database, response) => handle(database, req, response, inference, tender !== undefined),
+      gatewayExchangeRecorder(req, () => actor(req))).catch((error: unknown) => {
       if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
       console.error(error);
       if (!res.headersSent) send(res, 500, page("Error", "The operation failed."));

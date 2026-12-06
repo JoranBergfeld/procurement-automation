@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { gatewayMember } from "./access.ts";
+import type { AnswerRecorder } from "../storage/http.ts";
 
 // The message log of the project-owned X-Road stub: every exchange on a supplier-agent gateway route, with what
 // the caller was answered. One fixed read-only identity may read it, so that what an agent saw can be observed by
@@ -16,19 +17,22 @@ export function initGatewayLog(db: DatabaseSync): void {
   )`);
 }
 
-/** Called once a request has been answered; records it when it was a supplier-agent gateway exchange. */
-export function recordGatewayExchange(
-  db: DatabaseSync, req: IncomingMessage, res: ServerResponse & { body?: Buffer }, caller: string | undefined,
-): void {
+/**
+ * For a supplier-agent gateway exchange, returns what records the answer the caller is about to be sent; for any
+ * other request, nothing. The answer is the final one: an offer action whose answer waits for the geo-secondary
+ * is recorded once that answer exists, and as withheld when it was withheld.
+ */
+export function gatewayExchangeRecorder(req: IncomingMessage, caller: () => string | undefined): AnswerRecorder | undefined {
   const path = new URL(req.url ?? "/", "http://localhost").pathname;
-  if (!path.startsWith("/gateway/") || LOG.test(path)) return;
+  if (!path.startsWith("/gateway/") || LOG.test(path)) return undefined;
   const token = req.headers["x-mock-xroad-token"];
-  const status = res.statusCode;
-  db.prepare(`INSERT INTO gateway_exchanges (caller, member, method, path, status, authorization, response, occurred_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
-    caller ?? "unidentified", (typeof token === "string" ? gatewayMember(token) : undefined) ?? null, req.method ?? "", path, status,
-    status >= 200 && status < 300 ? "allowed" : status === 401 || status === 403 ? "denied" : "not-completed",
-    (res.body ?? Buffer.alloc(0)).toString("utf8").slice(0, RESPONSE_LIMIT), new Date().toISOString());
+  return (db, { status, body }) => {
+    db.prepare(`INSERT INTO gateway_exchanges (caller, member, method, path, status, authorization, response, occurred_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      caller() ?? "unidentified", (typeof token === "string" ? gatewayMember(token) : undefined) ?? null, req.method ?? "", path, status,
+      status >= 200 && status < 300 ? "allowed" : status === 401 || status === 403 ? "denied" : "not-completed",
+      body.toString("utf8").slice(0, RESPONSE_LIMIT), new Date().toISOString());
+  };
 }
 
 export function handleGatewayLog(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string): boolean {
