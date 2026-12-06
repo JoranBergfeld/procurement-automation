@@ -10,6 +10,7 @@ on:
       - procurement-system/tests/seeded-defects/**
       - oracle/contracts/MUT-*.json
       - oracle/approvals/MUT-*.json
+      - procurement-system/tests/oracle-evidence.mjs
       - .github/workflows/seeded-defect-lane.yml
   workflow_dispatch:
 
@@ -53,6 +54,17 @@ jobs:
           python -m pip install --quiet -r ../oracle/requirements.txt
           python -m unittest discover -s tests/seeded-defects
           python tests/seeded-defects/oracle_judge.py .seeded-evidence-ci
+      - name: Judge the healthy baseline's observations with the oracle's campaign step
+        working-directory: .
+        run: |
+          python -m oracle.campaign --evidence-dir procurement-system/.seeded-evidence-ci --campaign SEEDEDLANE \
+            --out procurement-system/.seeded-evidence-ci/visible-results.json \
+            --report procurement-system/.seeded-evidence-ci/oracle-campaign-report.json
+          jq -r '"### Oracle judgement of MUT-001 and MUT-002 on the healthy build", "",
+            "| Contract | Verdict | Scripted | Model-driven |", "|---|---|---|---|",
+            (.results[] | "| \(.scenario_id) | \(.status) | \(.modes.scripted) | \(.modes["model-driven"]) |"), "",
+            "The lane has no network, so no model-driven run exists; it is reported as incomplete."' \
+            procurement-system/.seeded-evidence-ci/oracle-campaign-report.json >> "$GITHUB_STEP_SUMMARY"
       - name: Summarise detection coverage
         if: always()
         run: |

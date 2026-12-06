@@ -214,28 +214,34 @@ path) and is not proof of regional durability. Auditors see the attempts in
 `/audit/offers/SYN-LIMIT-001` or `SYN-LIMIT-002`.
 
 The UI-001 and UI-002 contracts and their supplier counterparts have maintainer
-approval assertions. `tests/end-to-end/bilingual-browser.test.mjs` drives all
-four journeys in a headless Chromium-based browser with the keyboard only and
-runs the axe-core WCAG 2.1 A and AA rules, accessible-name, visible-focus and
-200% / 400% zoom checks on every page visited. It finds Chrome, Chromium or
-Edge by itself (or use `CHROME_PATH`), is skipped when none is installed, and
-fails instead when `REQUIRE_BROWSER=1`. Set `BILINGUAL_EVIDENCE_DIR` to keep the
-trace and screenshots. The pipeline runs it in
-`.github/workflows/workspace-accessibility-journey.yml`. Judged against the
-approved contracts the scripted result is `inconclusive`, not a pass: language
-understanding needs a reviewer and the qualitative rubrics have no judge. No
-model-driven journey runs against these contracts. Automated checks do not
+approval assertions. `tests/browser/journeys.mjs` drives the four journeys
+(officer and supplier, Estonian and English) through the real portal in a
+headless Chromium-based browser with the keyboard only. The participant is
+either scripted or a language model given only a persona, a goal and keyboard
+tools. A separate observer runs the axe-core WCAG 2.1 A and AA rules,
+accessible-name, visible-focus and 200% / 400% zoom checks on every page
+reached and reads the scoped audit exports. `npm test` runs the scripted
+journeys and a stand-in model; it finds Chrome, Chromium or Edge by itself (or
+use `CHROME_PATH`), skips when none is installed and fails instead when
+`REQUIRE_BROWSER=1`. `node tests/browser/run-journeys.mjs --mode
+scripted|model-driven --evidence-dir <dir>` keeps the trace, screens and the
+observations for `python -m oracle.campaign --campaign UIJOURNEYS`; a real
+model-driven run needs the campaign's `CAMPAIGN_MODEL_*` settings. The
+pipeline runs the scripted journeys and the oracle step in
+`.github/workflows/workspace-accessibility-journey.yml`. No contract is
+reported as passed: language understanding needs a reviewer, and the real
+model-driven participant did not finish its journeys. Automated checks do not
 replace a specialist accessibility audit. See
 [accessibility observations](docs/bilingual-accessibility.md) for results and
-the barriers that remain. The bilingual browser tests use no Azure service or
-live X-Road.
-
+the barriers that remain. These tests use no live X-Road; only a real
+model-driven run calls an Azure model deployment.
 ## Seeded-defect detection lane (#102)
 
 `tests/seeded-defects/run.mjs` runs a healthy baseline and four single-fault
 builds in throwaway bubblewrap namespaces on Linux and judges them against the
 approved MUT-001 and MUT-002 contracts; `oracle_judge.py` has the scenario
-oracle re-judge the kept evidence. The pipeline runs both in
+oracle re-judge the kept evidence. It also keeps the healthy baseline's
+observations for `python -m oracle.campaign --campaign SEEDEDLANE`. The pipeline runs both in
 `.github/workflows/seeded-defect-lane.yml`, which has read-only access and no
 identity, registry or environment, so a seeded build cannot be promoted. The
 promotion command accepts only attestations signed by `attested-promotion.yml`.

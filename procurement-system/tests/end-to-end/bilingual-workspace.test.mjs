@@ -28,6 +28,15 @@ test("bilingual officer and supplier journeys preserve exact versions and author
     const officer = await login("officer-case-001");
     const landing = await (await fetch(`${base}/workspace`)).text();
     assert.match(landing, /<html lang="et"/);
+    // A visitor who has not entered yet is offered no role navigation, and a refused page always leads back to the start.
+    assert.doesNotMatch(landing, /href="\/workspace\/(officer|supplier)"/);
+    for (const role of ["officer", "supplier"]) {
+      const refusedVisitor = await fetch(`${base}/workspace/${role}`);
+      assert.equal(refusedVisitor.status, 403);
+      const refusedPage = await refusedVisitor.text();
+      assert.match(refusedPage, /<main[^>]*>.*<a href="\/workspace">Vali fiktiivne kasutaja<\/a>/s);
+      assert.doesNotMatch(refusedPage, /href="\/workspace\/(officer|supplier)"/);
+    }
     assert.equal((await postLanguage("xx", "/workspace")).status, 400);
     assert.equal((await postLanguage("en", "//outside.example")).status, 400);
     async function postLanguage(language, back) {
@@ -40,18 +49,27 @@ test("bilingual officer and supplier journeys preserve exact versions and author
       await request("/cases", officer, { reference, need: "Synthetic need", quantity: "10" });
       const path = `/workspace/officer/${reference}`;
       const draft = await (await request(path, officer, undefined, locale)).text();
+      // Someone who entered in the wrong role can always get back to the start with the keyboard.
+      assert.match(draft, /<nav[^>]*>.*<a href="\/workspace">/s);
       assert.match(draft, new RegExp(`<html lang="${locale}"`));
       assert.match(draft, locale === "et" ? /Paranda kogust/ : /Correct quantity/);
       assert.equal((await request(`/cases/${reference}/edit`, officer, { version: `CASE-${number}-REQ-V1`, quantity: "12", workspace: "1" }, locale)).headers.get("location"), path);
       const stale = await request(`/cases/${reference}/approve`, officer, { version: `CASE-${number}-REQ-V1`, workspace: "1" }, locale);
       assert.equal(stale.status, 409);
       // Changing language on a refusal page must lead back to a page that exists.
-      assert.match(await stale.text(), new RegExp(`name="return" value="${path}"`));
+      const stalePage = await stale.text();
+      assert.match(stalePage, new RegExp(`name="return" value="${path}"`));
+      // The way on from a refusal says where it leads: to the version that is current now.
+      assert.match(stalePage, new RegExp(`<a href="${path}">${locale === "et" ? "Ava kehtiv versioon" : "Open the current version"}</a>`));
       assert.equal((await request(`/cases/${reference}/approve`, officer, { version: `CASE-${number}-REQ-V2`, workspace: "1" }, locale)).status, 303);
       assert.match(await (await request(path, officer, undefined, locale)).text(), locale === "et" ? /Kinnitatud/ : /Approved/);
       const audit = await (await request(`/audit/cases/${reference}`, await login(`auditor-case-${number}`))).json();
       assert.equal(audit.requirements.approval.version_id, `CASE-${number}-REQ-V2`);
     }
+    // Every case the officer's list offers can be opened.
+    const listed = [...(await (await request("/workspace/officer", officer)).text()).matchAll(/href="(\/workspace\/officer\/[^"]+)"/g)].map((m) => m[1]);
+    assert.ok(listed.includes("/workspace/officer/CASE-001-SYNTHETIC"));
+    for (const link of new Set(listed)) assert.equal((await request(link, officer)).status, 200, link);
     const admin = await login("admin-amber-pine");
     const supplier = await login("supplier-amber-pine");
     for (const [locale, number, version] of [["et", "001", "offer-A-v1"], ["en", "002", "offer-C-v2"]]) {
@@ -61,6 +79,7 @@ test("bilingual officer and supplier journeys preserve exact versions and author
       }
       const path = `/workspace/supplier/${caseId}/${version}`;
       const html = await (await request(path, supplier, undefined, locale)).text();
+      assert.match(html, /<nav[^>]*>.*<a href="\/workspace">/s);
       assert.match(html, locale === "et" ? /Õiguslikult kehtetu/ : /Legally invalid/);
       assert.match(html, new RegExp(version));
       const refused = await request(`${path}/sign`, supplier, { version: "wrong-version" }, locale);
