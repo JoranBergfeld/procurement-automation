@@ -40,6 +40,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Synthetic tender campaign](synthetic-tender-campaign.md)
 - [Review evidence delivery](review-evidence-delivery.md)
 - [Security maintenance](security-maintenance.md)
+- [Container base image and npm registry](container-base-and-registry.md)
 - [Supplier-side campaign observations](supplier-side-campaign-observations.md)
 - [Held-out independence and custody](held-out-independence.md)
 - [AI judge for qualitative checks](ai-judge-qualitative-checks.md)

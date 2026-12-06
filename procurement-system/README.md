@@ -38,6 +38,10 @@ npm test
 npm start
 ```
 
+The lockfile uses public npm registry URLs. The release Dockerfile pins both
+Node base images by digest; Dependabot proposes Docker digest updates weekly.
+Pull-request CI checks the pins and builds the image without publishing it.
+
 `npm test` first runs `scripts/prepare-eforms-sdk.mjs`, which downloads the
 pinned eForms SDK and SchXslt from Maven Central, verifies their SHA-256 and
 compiles the SDK rules into `.eforms-sdk/` (ignored by Git). The first run
