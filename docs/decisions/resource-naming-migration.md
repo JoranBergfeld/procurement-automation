@@ -54,8 +54,10 @@ belongs to [#160](https://github.com/JoranBergfeld/procurement-automation/issues
 
 1. Prepare the fresh-resource creation path, scoped identity
    grants, availability checks and a what-if that names every affected resource.
-   The existing shared planner rejects creating accounts and registries; its
-   guard must not be bypassed.
+   The default shared adoption planner rejects creating accounts and registries;
+   use the separate explicitly absent bootstrap manifest described in
+   [shared-resource deployment](shared-resource-deployment.md#explicit-fresh-resource-bootstrap-157).
+   Its code path does not authorize any live creation or cutover.
 2. Coordinate the environment recreation with the address-plan work in
    [#140](https://github.com/JoranBergfeld/procurement-automation/pull/140).
    Qualification and prod-sim need new network resources; test needs its own
@@ -75,8 +77,9 @@ belongs to [#160](https://github.com/JoranBergfeld/procurement-automation/issues
 
 Fresh-subscription live creation, name availability, identity grants and
 full live migration remain open. The gated shared
-planner still deliberately rejects new accounts and registries: new template
-defaults are not permission to bypass its adoption guard. Cross-subscription
+adoption planner still deliberately rejects new accounts and registries; the
+explicit bootstrap path is implemented and offline-tested, not live-qualified.
+New template defaults are not permission to bypass the adoption guard. Cross-subscription
 behavior is tested by offline snapshots, not a live deployment. Environment
 recreation and address changes remain with #140.
 
