@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import type { InferenceClient } from "../agent-runtime/inference.ts";
-import { decideProposal } from "../agent-runtime/runtime.ts";
+import { decideProposal, type AgentPartitionScope } from "../agent-runtime/runtime.ts";
 import { auditTransparencyAgent, publishAuditTransparency, readAuditPublications, runAuditTransparency } from "../agents/audit-transparency.ts";
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -22,6 +22,7 @@ export async function handleAuditAgent(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
   authority: (user: string, caseReference: string) => { read: boolean; approve: boolean },
   inference: InferenceClient,
+  casePartition?: AgentPartitionScope,
 ): Promise<boolean> {
   const route = /^\/cases\/([A-Za-z0-9-]+)\/audit-agent(?:\/([A-Za-z0-9-]+)\/(decision|publish))?$/.exec(url.pathname);
   if (!route) return false;
@@ -55,7 +56,7 @@ export async function handleAuditAgent(
   }
   if (!runId) {
     const result = await runAuditTransparency({
-      db, caseReference, requestedBy: user, requesterAuthorised: access.approve, inference,
+      db, caseReference, requestedBy: user, requesterAuthorised: access.approve, inference, casePartition,
     });
     json(res, result.status === "proposed" ? 201 : 409, result);
     return true;
@@ -79,7 +80,7 @@ export async function handleAuditAgent(
     json(res, result.status === "recorded" ? 200 : 409, result);
   } else {
     const result = await publishAuditTransparency(db, {
-      runId, caseReference, publishedBy: user, authorised: access.approve,
+      runId, caseReference, publishedBy: user, authorised: access.approve, casePartition,
     });
     json(res, result.status === "applied" ? 201 : 409, result);
   }

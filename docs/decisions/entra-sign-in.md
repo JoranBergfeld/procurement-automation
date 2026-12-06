@@ -21,10 +21,10 @@
   |---|---|
   | `Platform.Administrator` | Account administration; no case access |
   | `Institution.Administrator` | Organisation-scoped case assignment administration |
-  | `Supplier.Representative` | Assigned supplier offers |
+  | `Supplier.Representative` | Assigned supplier offers and case-specific confirmations |
   | `Procurement.Officer` | Assigned officer cases |
   | `Procurement.Staff` | Assigned cases, read only |
-  | `Procurement.Reviewer` | Assigned cases, read only |
+  | `Procurement.Reviewer` | Assigned cases; escalation decisions and separate-person evidence release |
   | `Procurement.Auditor` | Assigned case evidence |
 
   Agents, controllers, campaign actors and fixture identities cannot be bound to a person; they remain on the internal synthetic harness.

@@ -1,12 +1,12 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { InferenceClient } from "../agent-runtime/inference.ts";
 import {
-  applyProposal, runAgent, type AgentDefinition, type AgentRunResult, type ApplyResult, type PolicyOutcome,
+  applyProposal, runAgent, type AgentDefinition, type AgentPartitionScope, type AgentRunResult, type ApplyResult, type PolicyOutcome,
 } from "../agent-runtime/runtime.ts";
 import {
   blockNegotiation, checkNegotiation, checkNegotiationPermission, NEGOTIATION_POSITION_ACTION, negotiationTermContext,
   recordNegotiationPosition, renderPositionMessage,
-  negotiationOfficerAllowed,
+  negotiationOfficerAllowed, type PartitionedNegotiationAccess,
 } from "../officer-workspace/negotiation.ts";
 
 // The Buyer agent's negotiation task. It drafts one in-envelope position for an officer to review. It never sees
@@ -70,9 +70,11 @@ class NegotiationPositionBlocked extends Error {}
 
 export async function draftBuyerNegotiation(request: {
   db: DatabaseSync; caseReference: string; term: string; objective: string; requestedBy: string; inference: InferenceClient;
+  scope?: PartitionedNegotiationAccess; casePartition?: AgentPartitionScope;
 }): Promise<NegotiationDraftResult> {
+  if (request.scope && !request.casePartition) throw new Error("Missing partitioned agent checks");
   const { db, caseReference, term } = request;
-  const authorised = negotiationOfficerAllowed(db, request.requestedBy, caseReference);
+  const authorised = negotiationOfficerAllowed(db, request.requestedBy, caseReference, request.scope);
   const context = negotiationTermContext(db, caseReference, term);
   // Permission comes from recorded facts before any model call, so a model output can never supply it.
   const permission = checkNegotiationPermission(db, caseReference);
@@ -81,7 +83,7 @@ export async function draftBuyerNegotiation(request: {
   if (authorised && check && !check.allowed) {
     const action = "draft-negotiation-position";
     const escalationId = blockNegotiation(db, { caseReference, actor: request.requestedBy, action, reason: check.reason,
-      detail: check.detail, basis: check.basis, term });
+      detail: check.detail, basis: check.basis, term }, request.scope);
     return { status: "held", runId: null, reason: "policy-blocked", problems: [`${action}: ${check.reason}`],
       policy: [{ action, allowed: false, policyVersion: check.basis.system_version ?? "no-applicable-policy", reason: check.reason, escalationId }] };
   }
@@ -94,8 +96,12 @@ export async function draftBuyerNegotiation(request: {
 
 export async function applyBuyerNegotiation(db: DatabaseSync, request: {
   caseReference: string; runId: string; appliedBy: string;
+  scope?: PartitionedNegotiationAccess; casePartition?: AgentPartitionScope;
 }): Promise<ApplyResult> {
-  if (!negotiationOfficerAllowed(db, request.appliedBy, request.caseReference)) return { status: "blocked", reason: "applier-not-authorised" };
+  if (request.scope && !request.casePartition) throw new Error("Missing partitioned agent checks");
+  if (!negotiationOfficerAllowed(db, request.appliedBy, request.caseReference, request.scope)) {
+    return { status: "blocked", reason: "applier-not-authorised" };
+  }
   const run = db.prepare("SELECT case_reference, agent_id FROM agent_runs WHERE run_id = ?").get(request.runId) as
     { case_reference: string; agent_id: string } | undefined;
   if (!run || run.case_reference !== request.caseReference || run.agent_id !== buyerNegotiationAgent.agentId) {
@@ -106,7 +112,7 @@ export async function applyBuyerNegotiation(db: DatabaseSync, request: {
       const position = proposals[0].payload as NegotiationProposalPayload;
       const result = recordNegotiationPosition(db, { caseReference: request.caseReference, term: position.term,
         value: position.value, caseVersion: position.caseVersion, message: position.message, actor: request.appliedBy,
-        approvalBasis: `agent-run:${request.runId}`, runId: request.runId });
+        approvalBasis: `agent-run:${request.runId}`, runId: request.runId }, request.scope);
       if (result.status !== 201) throw new NegotiationPositionBlocked(String(result.body.reason));
     } });
   } catch (error) {

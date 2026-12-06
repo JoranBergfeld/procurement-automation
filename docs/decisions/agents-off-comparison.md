@@ -70,6 +70,12 @@ or establish comparability, matching or causality.
   agents-off case existed still blocks linking that tender to it, so such a
   tender's run is left unclassified rather than counted in the agents-off
   arm.
+- In the locally injected Entra case-ledger server, agent execution requires a
+  governing assignment in shared, even when no agents-off case is visible.
+  A reference linked to a different case is refused rather than routed across
+  partitions. This is a conservative synthetic-only restriction; migration of
+  prior partition-local assignments remains open. Executable Entra case-ledger
+  startup remains refused.
 - On an agents-off tender, agent offer review (`/start`, `/agent`) is refused
   and the officer records a manual review directly, without first needing a
   failed agent review.

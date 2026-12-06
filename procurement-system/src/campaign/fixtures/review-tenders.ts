@@ -226,8 +226,9 @@ export function seedReviewTenders(db: DatabaseSync): void {
         .run(actionId, tender.id, offer.supplier, offer.version, offer.version, offer.amountEur, offer.content,
           JSON.stringify(offer.evidence.map((item) => item.id)));
       for (const item of offer.evidence) {
-        db.prepare("INSERT OR IGNORE INTO offer_submission_evidence VALUES (?, ?, ?, ?)")
-          .run(actionId, item.id, item.content, createHash("sha256").update(item.content).digest("hex"));
+        db.prepare(`INSERT OR IGNORE INTO offer_submission_evidence
+          (action_id, evidence_id, content_snapshot, content_sha256, tender_id) VALUES (?, ?, ?, ?, ?)`)
+          .run(actionId, item.id, item.content, createHash("sha256").update(item.content).digest("hex"), tender.id);
       }
     }
     for (const observer of tender.supplierObservers ?? []) {

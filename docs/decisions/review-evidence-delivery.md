@@ -1,6 +1,6 @@
 # Evidence delivery for procurement reviews
 
-**Status:** Synthetic implementation decision, 2026-12-05, for [#53](https://github.com/JoranBergfeld/procurement-automation/issues/53). Made by the implementing agent under the owner's delegation; not reviewed by the owner or by a lawyer. Not a legal compliance determination.
+**Status:** Synthetic implementation decision for [#53](https://github.com/JoranBergfeld/procurement-automation/issues/53), amended under delegation for [#203](https://github.com/JoranBergfeld/procurement-automation/issues/203); pending owner ratification and legal review. Not a legal compliance determination.
 
 ## Context
 
@@ -15,14 +15,15 @@ The [#42 resolution](https://github.com/JoranBergfeld/procurement-automation/iss
 5. **Withhold by default; flag the legal question.** Whether the Act requires more disclosure to a party (for example under RHS §§ 47(4) or 113(2)) is not decided by the software. The party rendition says so and leaves it to an authorised officer with legal advice.
 6. **Integrity by manifest.** Each record is hashed with SHA-256 over key-sorted JSON. The manifest lists the hashes and a hash per rendition, and is itself hashed. Release and export re-check the stored content against the manifest.
 7. **A stale package cannot be released.** Release re-reads the authoritative records. If any collected record changed since assembly, the package is marked stale and must be assembled again. A released package is not altered by later changes; an export reports whether its records have changed since.
-8. **Release needs a second person.** A release approver, who is not the assembler, approves or rejects the exact manifest hash. Agents and other identities have no role. Nothing can be exported before release.
+8. **Release needs a second principal.** A release approver, whose application principal differs from the assembler's, approves or rejects the exact manifest hash. The application cannot verify that two principals are two natural persons. Agents and other identities have no role. Nothing can be exported before release.
 9. **Deadlines are computed, versioned and overridable.** Policy `synthetic-rhs-review-deadlines-v1` computes working-day terms from the staff-recorded receipt date: three days for the written response (§ 194(5)), two for additional evidence (§ 194(9)), one for a suspension position (§ 193(3)). A date set by the review body, such as an extension, replaces the computed date and needs a stated basis. A court request has no computed term: staff must enter the ordered date and its basis.
 10. **Late delivery is recorded, not blocked.** An overdue package can still be released and delivered. The request shows `overdue` and the delivery records `after-deadline`.
 11. **Append-only audit trail.** Every registration, assembly, decision, refusal, export, delivery and denied access on a request is an event in a per-request hash chain. Database triggers reject updates and deletes. Events carry identifiers and hashes, never record content. A separate auditor role reads the trail and can do nothing else.
+12. **Entra case assignments scope the internal roles.** An assigned officer assembles, a separately assigned reviewer approves or rejects release, and an assigned auditor reads the request audit. The same principal cannot assemble and release a package. A revoked assignment denies subsequent requests. In case-ledger tests, registration checks a shared supplier-membership snapshot and opaque IDs resolve only within currently assigned partitions. Previously released packages containing a record from another case or an unknown source are refused on export. For legacy offer evidence without a case key, export requires a matching action, evidence ID, content and hash in the requested case; award signatures must resolve to the case's award decision. A replacement needs a new package and release; an already delivered request cannot be reassembled.
 
 ## Consequences and gaps
 
-- The procedure exists for the synthetic `SYN-REVIEW-001` case with three fixed mock identities. It is not an identity or authorisation system.
+- The synthetic mock harness retains three fixed identities for `SYN-REVIEW-001`. The Entra route uses generated principals and current case assignments, but is not a qualified real-use identity or authorization boundary.
 - The hash chain, the manifest and the records share one database and one application. They show accidental change, not tampering by someone who controls that database. No independent or immutable store is used.
 - Delivery is a staff attestation. The platform cannot observe that the review body received anything.
 - The party rendition copies stored records as they are. It includes internal identifiers such as the officer who opened the offers, which the #42 rule on naming government staff by role would remove. A real disclosure copy needs field-level redaction rules.

@@ -4,6 +4,10 @@
 
 These assumptions sit behind the [evidence delivery decision](../decisions/review-evidence-delivery.md) for [#53](https://github.com/JoranBergfeld/procurement-automation/issues/53). The [research](../research/review-evidence-delivery.md) separates what was read in the Act from what is assumed here.
 
+Legal interpretations below are **assumed in lieu of legal review — not
+approval**. The assigned-reviewer release mapping is a conditional synthetic
+implementation choice, not evidence that a real reviewer has release authority.
+
 ## Assumptions
 
 | # | Assumption | Evidence | Impact if false |
@@ -14,7 +18,7 @@ These assumptions sit behind the [evidence delivery decision](../decisions/revie
 | 4 | The buying entity may file its evidence with the review body outside this platform, and a staff record of that filing is acceptable internal evidence of delivery. | Not researched. The filing channel is unknown. | The delivery record has no evidential value, or the export format cannot be filed. |
 | 5 | Treating all of another supplier's records as confidential, and withholding them from the party copy, is a safe default. | RHS § 110(5), § 46¹(2) and § 194(10) support protection. §§ 47(4) and 113(2) may require some disclosure. | The party copy withholds something the law requires the authority to disclose, or the review body expects the authority to justify each withholding. |
 | 6 | A SHA-256 manifest computed by the same application is useful evidence of integrity for a synthetic exercise. | Project decision. The Act sets no format. | A real review body or court may need a qualified signature, seal or independent timestamp. |
-| 7 | Two internal roles, assembler and release approver, are enough separation for release. | Project decision following the "agents propose, humans approve" rule. The Act is silent. | The authority's own rules may require a named signatory or a legal reviewer. |
+| 7 | An assigned officer as assembler and a different assigned reviewer as release approver provide useful separation for a synthetic exercise. | The #203 implementation checks current case assignments and different principals, not distinct natural persons. Whether the authority's rules allow this role mapping is unverified. | A real release may need verified distinct people, a named signatory, legal reviewer or different delegation; the synthetic mapping must not be treated as approval. |
 
 ## Validation
 

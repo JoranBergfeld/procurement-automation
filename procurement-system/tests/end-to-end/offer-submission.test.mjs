@@ -156,6 +156,44 @@ test("an authorised supplier submits the exact simulated-signed version with pro
   });
 });
 
+test("offer action identifiers and their evidence are independent between cases", async () => {
+  await workspace(async (base) => {
+    for (const caseId of ["SYN-LIMIT-001", "SYN-LIMIT-002"]) {
+      await publishLimits(base, caseId);
+      await authorizeSubmitter(base, {
+        identity: "agent-amber-pine-01", organisation: "org-amber-pine", caseId, admin: "admin-amber-pine",
+      });
+    }
+    const actionId = "shared-action-001";
+    const first = {
+      action_id: actionId, offer_version: "offer-A-v1", signed_version: "offer-A-v1", amount_eur: "50000",
+      evidence_ids: "evidence-A-v1-spec,evidence-A-v1-price",
+      confidential_content: "SYNTHETIC-CONFIDENTIAL-OFFER-A-7f31c4",
+    };
+    const second = { action_id: actionId, ...offer() };
+    const submit = (caseId, values) => request(base, `/gateway/cases/${caseId}/offers`, "agent-amber-pine-01", values, "positive");
+    for (const [caseId, values] of [["SYN-LIMIT-001", first], ["SYN-LIMIT-002", second]]) {
+      const created = await submit(caseId, values);
+      assert.equal(created.status, 201, `${caseId} treats an action used in another case as new`);
+      assert.equal((await created.json()).status, "accepted");
+      const replay = await submit(caseId, values);
+      assert.equal(replay.status, 200);
+      assert.equal((await replay.json()).status, "accepted");
+      assert.equal((await submit(caseId, { ...values, confidential_content: "changed" })).status, 409);
+    }
+    for (const [caseId, auditor, expectedEvidence] of [
+      ["SYN-LIMIT-001", "auditor-limit-001", ["evidence-A-v1-price", "evidence-A-v1-spec"]],
+      ["SYN-LIMIT-002", "auditor-limit-002", ["evidence-C-v2-price", "evidence-C-v2-spec"]],
+    ]) {
+      const audit = await (await request(base, `/audit/offers/${caseId}`, auditor)).json();
+      const action = audit.submissions.find((entry) => entry.action_id === actionId);
+      assert.equal(action.protected_evidence.integrity, "verified");
+      assert.deepEqual(action.protected_evidence.items.map((item) => item.evidence_id), expectedEvidence);
+      assert.equal(action.simulated_confirmation.label, "positive-simulated");
+    }
+  });
+});
+
 test("missing or inaccessible evidence and a wrong signed version block without replacing the current offer", async () => {
   await workspace(async (base) => {
     const caseId = "SYN-LIMIT-002";

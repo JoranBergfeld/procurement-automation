@@ -128,6 +128,10 @@ export function initializeWorkspace(
       reference TEXT PRIMARY KEY, need TEXT NOT NULL, creator TEXT NOT NULL,
       authorized_at_action INTEGER NOT NULL, created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS case_creation_receipts (
+      case_reference TEXT PRIMARY KEY REFERENCES cases(reference),
+      request_sha256 TEXT NOT NULL, context_sha256 TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS versions (
       id TEXT PRIMARY KEY, case_reference TEXT NOT NULL REFERENCES cases(reference),
       number INTEGER NOT NULL, quantity INTEGER NOT NULL, author TEXT NOT NULL,

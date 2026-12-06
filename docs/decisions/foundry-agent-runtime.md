@@ -97,6 +97,18 @@ values; the test fakes are written to propose them. Simulated and manual reviews
 
 - The Foundry resource is deployed with a public, Entra-only endpoint for the synthetic sandbox. Private endpoint, DNS and per-environment wiring into `main.bicep` are not done.
 - Resume after a pause is deliberately not implemented in the runtime; it belongs to the escalation/authority flow.
+- In the locally injected synthetic Entra case-ledger integration, the Audit &
+  Transparency, Requirement Structuring, Buyer Clarification, Buyer Negotiation
+  and Evaluation agents check shared global and agent-wide pauses and
+  case-local pauses before inference and application. An unavailable shared
+  check fails closed. A shared governing assignment is required and rechecked;
+  an absent assignment or a link to another case is refused. New partitioned
+  cases write that assignment in shared with their map. The checks are not
+  atomic with the later action, so a concurrent pause or assignment change may
+  not stop an in-flight call or mutation. Case-pause migration and retention,
+  migration of assignments already written only in partitions, cross-partition
+  workflow routing and the inference-journal completion fence remain open; the
+  executable Entra case-ledger startup remains refused.
 - Token cost is not priced, so qualification attempts carry `costUsd: null`.
 - The Requirement Structuring notice gate uses the shared local notice validator, which since 2026-12-05 executes the pinned eForms SDK ([decision](eforms-notice-validation.md)). The Estonian field matrix is not available and is not checked. When this record was first written the validator was a title/context fixture and NOTICE-001/002 had no contract approval records. Local scripted fake-inference tests and a live inference smoke are not independent model-driven synthetic-user qualification evidence.
 - See [Foundry inference assumptions](../assumptions/foundry-inference.md).

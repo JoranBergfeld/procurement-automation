@@ -38,6 +38,10 @@ token. The product had no view from which those questions could be answered afte
 - The log stores supplier record bodies, including each supplier's private fixture content, a second time. The
   export is limited to one scoped auditor per case. For real data this would need its own retention and access
   decision; none is made here.
+- In the local Entra case-ledger integration, supplier record deliveries and their bodies stay in the case
+  partition. The auditor trace reads participants from a shared membership snapshot after checking the case grant;
+  that snapshot is not atomic with the case read. Requests denied before the partition is opened have no case-local
+  delivery event. The integration remains synthetic-only and awaits owner ratification.
 - Only the transparency slice's supplier record routes write the log. A pass on a "trace" check says nothing about
   other supplier-facing routes.
 - The log, the fixtures, the mock identities and the export share one application and one trust boundary. This is

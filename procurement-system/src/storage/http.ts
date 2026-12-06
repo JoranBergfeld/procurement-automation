@@ -130,6 +130,7 @@ export async function serveStoredRequest(
   handle: (db: DatabaseSync, response: ServerResponse) => Promise<void>,
   recordAnswer?: AnswerRecorder,
   finalizeAnswer?: AnswerFinalizer,
+  beforeSend?: (answer: BufferedAnswer) => Promise<void>,
 ): Promise<void> {
   const commit = <T>(operation: (db: DatabaseSync) => Promise<T>) => store.commit
     ? store.commit(operation)
@@ -214,6 +215,7 @@ export async function serveStoredRequest(
       }
     }
   }
+  if (beforeSend) await beforeSend(answer);
   res.writeHead(answer.status, answer.headers);
   res.end(answer.body);
 }

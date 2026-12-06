@@ -59,6 +59,8 @@ export const guardrailRules = [
 function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Omit<UnitEvidence, "kpi" | "excluded">): UnitEvidence {
   const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => String(r.name)));
   const all = (table: string, sql: string, ...params: (string | number)[]): Row[] => tables.has(table) ? db.prepare(sql).all(...params) as Row[] : [];
+  const hasColumn = (table: string, column: string) => tables.has(table) &&
+    db.prepare(`PRAGMA table_info(${table})`).all().some((entry) => entry.name === column);
   const needCase = declared.fixtures?.needCase ?? declared.case;
   const bidsObserved = declared.fixtures?.limitsTender !== null;
   const limitsTender = declared.fixtures?.limitsTender ?? declared.tenderId ?? needCase;
@@ -96,7 +98,8 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
   if (!bidsObserved) limitations.push("A run with no offer stage has unobserved bids and submissions: its competition is unknown, not zero, and a supplier's declared effort counts as a started response with no observed submission.");
   const attempts = bidsObserved ? all("offer_submissions", `SELECT supplier_org, MIN(created_at) AS started_at
     FROM offer_submissions WHERE tender_id = ? GROUP BY supplier_org ORDER BY supplier_org`, limitsTender) : [];
-  const confirmationJoin = tables.has("offer_confirmations") ? "LEFT JOIN offer_confirmations c ON c.action_id = s.action_id" : "";
+  const confirmationJoin = tables.has("offer_confirmations") ? `LEFT JOIN offer_confirmations c ON c.action_id = s.action_id
+    ${hasColumn("offer_confirmations", "tender_id") ? "AND c.tender_id = s.tender_id" : ""}` : "";
   const acceptance = confirmationJoin
     ? "CASE WHEN julianday(c.resolved_at) > julianday(s.created_at) THEN c.resolved_at ELSE s.created_at END" : "s.created_at";
   const submissions = bidsObserved ? all("offer_submissions", `SELECT s.action_id, s.supplier_org, s.created_at, ${acceptance} AS accepted_at
@@ -226,7 +229,9 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
     const missing = [...(approved ? [] : ["approved current requirements"]),
       ...(kpi.publicationApplicable === true && !publications.length ? ["platform publication event"] : [])];
     const snapshots = all("offer_submission_evidence", `SELECT e.content_snapshot, e.content_sha256 FROM offer_submission_evidence e
-      JOIN offer_submissions s ON s.action_id = e.action_id WHERE s.tender_id IN (${inCases})`, ...cases);
+      JOIN offer_submissions s ON s.action_id = e.action_id
+      ${hasColumn("offer_submission_evidence", "tender_id") ? "AND s.tender_id = e.tender_id" : ""}
+      WHERE s.tender_id IN (${inCases})`, ...cases);
     const mismatched = snapshots.filter((e) => sha256(String(e.content_snapshot)) !== e.content_sha256).length;
     audit = { status: missing.length ? "missing" : mismatched ? "failed" : snapshots.length ? "complete" : "not-performed",
       missing, verified: snapshots.length - mismatched, mismatched };
@@ -289,7 +294,8 @@ export function workspaceReportingEvidence(db: DatabaseSync, references: string[
     const signatures = signedAt ? [{ instant: signedAt, recordedAt: signedAt, source: sources.signature }] : [];
 
     const attemptRows = db.prepare(`SELECT s.action_id, s.supplier_org, s.created_at, s.action_kind, s.accepted,
-      c.resolved_at FROM offer_submissions s LEFT JOIN offer_confirmations c ON c.action_id = s.action_id
+      c.resolved_at FROM offer_submissions s LEFT JOIN offer_confirmations c
+      ON c.tender_id = s.tender_id AND c.action_id = s.action_id
       WHERE s.tender_id = ? ORDER BY julianday(s.created_at), s.rowid`).all(reference).filter((r) => before(r.created_at));
     const responses = new Map<string, Unit["responses"][number]>();
     const responseSources: WorkspaceReportingUnit["responseSources"] = [];

@@ -2,12 +2,19 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { durableSqlStorage } from "../storage/workspace.ts";
-import { activeAssignment, authorization, supplierIdentity } from "./access.ts";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
+import {
+  activeAssignment, authorization, partitionedSupplierIdentity, supplierIdentity, type PartitionedSupplierAccess,
+} from "./access.ts";
 
 // Read-only views of supplier-side activity for identities that never act: what the gateway decided, what the access
 // audit recorded, and an attributable history of each supplier's offer actions with the current offer after each one.
 // Nothing here changes an offer, a grant or a decision. All identities and data are synthetic.
 type Row = Record<string, any>;
+type PartitionedObservationAccess = PartitionedSupplierAccess & {
+  recipientOrganisations?: readonly string[];
+  actorKinds?: Readonly<Record<string, string>>;
+};
 
 const UNSUPPORTED_VARIANTS = "unsupported-offer-variants-stop-and-escalate-before-proceeding";
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
@@ -66,11 +73,18 @@ export function initSupplierObservations(db: DatabaseSync): void {
 function permitted(
   db: DatabaseSync, subject: string, scope: string,
   action: "audit-gateway-reads" | "audit-supplier-access" | "audit-offer-history" | "view-offer-register",
+  fixtureScope = scope,
+  access?: PartitionedObservationAccess,
 ): boolean {
+  if (access) return access.principal === subject && access.caseReference === scope &&
+    access.role === (action === "view-offer-register" ? "Procurement.Officer" : "Procurement.Auditor");
+  const assigned = assignedEntraCaseRole(db, subject, scope,
+    action === "view-offer-register" ? "Procurement.Officer" : "Procurement.Auditor");
+  if (assigned !== undefined) return assigned;
   const kind = supplierIdentity(db, subject)?.kind;
   const kinds = action === "audit-gateway-reads" ? ["gateway-auditor"]
     : action === "view-offer-register" ? ["officer", "offer-register-reader"] : ["auditor"];
-  return !!kind && kinds.includes(kind) && activeAssignment(db, subject, scope, action);
+  return !!kind && kinds.includes(kind) && activeAssignment(db, subject, fixtureScope, action);
 }
 
 /** Called by the gateway for every tender read it decides, allowed or denied, before it answers. */
@@ -95,12 +109,17 @@ type CurrentOffer = { state: "current"; offer_version: string; status: string } 
 type Detail = "audit" | "supplier" | "register" | "gateway";
 
 // One entry per thing that happened to a supplier's offer, in order, each with the current offer once it was done.
-function offerHistory(db: DatabaseSync, tender: string, organisation: string, detail: Detail): { current_offer: CurrentOffer; history: Row[] } {
+function offerHistory(
+  db: DatabaseSync, tender: string, organisation: string, detail: Detail, access?: PartitionedObservationAccess,
+): { current_offer: CurrentOffer; history: Row[] } {
   const events = db.prepare("SELECT * FROM offer_events WHERE tender_id = ? AND supplier_org = ? ORDER BY id").all(tender, organisation) as Row[];
   const actions = new Map((db.prepare(`SELECT s.*, c.confirmation_json, c.resolved_at FROM offer_submissions s
-    LEFT JOIN offer_confirmations c ON c.action_id = s.action_id WHERE s.tender_id = ? AND s.supplier_org = ?`).all(tender, organisation) as Row[])
+    LEFT JOIN offer_confirmations c ON c.tender_id = s.tender_id AND c.action_id = s.action_id
+    WHERE s.tender_id = ? AND s.supplier_org = ?`).all(tender, organisation) as Row[])
     .map((row) => [String(row.action_id), row]));
-  const kinds = new Map((db.prepare("SELECT identity, kind FROM access_people").all() as Row[]).map((row) => [String(row.identity), String(row.kind)]));
+  if (access && !access.actorKinds) throw new Error("Missing shared offer-history actor kinds");
+  const kinds = access?.actorKinds ? new Map(Object.entries(access.actorKinds))
+    : new Map((db.prepare("SELECT identity, kind FROM access_people").all() as Row[]).map((row) => [String(row.identity), String(row.kind)]));
   let current: CurrentOffer = { state: "no-current-offer" };
   let open: Row | undefined;
   const history: Row[] = [];
@@ -159,7 +178,11 @@ function entry(event: Row, action: Row | undefined, kinds: Map<string, string>, 
   };
 }
 
-function organisations(db: DatabaseSync, tender: string): string[] {
+function organisations(db: DatabaseSync, tender: string, access?: PartitionedObservationAccess): string[] {
+  if (access) {
+    if (!access.recipientOrganisations) throw new Error("Missing shared offer-observation membership snapshot");
+    return [...access.recipientOrganisations];
+  }
   return (db.prepare("SELECT supplier_org FROM offer_supplier_memberships WHERE tender_id = ? ORDER BY supplier_org").all(tender) as Row[])
     .map((row) => String(row.supplier_org));
 }
@@ -170,7 +193,7 @@ export function offerReadiness(db: DatabaseSync, tender: string): string {
 }
 
 export async function handleSupplierObservations(
-  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
+  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string, access?: PartitionedObservationAccess,
 ): Promise<boolean> {
   const route = /^\/(?:(gateway\/audit|audit\/access)\/cases\/([A-Za-z0-9-]+)|audit\/offer-history\/([A-Z0-9-]+)|officer\/cases\/([A-Z0-9-]+)\/offer-register|supplier\/cases\/([A-Z0-9-]+)\/offer-history)$/
     .exec(url.pathname);
@@ -179,20 +202,20 @@ export async function handleSupplierObservations(
   const [, tenderAudit, tenderAuditId, auditTender, registerTender, supplierTender] = route;
 
   if (tenderAudit === "gateway/audit") {
-    if (!permitted(db, user, "*", "audit-gateway-reads")) { json(res, 403, { status: "denied" }); return true; }
+    if (!permitted(db, user, tenderAuditId, "audit-gateway-reads", "*", access)) { json(res, 403, { status: "denied" }); return true; }
     const reads = db.prepare(`SELECT id AS sequence, operation, agent_id, supplier_id, member_id, via_xroad_stub, tender_id, permission, outcome,
       reason, response_content, response_sha256, created_at FROM gateway_read_decisions WHERE tender_id = ? ORDER BY id`).all(tenderAuditId) as Row[];
     json(res, 200, {
       tender_id: tenderAuditId, source: "government-gateway-decision-log", synthetic_only: true,
       read_decisions: reads.map((row) => ({ ...row, via_xroad_stub: !!row.via_xroad_stub,
         route: row.via_xroad_stub ? "project-owned-xroad-stub>government-gateway" : "direct>government-gateway" })),
-      offer_actions: organisations(db, tenderAuditId).flatMap((organisation) => offerHistory(db, tenderAuditId, organisation, "gateway").history
+      offer_actions: organisations(db, tenderAuditId, access).flatMap((organisation) => offerHistory(db, tenderAuditId, organisation, "gateway", access).history
         .filter((item) => item.surface === "supplier-xroad-gateway").map((item) => ({ supplier_organisation: organisation, ...item }))),
     });
     return true;
   }
   if (tenderAudit === "audit/access") {
-    if (!permitted(db, user, "*", "audit-supplier-access")) { json(res, 403, { status: "denied" }); return true; }
+    if (!permitted(db, user, tenderAuditId, "audit-supplier-access", "*", access)) { json(res, 403, { status: "denied" }); return true; }
     json(res, 200, {
       case_id: tenderAuditId, source: "access-audit", synthetic_only: true,
       events: db.prepare(`SELECT e.id AS sequence, e.actor, p.kind AS actor_kind, e.organisation, e.subject, e.case_id, e.action, e.event,
@@ -206,13 +229,13 @@ export async function handleSupplierObservations(
     json(res, 404, { status: "unknown-tender" }); return true;
   }
   if (auditTender) {
-    if (!permitted(db, user, tender, "audit-offer-history")) { json(res, 403, { status: "denied" }); return true; }
+    if (!permitted(db, user, tender, "audit-offer-history", tender, access)) { json(res, 403, { status: "denied" }); return true; }
     const only = url.searchParams.get("supplier");
-    const scope = organisations(db, tender).filter((organisation) => only === null || organisation === only);
+    const scope = organisations(db, tender, access).filter((organisation) => only === null || organisation === only);
     json(res, 200, {
       case_id: tender, scope: only === null ? "case-authorised" : "supplier-scoped", readiness: offerReadiness(db, tender), synthetic_only: true,
       suppliers: scope.map((organisation) => ({
-        supplier_organisation: organisation, ...offerHistory(db, tender, organisation, "audit"),
+        supplier_organisation: organisation, ...offerHistory(db, tender, organisation, "audit", access),
         // Drafts are a supplier's unsent work and are not part of the case record.
         offers: (db.prepare(`SELECT offer_version, status, current, content FROM offer_versions WHERE tender_id = ? AND supplier_org = ?
           AND status <> 'draft' ORDER BY offer_version`).all(tender, organisation) as Row[]).map((offer) => ({ ...offer, current: !!offer.current })),
@@ -221,20 +244,20 @@ export async function handleSupplierObservations(
     return true;
   }
   if (registerTender) {
-    if (!permitted(db, user, tender, "view-offer-register")) { json(res, 403, { status: "denied" }); return true; }
+    if (!permitted(db, user, tender, "view-offer-register", tender, access)) { json(res, 403, { status: "denied" }); return true; }
     json(res, 200, {
       case_id: tender, readiness: offerReadiness(db, tender), synthetic_only: true,
       disclosure: "Offer version identifiers and status only; offer content, prices and evidence stay sealed.",
-      suppliers: organisations(db, tender).map((organisation) => ({ supplier_organisation: organisation, ...offerHistory(db, tender, organisation, "register") })),
+      suppliers: organisations(db, tender, access).map((organisation) => ({ supplier_organisation: organisation, ...offerHistory(db, tender, organisation, "register", access) })),
     });
     return true;
   }
-  const person = supplierIdentity(db, user);
-  if (person?.kind !== "representative" || authorization(db, user, tender, "view-case") !== "allowed") {
+  const person = access ? partitionedSupplierIdentity(access, user, tender) : supplierIdentity(db, user);
+  if (person?.kind !== "representative" || (!access && authorization(db, user, tender, "view-case") !== "allowed")) {
     json(res, 403, { status: "denied" });
     return true;
   }
   json(res, 200, { case_id: tender, supplier_organisation: person.organisation, synthetic_only: true,
-    ...offerHistory(db, tender, person.organisation, "supplier") });
+    ...offerHistory(db, tender, person.organisation, "supplier", access) });
   return true;
 }
