@@ -1883,16 +1883,22 @@ until #146's case-scoped Entra roles and the remaining release gates are met.
   and database-level `ALTER ANY SECURITY POLICY`; bootstrap grants these for
   the case-scoped RLS functions and policy. The runtime has `SELECT`/`UPDATE` on the checkpoint,
   `SELECT`/`INSERT`/`UPDATE` (no `DELETE`) on the `procurement` schema for the
-  ledger tables, `VIEW LEDGER CONTENT` and `GENERATE LEDGER DIGEST`, no schema
-  DDL, and no access to the migration ledger.
+  ledger tables and `VIEW LEDGER CONTENT`, no schema DDL, and no access to the
+  migration ledger. Any user may generate a ledger digest; SQL Server 2022
+  rejects a `GENERATE LEDGER DIGEST` grant, so bootstrap does not issue one.
   These intended grants are not live evidence until probed.
 - `verify-case-ledger`: verifies the v3 case ledger tables using the same
   native Ledger verification path; a generated digest remains non-independent.
 - `verify-ledger`: runs `sp_verify_database_ledger_from_digest_storage` when
   external digest locations are configured, otherwise verifies against a
   freshly generated digest and reports `independent_digest: false`. Requires
-  the procurement ledger tables or a Ledger-enabled database. Not wired into
-  promotion, and not yet run against live Azure SQL.
+  the procurement ledger tables or a Ledger-enabled database, and
+  `ALLOW_SNAPSHOT_ISOLATION ON` (the Azure SQL Database default). The runtime
+  `probe` runs the same verification as the runtime identity on every
+  promotion and records it as `sql_ledger`; the collector reports it under
+  `deployment.datastore.sql_ledger` per environment, counting only
+  `verified` and listing `not-provisioned`, `failed` or `not-observed` as gaps.
+  Not yet observed against live Azure SQL.
 - `verify-ledger-chain`: recomputes the application hash chain over
   `workspace_change`.
 - `import-checkpoint` (`ALLOW_LEDGER_CUTOVER=true`): with writes stopped,
