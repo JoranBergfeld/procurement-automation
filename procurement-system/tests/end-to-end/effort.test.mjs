@@ -10,7 +10,7 @@ import { campaignKpis, loadCampaign } from "../../src/reporting/campaign.ts";
 async function withServer(run, environment = {}) {
   const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
     cwd: new URL("../..", import.meta.url),
-    env: { ...process.env, PORT: "0", CASE_DB: ":memory:", OBSERVED_EFFORT_ENABLED: undefined, ...environment },
+    env: { ...process.env, PORT: "0", CASE_DB: ":memory:", OBSERVED_EFFORT_ENABLED: undefined, OBSERVED_EFFORT_RETENTION_ENABLED: undefined, ...environment },
     stdio: ["ignore", "pipe", "inherit"],
   });
   try {
@@ -243,27 +243,37 @@ test("whenever observed capture is enabled, its tracker shows the assumption-bas
   }
 });
 
-test("observed active time older than 12 months is deleted at startup, even after capture is switched off, while self-reports are kept", async () => {
+test("12-month deletion of observed active time is off by default and runs at startup only when capture or retention is explicitly enabled", async () => {
   const { DatabaseSync } = await import("node:sqlite");
   const { initEffort } = await import("../../src/officer-workspace/effort.ts");
-  const file = join(mkdtempSync(join(tmpdir(), "effort-retention-")), "cases.sqlite");
-  const seed = new DatabaseSync(file);
-  initEffort(seed);
   const day = 24 * 60 * 60 * 1000;
-  const insert = seed.prepare(`INSERT INTO observed_effort
-    (id, case_reference, subject, actor, activity, response_reference, active_seconds, recorded_at)
-    VALUES (?, 'EFFORT-RET-SYNTHETIC', 'buyer', 'officer-case-001', 'case-review', NULL, 30, ?)`);
-  insert.run("expired-observation", new Date(Date.now() - 400 * day).toISOString());
-  insert.run("current-observation", new Date(Date.now() - 300 * day).toISOString());
-  seed.prepare(`INSERT INTO effort_reports (id, case_reference, subject, hours, kind, activity, source, actor, supersedes, recorded_at)
-    VALUES ('old-report', 'EFFORT-RET-SYNTHETIC', 'buyer', 2, 'measured', 'case review', 'self', 'officer-case-001', NULL, ?)`)
-    .run(new Date(Date.now() - 400 * day).toISOString());
-  seed.close();
-  await withServer(async (base) => {
-    const view = await (await fetch(`${base}/measurement/effort?case=EFFORT-RET-SYNTHETIC`, {
-      headers: as("assurance-owner"),
-    })).json();
-    assert.equal(view.observed.length, 1);
-    assert.equal(view.reports.length, 1);
-  }, { CASE_DB: file });
+  const seeded = () => {
+    const file = join(mkdtempSync(join(tmpdir(), "effort-retention-")), "cases.sqlite");
+    const seed = new DatabaseSync(file);
+    initEffort(seed);
+    const insert = seed.prepare(`INSERT INTO observed_effort
+      (id, case_reference, subject, actor, activity, response_reference, active_seconds, recorded_at)
+      VALUES (?, 'EFFORT-RET-SYNTHETIC', 'buyer', 'officer-case-001', 'case-review', NULL, 30, ?)`);
+    insert.run("expired-observation", new Date(Date.now() - 400 * day).toISOString());
+    insert.run("current-observation", new Date(Date.now() - 300 * day).toISOString());
+    seed.prepare(`INSERT INTO effort_reports (id, case_reference, subject, hours, kind, activity, source, actor, supersedes, recorded_at)
+      VALUES ('old-report', 'EFFORT-RET-SYNTHETIC', 'buyer', 2, 'measured', 'case review', 'self', 'officer-case-001', NULL, ?)`)
+      .run(new Date(Date.now() - 400 * day).toISOString());
+    seed.close();
+    return file;
+  };
+  for (const [environment, observations] of [
+    [{}, 2],
+    [{ OBSERVED_EFFORT_ENABLED: "false", OBSERVED_EFFORT_RETENTION_ENABLED: "TRUE" }, 2],
+    [{ OBSERVED_EFFORT_ENABLED: "true" }, 1],
+    [{ OBSERVED_EFFORT_RETENTION_ENABLED: "true" }, 1],
+  ]) {
+    await withServer(async (base) => {
+      const view = await (await fetch(`${base}/measurement/effort?case=EFFORT-RET-SYNTHETIC`, {
+        headers: as("assurance-owner"),
+      })).json();
+      assert.equal(view.observed.length, observations, JSON.stringify(environment));
+      assert.equal(view.reports.length, 1);
+    }, { ...environment, CASE_DB: seeded() });
+  }
 });

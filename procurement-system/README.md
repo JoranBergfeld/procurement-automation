@@ -46,11 +46,13 @@ When enabled, the tracker shows a bilingual privacy notice. Its lawful basis,
 purpose limits, retention and rights are assumptions recorded in lieu of
 DPO/legal review, not approval; see
 [observed-effort monitoring](../docs/assumptions/observed-effort-monitoring.md).
-In every environment, whether or not capture is enabled, the server deletes
-observations older than 12 months from its live records at startup and hourly.
-Backup, ledger-history and exported-evidence copies are not removed, and
-objections have no workflow. Disabling capture does not delete newer
-observations.
+Observation deletion after 12 months is also off by default. It runs at startup
+and hourly only when capture is enabled, so it applies wherever the notice is
+shown, or when `OBSERVED_EFFORT_RETENTION_ENABLED=true` keeps deleting stored
+observations after capture is switched off. Set that flag when disabling
+capture in an environment that has collected observations. Backup,
+ledger-history and exported-evidence copies are not removed, and objections
+have no workflow.
 
 **Scenario approval status (2026-12-05):** The maintainer has accepted all 64
 exact scenario versions. The 62 new approval assertions and catalogue were

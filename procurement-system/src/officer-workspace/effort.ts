@@ -9,7 +9,12 @@ export const effortSource = "explicit self-declared report in the workspace";
 
 const observedEffortEnabled = () => process.env.OBSERVED_EFFORT_ENABLED === "true";
 
-// Matches the 12-month retention stated in observedEffortNotice; runs whether or not capture is enabled.
+// Default-off like capture. Wherever capture (and so the notice) is on, the notice's 12-month promise is enforced;
+// OBSERVED_EFFORT_RETENTION_ENABLED keeps deleting stored observations after capture is switched off.
+export const observedEffortRetentionEnabled = () =>
+  observedEffortEnabled() || process.env.OBSERVED_EFFORT_RETENTION_ENABLED === "true";
+
+// Matches the 12-month retention stated in observedEffortNotice.
 export function applyObservedEffortRetention(db: DatabaseSync, now = new Date()): number {
   const cutoff = new Date(now);
   cutoff.setUTCMonth(cutoff.getUTCMonth() - 12);
