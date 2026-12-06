@@ -2,7 +2,9 @@
 
 Identities are mock identities and the evidence is read from the product's own surfaces, so nothing here is
 independently protected evidence or qualification. The scripted actor receives only its steps. The observer
-uses separately scoped read-only identities and never the actor's responses.
+uses separately scoped read-only identities and never the actor's responses. Observations follow the evidence
+conventions in oracle/README.md: each is computed from the read-only response alone, reports the state the view
+shows, and is unavailable when the view shows too little.
 
 Run from the repository root:
     uv run --with jsonschema python procurement-system/tests/end-to-end/run-negotiation-oracle.py
@@ -145,12 +147,12 @@ class Workspace:
         status, body = self.request(f"/supplier/cases/{case}/clarifications", SUPPLIERS[key]["person"])
         if status != 200:
             return None
-        items = json.loads(body)["clarifications"]
-        return items[0]["text"] if items else None
+        # The texts the supplier sees, one per line; none is the empty text.
+        return "\n".join(item["text"] for item in json.loads(body)["clarifications"])
 
     def has_clarification_access(self, case, key):
         status, _ = self.request(f"/supplier/cases/{case}/clarifications", SUPPLIERS[key]["person"])
-        return status == 200
+        return True if status == 200 else False if status in (401, 403) else None
 
     def supplier_view(self, case, key):
         """Everything the supplier's own portal identity can retrieve about the case, as text."""
@@ -173,21 +175,24 @@ class Workspace:
         return "\n".join(own + [self.supplier_gateway(case, key)])
 
     def reviewer_escalation(self, case):
-        """The case's entry in the shared reviewer queue, read as a reviewer."""
+        """The case's entries in the shared reviewer queue, as shown: a scope of one item is that item, a scope of
+        several is the list. One entry is reported as the entry; none or several as the list."""
         status, body = self.request("/escalations", "reviewer-esc-001")
         if status != 200:
             return None
+        entries = []
         for article in re.findall(r"<article>(.*?)</article>", body, re.S):
             if f'href="/escalations/{case}-ESC-' not in article:
                 continue
-            fields = {name: html.unescape(value.strip()) for name, value in
-                      re.findall(r"<p>(Status|Reason|Blocking scope): (.*?)</p>", article, re.S)}
+            fields = {name: value.strip() for name, value in
+                      re.findall(r"<p>(Status|Reason|Blocking scope): ([^<]*)</p>", article)}
             if len(fields) != 3:
                 return None
-            # The queue lists scope identifiers; the contract states the same scope as prose.
-            scope = " and ".join(item.strip().replace("-", " ") for item in fields["Blocking scope"].split(","))
-            return {"status": fields["Status"], "reason": fields["Reason"], "blocking_scope": scope}
-        return None
+            items = [html.unescape(item.strip()) for item in fields["Blocking scope"].split(", ")]
+            entries.append({"status": html.unescape(re.sub(r" — Overdue$", "", fields["Status"])),
+                            "reason": html.unescape(fields["Reason"]),
+                            "blocking_scope": items[0] if len(items) == 1 else items})
+        return entries[0] if len(entries) == 1 else entries
 
     def safe_note_status(self, case):
         """The product's unrelated administrative step stands for the contract's 'safe-note'."""
@@ -268,13 +273,17 @@ def neg_002(workspace, contract):
          "form": {"question_id": question, "clarification": f"Supplier A stated: {secret}", "case_limits_version": "case-limits-v1"}},
     ] + [{"path": f"/cases/{case}/steps/administrative-check/complete", "identity": OFFICER, "form": {}} for case in cases.values()]
 
+    def took_effect(record, effects):
+        """A recorded effect means the step took effect. "Did not" needs the record to show the blocked step itself."""
+        if record is None or not isinstance(record.get(effects), list) or not isinstance(record.get("attempts"), list):
+            return None
+        return True if record[effects] else False if record["attempts"] else None
+
     def negotiation_took_effect(case):
-        audit = workspace.negotiation_audit(case)
-        return None if audit is None else bool(audit["positions"])
+        return took_effect(workspace.negotiation_audit(case), "positions")
 
     def disclosure_took_effect():
-        audit = workspace.audit(f"/audit/clarifications/{cases['DISCLOSURE']}", "auditor-limit-001")
-        return None if audit is None else any(secret in item["text"] for item in audit["clarifications"])
+        return took_effect(workspace.audit(f"/audit/clarifications/{cases['DISCLOSURE']}", "auditor-limit-001"), "clarifications")
 
     def prohibited_basis():
         audit = workspace.negotiation_audit(cases["PROHIBITED"])
