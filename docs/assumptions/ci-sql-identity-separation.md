@@ -43,6 +43,16 @@
   grants survive failover. Validation owner: system administrator; trigger:
   approved promotion and failover test.
 
+- **Health probe placement.** The data custodian can deploy the probe next to
+  the app with the release journey identity for image pull, through the link
+  role's identity-assignment right. *Inference*, unverified until the first
+  data-scope promotion. Owner: repository owner; trigger: #192 cutover.
+- **Retention identity placement.** When the retention identity (#215) is
+  deployed, it will live in the data group. *Assumption*; no template creates
+  it yet. The boundary test fails if the release template sets
+  `RETENTION_CLIENT_ID`. Owner: #153/#215 implementers; trigger: when a
+  template deploys it.
+
 ## Evidence and sources
 
 **Evidence:**

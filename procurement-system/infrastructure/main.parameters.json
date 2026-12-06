@@ -15,6 +15,12 @@
     "monitoringOwnerEmail": { "value": "${MONITORING_OWNER_EMAIL=}" },
     "monitoringActionGroupId": { "value": "${MONITORING_ACTION_GROUP_ID=}" },
     "frontDoorOriginMode": { "value": "${PROCUREMENT_FRONT_DOOR_ORIGIN_MODE=disabled}" },
-    "authMode": { "value": "${PROCUREMENT_AUTH_MODE=mock}" }
+    "authMode": { "value": "${PROCUREMENT_AUTH_MODE=mock}" },
+    "releaseIdentityName": { "value": "${PROCUREMENT_RELEASE_IDENTITY_NAME=}" },
+    "costAlertsMode": { "value": "${PROCUREMENT_COST_ALERTS_MODE=disabled}" },
+    "costCurrency": { "value": "${PROCUREMENT_COST_CURRENCY=}" },
+    "costDailyThreshold": { "value": "${PROCUREMENT_COST_DAILY_THRESHOLD=}" },
+    "costAnomalyPercent": { "value": "${PROCUREMENT_COST_ANOMALY_PERCENT=}" },
+    "costAnomalyFloor": { "value": "${PROCUREMENT_COST_ANOMALY_FLOOR=}" }
   }
 }

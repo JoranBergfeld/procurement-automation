@@ -6,6 +6,7 @@
     "*/read",
     "Microsoft.Resources/deployments/*",
     "Microsoft.Resources/subscriptions/resourceGroups/write",
+    "Microsoft.Resources/tags/write",
     "Microsoft.App/managedEnvironments/write",
     "Microsoft.App/managedEnvironments/delete",
     "Microsoft.App/managedEnvironments/join/action",

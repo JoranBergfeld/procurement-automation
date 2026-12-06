@@ -7,11 +7,17 @@ param location string
 param role string
 param environmentName string
 param appName string
+@description('The synthetic health probe job. It runs as the runtime identity, so it lives in the data scope.')
+param healthJobName string
 param environmentResourceId string
 param vaultUri string
 param applicationInsightsConnectionString string
 param runtimeIdentityId string
 param runtimeClientId string
+@description('The release scope\'s journey identity; the health probe uses it only to sign in to the evidence registry.')
+param journeyIdentityId string
+param journeyClientId string
+param evidenceRegistryLoginServer string
 param sqlServer string
 param sqlDatabase string
 @description('Both logical SQL servers of the failover group, comma-separated; empty for a single-region environment.')
@@ -116,5 +122,57 @@ module app 'br/public:avm/res/app/container-app:0.23.1' = {
   }
 }
 
+// The probes speak to the fixture identities: the public port in mock mode, the internal harness port in entra mode.
+var jobTargetUrl = entraSignIn ? 'http://${appName}:${harnessPort}' : 'https://${app.outputs.fqdn}'
+
+// Synthetic health probes every five minutes: read-only component checks and, where the app is always on, one
+// read per core flow. A scale-to-zero app isn't woken by the schedule; a manual start may set HEALTH_PROBE_FLOWS.
+// It runs as the runtime identity (SQL, vault metadata, telemetry) and the journey identity (evidence registry sign-in).
+module healthProbe 'br/public:avm/res/app/job:0.7.2' = {
+  name: 'health-probe-${location}'
+  params: {
+    name: healthJobName
+    location: location
+    tags: regionTags
+    environmentResourceId: environmentResourceId
+    workloadProfileName: 'Consumption'
+    triggerType: 'Schedule'
+    scheduleTriggerConfig: { cronExpression: '*/5 * * * *', parallelism: 1, replicaCompletionCount: 1 }
+    replicaTimeout: 240
+    replicaRetryLimit: 0
+    managedIdentities: { userAssignedResourceIds: [runtimeIdentityId, journeyIdentityId] }
+    registries: [{ server: registryLoginServer, identity: runtimeIdentityId }]
+    secrets: [{ name: accessKeySecret, keyVaultUrl: '${vaultUri}secrets/${accessKeySecret}', identity: runtimeIdentityId }]
+    containers: [{
+      name: 'health-probe'
+      image: imageReference
+      command: ['node', 'src/monitoring/probe.ts']
+      resources: { cpu: '0.25', memory: '0.5Gi' }
+      env: [
+        { name: 'PROBE_TARGET_URL', value: jobTargetUrl }
+        { name: 'SYNTHETIC_ACCESS_KEY', secretRef: accessKeySecret }
+        { name: 'HEALTH_PROBE_FLOWS', value: minReplicas > 0 ? 'true' : 'false' }
+        { name: 'AZURE_CLIENT_ID', value: runtimeClientId }
+        { name: 'AZURE_TENANT_ID', value: tenant().tenantId }
+        { name: 'AZURE_SQL_SERVER', value: sqlServer }
+        { name: 'AZURE_SQL_DATABASE', value: sqlDatabase }
+        { name: 'AZURE_SQL_GEO_PARTNERS', value: sqlGeoPartners }
+        { name: 'PROBE_VAULT_URI', value: vaultUri }
+        { name: 'PROBE_VAULT_SECRET', value: accessKeySecret }
+        { name: 'PROBE_REGISTRY', value: evidenceRegistryLoginServer }
+        { name: 'PROBE_REGISTRY_REPOSITORY', value: 'campaign-evidence/${environmentName}' }
+        { name: 'PROBE_REGISTRY_CLIENT_ID', value: journeyClientId }
+        { name: 'SYNTHETIC_PRIVATE_DEPLOYMENT', value: 'internal-container-apps' }
+        { name: 'DEPLOYMENT_ENVIRONMENT', value: environmentName }
+        { name: 'DEPLOYMENT_REGION', value: location }
+        { name: 'RELEASE_IMAGE', value: imageReference }
+        { name: 'AGENT_VERSION', value: agentVersion }
+        { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: applicationInsightsConnectionString }
+      ]
+    }]
+  }
+}
+
 output appName string = app.outputs.name
+output healthProbeJobName string = healthProbe.outputs.name
 output fqdn string = app.outputs.fqdn

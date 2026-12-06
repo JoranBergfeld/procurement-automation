@@ -120,10 +120,27 @@ approval is claimed.
   alert, and a run older than the window needs independent investigation.
 - Scale-to-zero test is deliberately not paged for missing heartbeats.
   An always-on environment's planned stop requires an alert maintenance window.
-- A test-only private job exercises the dependency-failure threshold with a
-  loopback 503 stub and a separate severity-4 drill alert. Live alert firing and
-  recovery do not establish human email receipt, all production rule behaviours,
-  private synthetic-journey availability or SLO suitability.
+- A test-only private job drives one scenario at a time through the real
+  inference client, agent runtime or request wrapper against loopback stubs.
+  Each drilled rule (`dependency-failures`, `agent-latency`, `agent-stuck`,
+  `request-failures`) has a severity-4, test-only twin sharing its rule body
+  but scoped to drill telemetry, so a drill exercises the live logic without
+  paging through the live rule. The stuck drill simulates a killed replica by
+  exiting after `agent.started` is exported. `missing-heartbeat` has no drill
+  in test; its post-deployment fire and resolve in an always-on environment is
+  the evidence. Live alert firing and recovery do not establish human email
+  receipt, private synthetic-journey availability or SLO suitability.
+- `missing-heartbeat` suppresses results for 30 minutes after each monitoring
+  deployment, using a `utcNow()` parameter default embedded in the query. The
+  first deployment fired it in qualification and prod-sim before any heartbeat
+  could exist, and every replica replacement leaves a gap. The trade-off is a
+  report up to 30 minutes late for an outage that begins during a deployment,
+  and a rule update on every deployment. See
+  [the monitoring assumptions](../assumptions/application-alert-thresholds.md).
+- Healthy and idle quietness is checked by running every enabled live rule's
+  deployed query and listing fired live alert instances
+  (`npm run monitoring:noise-check`). Passing is evidence, not owner noise
+  acceptance.
 - The workbook is operational, not a replacement for Fabric campaign KPIs.
   SRE Agent (#133) consumes the resource IDs and retains human fallback.
 

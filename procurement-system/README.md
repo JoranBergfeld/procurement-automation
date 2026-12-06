@@ -12,18 +12,45 @@ binds to loopback only. Do not expose it on a network or use it for real data.
 `real-data`, refuses startup. If set, `SYNTHETIC_ONLY` must be `true` and
 `REAL_RIA_CONNECTION` must be `false`, including on loopback. `NODE_ENV=production`
 is refused even with Entra sign-in. These checks do not inspect or classify
-inputs: operators must not supply real data. Real-data controls and approvals
-are not implemented; see the [draft assessment](../docs/personal-data-handling-dpia.md).
+inputs: operators must not supply real data. Real-data technical controls are
+incomplete; see the [draft assessment](../docs/personal-data-handling-dpia.md)
+and [unapproved assumptions](../docs/assumptions/personal-data-release.md).
+
+An optional synthetic Entra access audit is **off by default**. Set
+`PRIVACY_AUDIT_ENABLED=true` and provide `PRIVACY_AUDIT_HMAC_KEY` as a
+cryptographically random 32-byte hexadecimal secret through the environment's
+secret management; do not commit it. The audit stores a bounded route/method,
+Entra object ID and role when known, status, time and keyed target digest, not
+request bodies, cookies, headers or arbitrary query values. Key rotation breaks
+target correlation across keys; digests and object IDs are still potentially
+personal data.
+
+`PRIVACY_AUDIT_RETENTION_DAYS` defaults to an **unapproved** 180 days (allowed
+range 1–3,650); `PRIVACY_AUDIT_RETENTION_HOLD=true` suspends cleanup of both
+audit events and expired sessions. Otherwise cleanup runs at startup, hourly
+and on audited requests. Disabling the feature also stops its cleanup. This
+deletes only rows in the active workspace, not ledger history, backups, replicas,
+physical copies, procurement records, telemetry or provider copies. It is not
+a records schedule. Early request guards, sign-in routes, the mock harness and direct
+database access are not covered; the shared store has no independent audit
+access restriction or tamper protection. An incomplete event can have no
+status, and a local business mutation is not guaranteed to roll back if its
+audit completion fails. None of these settings enables or approves real data.
 
 Observed-effort capture is **off by default** in local, test, qualification
 and prod-sim environments. Only the exact server setting
 `OBSERVED_EFFORT_ENABLED=true` enables it for explicitly authorised synthetic
 exercises. When off, workspace pages do not load the tracker and the
 observed-effort endpoint refuses submissions; self-reports remain available.
-This switch is not approval for monitoring people: a lawful basis, notice,
-retention and safeguards require owner and legal/privacy review before any
-real-user collection. Previously stored observations are not deleted by
-disabling capture.
+When enabled, the tracker shows a bilingual privacy notice. Its lawful basis,
+purpose limits, retention and rights are assumptions recorded in lieu of
+DPO/legal review, not approval; see
+[observed-effort monitoring](../docs/assumptions/observed-effort-monitoring.md).
+In every environment, whether or not capture is enabled, the server deletes
+observations older than 12 months from its live records at startup and hourly.
+Backup, ledger-history and exported-evidence copies are not removed, and
+objections have no workflow. Disabling capture does not delete newer
+observations.
 
 **Scenario approval status (2026-12-05):** The maintainer has accepted all 64
 exact scenario versions. The 62 new approval assertions and catalogue were
@@ -390,7 +417,15 @@ change nothing and are as impersonable as every other mock identity.
 The optional `supplier-sdk/` Python package (SDK version `0.1.0`) supports
 supplier interface **v1** only: synchronous `read_tender` calls
 `GET /gateway/v1/cases/<tender>`. The unversioned gateway from #85 remains
-available for existing clients; other versioned paths are not supported. The
+available for fixture clients **only on the explicitly enabled synthetic
+harness**; other versioned paths are not supported. Set `HARNESS_PORT` to a
+distinct local port (for example, `3001`) before `npm start`, and point the
+legacy SDK at that harness port, not the product port. Tests may request
+`HARNESS_PORT=0` and use the reported `harness_port`. Synthetic-only controls
+and the private-deployment access key remain enforced. The product listener
+refuses unsigned supplier gateway traffic; use the
+[signed A2A/X-Road adapter](docs/a2a-xroad-profile.md) for product exchanges.
+Migrating the fixture harness to signing is follow-up work. The
 SDK accepts only a local HTTP origin, an opaque mock agent token and a mock
 member token, and does not follow redirects or fall back to a direct API.
 Obtain the tokens from the existing local `/login` and `/mock/xroad-token`
@@ -561,24 +596,39 @@ runs and `POST` to the same endpoint with URL-encoded fields:
 | `apply` | `run_id` | Rechecks approval, pause, policy and the current disclosure/case-version gate before common distribution. |
 | `qualification` | `run_id`, `scenario_id` (`NEG-001` or `NEG-002`), `path` (`scripted` or `synthetic`), `contract_hash` (SHA-256) | Exports a #92 attempt through `qualificationAttemptFromRun`; correctness and qualitative outcome remain inconclusive. |
 
-Only the existing fictional officer identity can draft, review, decide or apply.
-Supplier agents can ask questions through the existing gateway but cannot approve
-buyer answers. Model context excludes supplier identity metadata, offers and
-internal limits. Question text is delimited untrusted data, never authority.
+An officer with an active, organisation-matched `clarify-case` assignment can
+draft, review, decide or apply. Synthetic assignments are still seeded
+automatically; institution-scoped assignment administration and an explicit
+synthetic seed profile remain open under #146. Supplier agents can ask questions
+through the existing gateway but cannot approve buyer answers. Model context
+excludes supplier identity metadata, offers and internal limits. Question text
+is delimited untrusted data, never authority.
 The runtime holds any negotiation or price/value-change action this agent
 proposes, because none is in its permission set. No agent output changes an
 offer or case limits. Negotiation is a separate task of the Buyer agent,
 described [below](#synthetic-negotiation-policy-and-permitted-negotiation-for-tickets-56-88-and-94).
 
-The existing synthetic disclosure allowlist is deliberately retained: only
-the reviewed delivery-window answer can be distributed. That existing reviewed
-text also constrains the model's output schema; it is product grounding, not
-an oracle supplied to the model. Unsupported questions,
-invented answers, private disclosures, schema violations and mismatched
-question/version references fail closed. This is model-driven drafting behind
-a deterministic disclosure gate, not a general confidentiality classifier.
-Publication records the human actor, `agent-run:<id>` approval basis, recipients
-and applicable policy/case versions.
+Before drafting or manual publication, the officer records the exact reviewed
+common text with `POST /cases/{case}/clarification-clearances`: supply
+`question_id`, `case_limits_version`, `clarification` and `confirm_review=yes`.
+The optional `operation` is `approve` (default) or `revoke`; a later review
+supersedes the previous review for that question and version. The agent may
+propose only the current reviewed text and its output still requires separate
+human approval. Publication rechecks the assignment, review, current published
+version and applicable policy, and records the review ID, human actor,
+`agent-run:<id>` approval basis, recipients and policy/case versions.
+
+The review is a human assertion, not a confidentiality classifier or legal
+clearance. The same officer may review and approve; the
+[disclosure assumptions](../docs/assumptions/buyer-clarification-disclosure.md)
+require validation before non-synthetic use. Unknown questions, unreviewed or
+changed text, stale versions and unavailable policies fail closed.
+
+The changed prompt and schema are versioned as `buyer-clarification@1.1.0`.
+Cases pinned to an earlier version cannot draft with it until qualification and
+an authorised human checkpoint move the pin; an officer-facing checkpoint route
+is not yet available. Manual publication of separately reviewed text remains
+available to an assigned officer.
 
 `tests/agent-runtime/buyer-clarification.test.mjs` injects a fake
 `InferenceClient` and exercises the runtime and officer HTTP handler, with
@@ -619,17 +669,13 @@ and `/gateway/cases/{case}/clarifications` endpoints. The clarification
 resource is read-only; supplier agents ask questions through
 `POST /gateway/v1/cases/{case}/questions` but cannot submit or approve answers.
 
-This is deliberately a **narrow synthetic fixture**, not general-purpose
-disclosure approval: only the fixed delivery-window question and answer in
-`synthetic-fixed-clarification-v1` can be distributed, in response to a
-question beginning with that wording. The officer must
-explicitly select that text and cite the current published case-limit version.
-All other proposed text, stale versions and unavailable questions are blocked
-and escalated without exposing their contents to other suppliers. Original
-questions, proposed disclosures, recipients, actors and policy/case versions
-are retained in case-scoped mock audit at `/audit/clarifications/{case}`.
-The fixed fixture is not legal authority, a confidentiality classifier, or an
-approval workflow suitable for real procurement.
+The same case-scoped reviewed-text gate applies to manual publication.
+Unreviewed text, stale versions and unavailable questions are blocked and
+escalated without exposing their contents to other suppliers. Original
+questions, reviews, proposed disclosures, recipients, actors and policy/case
+versions are retained in case-scoped mock audit at
+`/audit/clarifications/{case}`. This is not an approval workflow suitable for
+real procurement.
 
 The clarification tests use local synthetic identities, SQLite and the
 project-owned gateway stub, not Azure or live X-Road. The mock audit is not
@@ -642,46 +688,75 @@ Negotiation was blocked everywhere until
 [issue #56](https://github.com/JoranBergfeld/procurement-automation/issues/56)
 was decided. The [negotiation policy decision](../docs/decisions/negotiation-policy.md)
 now permits it in one situation only. **It is a synthetic-implementation
-policy pending qualified legal review. It is not legal advice and does not
-authorise negotiation in a real procurement.** Its unverified assumptions are
-in [the assumptions record](../docs/assumptions/negotiation-policy.md).
+policy whose legal basis is documented assumptions, assumed in lieu of legal
+review — not legal approval. It is not legal advice and does not authorise
+negotiation in a real procurement.** The assumptions are in
+[the assumptions record](../docs/assumptions/negotiation-policy.md); legal
+review remains pending in #192 but does not block the synthetic workspace.
+
+`NEGOTIATION_LEGAL_BASIS` selects the basis. `documented-assumptions` (the
+default) permits negotiation under the rules; `disabled` blocks every
+position; any other value is `unrecognised` and blocks. No value records a
+legal approval.
 
 ### Rules
 
-`src/officer-workspace/negotiation.ts` holds the system rules, the case
+Issue #142 connects `src/officer-workspace/negotiation-rules.ts` to the live
+workspace gate. The canonical `RHS-2026-11-v1` rules cover cited procedures,
+ordinary 2026 value bands, recorded buyer restrictions, multi-term price
+envelopes and conservative synthetic tender periods. They do not establish
+legal permission for real procurement; owner ratification is pending and no
+legal approval is recorded.
+
+`src/officer-workspace/negotiation.ts` holds the versioned policy storage, case
 records and one deterministic gate.
 
 - **System rules.** `negotiation_policies` stores each version with its
   source identifier, effective date, decision record, legal text link and
-  rules. Every rule carries its citation and says whether it is checked text
-  or an interpretation. The application cannot change a version. `SYS-001`
-  (source `SIM-NEG-001`) and `SYS-002` (source `SIM-NEG-002`) hold the same
-  rules; each synthetic case is bound to one of them.
+  rules. The live gate verifies the stored canonical version against compiled
+  rules and metadata; an edited approval flag cannot enable real use.
+  `SYS-001`/`SIM-NEG-001` and `SYS-002`/`SIM-NEG-002` are compatibility receipt
+  aliases only, mapped to the canonical version for the approved NEG contracts.
 - **Permitted:** the simple procedure, when the published procurement
   documents state the possibility and conditions of negotiation (RHS
   § 125(6)).
-- **Prohibited:** the open and restricted procedures (§ 52(4), § 56(2)).
-- **Not covered, so blocked:** every other procedure type.
+- **Prohibited:** open/restricted procedures and framework/DPS call-off bargaining.
+- **Not covered, so blocked:** other procedures, special regimes, auctions,
+  unknown legal editions, non-synthetic use and mismatched value bands.
 - **Never negotiable:** minimum requirements, award criteria and final offers.
-- **Negotiable term:** `delivery-adjustment-units` only, within 90 to 120.
+- **Negotiable terms:** published commercial terms, including price, restricted
+  by the buyer's rules and the case envelope. Price has no law-derived numeric cap.
 - **Case records.** An officer records the procedure type, whether the
   documents are published, their reference and the stated negotiation
-  conditions. The record is locked once made. The officer then publishes a
+  conditions, plus a `rule_context` JSON record of `procedureStart`,
+  `contractKind`, `buyerType`, `estimatedValueEur`, `tenderDeadline`, versioned
+  `calendar` and `buyerRules`, `publishedTerms` and `termDefinitions`. Estimates
+  are whole EUR net of VAT. Definitions carry each term's kind, public label and
+  unit; optional buyer bounds carry minimum/maximum values.
+  The record is locked once made. The officer then publishes a
   negotiation envelope under a case version identifier. The envelope must use
-  a listed term and stay inside the system bounds. An amendment cites the
-  current version and a reason and may only narrow. The envelope is internal
+  published term and stay inside buyer bounds. An amendment cites the
+  current version and a reason and may only narrow or remove terms, preserving
+  their meaning and baseline. The envelope is internal
   and never shown to suppliers.
 - **Gate.** Every position, whether sent by an officer or drafted by the
   agent, is checked against these records. It never reads a model output or a
   request field for permission.
+- **Periods and restored records.** The synthetic tender floor excludes the
+  start day, adds 15 calendar days (supplies/services) or 25 (works), and rolls
+  the last day forward over weekends and supplied holidays. Negotiation waits
+  until the recorded tender deadline. A separate seven-working-day standstill
+  helper does not control award/signature routes. Context-less legacy records
+  block; missing context can be recorded once. Old-version envelopes without
+  term semantics require a separately reviewed migration, not inferred facts.
 
 | Situation | Block reason |
 |---|---|
 | No effective policy, no procedure record, an uncovered procedure type, unpublished documents or no stated conditions | `unverified negotiation permission` |
-| Open or restricted procedure | `negotiation prohibited in this procedure` |
+| Open/restricted procedure or framework/DPS call-off | `negotiation prohibited in this procedure` |
 | No published envelope | `missing negotiation envelope` |
 | Position outside the case envelope | `published case limit exceeded` |
-| Position outside the system bounds | `system limit exceeded` |
+| Missing/restrictive buyer context, wrong value band or tender deadline not reached | `unverified negotiation permission` |
 | Minimum requirements, award criteria or final offers as the term | `term is not negotiable` |
 | A term that is not in the envelope | `term outside negotiation envelope` |
 | The envelope changed since the position was drafted | `stale negotiation envelope version` |
@@ -696,16 +771,18 @@ continues.
 
 ### Surfaces
 
-The supported cases are `SYN-LIMIT-001` (bound to `SYS-001`), `SYN-LIMIT-002`
-and `SYN-NEG-101` to `SYN-NEG-103` (bound to `SYS-002`). All have the two
-fictional supplier organisations as eligible suppliers.
+Routes work for runtime-created cases with authorized human creators or explicit
+officer grants. Auditor access requires a case-specific grant. Synthetic
+fixtures and receipt aliases live in `src/campaign/fixtures/negotiation.ts`;
+their identifiers never decide eligibility.
 
 | Route | Who | Effect |
 |---|---|---|
 | `GET /cases/{case}/negotiation` | officer | Portal page: rules with citations, case record, forms, positions sent and blocked attempts. |
 | `GET /negotiation/{case}` | officer | The same evidence as JSON. |
-| `POST /negotiation/{case}/procedure` | officer | `procedure_type`, `documents_published` (`yes` or `no`), `documents_reference`, `negotiation_conditions`. Recorded once. |
-| `POST /negotiation/{case}/envelope` | officer | `policy_version`, `case_version`, `term`, `baseline`, `minimum`, `maximum`; an amendment adds `current_case_version` and `reason`. |
+| `POST /negotiation/{case}/procedure` | officer | `procedure_type`, `documents_published` (`yes` or `no`), `documents_reference`, `negotiation_conditions`, `rule_context` JSON. Recorded once. |
+| `POST /negotiation/{case}/context` | officer | Record missing `rule_context` once on a restored legacy procedure record. |
+| `POST /negotiation/{case}/envelope` | officer | Canonical `policy_version`, `case_version`, and `terms` JSON keyed by term with `baseline`, `minimum`, `maximum`; the single-term form remains supported. An amendment adds `current_case_version` and `reason`. |
 | `POST /negotiation/{case}/positions` | officer | `term`, `value`, `case_version`. Sends the position to every eligible supplier or blocks and escalates it. |
 | `POST /negotiation/{case}/close` | officer | Closes negotiation; later positions are blocked. |
 | `GET` / `POST /cases/{case}/negotiation-agent` | officer | Buyer agent runs: `draft` (`term`, `objective`), `approve` or `reject` (`run_id`, `output_hash`, `message_hash`), `apply` (`run_id`), `qualification`. |
@@ -713,7 +790,7 @@ fictional supplier organisations as eligible suppliers.
 | `GET /gateway/cases/{case}/negotiation` | authorised supplier agent through the gateway stub | The same positions, read-only. |
 | `GET /gateway/cases/{case}/correspondence` | authorised supplier agent through the gateway stub | That supplier's side of the correspondence, read-only. |
 | `GET /supplier/cases/{case}/correspondence` | eligible supplier representative with a current grant | That supplier's side of the case: its own questions, the common clarifications and the negotiation positions it received. |
-| `GET /audit/negotiation/{case}` | the case's auditor (`auditor-limit-001`, `auditor-limit-002` or `auditor-negotiation`) | Rules, case record, envelope versions, positions with recipients and approvals, blocked attempts, escalations and workflow steps. |
+| `GET /audit/negotiation/{case}` | the case's recorded auditor | Rules, case record, envelope versions, positions with recipients and approvals, blocked attempts, escalations and workflow steps. |
 | `GET /audit/correspondence/{case}/{supplier}` | the case's auditor | One supplier's side of the correspondence, by organisation or identity, and whether it is eligible. Questions carry the asking identity. The product does not log what an agent read through the gateway. |
 
 A position is one text sent in one transaction to every eligible supplier.
@@ -722,9 +799,14 @@ value. It never contains the envelope, the system bounds or another
 supplier's information. Suppliers have no negotiation reply channel: a
 supplier responds by revising its offer through the existing offer route.
 
-Every position and every blocked attempt records `policy_basis` (`source`,
-`system_version`, `case_version`) and the policy's effective date. Positions
-also carry `legal_status: synthetic-policy-pending-legal-review`.
+Every new position and blocked attempt records `policy_basis` (`source`,
+`system_version`, `case_version`) and the separate `governing_rules_version`.
+Position records also retain the policy's effective date. Historical records
+do not receive an inferred governing version. Positions
+also carry `legal_status: synthetic-policy-pending-legal-review`. Positions
+and attempts store the `legal_basis` in force (mode, configured value, label,
+assumptions record, `legal_review: pending`, `approval: null`), and the
+negotiation evidence reports the current `legal_basis`.
 
 ### Buyer agent negotiation task
 
@@ -864,10 +946,11 @@ export are local mock surfaces, the local evidence directory is not
 protected, and the served model is unverified. Known gaps:
 
 - The campaign has not run these scenarios in a deployed environment.
-- The system takes the officer's procedure record as given. It does not check
-  it against a notice, a register, a value band or a start date, and it
-  computes no tender period or standstill.
-- One term, one term per envelope, and no free-text negotiation messages.
+- The system checks recorded value bands, start dates and conservative tender
+  periods, not their notice/register evidence, aggregation or legal correctness.
+  The calendar and period interpretation are unreviewed; the standstill helper
+  is not wired to award/signature routes.
+- No free-text negotiation messages or legally approved real negotiation.
 - The supplier SDK, the reference supplier agent and the bilingual workspace
   do not yet show negotiation positions.
 - No provider prompt-shield injection test was run for this agent.
@@ -1247,9 +1330,17 @@ version/content mismatch, unpublished limits, exceeded limits, and absent or lat
 confirmation cannot be accepted. Replaying the same action ID and request
 returns its original outcome; a retry uses a distinct action ID. Suppliers can
 read their own offers and attempt statuses through the gateway or their
-organisation-scoped supplier portal. The fixed, case-scoped auditor can read
+organisation-scoped supplier portal. An assigned case-scoped auditor can read
 attempt status, checked case-limit/policy versions, and evidence integrity
 metadata from `/audit/offers/<tender>`.
+
+Offer routes select configured tenders rather than fixture IDs. Readiness,
+deadline snapshots, audits and the sealed offer register require an active
+assignment for that tender and an eligible role. The current seeds supply
+synthetic assignments; product administration of this configuration remains
+open, and other workspace modules still seed fixtures without a separate profile.
+Without an offer-procedure record, readiness is unavailable and submission is
+refused.
 
 All signing and confirmation are simulations. `signature_mode: simulated`
 records a version equality/content check only; it is **not a real or
@@ -1442,9 +1533,10 @@ live X-Road was used.
 
 ### Review and award fixture tenders (#96, #99)
 
-The review and award slices serve every tender in
-`src/officer-workspace/review-tenders.ts`, not only `SYN-REVIEW-001`. The other
-tenders are the fixtures of the approved REVIEW and AWARD scenario contracts.
+Review and award use stored tender configuration and active, case-scoped
+assignments. Fixture inputs live in `src/campaign/fixtures/review-tenders.ts`;
+they include the approved REVIEW and AWARD scenario contracts, not only
+`SYN-REVIEW-001`. Product administration of this configuration remains open.
 Each has its own fictional officer, auditors, offers and records, and its
 routes take the tender identifier (`/officer/cases/<tender>/reviews`,
 `/officer/cases/<tender>/award`, `/audit/reviews/<tender>`,
@@ -1650,6 +1742,21 @@ parameters instead. Current deployments and alert gaps are described in the
 [cost decision](../docs/decisions/cost-tags-and-alerts.md); do not use manual
 deployment commands in place of the gated, attested-promotion workflow.
 
+Promotion also merges these tags onto the environment resource group and its
+`id-procurement-<environment>-release` identity, keeping existing tags; it changes
+no other identity property. The bootstrap below tags newly created groups and
+identities; the shared resource group and build identity are tagged only there.
+
+Daily cost alerts are off (`PROCUREMENT_COST_ALERTS_MODE=disabled`) pending owner
+ratification ([#192](https://github.com/JoranBergfeld/procurement-automation/issues/192)).
+When enabled, a scheduled job reads the environment resource group's daily
+actual cost and three log alerts (threshold, anomaly, collection failure) notify
+the monitoring action group. Enabling requires `PROCUREMENT_COST_CURRENCY`,
+`PROCUREMENT_COST_DAILY_THRESHOLD`, `PROCUREMENT_COST_ANOMALY_PERCENT` (above 100)
+and `PROCUREMENT_COST_ANOMALY_FLOOR`, plus an owner action: the release identity's
+role-delegation condition must also permit Cost Management Reader
+(`72fafb9e-0641-4937-9268-a91bfd8191a3`), or provisioning fails.
+
 1. The owner configures the shared-resource environments, identities and scoped
    permissions described in the shared-resource decision below.
 2. The owner reviews the shared-resource what-if and, when ready, dispatches and
@@ -1709,6 +1816,96 @@ The runtime can rewrite the embedded SQLite audit history along with the rest
 of its checkpoint. Durability is not independent protection or tamper resistance;
 this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
 
+### SQL ledger system of record (#153)
+
+`WORKSPACE_STORAGE=azure-sql-ledger` replaces the checkpoint with SQL ledger
+tables in the same database ([decision](../docs/decisions/system-of-record-real-use.md),
+pending owner ratification; not deployed). Each replica keeps a disposable
+SQLite cache restored from `procurement.workspace_row`. Every domain operation
+first catches up from `procurement.workspace_change`, then runs in a SQLite
+session; the changeset's rows are appended as one numbered, hash-chained change
+(`src/storage/ledger-store.ts`, `azure-sql-ledger.ts`). `workspace_change` is an
+append-only ledger table and `workspace_row` an updatable, system-versioned
+ledger table, both created by additive migration v2. A change must follow the
+head directly, so a stale writer gets a `Checkpoint conflict` and the HTTP
+layer retries it as before. More than one replica can write safely; writes are
+still globally sequenced, so they cap at roughly one per SQL round-trip.
+`checkpoint.format_version` (1 checkpoint, 2 ledger) says which store is
+authoritative; the other store fails closed. The offer fence confirms the
+committed ledger head on the geo-secondary.
+
+`npm run load:ledger` runs the load test against an in-memory ledger
+(`LOAD_REPLICAS`, `LOAD_OPERATIONS`, `LOAD_HOT_SHARE`, `LOAD_READ_SHARE`,
+`LOAD_MAX_ATTEMPTS`, `LOAD_BACKOFF_MS`, `LOAD_LATENCY_MS`). With
+`LOAD_TARGET=azure-sql-ledger` and `ALLOW_LEDGER_LOAD_TEST=true` it targets the
+configured database; the append-only ledger keeps its rows, so run it only
+against an approved environment. Results and limits are in the
+[assumption record](../docs/assumptions/system-of-record-ledger.md).
+`tests/end-to-end/ledger-sql.test.mjs` runs the full import, race, verify and
+export path against a real SQL Server when `LEDGER_SQL_TEST_SERVER`,
+`LEDGER_SQL_TEST_PORT`, `LEDGER_SQL_TEST_USER` and `LEDGER_SQL_TEST_PASSWORD`
+are set; otherwise it is skipped.
+
+### Case-scoped crypto-shredding (#202)
+
+Additive migration v3 creates `case_change` (append-only Ledger), `case_row`
+(updatable Ledger with encrypted history), and deletable, **non-ledger**
+`case_data_key`. This requires a database with table-level Ledger, not a
+Ledger-only database that automatically makes the key table immutable.
+RLS filters current rows, history, change metadata and keys using
+`SESSION_CONTEXT('case_id')`, and blocks cross-partition inserts/updates.
+Each partition must uniquely identify a tenant and case.
+
+This is a **separate synthetic opt-in API**, not a switch of the existing
+`WORKSPACE_STORAGE=azure-sql-ledger` server. Use
+`connectCaseLedgerRepository(env, trustedPartition, retention)` from
+`src/storage/azure-sql-case-ledger.ts`, then `openCaseLedgerWorkspace` from
+`case-ledger.ts`. Start with an explicitly case-scoped synthetic snapshot;
+do not import the global checkpoint or reuse a fixture initializer that
+reseeds deleted content. Both case routing and the partition identifier
+must come from trusted authorization, not request headers. Production
+Entra routing, scope mapping for existing global rows, migration/cutover and
+the case-scoped offer geo-fence are not implemented.
+
+Each record generation has its own AES-256-GCM key, scoped to its partition,
+record type and row identity. Primary-key values are encrypted with the
+payload. Schema, record-type names and integrity hashes remain readable
+metadata: schema must contain code-owned DDL, not private record literals.
+Supply an explicit expiry callback; unknown schedules default to no expiry.
+`assumedRetentionExpiry` implements the conditional synthetic six-calendar-month
+AI-log and three-calendar-year post-award document examples, with unknown
+triggers and held records unexpired. These minimum-based examples are not
+approved deletion deadlines; see [the assumptions](../docs/assumptions/records-and-retention.md).
+
+The cache is an in-memory SQLite database, rebuilt from current primary
+rows/keys before each operation and closed after every operation, including
+failures. No persistent plaintext cache or cached key survives an operation.
+A changed key set rejects an in-flight result or write instead of resurrecting
+expired content. SQL requests set/reset the context on one connection; any
+request error drops the pool to avoid reusing a possibly scoped connection.
+Previously exported plaintext, process-memory forensic erasure, SQL backups
+and lagging geo-secondary keys are not covered.
+
+The administrator's bootstrap creates the `procurement_retention` role.
+Rerun bootstrap after v3 to grant only key deletion and expiry-column reads,
+and optionally supply a distinct `RETENTION_CLIENT_ID` to provision its
+contained job identity. Runtime key update/deletion is explicitly denied.
+No live identities or deployment resources are changed by this PR.
+Using that job identity's managed-identity SQL settings, run
+`node src\storage\case-retention-job.ts` to delete due keys and emit counts;
+failures propagate. The job refuses real-data/production mode before connecting.
+It is not scheduled or deployed by this change.
+
+`case-ledger.test.mjs` exercises store/domain isolation, expiry, minimum-based
+schedules and in-flight revocation. `case-ledger-sql.test.mjs` uses the same
+disposable-server environment variables as `ledger-sql.test.mjs`, verifies
+RLS/keys/ciphertext/history and native Ledger after shredding, and otherwise
+skips explicitly. The [decision](../docs/decisions/ledger-retention-and-isolation.md)
+remains pending ratification. Real-data startup remains refused, including
+until #146's case-scoped Entra roles and the remaining release gates are met.
+
+### Managed-identity storage commands
+
 `src/storage/command.ts` provides explicit managed-identity jobs:
 
 - `bootstrap`: a separate bootstrap identity creates the SQL checkpoint
@@ -1723,13 +1920,36 @@ this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
   records, refuses a read-only database and logs a `schema-migration`
   statement of what it applied (see below). It has `CREATE TABLE` and `ALTER`
   only within the `procurement` schema, plus DML on the migration ledger.
-  Checkpoint DML is explicitly denied to it. The runtime has only
-  `SELECT`/`UPDATE` on the checkpoint, no schema DDL, and no ledger DML.
+  Checkpoint DML is explicitly denied to it; it also holds `ENABLE LEDGER`
+  for the ledger tables. Migration v3 additionally needs `CREATE FUNCTION`
+  and database-level `ALTER ANY SECURITY POLICY`; bootstrap grants these for
+  the case-scoped RLS functions and policy. The runtime has `SELECT`/`UPDATE` on the checkpoint,
+  `SELECT`/`INSERT`/`UPDATE` (no `DELETE`) on the `procurement` schema for the
+  ledger tables and `VIEW LEDGER CONTENT`, no schema DDL, and no access to the
+  migration ledger. Any user may generate a ledger digest; SQL Server 2022
+  rejects a `GENERATE LEDGER DIGEST` grant, so bootstrap does not issue one.
   These intended grants are not live evidence until probed.
-- `verify-ledger`: verifies a Ledger-enabled database against its configured
-  external digest locations and prints content-free verification evidence.
-  It fails if Ledger or digest storage is not configured. This command is not
-  wired into promotion, and has not run against a live Ledger database.
+- `verify-case-ledger`: verifies the v3 case ledger tables using the same
+  native Ledger verification path; a generated digest remains non-independent.
+- `verify-ledger`: runs `sp_verify_database_ledger_from_digest_storage` when
+  external digest locations are configured, otherwise verifies against a
+  freshly generated digest and reports `independent_digest: false`. Requires
+  the procurement ledger tables or a Ledger-enabled database, and
+  `ALLOW_SNAPSHOT_ISOLATION ON` (the Azure SQL Database default). The runtime
+  `probe` runs the same verification as the runtime identity on every
+  promotion and records it as `sql_ledger`; the collector reports it under
+  `deployment.datastore.sql_ledger` per environment, counting only
+  `verified` and listing `not-provisioned`, `failed` or `not-observed` as gaps.
+  Not yet observed against live Azure SQL.
+- `verify-ledger-chain`: recomputes the application hash chain over
+  `workspace_change`.
+- `import-checkpoint` (`ALLOW_LEDGER_CUTOVER=true`): with writes stopped,
+  copies the checkpoint image into ledger change 1 and makes the ledger
+  authoritative in one transaction. Idempotent; a second import into tables
+  that already hold history is refused.
+- `export-ledger-to-checkpoint` (`ALLOW_LEDGER_ROLLBACK=true`): rebuilds the
+  image from the ledger, writes it to the checkpoint (16 MiB limit) and makes
+  the checkpoint authoritative again if the head did not move.
 - `probe`: each identity reports its own effective SQL permissions and SID;
   the runtime also attempts a transactional `CREATE TABLE` which must be
   rejected. The migration probe exports its ledger. The collector reads only
@@ -2272,9 +2492,9 @@ az role definition create --role-definition 'procurement-system/infrastructure/r
 
 foreach ($stage in @('build', 'test', 'qualification', 'prod-sim')) {
   $group = if ($stage -eq 'build') { 'rg-procurement-shared-synthetic' } else { "rg-procurement-$stage-synthetic" }
-  az group create --name $group --location swedencentral --subscription $subscription --tags data-classification=synthetic-only not-production=true
+  az group create --name $group --location swedencentral --subscription $subscription --tags data-classification=synthetic-only not-production=true cost-center=procurement-synthetic owner=JoranBergfeld
   $identityName = "id-procurement-$stage-release"
-  $identity = az identity create --name $identityName --resource-group $group --location swedencentral --subscription $subscription | ConvertFrom-Json
+  $identity = az identity create --name $identityName --resource-group $group --location swedencentral --subscription $subscription --tags cost-center=procurement-synthetic owner=JoranBergfeld | ConvertFrom-Json
   az identity federated-credential create --name "github-$stage" --identity-name $identityName --resource-group $group --issuer 'https://token.actions.githubusercontent.com' --subject "repo:${repository}:environment:$stage" --audiences 'api://AzureADTokenExchange' --subscription $subscription
   # This repository issues immutable OIDC subjects (repo:Owner@id/name@id:...); trust the subject GitHub actually presents.
   $prefix = gh api "repos/$repository/actions/oidc/customization/sub" --jq .sub_claim_prefix
@@ -2349,11 +2569,11 @@ foreach ($stage in @('test', 'qualification', 'prod-sim')) {
 
 **SQL access boundary (#158).** The release and deployment identities have no
 SQL data-plane access, directly or indirectly. SQL, the runtime, migration and
-bootstrap identities, the SQL jobs and the officer-workspace app live only in
-the `-data` group. The release role cannot be assigned there. In its own group
+bootstrap identities, the SQL jobs, the officer-workspace app and its health
+probe live only in the `-data` group. The release role cannot be assigned there. In its own group
 it has no SQL, app, federated-credential, exec, auth-token, secret-listing or
 RBAC operations. Its identity-assignment and job rights reach only the journey
-identity, which is never a database user. Its RBAC Administrator grants are
+and opt-in cost identities, which are never database users. Its RBAC Administrator grants are
 limited to Key Vault Secrets User, Monitoring Metrics Publisher and AcrPull,
 none of which reach SQL. `tests/end-to-end/sql-access-boundary.test.mjs`
 checks these paths against the roles and the compiled templates. The release

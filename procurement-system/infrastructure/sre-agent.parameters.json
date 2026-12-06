@@ -2,6 +2,12 @@
   "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
   "contentVersion": "1.0.0.0",
   "parameters": {
+    "resourceGroupName": {
+      "value": "rg-procurement-sre-synthetic"
+    },
+    "agentName": {
+      "value": "sre-procurement-syn"
+    },
     "monitoredResourceGroups": {
       "value": [
         "rg-procurement-shared-synthetic",

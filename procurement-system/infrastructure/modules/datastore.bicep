@@ -14,8 +14,9 @@ param tags object
 
 // The standby name is region-scoped so moving the standby region never collides with a server name held elsewhere.
 var suffix = take(uniqueString(subscription().id, resourceGroup().id), 4)
-var secondaryServerName = empty(serverNameOverrides) ? '${namePrefix}-sby-${suffix}' : last(serverNameOverrides)
 var serverNames = empty(serverNameOverrides) ? map(range(0, length(locations)), i => '${namePrefix}-${i == 0 ? 'pri' : 'sby'}-${suffix}') : serverNameOverrides
+// ARM still resolves the inactive single-region secondary, so it must never share the primary database's ID.
+var secondaryServerName = length(locations) > 1 ? serverNames[length(locations) - 1] : '${namePrefix}-sby-${suffix}'
 var databaseName = 'procurement'
 var failoverGroupName = empty(failoverGroupNameOverride) ? '${namePrefix}-fog-${suffix}' : failoverGroupNameOverride
 

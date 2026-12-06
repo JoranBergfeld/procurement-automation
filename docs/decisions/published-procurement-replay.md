@@ -110,7 +110,7 @@ and legal authorities, their conditions and a validation date remain unknown.
   and [the synthetic business-case validation](business-case-validation.md).
 - `procurement-system/src/campaign/scenarios/tenders.ts`,
   `procurement-system/src/campaign/operations.ts`,
-  `procurement-system/src/officer-workspace/review-tenders.ts`,
+  `procurement-system/src/campaign/fixtures/review-tenders.ts`,
   `procurement-system/src/officer-workspace/reviews.ts` and
   `procurement-system/src/officer-workspace/award.ts`.
 - [Public-source assessment](../research/published-procurement-replay.md) and

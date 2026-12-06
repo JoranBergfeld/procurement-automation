@@ -1,5 +1,133 @@
 # Negotiation policy
 
+## 2026-12-06: documented assumptions replace legal review as the gate's basis
+
+**Status:** User-directed. Delegated implementation details are pending
+owner ratification. This is not a legal approval and records none.
+
+**Context.** The owner directed, relayed on #142: "Let's not count on any
+legal review to be done. Let's write our assumptions and not have it block
+our work." Until now the code and records treated a pending qualified legal
+review as the precondition for negotiation.
+
+**Decision.** Under `RHS-2026-11-v1`, negotiation in the synthetic workspace
+is permitted on the basis of the legal interpretations written down in the
+[assumptions record](../assumptions/negotiation-policy.md). Each is labelled
+"assumed in lieu of legal review — not legal approval". A legal review is no
+longer awaited before work proceeds. It remains pending, and nothing records
+it as given.
+
+Implementation decisions made under delegation:
+
+1. **Switchable by configuration.** `NEGOTIATION_LEGAL_BASIS` selects the
+   basis. `documented-assumptions` (the default) permits negotiation under the
+   rules. `disabled` blocks every position. Any other value, including an empty
+   string, is treated as `unrecognised` and blocks. No value asserts a legal
+   approval.
+2. **Recorded in policy evidence.** The negotiation evidence shows the
+   current `legal_basis`: mode, configured value, label, assumptions record,
+   `legal_review: pending` and `approval: null`. Every sent position and every
+   blocked attempt stores the basis in force at that moment. The stored
+   policy keeps `review_status: synthetic-policy-pending-legal-review` and
+   positions keep `legal_status` with that value, because the review is in
+   fact still pending. Keeping the stored rules unchanged also avoids
+   invalidating existing envelopes.
+3. **Non-synthetic data stays blocked, for a different reason.** The rule
+   set now blocks non-synthetic use with "non-synthetic data handling is not
+   supported". That boundary belongs to the runtime data-handling controls,
+   which refuse any mode other than `synthetic-only`, not to legal review.
+4. **Uncovered procedures stay blocked as outside the assumptions.**
+   Procedures marked `pending-review` were not analysed well enough to write
+   an assumption (research §15 item 14). The gate reports them as "not covered
+   by the documented assumptions". Covering one needs a new assumption and a
+   new rule version, not a legal sign-off.
+
+**Consequences.** Work on negotiation is no longer blocked by #192.
+Negotiation still needs every recorded fact, buyer rule and envelope check
+it needed before. If an assumption is shown to be wrong, set
+`NEGOTIATION_LEGAL_BASIS=disabled` and amend the rules. Real-procurement use
+still requires the data-handling controls to change, and a legal review is
+still advisable before that.
+
+## 2026-12-06: live versioned rules for #142
+
+**Status:** Synthetic implementation under delegation, pending owner
+ratification. Its legal-review precondition is superseded by the decision
+above. This is not permission for real procurement. Owner follow-ups are
+tracked in
+[#192](https://github.com/JoranBergfeld/procurement-automation/issues/192).
+
+The rule set in
+`procurement-system/src/officer-workspace/negotiation-rules.ts` records the
+researched procedure classifications, source citations, conditions and period
+information as versioned data. The live routes and Buyer agent consume the
+same `RHS-2026-11-v1` version. It evaluates ordinary supplies, services and
+works against the recorded 2026 threshold bands, requires buyer and published
+term restrictions, and models a multi-term envelope including price. Price
+has no law-derived numeric cap in this model; each case supplies its own
+commercial bounds. Amendments may remove terms or narrow bounds, not add terms,
+widen bounds or change their meaning.
+
+### Integration decisions and consequences
+
+- **One authoritative version.** The gate verifies the stored version's rules
+  and metadata against the compiled version. Editing a database review flag
+  cannot establish legal approval. No fixture identifier selects rules.
+- **Explicit, locked context.** An authorized case creator or recorded officer
+  grant can record procedure start, ordinary contract kind, buyer type,
+  estimated net EUR value, tender deadline, a versioned holiday calendar,
+  buyer restrictions, published terms and their definitions. The server derives
+  synthetic mode and final-offer closure; requests cannot assert them.
+  Officer-recorded facts are not independent legal verification.
+- **Generic cases.** Runtime-created cases use the same gate as fixtures.
+  Synthetic case membership, officer/auditor grants and compatibility receipts
+  live in `src/campaign/fixtures/negotiation.ts`, outside the rule engine.
+  Broader fixture decoupling remains #146's scope; autonomy policy remains #143's.
+- **Backward-compatible receipts, not rules.** The approved NEG-001/NEG-002
+  `SIM-NEG-001`/`SYS-001` and `SIM-NEG-002`/`SYS-002` basis identifiers remain
+  receipt aliases explicitly mapped to `RHS-2026-11-v1`. New positions and
+  blocked attempts separately record `governing_rules_version`; runtime cases
+  without an alias expose the canonical legal source and version. The approved
+  oracle contracts are unchanged and no new approval is claimed.
+- **Conservative periods.** The synthetic tender floor excludes the recorded
+  start day, adds 15 calendar days (supplies/services) or 25 (works), and rolls
+  the last day forward over weekends and supplied holidays. Negotiation waits
+  until the recorded tender deadline. A separate helper holds seven working
+  days after notification through the end of the last working day. It does not
+  authorize award or signature and is not wired to those routes.
+- **No inferred migration.** Additive nullable columns preserve historical
+  records. Context-less records block; an officer can record missing context
+  once. Historical envelopes on old policy versions or without term semantics
+  remain blocked, and cannot be silently relabelled by a narrowing amendment.
+  Recovery of such envelopes needs a separately reviewed migration. Existing
+  receipts are retained without claiming a newly governing version.
+- **Public term semantics, private limits.** Labels, units and baselines are
+  officer-recorded definitions, never model-supplied text. An amendment cannot
+  change their meaning or baseline. Suppliers receive only a deterministic
+  proposal, equally distributed; buyer bounds stay internal. Exact-output and
+  message-hash approval and send-time revalidation remain mandatory.
+
+The rules block all non-synthetic use, all unreviewed procedures, unknown
+legal versions and missing facts. Framework and DPS call-off bargaining is
+prohibited; an electronic auction is a separate, unimplemented mechanism.
+The threshold data is restricted to the researched 1 November–31 December
+2026 RHS edition. Social/special services, utilities, defence, concessions,
+transitional procedures and later editions are not assessed by the threshold
+calculator. Period counting, calendar authority, exceptions and transitional
+treatment remain unverified despite the conservative synthetic calculations.
+Term classification, published conditions and buyer rules require reliable
+evidence; an officer's assertion alone is not legal verification.
+
+Sources: [#142](https://github.com/JoranBergfeld/procurement-automation/issues/142),
+[#11](https://github.com/JoranBergfeld/procurement-automation/issues/11),
+[#56](https://github.com/JoranBergfeld/procurement-automation/issues/56), the
+research and the official legal text cited below.
+
+## Historical 2026-12-05 policy and fixture implementation
+
+The following records the earlier implementation. Its single-term bounds and
+fixture-selected policy versions are superseded by the integration above.
+
 **Status:** Synthetic-implementation policy, decided 2026-12-05 under the
 repository owner's delegation. It is pending qualified legal review. It is not
 legal advice, not a compliance determination and not authorisation to
@@ -155,9 +283,11 @@ These were made within the delegated scope to deliver the decision above.
   an officer asks for.
 - Extending negotiation to another procedure type, another term or free-text
   messages needs a new decision here and a new policy version.
-- Nothing here makes real negotiation lawful. Before any non-synthetic use a
-  qualified lawyer must review the rules and the
-  [assumptions](../assumptions/negotiation-policy.md).
+- Nothing here makes real negotiation lawful. Non-synthetic use is blocked by
+  the data-handling controls. A qualified legal review of the rules and the
+  [assumptions](../assumptions/negotiation-policy.md) is advisable before that
+  boundary changes; it no longer gates the synthetic work (see the top
+  section).
 
 ## Open questions
 

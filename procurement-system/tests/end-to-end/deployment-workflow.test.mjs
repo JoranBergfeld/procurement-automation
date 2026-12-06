@@ -255,7 +255,7 @@ test("shared resources use a signed bundle, an owner-reviewed plan, and a distin
       assert.match(job.steps[verification].run, new RegExp(constraint));
     }
   }
-  assert.deepEqual(release.jobs["shared-deploy"].needs, ["shared-plan"]);
+  assert.deepEqual(release.jobs["shared-deploy"].needs, ["shared-plan", "shared-retire"]);
   assert.equal(release.jobs["shared-plan"].outputs.preview_client_id, "${{ steps.identity.outputs.client_id }}");
   const identityGuard = release.jobs["shared-deploy"].steps.findIndex((step) =>
     step.name === "Require separate preview and deployment identities");
@@ -275,6 +275,38 @@ test("shared deployment rejects matching or invalid Azure client IDs", () => {
   ]) {
     const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", guard], {
       encoding: "utf8", env: { ...process.env, PREVIEW_CLIENT_ID: preview, DEPLOY_CLIENT_ID: candidate },
+    });
+    assert.equal(result.status, expected, result.stderr || result.error?.message);
+  }
+});
+
+test("non-EU model deletion has its own owner-gated identity and precedes shared deployment", () => {
+  const release = workflow("attested-promotion");
+  const plan = release.jobs["shared-plan"];
+  assert.equal(plan.outputs.retirements_pending, "${{ steps.retirements.outputs.pending }}");
+  const preflight = release.jobs["shared-retirement-preflight"];
+  assert.equal(preflight.if, "needs.shared-plan.outputs.retirements_pending == 'true'");
+  for (const rule of [/environment=shared-retirement/, /can_admins_bypass == false/, /\.reviewers \| length == 1/,
+    /\.\[0\]\.name == "main"/]) assert.match(preflight.steps[0].run, rule);
+  const retire = release.jobs["shared-retire"];
+  assert.deepEqual(retire.needs, ["shared-plan", "shared-retirement-preflight"]);
+  assert.equal(retire.environment, "shared-retirement");
+  assert.deepEqual(retire.permissions, { contents: "read", "id-token": "write", attestations: "read" });
+  const index = (predicate) => retire.steps.findIndex(predicate);
+  const verification = index((step) => step.name === "Verify the exact bundle and its release signer");
+  const guard = index((step) => step.name === "Require separate preview and deletion identities");
+  const login = index((step) => step.uses?.startsWith("azure/login@"));
+  assert.ok(verification >= 0 && verification < guard && guard < login);
+  assert.match(retire.steps.at(-1).run, /shared-resources\.mjs" retire[\s\S]*--approved-plan/);
+  const deploy = release.jobs["shared-deploy"];
+  assert.match(deploy.if, /retirements_pending == 'false' \|\| needs\.shared-retire\.result == 'success'/);
+
+  const deployGuard = deploy.steps.find((step) => step.name === "Require separate preview and deployment identities").run;
+  const [preview, retirer, deployer] = ["a", "b", "c"].map((c) => `${c.repeat(8)}-${c.repeat(4)}-${c.repeat(4)}-${c.repeat(4)}-${c.repeat(12)}`);
+  for (const [retireId, expected] of [["", 0], [retirer, 0], [deployer, 1], [deployer.toUpperCase(), 1]]) {
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", deployGuard], {
+      encoding: "utf8",
+      env: { ...process.env, PREVIEW_CLIENT_ID: preview, RETIRE_CLIENT_ID: retireId, DEPLOY_CLIENT_ID: deployer },
     });
     assert.equal(result.status, expected, result.stderr || result.error?.message);
   }

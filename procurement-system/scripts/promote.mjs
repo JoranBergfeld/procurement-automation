@@ -2,6 +2,7 @@
 import { appendFileSync } from "node:fs";
 import { promote, PROMOTION_ORDER, PROMOTION_SIGNER_WORKFLOW, PROMOTION_STAGES, parseImageReference } from "../src/deployment/promotion.ts";
 import { args, clock, confirmSubscription, fail, runner } from "./cli.mjs";
+import { environmentResourceGroup } from "./environment-resources.mjs";
 
 const options = args({ image: { type: "string" }, "agent-version": { type: "string" }, environments: { type: "string", default: PROMOTION_ORDER.join(",") }, ledger: { type: "string", default: "promotion-ledger.jsonl" }, stages: { type: "string", default: PROMOTION_STAGES.join(",") }, "release-resource-group": { type: "string" } });
 
@@ -10,7 +11,7 @@ const options = args({ image: { type: "string" }, "agent-version": { type: "stri
 const planRunner = async (command, commandArgs) => {
   process.stdout.write(`[dry-run] ${command} ${commandArgs.join(" ")}\n`);
   const environment = commandArgs[commandArgs.indexOf("-e") + 1];
-  if (commandArgs.includes("get-values")) return { exitCode: 0, stdout: JSON.stringify({ AZURE_RESOURCE_GROUP: `rg-procurement-${environment}-synthetic`, RELEASE_IMAGE: options.image }), stderr: "" };
+  if (commandArgs.includes("get-values")) return { exitCode: 0, stdout: JSON.stringify({ AZURE_RESOURCE_GROUP: `<${environment}-resource-group>`, RELEASE_IMAGE: options.image }), stderr: "" };
   if (commandArgs[0] === "deployment") return { exitCode: 0, stdout: JSON.stringify({ properties: { outputs: Object.fromEntries(Object.entries({ RELEASE_IMAGE: options.image, SQL_BOOTSTRAP_JOB_NAME: "<bootstrap-job>", SQL_MIGRATION_JOB_NAME: "<migration-job>", SQL_RUNTIME_PROBE_JOB_NAME: "<runtime-probe-job>", SQL_MIGRATION_PROBE_JOB_NAME: "<migration-probe-job>", JOURNEY_JOB_NAME: "<journey-job>" }).map(([k, value]) => [k, { value }])) } }), stderr: "" };
   if (commandArgs.includes("start")) return { exitCode: 0, stdout: JSON.stringify({ name: "<execution>" }), stderr: "" };
   if (commandArgs.includes("execution")) return { exitCode: 0, stdout: JSON.stringify({ properties: { status: "Succeeded" } }), stderr: "" };
@@ -22,13 +23,13 @@ try {
   if (!options["agent-version"]) throw new Error("--agent-version is required");
   const environments = options.environments.split(",");
   const stages = options.stages.split(",");
-  const releaseResourceGroup = options["release-resource-group"] || (stages.includes("release") ? undefined : `rg-procurement-${environments[0]}-synthetic`);
+  const releaseResourceGroup = options["release-resource-group"] || (stages.includes("release") ? undefined : environmentResourceGroup(environments[0], options.subscription));
   if (!options.execute) {
     await promote({ image: options.image, agentVersion: options["agent-version"], subscriptionId: options.subscription ?? "<subscription-id>", environments, stages, releaseResourceGroup, runner: planRunner, clock, record: () => {}, signerWorkflow: PROMOTION_SIGNER_WORKFLOW });
     process.stdout.write("Dry run only: nothing executed, no evidence recorded. Re-run with --execute --subscription <id> after approval.\n");
   } else {
     await confirmSubscription(options.subscription);
-    const result = await promote({ image: options.image, agentVersion: options["agent-version"], subscriptionId: options.subscription, environments, stages, releaseResourceGroup: options["release-resource-group"], runner, clock, record: (r) => appendFileSync(options.ledger, `${JSON.stringify(r)}\n`), signerWorkflow: PROMOTION_SIGNER_WORKFLOW });
+    const result = await promote({ image: options.image, agentVersion: options["agent-version"], subscriptionId: options.subscription, environments, stages, releaseResourceGroup, runner, clock, record: (r) => appendFileSync(options.ledger, `${JSON.stringify(r)}\n`), signerWorkflow: PROMOTION_SIGNER_WORKFLOW });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     if (result.status !== "promoted") process.exit(1);
   }

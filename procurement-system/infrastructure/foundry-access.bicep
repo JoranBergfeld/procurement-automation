@@ -2,7 +2,7 @@
 // The runtime identity calls inference for the government agents; the journey identity calls it for the
 // model-driven synthetic actors of the campaign; the release (CI) identity calls it for the campaign's ci-local
 // profile, where the product and the actors run on the runner. Entra only: there are no keys to distribute.
-//   az deployment group create --subscription <id> --resource-group rg-procurement-foundry-synthetic \
+//   az deployment group create --subscription <id> --resource-group <foundry-resource-group> \
 //     --template-file infrastructure/foundry-access.bicep
 targetScope = 'resourceGroup'
 

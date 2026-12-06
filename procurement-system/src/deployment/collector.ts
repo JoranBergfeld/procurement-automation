@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { CommandRunner, PromotionRecord } from "./promotion.ts";
 import type { MigrationRun, ObservedDatastore, ObservedEnvironment, ObservedRegion, SqlProbe } from "./observer.ts";
 import type { MigrationStatement } from "../storage/migrations.ts";
+import { durableSqlStorage } from "../storage/workspace.ts";
 
 type ArmApp = {
   name: string;
@@ -34,11 +35,11 @@ export type CollectedEnvironment = ObservedEnvironment & { error?: string };
 
 const normalize = (location: string) => location.toLowerCase().replace(/\s+/g, "");
 
-// Read-only: every call is an az list/show, scoped to one of the environment's resource groups and an explicit subscription.
+// Read-only: every call is an az list/show, scoped to the environment's release group or its -data group and an explicit subscription.
 // The release scope holds the networks, vaults, workspaces and release identity; the owner-gated data scope holds the
 // officer workspaces, the SQL-capable identities and the storage jobs.
-export async function collectEnvironment(input: { runner: CommandRunner; subscriptionId: string; environment: string }): Promise<CollectedEnvironment> {
-  const releaseGroup = `rg-procurement-${input.environment}-synthetic`;
+export async function collectEnvironment(input: { runner: CommandRunner; subscriptionId: string; environment: string; resourceGroup: string }): Promise<CollectedEnvironment> {
+  const releaseGroup = input.resourceGroup;
   const groups = { release: releaseGroup, data: `${releaseGroup}-data` };
   const read = async <T>(args: string[], group: keyof typeof groups = "release"): Promise<T> => {
     const result = await input.runner("az", [...args, "--resource-group", groups[group], "--subscription", input.subscriptionId, "--output", "json"]);
@@ -79,7 +80,7 @@ export async function collectEnvironment(input: { runner: CommandRunner; subscri
     }
     regions.sort((a, b) => (a.role === "primary" ? -1 : b.role === "primary" ? 1 : 0));
     let datastore: ObservedDatastore | undefined;
-    if (regions.some((region) => region.runtime_env.WORKSPACE_STORAGE === "azure-sql-checkpoint")) {
+    if (regions.some((region) => durableSqlStorage(region.runtime_env))) {
       datastore = {};
       let jobList: Promise<StoreJob[]> | undefined;
       const jobs = () => (jobList ??= read<StoreJob[]>(["containerapp", "job", "list"], "data"));

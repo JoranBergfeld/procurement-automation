@@ -61,6 +61,65 @@ class XRoadSdkTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT verification FROM a2a_sdk_exchanges ORDER BY rowid DESC LIMIT 1")
                              .fetchone()[0], "invalid-signature")
 
+    def test_every_sdk_message_path_signs_requests_and_rejects_unsigned_answers(self):
+        supplier_key = serialization.load_pem_private_key(Path(CONFIG["signingKeyFile"]).read_bytes(), None).public_key()
+        sent = []
+
+        class Connection:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def request(self, method, path, body, headers):
+                header, payload, signature = body.decode().split(".")
+                supplier_key.verify(base64.urlsafe_b64decode(signature + "=="), f"{header}.{payload}".encode())
+                claims = json.loads(base64.urlsafe_b64decode(payload + "=="))
+                self_outer.assertEqual(method, "POST")
+                self_outer.assertEqual(path, f"/r1/{CONFIG['serviceId']}/rpc")
+                self_outer.assertEqual(headers["Content-Type"], "application/jose")
+                self_outer.assertEqual(claims["iss"], CONFIG["clientId"])
+                self_outer.assertEqual(claims["sub"], CONFIG["agentId"])
+                self_outer.assertEqual(claims["aud"], CONFIG["serviceId"])
+                sent.append(claims["rpc"])
+
+            def getresponse(self):
+                class Response:
+                    status = 200
+
+                    def read(self, limit):
+                        return b'{"jsonrpc":"2.0","result":{"task":{}}}'
+
+                return Response()
+
+            def close(self):
+                pass
+
+        self_outer = self
+        client = self.client(receipt_db=CONFIG["receiptDb"] + ".unsigned-paths")
+        calls = [
+            ("agent card", lambda: client.agent_card()),
+            ("task", lambda: client.get_task(str(uuid.uuid4()))),
+            ("message", lambda: client.send_message("SYN-LIMIT-001", "clarification.list", {})),
+            ("question", lambda: client.ask_question("SYN-LIMIT-001", "SYNTHETIC question")),
+            ("clarifications", lambda: client.read_clarifications("SYN-LIMIT-001")),
+            ("negotiation", lambda: client.read_negotiation("SYN-LIMIT-001")),
+            ("offer", lambda: client.submit_offer(
+                "SYN-LIMIT-001", action_id="sdk-signing-path", offer_version="offer-v1", amount_eur=1,
+                evidence_ids=["evidence-v1"], confidential_content="SYNTHETIC offer",
+            )),
+        ]
+        with patch("procurement_supplier_sdk.xroad.http.client.HTTPSConnection", Connection):
+            for name, call in calls:
+                with self.subTest(path=name):
+                    with self.assertRaisesRegex(XRoadVerificationError, "unsigned-or-malformed"):
+                        call()
+        self.assertEqual(len(sent), len(calls), "there must be no unsigned retry or fallback")
+        with sqlite3.connect(CONFIG["receiptDb"] + ".unsigned-paths") as db:
+            for request in sent:
+                row = db.execute("SELECT response_jws, verification FROM a2a_sdk_exchanges WHERE request_id = ?",
+                                 (request["id"],)).fetchone()
+                self.assertEqual(row[1], "unsigned-or-malformed")
+                self.assertIn('"jsonrpc"', row[0])
+
     def test_signed_response_replay_is_rejected_even_when_bound_to_the_new_request(self):
         client = self.client()
         private_key = serialization.load_pem_private_key(Path(CONFIG["serverPrivateKeyFile"]).read_bytes(), None)

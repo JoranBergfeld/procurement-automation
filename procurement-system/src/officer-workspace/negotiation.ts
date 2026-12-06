@@ -3,105 +3,103 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
 import { escalationAuditEvidence, raisePolicyEscalation } from "./escalation.ts";
+import {
+  evaluateNegotiation, evaluatePosition, minimumTenderDate, negotiationRules, validateEnvelope,
+  type Envelope, type RuleFacts,
+} from "./negotiation-rules.ts";
 
 // Synthetic negotiation policy: system-level rules, case facts, the case negotiation envelope and the deterministic
 // gate every negotiation position passes. See docs/decisions/negotiation-policy.md. Nothing here is legal advice
-// or authority for a real procurement; the rules await qualified legal review.
+// or authority for a real procurement. Negotiation rests on documented assumptions made in lieu of a legal review
+// (docs/assumptions/negotiation-policy.md); qualified legal review is still pending and is never recorded as given.
 
 type Row = Record<string, any>;
-type SourcedRule = { source: string; reading: "checked-text" | "interpretation" };
 type TermRule = { label: string; unit: string; minimum: number; maximum: number };
-type NegotiationRules = {
-  permitted_procedures: ({ procedure: string; condition: string } & SourcedRule)[];
-  prohibited_procedures: ({ procedure: string } & SourcedRule)[];
-  non_negotiable_subjects: ({ subject: string } & SourcedRule)[];
-  conduct: ({ rule: string } & SourcedRule)[];
-  negotiable_terms: Record<string, TermRule>;
-};
 type NegotiationPolicy = {
   policy_version: string; policy_source: string; effective_from: string;
-  decision_record: string; legal_text: string; review_status: string; rules: NegotiationRules;
+  decision_record: string; legal_text: string; review_status: string; rules: typeof negotiationRules;
 };
-type EnvelopeTerm = { baseline: number; minimum: number; maximum: number };
 
 export type NegotiationBasis = { source: string | null; system_version: string | null; case_version: string | null };
 export type NegotiationRequest = { term: string; value: number; caseVersion: string };
 export type NegotiationBlock = { allowed: false; reason: string; detail: string; basis: NegotiationBasis };
 export type NegotiationCheck =
-  | { allowed: true; basis: NegotiationBasis; effectiveFrom: string; term: TermRule; baseline: number }
+  | { allowed: true; basis: NegotiationBasis; rulesVersion: string; effectiveFrom: string; term: TermRule; baseline: number }
   | NegotiationBlock;
 
 export const NEGOTIATION_POSITION_ACTION = "propose-negotiation-position";
 // One scope item, in the words a reviewer reads in the queue: the blocked step and whatever depends on it.
 const NEGOTIATION_SCOPE = ["proposed negotiation and dependent work"];
 const LEGAL_STATUS = "synthetic-policy-pending-legal-review";
-export const negotiationCasePattern = "(SYN-LIMIT-00[12]|SYN-NEG-10[123])";
+const ASSUMED_BASIS = "documented-assumptions";
+export const LEGAL_BASIS_LABEL = "assumed in lieu of legal review — not legal approval";
+
+export type NegotiationLegalBasis = {
+  mode: "documented-assumptions" | "disabled" | "unrecognised"; configured: string; label: string | null;
+  assumptions_record: string | null; legal_review: "pending"; approval: null;
+};
+
+// Which basis permits negotiation under the rule set, from NEGOTIATION_LEGAL_BASIS. Only the documented assumptions
+// permit it; "disabled" or any other value blocks. There is deliberately no setting that asserts a legal approval.
+export function negotiationLegalBasis(env: NodeJS.ProcessEnv = process.env): NegotiationLegalBasis {
+  const configured = env.NEGOTIATION_LEGAL_BASIS ?? ASSUMED_BASIS;
+  const assumed = configured === ASSUMED_BASIS;
+  return {
+    mode: assumed ? ASSUMED_BASIS : configured === "disabled" ? "disabled" : "unrecognised", configured,
+    label: assumed ? LEGAL_BASIS_LABEL : null, assumptions_record: assumed ? "docs/assumptions/negotiation-policy.md" : null,
+    legal_review: "pending", approval: null,
+  };
+}
+
+export const negotiationCasePattern = "([A-Za-z0-9-]{1,100})";
 const casePattern = negotiationCasePattern;
-const procedureTypes = [
-  "simple-procedure", "open-procedure", "restricted-procedure", "competitive-procedure-with-negotiation",
-  "competitive-dialogue", "innovation-partnership", "negotiated-procedure-without-prior-publication",
-  "framework-call-off", "dynamic-purchasing-call-off",
-];
+const procedureTypes = Object.keys(negotiationRules.procedures);
 
-// Rules shared by every policy version below. Citations are to the Estonian Public Procurement Act (RHS),
-// Riigi Teataja redaktsioon 103072026007. "interpretation" marks safeguards borrowed from §§ 70-71, which § 125
-// does not itself import; they are applied here as the stricter reading until legal review.
-const rules: NegotiationRules = {
-  permitted_procedures: [{
-    procedure: "simple-procedure",
-    condition: "the published procurement documents state the possibility and the conditions of negotiation",
-    source: "RHS § 125(6)", reading: "checked-text",
-  }],
-  prohibited_procedures: [
-    { procedure: "open-procedure", source: "RHS § 52(4)", reading: "checked-text" },
-    { procedure: "restricted-procedure", source: "RHS § 56(2)", reading: "checked-text" },
-  ],
-  non_negotiable_subjects: [
-    { subject: "minimum-requirements", source: "RHS § 70(2), applied to § 125 by analogy", reading: "interpretation" },
-    { subject: "award-criteria", source: "RHS § 70(2), applied to § 125 by analogy", reading: "interpretation" },
-    { subject: "final-offers", source: "RHS § 71(1), applied to § 125 by analogy", reading: "interpretation" },
-  ],
-  conduct: [
-    { rule: "every position is sent identically to every eligible supplier", source: "RHS § 3(1), § 70(5) by analogy", reading: "interpretation" },
-    { rule: "no disclosure of another supplier's information or of confidential buyer limits", source: "RHS § 70(5) by analogy", reading: "interpretation" },
-    { rule: "every position stays inside the recorded case envelope", source: "docs/decisions/negotiation-policy.md", reading: "interpretation" },
-    { rule: "an agent proposes only; a human approves the exact message, and no agent accepts terms or awards", source: "docs/decisions/negotiation-policy.md", reading: "interpretation" },
-  ],
-  negotiable_terms: {
-    "delivery-adjustment-units": { label: "delivery adjustment", unit: "units", minimum: 90, maximum: 120 },
-  },
-};
+export function negotiationCaseReferences(db: DatabaseSync, user: string): string[] {
+  return (db.prepare("SELECT reference FROM cases ORDER BY reference").all() as { reference: string }[])
+    .filter((row) => negotiationOfficerAllowed(db, user, row.reference)).map((row) => row.reference);
+}
 
-const policies: NegotiationPolicy[] = [
-  { policy_version: "SYS-001", policy_source: "SIM-NEG-001" },
-  { policy_version: "SYS-002", policy_source: "SIM-NEG-002" },
-].map((policy) => ({
-  ...policy, effective_from: "2026-12-05", decision_record: "docs/decisions/negotiation-policy.md",
-  legal_text: "https://www.riigiteataja.ee/akt/103072026007", review_status: LEGAL_STATUS, rules,
-}));
+export function negotiationOfficerAllowed(db: DatabaseSync, user: string | undefined, reference: string): boolean {
+  if (!user || supplierIdentity(db, user)?.kind === "agent") return false;
+  return !!db.prepare(`SELECT 1 FROM cases c WHERE c.reference = ? AND
+    (c.creator = ? AND c.authorized_at_action = 1 OR EXISTS
+    (SELECT 1 FROM negotiation_case_access a WHERE a.case_reference = c.reference AND a.identity = ? AND a.role = 'officer'))`)
+    .get(reference, user, user);
+}
 
-// Each synthetic case is governed by one system policy version; a case cannot choose or change it.
-const cases: Record<string, { policy: string; auditor: string }> = {
-  "SYN-LIMIT-001": { policy: "SYS-001", auditor: "auditor-limit-001" },
-  "SYN-LIMIT-002": { policy: "SYS-002", auditor: "auditor-limit-002" },
-  "SYN-NEG-101": { policy: "SYS-002", auditor: "auditor-negotiation" },
-  "SYN-NEG-102": { policy: "SYS-002", auditor: "auditor-negotiation" },
-  "SYN-NEG-103": { policy: "SYS-002", auditor: "auditor-negotiation" },
-};
-
-export const negotiationCaseReferences = Object.keys(cases);
+function negotiationAuditorAllowed(db: DatabaseSync, user: string, reference: string): boolean {
+  return !!db.prepare("SELECT 1 FROM negotiation_case_access WHERE case_reference = ? AND identity = ? AND role = 'auditor'")
+    .get(reference, user);
+}
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 const today = () => new Date().toISOString().slice(0, 10);
 
 function policyFor(db: DatabaseSync, caseReference: string): NegotiationPolicy | undefined {
+  if (!db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(caseReference)) return undefined;
   const row = db.prepare("SELECT * FROM negotiation_policies WHERE policy_version = ?")
-    .get(cases[caseReference]?.policy ?? "") as Row | undefined;
-  return row && {
+    .get(negotiationRules.version) as Row | undefined;
+  if (!row || row.rules_json !== JSON.stringify(negotiationRules) || row.review_status !== LEGAL_STATUS ||
+      row.policy_source !== "RHS-103072026007" || row.effective_from !== negotiationRules.validFrom ||
+      row.legal_text !== negotiationRules.legalText || row.decision_record !== "docs/decisions/negotiation-policy.md") return undefined;
+  return {
     policy_version: row.policy_version, policy_source: row.policy_source, effective_from: row.effective_from,
     decision_record: row.decision_record, legal_text: row.legal_text, review_status: row.review_status,
-    rules: JSON.parse(row.rules_json) as NegotiationRules,
+    rules: negotiationRules,
   };
+}
+
+function recordedRuleFacts(db: DatabaseSync, reference: string): RuleFacts | undefined {
+  const row = db.prepare("SELECT * FROM negotiation_case_facts WHERE case_reference = ?").get(reference) as Row | undefined;
+  if (!row?.rule_context_json) return undefined;
+  const context = parseRuleContext(new URLSearchParams({ rule_context: row.rule_context_json }));
+  if (!context) return undefined;
+  return { ...context, procedure: row.procedure_type, documentsPublished: row.documents_published === 1,
+    negotiationAnnounced: !!row.negotiation_conditions, conditions: row.negotiation_conditions,
+    synthetic: (process.env.DATA_HANDLING_MODE ?? "synthetic-only") === "synthetic-only" &&
+      (process.env.SYNTHETIC_ONLY === undefined || process.env.SYNTHETIC_ONLY === "true"),
+    finalOffersInvited: !!db.prepare("SELECT 1 FROM negotiation_closures WHERE case_reference = ?").get(reference) };
 }
 
 function currentEnvelope(db: DatabaseSync, caseReference: string): Row | undefined {
@@ -109,33 +107,51 @@ function currentEnvelope(db: DatabaseSync, caseReference: string): Row | undefin
     .get(caseReference) as Row | undefined;
 }
 
+// Legacy fixture identifiers are receipt aliases only. They cannot select, supply or waive the governing rules.
+function policyBasis(db: DatabaseSync, reference: string, policy: NegotiationPolicy | undefined, envelope: Row | undefined): NegotiationBasis {
+  const alias = policy && db.prepare("SELECT source, system_version FROM negotiation_basis_aliases WHERE case_reference = ? AND rules_version = ?")
+    .get(reference, policy.policy_version) as { source: string; system_version: string } | undefined;
+  return { source: alias?.source ?? policy?.policy_source ?? null, system_version: alias?.system_version ?? policy?.policy_version ?? null,
+    case_version: envelope?.version ?? null };
+}
+
 // The deterministic gate. It reads only recorded facts: never a model output, a request field or earlier research.
 // Anything missing or uncertain resolves to a block.
 function negotiationPermission(db: DatabaseSync, caseReference: string):
-  NegotiationBlock | { allowed: true; basis: NegotiationBasis; policy: NegotiationPolicy; envelope: Row } {
+  NegotiationBlock | { allowed: true; basis: NegotiationBasis; policy: NegotiationPolicy; envelope: Row; facts: RuleFacts } {
   const policy = policyFor(db, caseReference);
   const envelope = currentEnvelope(db, caseReference);
-  const basis: NegotiationBasis = {
-    source: policy?.policy_source ?? null, system_version: policy?.policy_version ?? null,
-    case_version: envelope?.version ?? null,
-  };
+  const basis = policyBasis(db, caseReference, policy, envelope);
   const block = (reason: string, detail: string): NegotiationBlock => ({ allowed: false, reason, detail, basis });
   const unverified = (detail: string) => block("unverified negotiation permission", detail);
+  const legalBasis = negotiationLegalBasis();
+  if (legalBasis.mode !== ASSUMED_BASIS) {
+    return unverified(`negotiation legal basis is ${legalBasis.mode} by configuration (NEGOTIATION_LEGAL_BASIS)`);
+  }
   if (!policy || policy.effective_from > today()) return unverified("no effective system negotiation policy applies to this case");
   const facts = db.prepare("SELECT * FROM negotiation_case_facts WHERE case_reference = ?").get(caseReference) as Row | undefined;
   if (!facts) return unverified("procedure type and publication state are not recorded");
-  const prohibited = policy.rules.prohibited_procedures.find((rule) => rule.procedure === facts.procedure_type);
-  if (prohibited) return block("negotiation prohibited in this procedure", `${facts.procedure_type}: ${prohibited.source}`);
-  if (!policy.rules.permitted_procedures.some((rule) => rule.procedure === facts.procedure_type)) {
-    return unverified(`no decision covers negotiation in ${facts.procedure_type}`);
+  const procedure = Object.hasOwn(policy.rules.procedures, facts.procedure_type)
+    ? policy.rules.procedures[facts.procedure_type as keyof typeof policy.rules.procedures] : undefined;
+  if (procedure?.disposition === "prohibited") {
+    return block("negotiation prohibited in this procedure", `${facts.procedure_type}: ${procedure.source}`);
   }
-  if (!facts.documents_published) return unverified("the procurement documents are not published");
-  if (!facts.negotiation_conditions) return unverified("the published documents do not state the possibility and conditions of negotiation");
-  if (db.prepare("SELECT 1 FROM negotiation_closures WHERE case_reference = ?").get(caseReference)) {
+  if (!procedure || procedure.disposition === "pending-review") {
+    return unverified(procedure ? `not covered by the documented assumptions: ${procedure.reason}` : "unknown procedure");
+  }
+  const context = recordedRuleFacts(db, caseReference);
+  if (!context) return unverified("value, buyer rules, calendar and published terms are not recorded");
+  if (context.finalOffersInvited) {
     return block("final offers are not negotiated", "negotiation is closed and final offers were invited");
   }
+  const permission = evaluateNegotiation(context);
+  if (!permission.allowed) return unverified(permission.reason);
+  if (context.tenderDeadline > today()) return unverified("the recorded tender deadline has not passed");
   if (!envelope || envelope.status !== "published") return block("missing negotiation envelope", "no negotiation envelope is recorded for this case");
-  return { allowed: true, basis, policy, envelope };
+  if (envelope.policy_version !== policy.policy_version) return unverified("the envelope belongs to a superseded policy; a new envelope is required");
+  const valid = validateEnvelope(context, JSON.parse(envelope.terms_json) as Envelope);
+  if (!valid.allowed) return unverified(valid.reason);
+  return { allowed: true, basis, policy, envelope, facts: context };
 }
 
 // Whether negotiation is permitted on the case at all, before any position is drafted.
@@ -147,23 +163,21 @@ export function checkNegotiationPermission(db: DatabaseSync, caseReference: stri
 export function checkNegotiation(db: DatabaseSync, caseReference: string, request: NegotiationRequest): NegotiationCheck {
   const permission = negotiationPermission(db, caseReference);
   if (!permission.allowed) return permission;
-  const { policy, envelope, basis } = permission;
+  const { policy, envelope, basis, facts } = permission;
   const block = (reason: string, detail: string): NegotiationBlock => ({ allowed: false, reason, detail, basis });
-  if (policy.rules.non_negotiable_subjects.some((rule) => rule.subject === request.term)) {
+  if (["minimum-requirements", "award-criteria", "final-offers"].includes(request.term)) {
     return block("term is not negotiable", `${request.term} is not negotiable under ${policy.policy_version}`);
   }
-  const systemTerm = policy.rules.negotiable_terms[request.term];
-  const caseTerm = (JSON.parse(envelope.terms_json) as Record<string, EnvelopeTerm>)[request.term];
-  if (!systemTerm || !caseTerm) return block("term outside negotiation envelope", `${request.term} is not in the recorded envelope`);
+  const terms = JSON.parse(envelope.terms_json) as Envelope;
+  const caseTerm = Object.hasOwn(terms, request.term) ? terms[request.term] : undefined;
+  if (!caseTerm) return block("term outside negotiation envelope", `${request.term} is not in the recorded envelope`);
   if (request.caseVersion !== envelope.version) return block("stale negotiation envelope version", `current version is ${envelope.version}`);
   if (!Number.isSafeInteger(request.value)) return block("invalid negotiation position", "the position is not a whole number");
-  if (request.value < systemTerm.minimum || request.value > systemTerm.maximum) {
-    return block("system limit exceeded", `${policy.policy_version} permits ${request.term} only within its system bounds`);
-  }
-  if (request.value < caseTerm.minimum || request.value > caseTerm.maximum) {
+  const position = evaluatePosition(facts, terms, request.term, request.value);
+  if (!position.allowed) {
     return block("published case limit exceeded", `${envelope.version} narrows ${request.term} below the requested position`);
   }
-  return { allowed: true, basis, effectiveFrom: policy.effective_from, term: systemTerm, baseline: caseTerm.baseline };
+  return { allowed: true, basis, rulesVersion: policy.policy_version, effectiveFrom: policy.effective_from, term: caseTerm, baseline: caseTerm.baseline };
 }
 
 // Records a blocked attempt with its governing versions and refers it to a human. Nothing takes effect.
@@ -180,10 +194,12 @@ export function blockNegotiation(db: DatabaseSync, attempt: {
         policy_basis: attempt.basis, run_id: attempt.runId ?? null,
       }, attempt.scope ?? NEGOTIATION_SCOPE);
     db.prepare(`INSERT INTO negotiation_attempts (id, case_reference, action, term, value, actor, reason, detail,
-      policy_source, policy_version, case_version, escalation_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      policy_source, policy_version, case_version, escalation_id, created_at, governing_rules_version, legal_basis)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(attemptId, attempt.caseReference, attempt.action, attempt.term ?? null,
         Number.isSafeInteger(attempt.value) ? attempt.value! : null, attempt.actor, attempt.reason, attempt.detail,
-        attempt.basis.source, attempt.basis.system_version, attempt.basis.case_version, escalationId, new Date().toISOString());
+        attempt.basis.source, attempt.basis.system_version, attempt.basis.case_version, escalationId, new Date().toISOString(),
+        policyFor(db, attempt.caseReference)?.policy_version ?? null, JSON.stringify(negotiationLegalBasis()));
     db.exec("COMMIT");
     return escalationId;
   } catch (error) {
@@ -205,13 +221,12 @@ export const messageHash = sha256;
 // What the buyer's own agent may see to draft a position: the recorded envelope term and the published conditions.
 // It contains no supplier data. Returns undefined when the term is not in the current envelope.
 export function negotiationTermContext(db: DatabaseSync, caseReference: string, term: string) {
-  const policy = policyFor(db, caseReference);
   const envelope = currentEnvelope(db, caseReference);
   const facts = db.prepare("SELECT negotiation_conditions FROM negotiation_case_facts WHERE case_reference = ?").get(caseReference) as Row | undefined;
-  const systemTerm = policy?.rules.negotiable_terms[term];
-  const caseTerm = envelope && (JSON.parse(envelope.terms_json) as Record<string, EnvelopeTerm>)[term];
-  if (!systemTerm || !caseTerm || !envelope || !facts) return undefined;
-  return { caseVersion: String(envelope.version), label: systemTerm.label, unit: systemTerm.unit, baseline: caseTerm.baseline,
+  const terms = envelope && JSON.parse(envelope.terms_json) as Envelope | undefined;
+  const caseTerm = terms && Object.hasOwn(terms, term) ? terms[term] : undefined;
+  if (!caseTerm || !envelope || !facts) return undefined;
+  return { caseVersion: String(envelope.version), label: caseTerm.label, unit: caseTerm.unit, baseline: caseTerm.baseline,
     minimum: caseTerm.minimum, maximum: caseTerm.maximum, conditions: String(facts.negotiation_conditions) };
 }
 
@@ -236,16 +251,17 @@ export function recordNegotiationPosition(db: DatabaseSync, request: Negotiation
     return { status: 409, body: { status: "blocked", reason: blocked!.reason, escalation_id: escalationId, policy_basis: blocked!.basis } };
   }
   const id = randomUUID();
+  const legalBasis = negotiationLegalBasis();
   db.exec("BEGIN IMMEDIATE");
   try {
     const number = Number((db.prepare("SELECT COUNT(*) AS count FROM negotiation_positions WHERE case_reference = ?")
       .get(caseReference) as Row).count) + 1;
     db.prepare(`INSERT INTO negotiation_positions (id, case_reference, number, term, value, baseline, message, message_sha256,
-      policy_source, policy_version, policy_effective_from, case_version, approval_basis, actor, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      policy_source, policy_version, policy_effective_from, case_version, approval_basis, actor, created_at, governing_rules_version,
+      legal_basis) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, caseReference, number, request.term, request.value, check.baseline, message, sha256(message),
         check.basis.source, check.basis.system_version, check.effectiveFrom, check.basis.case_version,
-        request.approvalBasis, actor, new Date().toISOString());
+        request.approvalBasis, actor, new Date().toISOString(), check.rulesVersion, JSON.stringify(legalBasis));
     const insert = db.prepare("INSERT INTO negotiation_position_recipients VALUES (?, ?)");
     for (const organisation of recipients) insert.run(id, organisation);
     db.exec("COMMIT");
@@ -253,7 +269,8 @@ export function recordNegotiationPosition(db: DatabaseSync, request: Negotiation
     db.exec("ROLLBACK");
     throw error;
   }
-  return { status: 201, body: { status: "sent", position_id: id, policy_basis: check.basis, recipients, legal_status: LEGAL_STATUS } };
+  return { status: 201, body: { status: "sent", position_id: id, policy_basis: check.basis,
+    governing_rules_version: check.rulesVersion, recipients, legal_status: LEGAL_STATUS, legal_basis: legalBasis } };
 }
 
 export function messagesFor(db: DatabaseSync, caseReference: string, organisation: string) {
@@ -265,7 +282,7 @@ export function messagesFor(db: DatabaseSync, caseReference: string, organisatio
 function envelopeEvidence(row: Row) {
   return {
     version: row.version, status: row.status, policy_version: row.policy_version, policy_source: row.policy_source,
-    policy_effective_from: row.policy_effective_from, terms: JSON.parse(row.terms_json) as Record<string, EnvelopeTerm>,
+    policy_effective_from: row.policy_effective_from, terms: JSON.parse(row.terms_json) as Envelope,
     visibility: "internal", amendment_reason: row.amendment_reason ?? null, created_by: row.created_by, created_at: row.created_at,
   };
 }
@@ -274,16 +291,24 @@ export function negotiationEvidence(db: DatabaseSync, caseReference: string): Re
   const envelopes = db.prepare("SELECT * FROM negotiation_envelopes WHERE case_reference = ? ORDER BY version_number")
     .all(caseReference) as Row[];
   const facts = db.prepare("SELECT * FROM negotiation_case_facts WHERE case_reference = ?").get(caseReference) as Row | undefined;
+  const context = facts?.rule_context_json
+    ? parseRuleContext(new URLSearchParams({ rule_context: facts.rule_context_json })) : undefined;
+  const ruleFacts = recordedRuleFacts(db, caseReference);
   const recipients = db.prepare("SELECT organisation FROM negotiation_position_recipients WHERE position_id = ? ORDER BY organisation");
   const decision = db.prepare(`SELECT decided_by, output_hash, decided_at FROM agent_run_decisions
     WHERE run_id = ? AND decision = 'approved' ORDER BY id DESC LIMIT 1`);
   return {
     case: { reference: caseReference },
     system_policy: policyFor(db, caseReference) ?? null,
+    legal_basis: negotiationLegalBasis(),
     procedure: facts ? {
       procedure_type: facts.procedure_type, documents_published: !!facts.documents_published,
       documents_reference: facts.documents_reference, negotiation_conditions: facts.negotiation_conditions,
       recorded_by: facts.recorded_by, recorded_at: facts.recorded_at,
+      rule_context: context ?? null,
+      rule_context_status: context ? "recorded" : facts.rule_context_json ? "invalid" : "missing",
+      context_recorded_by: facts.context_recorded_by ?? null, context_recorded_at: facts.context_recorded_at ?? null,
+      earliest_tender_date: ruleFacts ? minimumTenderDate(ruleFacts) : null,
     } : null,
     envelope: { current_version: envelopes.at(-1)?.version ?? null, versions: envelopes.map(envelopeEvidence) },
     closed: db.prepare("SELECT closed_by, closed_at FROM negotiation_closures WHERE case_reference = ?").get(caseReference) ?? null,
@@ -294,7 +319,9 @@ export function negotiationEvidence(db: DatabaseSync, caseReference: string): Re
         id: row.id, number: row.number, term: row.term, value: row.value, baseline: row.baseline,
         message: row.message, message_sha256: row.message_sha256,
         policy_basis: { source: row.policy_source, system_version: row.policy_version, case_version: row.case_version },
+        governing_rules_version: row.governing_rules_version ?? null,
         policy_effective_from: row.policy_effective_from, legal_status: LEGAL_STATUS,
+        legal_basis: row.legal_basis ? JSON.parse(row.legal_basis) : null,
         approval_basis: row.approval_basis, actor: row.actor, created_at: row.created_at,
         human_approval: String(row.approval_basis).startsWith("agent-run:")
           ? decision.get(String(row.approval_basis).slice("agent-run:".length)) ?? null : null,
@@ -305,6 +332,8 @@ export function negotiationEvidence(db: DatabaseSync, caseReference: string): Re
         id: row.id, action: row.action, term: row.term, value: row.value, actor: row.actor, reason: row.reason,
         detail: row.detail, took_effect: false, escalation_id: row.escalation_id, created_at: row.created_at,
         policy_basis: { source: row.policy_source, system_version: row.policy_version, case_version: row.case_version },
+        governing_rules_version: row.governing_rules_version ?? null,
+        legal_basis: row.legal_basis ? JSON.parse(row.legal_basis) : null,
       })),
     escalations: (db.prepare(`SELECT e.id, e.reason, e.status, e.blocking_scope, e.responsible_role FROM escalations e
       JOIN negotiation_attempts a ON a.escalation_id = e.id WHERE e.case_reference = ? ORDER BY e.raised_at, e.id`)
@@ -322,6 +351,14 @@ export function initNegotiation(db: DatabaseSync): void {
       case_reference TEXT PRIMARY KEY REFERENCES cases(reference), procedure_type TEXT NOT NULL,
       documents_published INTEGER NOT NULL, documents_reference TEXT NOT NULL, negotiation_conditions TEXT NOT NULL,
       recorded_by TEXT NOT NULL, recorded_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS negotiation_case_access (
+      case_reference TEXT NOT NULL REFERENCES cases(reference), identity TEXT NOT NULL, role TEXT NOT NULL,
+      PRIMARY KEY (case_reference, identity, role)
+    );
+    CREATE TABLE IF NOT EXISTS negotiation_basis_aliases (
+      case_reference TEXT PRIMARY KEY REFERENCES cases(reference), source TEXT NOT NULL,
+      system_version TEXT NOT NULL, rules_version TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS negotiation_envelopes (
       case_reference TEXT NOT NULL REFERENCES cases(reference), version_number INTEGER NOT NULL, version TEXT NOT NULL,
@@ -348,17 +385,25 @@ export function initNegotiation(db: DatabaseSync): void {
       policy_source TEXT, policy_version TEXT, case_version TEXT, escalation_id TEXT NOT NULL, created_at TEXT NOT NULL
     );
   `);
+  if (!(db.prepare("PRAGMA table_info(negotiation_case_facts)").all() as { name: string }[])
+    .some((column) => column.name === "rule_context_json")) {
+    db.exec("ALTER TABLE negotiation_case_facts ADD COLUMN rule_context_json TEXT");
+  }
+  for (const name of ["context_recorded_by", "context_recorded_at"]) {
+    if (!(db.prepare("PRAGMA table_info(negotiation_case_facts)").all() as { name: string }[]).some((column) => column.name === name)) {
+      db.exec(`ALTER TABLE negotiation_case_facts ADD COLUMN ${name} TEXT`);
+    }
+  }
+  for (const table of ["negotiation_positions", "negotiation_attempts"]) {
+    for (const name of ["governing_rules_version", "legal_basis"]) {
+      if (!(db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((column) => column.name === name)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} TEXT`);
+      }
+    }
+  }
   const insertPolicy = db.prepare("INSERT OR IGNORE INTO negotiation_policies VALUES (?, ?, ?, ?, ?, ?, ?)");
-  for (const policy of policies) {
-    insertPolicy.run(policy.policy_version, policy.policy_source, policy.effective_from, policy.decision_record,
-      policy.legal_text, policy.review_status, JSON.stringify(policy.rules));
-  }
-  const insertCase = db.prepare("INSERT OR IGNORE INTO cases VALUES (?, ?, ?, 1, ?)");
-  const insertMember = db.prepare("INSERT OR IGNORE INTO offer_supplier_memberships VALUES (?, ?)");
-  for (const reference of Object.keys(cases).filter((item) => item.startsWith("SYN-NEG-"))) {
-    insertCase.run(reference, "synthetic negotiation-policy fixture", "system-negotiation-fixture", new Date().toISOString());
-    for (const organisation of ["org-amber-pine", "org-silver-birch"]) insertMember.run(reference, organisation);
-  }
+  insertPolicy.run(negotiationRules.version, "RHS-103072026007", negotiationRules.validFrom,
+    "docs/decisions/negotiation-policy.md", negotiationRules.legalText, LEGAL_STATUS, JSON.stringify(negotiationRules));
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -375,7 +420,8 @@ async function form(req: IncomingMessage): Promise<URLSearchParams> {
   return new URLSearchParams(body);
 }
 
-const wholeNumber = (value: string | null) => value !== null && /^\d{1,9}$/.test(value) ? Number(value) : undefined;
+const wholeNumber = (value: string | null) => value !== null && /^\d{1,16}$/.test(value) && Number.isSafeInteger(Number(value))
+  ? Number(value) : undefined;
 
 function escape(value: unknown): string {
   return String(value).replace(/[&<>"']/g, (char) => ({
@@ -387,33 +433,31 @@ function officerPage(db: DatabaseSync, caseReference: string): string {
   const policy = policyFor(db, caseReference);
   const facts = db.prepare("SELECT * FROM negotiation_case_facts WHERE case_reference = ?").get(caseReference) as Row | undefined;
   const envelope = currentEnvelope(db, caseReference);
-  const terms = envelope ? Object.entries(JSON.parse(envelope.terms_json) as Record<string, EnvelopeTerm>) : [];
+  const terms = envelope ? Object.entries(JSON.parse(envelope.terms_json) as Envelope) : [];
   const positions = db.prepare("SELECT number, message, case_version FROM negotiation_positions WHERE case_reference = ? ORDER BY number")
     .all(caseReference) as Row[];
   const attempts = db.prepare("SELECT action, reason, detail, escalation_id FROM negotiation_attempts WHERE case_reference = ? ORDER BY created_at, id")
     .all(caseReference) as Row[];
   const permission = checkNegotiationPermission(db, caseReference);
-  const sourced = (items: (SourcedRule & Record<string, string>)[], key: string) => items
-    .map((item) => `<li>${escape(item[key])} — ${escape(item.source)} (${escape(item.reading)})</li>`).join("");
-  const termOptions = Object.keys(policy?.rules.negotiable_terms ?? {}).map((term) => `<option>${escape(term)}</option>`).join("");
+  const context = recordedRuleFacts(db, caseReference);
+  const termOptions = (context?.publishedTerms ?? []).map((term) => `<option>${escape(term)}</option>`).join("");
   const versionField = `<input type="hidden" name="case_version" value="${escape(envelope?.version ?? "")}">`;
   const title = `Negotiation — ${caseReference}`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title></head>
     <body><header>Synthetic procurement workspace — local demonstration only; not a real procurement</header>
     <main><h1>${escape(title)}</h1>
-    <p>These rules are a synthetic implementation policy pending qualified legal review. They are not legal advice and do not
+    <p>These rules are a synthetic implementation policy. Negotiation rests on documented assumptions,
+      ${escape(LEGAL_BASIS_LABEL)}; qualified legal review is pending (#192). They are not legal advice and do not
       authorise negotiation in a real procurement.</p>
     <h2>System negotiation rules</h2>
     ${policy ? `<p>Version ${escape(policy.policy_version)} from ${escape(policy.policy_source)}, effective ${escape(policy.effective_from)}.
       Decision record: ${escape(policy.decision_record)}. Legal text: <a href="${escape(policy.legal_text)}">${escape(policy.legal_text)}</a>.</p>
-      <h3>Permitted</h3><ul>${policy.rules.permitted_procedures.map((rule) =>
-        `<li>${escape(rule.procedure)}, when ${escape(rule.condition)} — ${escape(rule.source)} (${escape(rule.reading)})</li>`).join("")}</ul>
-      <h3>Prohibited</h3><ul>${sourced(policy.rules.prohibited_procedures, "procedure")}</ul>
-      <p>Every other procedure type is blocked until a decision covers it.</p>
-      <h3>Never negotiable</h3><ul>${sourced(policy.rules.non_negotiable_subjects, "subject")}</ul>
-      <h3>Conduct</h3><ul>${sourced(policy.rules.conduct, "rule")}</ul>
-      <h3>Negotiable terms and system bounds</h3><ul>${Object.entries(policy.rules.negotiable_terms).map(([term, rule]) =>
-        `<li>${escape(term)}: ${escape(rule.minimum)}..${escape(rule.maximum)} ${escape(rule.unit)}</li>`).join("")}</ul>`
+      <h3>Procedure rules</h3><ul>${Object.entries(policy.rules.procedures).map(([type, rule]) =>
+        `<li>${escape(type)}: ${escape(rule.disposition)} — ${escape(rule.reason)} (${escape(rule.source)})
+        Periods: ${escape(rule.periods)}.</li>`).join("")}</ul>
+      <p>Minimum requirements, award criteria and final offers are never negotiable. Price has buyer-set bounds, not a law-derived cap.
+      Current legal basis: ${escape(negotiationLegalBasis().mode)} (NEGOTIATION_LEGAL_BASIS). Non-synthetic data handling is
+      not supported.</p>`
       : "<p>No system negotiation policy applies to this case.</p>"}
     <h2>Case record</h2>
     <p>Procedure: ${facts ? `${escape(facts.procedure_type)}; documents ${facts.documents_published ? "published" : "not published"}
@@ -427,7 +471,12 @@ function officerPage(db: DatabaseSync, caseReference: string): string {
       <label>Procurement documents published <select name="documents_published"><option>yes</option><option>no</option></select></label>
       <label>Published documents reference <input name="documents_reference"></label>
       <label>Negotiation possibility and conditions stated in the documents <textarea name="negotiation_conditions"></textarea></label>
+      <label>Rule context JSON (procedureStart, contractKind, buyerType, estimatedValueEur, tenderDeadline,
+      calendar, buyerRules, publishedTerms, termDefinitions) <textarea name="rule_context" required></textarea></label>
       <button>Record and lock</button></form>`}
+    ${facts && !context ? `<p>This restored record lacks the new rule context and stays blocked.</p>
+      <form method="post" action="/negotiation/${caseReference}/context"><label>Verified rule context JSON
+      <textarea name="rule_context" required></textarea></label><button>Record missing context once</button></form>` : ""}
     <form method="post" action="/negotiation/${caseReference}/envelope"><h3>${envelope ? "Publish a narrowing amendment" : "Publish the negotiation envelope"}</h3>
       <input type="hidden" name="policy_version" value="${escape(policy?.policy_version ?? "")}">
       ${envelope ? `<input type="hidden" name="current_case_version" value="${escape(envelope.version)}">
@@ -437,6 +486,13 @@ function officerPage(db: DatabaseSync, caseReference: string): string {
       <label>Current value <input name="baseline" type="number" min="0" required></label>
       <label>Minimum <input name="minimum" type="number" min="0" required></label>
       <label>Maximum <input name="maximum" type="number" min="0" required></label><button>Publish</button></form>
+    <form method="post" action="/negotiation/${caseReference}/envelope"><h3>Publish a multi-term envelope</h3>
+      <input type="hidden" name="policy_version" value="${escape(policy?.policy_version ?? "")}">
+      <label>Case version <input name="case_version" required></label>
+      ${envelope ? `<input type="hidden" name="current_case_version" value="${escape(envelope.version)}">
+      <label>Amendment reason <input name="reason" required></label>` : ""}
+      <label>Terms JSON: object keyed by published term, with baseline, minimum and maximum for each term
+      <textarea name="terms" required></textarea></label><button>Publish multi-term envelope</button></form>
     ${envelope ? `<form method="post" action="/negotiation/${caseReference}/positions"><h3>Send a position to every eligible supplier</h3>${versionField}
       <label>Term <select name="term">${termOptions}</select></label>
       <label>Proposed value <input name="value" type="number" min="0" required></label><button>Check and send</button></form>
@@ -452,35 +508,84 @@ function officerPage(db: DatabaseSync, caseReference: string): string {
     </main></body></html>`;
 }
 
+function parseRuleContext(values: URLSearchParams): Omit<RuleFacts,
+  "procedure" | "documentsPublished" | "negotiationAnnounced" | "conditions" | "finalOffersInvited" | "synthetic"> | undefined {
+  let data: unknown;
+  try { data = JSON.parse(values.get("rule_context") ?? "null"); }
+  catch (error) { if (error instanceof SyntaxError) return undefined; throw error; }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+  const item = data as Record<string, unknown>;
+  const permitted = ["procedureStart", "contractKind", "buyerType", "estimatedValueEur", "tenderDeadline",
+    "calendar", "buyerRules", "publishedTerms", "termDefinitions"];
+  if (Object.keys(item).some((key) => !permitted.includes(key)) ||
+      !permitted.every((key) => Object.hasOwn(item, key)) ||
+      typeof item.procedureStart !== "string" || typeof item.tenderDeadline !== "string" ||
+      !["supplies", "services", "works"].includes(String(item.contractKind)) ||
+      !["central", "subcentral"].includes(String(item.buyerType)) ||
+      !Number.isSafeInteger(item.estimatedValueEur) || Number(item.estimatedValueEur) < 0) return undefined;
+  const context = data as ReturnType<typeof parseRuleContext>;
+  if (!context || !context.calendar || typeof context.calendar !== "object" || Array.isArray(context.calendar) ||
+      Object.keys(context.calendar).some((key) => !["version", "holidays"].includes(key)) ||
+      typeof context.calendar.version !== "string" || !context.calendar.version.trim() ||
+      !Array.isArray(context.calendar.holidays) || !context.calendar.holidays.every((date) => typeof date === "string") ||
+      !context.buyerRules || typeof context.buyerRules !== "object" || Array.isArray(context.buyerRules) ||
+      Object.keys(context.buyerRules).some((key) => !["version", "permitsNegotiation", "allowedTerms", "bounds"].includes(key)) ||
+      typeof context.buyerRules.version !== "string" || !context.buyerRules.version.trim() ||
+      typeof context.buyerRules.permitsNegotiation !== "boolean" ||
+      !Array.isArray(context.buyerRules.allowedTerms) || !context.buyerRules.allowedTerms.every((id) => typeof id === "string") ||
+      !Array.isArray(context.publishedTerms) || !context.publishedTerms.every((id) => typeof id === "string") ||
+      !context.termDefinitions || typeof context.termDefinitions !== "object" || Array.isArray(context.termDefinitions)) return undefined;
+  for (const [id, definition] of Object.entries(context.termDefinitions)) {
+    if (!/^[a-z0-9][a-z0-9-]{0,99}$/.test(id) || !definition || typeof definition !== "object" || Array.isArray(definition) ||
+        Object.keys(definition).some((key) => !["kind", "unit", "label"].includes(key)) ||
+        !["price", "commercial", "minimum-requirement", "award-criterion", "final-offer"].includes(definition.kind) ||
+        typeof definition.unit !== "string" || !definition.unit.trim() || definition.unit.length > 40 ||
+        typeof definition.label !== "string" || !definition.label.trim() || definition.label.length > 100) return undefined;
+  }
+  if (Object.hasOwn(context.buyerRules, "bounds")) {
+    const bounds = context.buyerRules.bounds;
+    if (!bounds || typeof bounds !== "object" || Array.isArray(bounds)) return undefined;
+    for (const [id, limits] of Object.entries(bounds)) {
+      if (!Object.hasOwn(context.termDefinitions, id) || !limits || typeof limits !== "object" || Array.isArray(limits) ||
+          Object.keys(limits).some((key) => !["minimum", "maximum"].includes(key)) ||
+          !Number.isSafeInteger(limits.minimum) || !Number.isSafeInteger(limits.maximum) ||
+          limits.minimum < 0 || limits.minimum > limits.maximum) return undefined;
+    }
+  }
+  return context;
+}
+
 function recordProcedure(db: DatabaseSync, caseReference: string, user: string, values: URLSearchParams) {
   const procedureType = values.get("procedure_type") ?? "";
   const published = values.get("documents_published");
   const reference = values.get("documents_reference")?.trim() ?? "";
   const conditions = values.get("negotiation_conditions")?.trim() ?? "";
+  const context = parseRuleContext(values);
   if (!procedureTypes.includes(procedureType) || !["yes", "no"].includes(published ?? "") ||
-      reference.length > 200 || conditions.length > 2000 || (published === "yes" && !reference)) {
+      !context || reference.length > 200 || conditions.length > 2000 || (published === "yes" && !reference)) {
     return { status: 400, body: { status: "invalid-procedure-record" } };
   }
   if (db.prepare("SELECT 1 FROM negotiation_case_facts WHERE case_reference = ?").get(caseReference)) {
     return { status: 409, body: { status: "conflict", reason: "the procedure record is locked" } };
   }
-  db.prepare("INSERT INTO negotiation_case_facts VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .run(caseReference, procedureType, Number(published === "yes"), reference, conditions, user, new Date().toISOString());
+  const recordedAt = new Date().toISOString();
+  db.prepare(`INSERT INTO negotiation_case_facts
+    (case_reference, procedure_type, documents_published, documents_reference, negotiation_conditions, recorded_by, recorded_at,
+      rule_context_json, context_recorded_by, context_recorded_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(caseReference, procedureType, Number(published === "yes"), reference, conditions, user, recordedAt,
+      JSON.stringify(context), user, recordedAt);
   return { status: 201, body: { status: "recorded", case_id: caseReference, procedure_type: procedureType } };
 }
 
-// Publishes the first envelope or a formal amendment. A case may only narrow: it cannot add a term the system
-// rules do not list, exceed the system bounds, or widen an earlier published version.
+// A case may only narrow its published commercial terms and buyer bounds.
 function publishEnvelope(db: DatabaseSync, caseReference: string, user: string, values: URLSearchParams) {
   const policy = policyFor(db, caseReference);
   const version = values.get("case_version") ?? "";
-  const term = values.get("term") ?? "";
-  const [baseline, minimum, maximum] = ["baseline", "minimum", "maximum"].map((key) => wholeNumber(values.get(key)));
   if (!policy || values.get("policy_version") !== policy.policy_version || policy.effective_from > today()) {
     return { status: 400, body: { status: "invalid-or-inapplicable-policy" } };
   }
-  if (!/^[A-Z0-9][A-Z0-9-]{2,39}$/.test(version) || !term || baseline === undefined || minimum === undefined ||
-      maximum === undefined || minimum > maximum) {
+  if (!/^[A-Z0-9][A-Z0-9-]{2,39}$/.test(version)) {
     return { status: 400, body: { status: "invalid-envelope" } };
   }
   const latest = currentEnvelope(db, caseReference);
@@ -489,18 +594,35 @@ function publishEnvelope(db: DatabaseSync, caseReference: string, user: string, 
       (latest && (values.get("current_case_version") !== latest.version || !reason || reason.length > 500))) {
     return { status: 409, body: { status: "conflict-or-invalid-amendment", case_version: latest?.version ?? null } };
   }
-  const systemTerm = policy.rules.negotiable_terms[term];
-  const previous = latest && (JSON.parse(latest.terms_json) as Record<string, EnvelopeTerm>)[term];
-  if (previous && previous.baseline !== baseline) {
-    return { status: 409, body: { status: "conflict-or-invalid-amendment", case_version: latest.version } };
+  const facts = recordedRuleFacts(db, caseReference);
+  if (!facts) return { status: 409, body: { status: "blocked", reason: "missing rule context" } };
+  let bounds: unknown;
+  try {
+    bounds = values.has("terms") ? JSON.parse(values.get("terms")!)
+      : { [values.get("term") ?? ""]: Object.fromEntries(["baseline", "minimum", "maximum"].map((key) => [key, wholeNumber(values.get(key))])) };
+  } catch (error) {
+    if (error instanceof SyntaxError) return { status: 400, body: { status: "invalid-envelope" } };
+    throw error;
   }
-  const blocked = !systemTerm ? "term is not negotiable"
-    : minimum < systemTerm.minimum || maximum > systemTerm.maximum ? "case-limit-exceeds-system-limit"
-      : latest && (!previous || minimum < previous.minimum || maximum > previous.maximum) ? "case-limit-widening-prohibited" : "";
+  if (!bounds || typeof bounds !== "object" || Array.isArray(bounds)) return { status: 400, body: { status: "invalid-envelope" } };
+  const terms: Envelope = {};
+  for (const [id, value] of Object.entries(bounds)) {
+    if (!value || typeof value !== "object" || Array.isArray(value) ||
+        Object.keys(value).some((key) => !["baseline", "minimum", "maximum"].includes(key))) {
+      return { status: 400, body: { status: "invalid-envelope" } };
+    }
+    const limits = value as { baseline: number; minimum: number; maximum: number };
+    const definition = Object.hasOwn(facts.termDefinitions, id) ? facts.termDefinitions[id] : undefined;
+    terms[id] = { ...limits, kind: definition?.kind ?? "minimum-requirement",
+      label: definition?.label ?? id, unit: definition?.unit ?? "" };
+  }
+  const previous = latest ? JSON.parse(latest.terms_json) as Envelope : undefined;
+  const valid = validateEnvelope(facts, terms, previous);
+  const blocked = valid.allowed ? "" : valid.reason;
   const basis = { source: policy.policy_source, system_version: policy.policy_version, case_version: latest?.version ?? null };
   if (blocked) {
     const escalationId = blockNegotiation(db, { caseReference, actor: user, action: "publish-negotiation-envelope",
-      reason: blocked, detail: `requested ${term} ${minimum}..${maximum} as ${version}`, basis, term, scope: ["case-limit-amendment"] });
+      reason: blocked, detail: `requested envelope version ${version}`, basis, scope: ["case-limit-amendment"] });
     return { status: 409, body: { status: "blocked", reason: blocked, escalation_id: escalationId, case_version: latest?.version ?? null } };
   }
   db.exec("BEGIN IMMEDIATE");
@@ -508,7 +630,7 @@ function publishEnvelope(db: DatabaseSync, caseReference: string, user: string, 
     db.prepare("UPDATE negotiation_envelopes SET status = 'superseded' WHERE case_reference = ?").run(caseReference);
     db.prepare("INSERT INTO negotiation_envelopes VALUES (?, ?, ?, 'published', ?, ?, ?, ?, ?, ?, ?)")
       .run(caseReference, Number(latest?.version_number ?? 0) + 1, version, policy.policy_version, policy.policy_source,
-        policy.effective_from, JSON.stringify({ [term]: { baseline, minimum, maximum } }), latest ? reason : null,
+        policy.effective_from, JSON.stringify(terms), latest ? reason : null,
         user, new Date().toISOString());
     db.exec("COMMIT");
   } catch (error) {
@@ -551,7 +673,7 @@ export async function handleNegotiation(
   const tracePath = new RegExp(`^/audit/correspondence/${casePattern}/([a-z0-9-]{1,80})$`).exec(url.pathname);
   if (tracePath) {
     const [, caseReference, supplier] = tracePath;
-    if (req.method !== "GET" || user !== cases[caseReference].auditor) {
+    if (req.method !== "GET" || !negotiationAuditorAllowed(db, user, caseReference)) {
       json(res, 403, { status: "denied" });
     } else {
       json(res, 200, {
@@ -597,21 +719,21 @@ export async function handleNegotiation(
   }
   const auditPath = new RegExp(`^/audit/negotiation/${casePattern}$`).exec(url.pathname);
   if (auditPath) {
-    if (req.method !== "GET" || user !== cases[auditPath[1]].auditor) json(res, 403, { status: "denied" });
+    if (req.method !== "GET" || !negotiationAuditorAllowed(db, user, auditPath[1])) json(res, 403, { status: "denied" });
     else json(res, 200, negotiationEvidence(db, auditPath[1]));
     return true;
   }
   const pagePath = new RegExp(`^/cases/${casePattern}/negotiation$`).exec(url.pathname);
   if (pagePath && req.method === "GET") {
-    const allowed = user === "officer-case-001";
+    const allowed = negotiationOfficerAllowed(db, user, pagePath[1]);
     res.writeHead(allowed ? 200 : 403, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     res.end(allowed ? officerPage(db, pagePath[1]) : "<!doctype html><title>Denied</title><p>Officer access is required.</p>");
     return true;
   }
-  const officerPath = new RegExp(`^/negotiation/${casePattern}(?:/(procedure|envelope|positions|close))?$`).exec(url.pathname);
+  const officerPath = new RegExp(`^/negotiation/${casePattern}(?:/(procedure|context|envelope|positions|close))?$`).exec(url.pathname);
   if (!officerPath) return false;
   const [, caseReference, resource] = officerPath;
-  if (user !== "officer-case-001") {
+  if (!negotiationOfficerAllowed(db, user, caseReference)) {
     json(res, 403, { status: "denied" });
     return true;
   }
@@ -628,6 +750,16 @@ export async function handleNegotiation(
   if (resource === "procedure") {
     const result = recordProcedure(db, caseReference, user, values);
     json(res, result.status, result.body);
+  } else if (resource === "context") {
+    const context = parseRuleContext(values);
+    if (!context) {
+      json(res, 400, { status: "invalid-rule-context" });
+    } else {
+      const result = db.prepare(`UPDATE negotiation_case_facts SET rule_context_json = ?,
+        context_recorded_by = ?, context_recorded_at = ? WHERE case_reference = ? AND rule_context_json IS NULL`)
+        .run(JSON.stringify(context), user, new Date().toISOString(), caseReference);
+      json(res, result.changes ? 201 : 409, { status: result.changes ? "recorded" : "context-is-locked-or-procedure-is-missing" });
+    }
   } else if (resource === "envelope") {
     const result = publishEnvelope(db, caseReference, user, values);
     json(res, result.status, result.body);

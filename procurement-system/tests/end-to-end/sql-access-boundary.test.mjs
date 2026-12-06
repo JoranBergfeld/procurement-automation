@@ -99,11 +99,14 @@ const sqlReachingWhereIdentityInScope = [
 const secretsUser = "4633458b-17de-408a-b874-0445c86b69e6";
 const metricsPublisher = "3913510d-42f4-4e42-8a64-420c390055eb";
 const acrPull = "7f951dda-4ed3-4680-a7ca-43fe172d538d";
+const costReader = "72fafb9e-0641-4937-9268-a91bfd8191a3";
 // Built-in definitions, read from the Sandbox subscription (`az role definition list --name <id>`).
 const delegableRoles = {
   [secretsUser]: { actions: [], dataActions: ["Microsoft.KeyVault/vaults/secrets/getSecret/action", "Microsoft.KeyVault/vaults/secrets/readMetadata/action"] },
   [metricsPublisher]: { actions: ["Microsoft.Insights/Register/Action", "Microsoft.Support/*", "Microsoft.Resources/subscriptions/resourceGroups/read"], dataActions: ["Microsoft.Insights/Metrics/Write", "Microsoft.Insights/Telemetry/Write"] },
   [acrPull]: { actions: ["Microsoft.ContainerRegistry/registries/pull/read"], dataActions: [] },
+  // Cost Management Reader: the README asks the owner to add it to the release allowlist when cost alerts are enabled.
+  [costReader]: { actions: ["Microsoft.Consumption/*/read", "Microsoft.CostManagement/*/read", "Microsoft.Billing/billingPeriods/read", "Microsoft.Resources/subscriptions/read", "Microsoft.Resources/subscriptions/resourceGroups/read", "Microsoft.Support/*", "Microsoft.Advisor/configurations/read", "Microsoft.Advisor/recommendations/read", "Microsoft.Management/managementGroups/read", "Microsoft.Billing/billingProperty/read"], dataActions: [] },
 };
 
 const release = compile("main.bicep");
@@ -136,9 +139,11 @@ test("the release scope deploys no SQL and no SQL-capable identity, so its ident
   const types = deployedTypes(release);
   assert.ok(![...types].some((type) => /^Microsoft\.Sql\//i.test(type)), "no SQL resource in the release scope");
   assert.ok(!types.has("Microsoft.App/containerApps"), "no officer-workspace app in the release scope");
-  // Every workload identity in the release scope is the journey identity, which the bootstrap never makes a SQL user.
-  assert.deepEqual([...workloadIdentities(release)], ["[parameters('journeyIdentityId')]"]);
-  assert.deepEqual(createdIdentities(release), ["id-journey"]);
+  // The release scope's only workload identities are the journey and (gated) cost identities. Neither is a SQL
+  // principal: the SQL admin is the data scope's bootstrap identity and the bootstrap creates users only for the
+  // data scope's runtime and migration identities (asserted in the next test).
+  assert.deepEqual([...workloadIdentities(release)].sort(), ["[parameters('costIdentityId')]", "[parameters('journeyIdentityId')]"]);
+  assert.deepEqual(createdIdentities(release), ["id-cost", "id-journey"]);
 
   // Those are exactly the operations the release role needs and holds; they are safe only because of the above.
   for (const operation of sqlReachingWhereIdentityInScope) assert.ok(grants(role.Actions, operation), operation);
@@ -149,11 +154,16 @@ test("SQL and every SQL-capable identity and workload live only in the data scop
   for (const type of ["Microsoft.Sql/servers", "Microsoft.Sql/servers/databases", "Microsoft.App/containerApps", "Microsoft.App/jobs"]) assert.ok(types.has(type), type);
   assert.deepEqual(createdIdentities(data), ["id-bootstrap", "id-migration", "id-runtime"]);
 
-  assert.deepEqual([...workloadIdentities(data)].sort(), ["[parameters('runtimeIdentityId')]", "[variables('configurations')[copyIndex()].identity]"]);
+  // The health probe carries the runtime identity (to read SQL health) and the journey identity (to pull its image);
+  // the job lives here so the release role can neither change nor start it.
+  assert.deepEqual([...workloadIdentities(data)].sort(), ["[parameters('journeyIdentityId')]", "[parameters('runtimeIdentityId')]", "[variables('configurations')[copyIndex()].identity]"]);
   // The data template can only be deployed to its own -data group, never the release group.
   assert.match(JSON.stringify(data), /-data/);
   const bootstrap = await readFile(resolve(root, "src", "storage", "bootstrap.ts"), "utf8");
-  assert.deepEqual([...bootstrap.matchAll(/CREATE USER (\w+)/g)].map((match) => match[1]), ["procurement_runtime", "procurement_migration"]);
+  assert.deepEqual([...bootstrap.matchAll(/CREATE USER (\w+)/g)].map((match) => match[1]), ["procurement_runtime", "procurement_migration", "procurement_retention_job"]);
+  // The opt-in retention user's client ID reaches only the data scope's bootstrap job, never a release-scope workload.
+  assert.match(bootstrap, /retentionClient && \[runtimeClient, migrationClient\]/);
+  assert.doesNotMatch(JSON.stringify(release), /RETENTION_CLIENT_ID/);
 });
 
 test("the release identity can delegate only roles that carry no SQL-reaching operation", async () => {
@@ -169,6 +179,9 @@ test("the release identity can delegate only roles that carry no SQL-reaching op
       assert.ok(!delegableRoles[id].dataActions.some((action) => /^Microsoft\.Sql\//i.test(action)));
     }
   }
+  // The documented allowlist extension for cost alerts is equally free of SQL-reaching operations.
+  assert.match(readme, new RegExp(`Cost Management Reader\\s*\\(\`${costReader}\``));
+  for (const operation of alwaysSqlReaching) assert.ok(!grants(delegableRoles[costReader].actions, operation), `${costReader} grants ${operation}`);
   assert.doesNotMatch(readme, /--role \$rbacAdmin(?![^\n]*--condition)/, "no unconditioned RBAC Administrator grant");
   // The only vault secret is the synthetic harness key; no SQL credential exists, as SQL is Entra-only.
   const region = await readFile(infrastructure("modules/region.bicep"), "utf8");
@@ -185,6 +198,7 @@ test("only the data custodian is granted in the data scope, and its release-scop
   assert.deepEqual(writes.sort(), [
     "Microsoft.App/jobs/start/action",
     "Microsoft.App/managedEnvironments/join/action",
+    "Microsoft.ManagedIdentity/userAssignedIdentities/assign/action",
     "Microsoft.Network/virtualNetworks/join/action",
     "Microsoft.Network/virtualNetworks/subnets/join/action",
     "Microsoft.Network/virtualNetworks/subnets/joinViaServiceEndpoint/action",

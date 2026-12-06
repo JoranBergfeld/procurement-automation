@@ -1,0 +1,27 @@
+[
+  {
+    "path": "procurement-system/infrastructure/sre-agent/guard-tool-use.py",
+    "count": 9,
+    "reason": "Security allowlist of the SRE Agent PreToolUse hook (issue #133). The hook runs inside the agent without the repository, so it carries its subscription and the monitored resource groups itself; test_guard_tool_use.py keeps the groups equal to sre-agent.parameters.json."
+  },
+  {
+    "path": "procurement-system/infrastructure/sre-agent/issue-drill.ps1",
+    "count": 2,
+    "reason": "Owner-run drill against the deployed SRE Agent (issue #133). Azure generates the data-plane endpoint when it creates the agent, and the drill text names the test resource group the simulated alert claims to come from. Pass -Endpoint for another agent."
+  },
+  {
+    "path": "procurement-system/infrastructure/data-custodian-link-role.json",
+    "count": 6,
+    "reason": "Custom role definition for the #158 SQL access boundary. `az role definition create --role-definition @file` needs literal AssignableScopes (subscription and the three synthetic environment groups); sql-access-boundary.test.mjs pins those scopes to the release or -data groups."
+  },
+  {
+    "path": "procurement-system/infrastructure/data-custodian-role.json",
+    "count": 6,
+    "reason": "Custom role definition for the #158 SQL access boundary. `az role definition create --role-definition @file` needs literal AssignableScopes (subscription and the three synthetic environment groups); sql-access-boundary.test.mjs pins those scopes to the release or -data groups."
+  },
+  {
+    "path": "procurement-system/infrastructure/release-role.json",
+    "count": 6,
+    "reason": "Custom role definition for the #158 SQL access boundary. `az role definition create --role-definition @file` needs literal AssignableScopes (subscription and the three synthetic environment groups); sql-access-boundary.test.mjs pins those scopes to the release or -data groups."
+  }
+]

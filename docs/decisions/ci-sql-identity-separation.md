@@ -22,8 +22,8 @@ by a different identity, and no role crosses into the other group's SQL reach.
 
 | Scope | Template | Deployed by | Holds |
 |---|---|---|---|
-| Release `rg-procurement-<env>-synthetic` | `main.bicep` | `id-procurement-<env>-release`, GitHub environment `<env>` | Network, Container Apps environment, journey identity and jobs, vaults, monitoring |
-| Data `rg-procurement-<env>-synthetic-data` | `data.bicep` | `id-procurement-<env>-data`, GitHub environment `<env>-data` with required reviewers | Azure SQL, the runtime, migration and bootstrap identities, the SQL jobs, the officer-workspace app |
+| Release `rg-procurement-<env>-synthetic` | `main.bicep` | `id-procurement-<env>-release`, GitHub environment `<env>` | Network, Container Apps environment, journey identity and jobs, the opt-in cost identity and collector job, vaults, monitoring |
+| Data `rg-procurement-<env>-synthetic-data` | `data.bicep` | `id-procurement-<env>-data`, GitHub environment `<env>-data` with required reviewers | Azure SQL, the runtime, migration and bootstrap identities, the SQL jobs, the officer-workspace app and its health probe |
 
 - The release role (`release-role.json`) is an explicit allowlist. It has no
   `Microsoft.Sql`, no Container Apps app writes, and no federated credential,
@@ -47,6 +47,29 @@ by a different identity, and no role crosses into the other group's SQL reach.
 - `tests/end-to-end/sql-access-boundary.test.mjs` checks each direct and
   indirect path against the roles, the delegable built-in roles and the
   compiled templates. A change that reintroduces a path fails the build.
+
+### Changes from merging main, pending owner ratification
+
+Main added a health probe (#162), cost alerts (#156) and resource-group tags.
+Fitting them into the split needed three further delegated decisions:
+
+- **The health probe moves to the data scope.** It carries the runtime
+  identity, which is a SQL user. In the release group the release role could
+  change or start it, which is an indirect SQL path. It now deploys next to the
+  officer-workspace app in `data.bicep`, and uses the release journey identity
+  only to pull its image.
+- **The link role gains `userAssignedIdentities/assign/action`** in the release
+  group. The data custodian needs it to attach the journey identity to the
+  probe. It reaches only the journey and cost identities, neither of which is a
+  database user.
+- **The release role gains `Microsoft.Resources/tags/write`** for main's
+  release-identity and resource-group tags. Tags carry no data access. The cost
+  identity stays in the release group. Enabling cost alerts needs the owner to
+  add Cost Management Reader to the release identity's RBAC Administrator
+  allowlist; that role is read-only cost data and the boundary test checks it
+  holds no SQL-reaching operation.
+- The opt-in retention user (#215) is created by the data scope's bootstrap job
+  only when `RETENTION_CLIENT_ID` is set, which no release-scope template does.
 
 ## Alternatives considered
 

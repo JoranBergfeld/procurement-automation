@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,7 +38,7 @@ test("resource and module declarations pass tags without overriding owner", () =
   const nonTaggableTypes = new Set([
     "Microsoft.Authorization/roleAssignments", "Microsoft.Network/virtualNetworks/virtualNetworkPeerings",
     "Microsoft.Network/privateEndpoints/privateDnsZoneGroups", "Microsoft.Insights/components/CurrentBillingFeatures",
-    "Microsoft.CostManagement/scheduledActions",
+    "Microsoft.CostManagement/scheduledActions", "Microsoft.Resources/tags",
   ]);
   for (const file of [...readdirSync(infrastructure).filter((f) => f.endsWith(".bicep")),
     ...readdirSync(resolve(infrastructure, "modules")).filter((f) => f.endsWith(".bicep")).map((f) => `modules/${f}`)]) {
@@ -67,4 +68,50 @@ test("anomaly notifications are subscription-scoped, email-only, and have an exp
   assert.match(source, /to: \[notificationEmail\]/);
   assert.match(source, /endDate: scheduleEnd/);
   assert.doesNotMatch(source, /actionGroups|Microsoft\.Consumption\/budgets/);
+});
+
+test("promotion merges cost tags onto the resource group and the named release identity", () => {
+  const source = read("main.bicep");
+  assert.match(source, /resource groupTags 'Microsoft\.Resources\/tags@[^']+' = \{\s+name: 'default'\s+properties: \{ tags: union\(resourceGroup\(\)\.tags \?\? \{\}, tags\) \}/);
+  assert.match(source, /resource releaseIdentity 'Microsoft\.ManagedIdentity\/userAssignedIdentities@[^']+' existing = if \(!empty\(releaseIdentityName\)\)/);
+  assert.match(source, /resource releaseIdentityTags 'Microsoft\.Resources\/tags@[^']+' = if \(!empty\(releaseIdentityName\)\) \{\s+name: 'default'\s+scope: releaseIdentity\s+properties: \{ tags: union\(releaseIdentity\.\?tags \?\? \{\}, tags\) \}/);
+  assert.equal(JSON.parse(read("main.parameters.json")).parameters.releaseIdentityName.value, "${PROCUREMENT_RELEASE_IDENTITY_NAME=}");
+  const workflow = readFileSync(resolve(infrastructure, "../../.github/workflows/promote-environment.yml"), "utf8");
+  assert.match(workflow, /azd env set PROCUREMENT_RELEASE_IDENTITY_NAME "id-procurement-\$\{TARGET_ENVIRONMENT\}-release"/);
+});
+
+test("cost alerts stay off by default and, when enabled, every rule notifies the action group", () => {
+  const main = read("main.bicep");
+  assert.match(main, /@allowed\(\['disabled', 'enabled'\]\)\s+param costAlertsMode string = 'disabled'/);
+  const parameters = JSON.parse(read("main.parameters.json")).parameters;
+  assert.equal(parameters.costAlertsMode.value, "${PROCUREMENT_COST_ALERTS_MODE=disabled}");
+  for (const name of ["costCurrency", "costDailyThreshold", "costAnomalyPercent", "costAnomalyFloor"]) assert.match(parameters[name].value, /^\$\{PROCUREMENT_COST_[A-Z_]+=\}$/, name);
+  const workflow = readFileSync(resolve(infrastructure, "../../.github/workflows/promote-environment.yml"), "utf8");
+  assert.match(workflow, /PROCUREMENT_COST_ALERTS_MODE: \$\{\{ vars\.PROCUREMENT_COST_ALERTS_MODE \|\| 'disabled' \}\}/);
+  assert.match(read("modules/environment.bicep"), /module costAlertRules 'cost-alerts\.bicep' = if \(costAlerts\.enabled\)/);
+  assert.match(read("modules/identities.bicep"), /param costCollection bool = false/);
+
+  const alerts = read("modules/cost-alerts.bicep");
+  assert.match(alerts, /72fafb9e-0641-4937-9268-a91bfd8191a3/, "Cost Management Reader");
+  assert.match(alerts, /3913510d-42f4-4e42-8a64-420c390055eb/, "Monitoring Metrics Publisher");
+  assert.deepEqual([...alerts.matchAll(/id: '(cost-[a-z-]+)'/g)].map((match) => match[1]), ["cost-daily-threshold", "cost-anomaly", "cost-collection"]);
+  assert.match(alerts, /resource alerts 'Microsoft\.Insights\/scheduledQueryRules@[^']+' = \[for rule in rules:[\s\S]*actions: \{ actionGroups: \[actionGroupId\] \}/);
+  assert.match(alerts, /thresholds: 'provisional'/);
+  assert.match(alerts, /application-insights\.md#cost-alerts/);
+  assert.doesNotMatch(alerts, /Microsoft\.Consumption\/budgets/);
+});
+
+test("the preprovision hook rejects an incomplete enabled cost-alert configuration", () => {
+  const base = { AZURE_ENV_NAME: "test", AZURE_RESOURCE_GROUP: "rg-procurement-test-synthetic", PROCUREMENT_AGENT_VERSION: "v1",
+    PROCUREMENT_IMAGE_REFERENCE: `example.azurecr.io/procurement@sha256:${"a".repeat(64)}` };
+  const check = (extra) => spawnSync(process.execPath, [fileURLToPath(new URL("../../scripts/preprovision-check.mjs", import.meta.url))],
+    { env: { ...process.env, AZURE_SUBSCRIPTION_ID: "", ...base, ...extra }, encoding: "utf8" });
+  const enabled = { PROCUREMENT_COST_ALERTS_MODE: "enabled", PROCUREMENT_COST_CURRENCY: "EUR", PROCUREMENT_COST_DAILY_THRESHOLD: "20",
+    PROCUREMENT_COST_ANOMALY_PERCENT: "150", PROCUREMENT_COST_ANOMALY_FLOOR: "5" };
+  assert.equal(check({}).status, 0, check({}).stderr);
+  assert.equal(check(enabled).status, 0, check(enabled).stderr);
+  assert.match(check({ ...enabled, PROCUREMENT_COST_DAILY_THRESHOLD: "" }).stderr, /PROCUREMENT_COST_DAILY_THRESHOLD/);
+  assert.match(check({ ...enabled, PROCUREMENT_COST_ANOMALY_PERCENT: "90" }).stderr, /must exceed 100/);
+  assert.match(check({ ...enabled, PROCUREMENT_COST_CURRENCY: "EURO" }).stderr, /ISO 4217/);
+  assert.match(check({ PROCUREMENT_COST_ALERTS_MODE: "on" }).stderr, /disabled or enabled/);
 });

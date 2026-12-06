@@ -1,60 +1,68 @@
 # System of record for real use
 
-**Status:** Delegated architecture decision for [#153](https://github.com/JoranBergfeld/procurement-automation/issues/153), pending owner ratification. Planning only: the relational store, migration and cutover are not implemented or deployed. This record is not approval to process real procurement data.
+**Status:** Delegated architecture decision for [#153](https://github.com/JoranBergfeld/procurement-automation/issues/153), pending owner ratification. The first revision (PR #170) chose a side-by-side Ledger database with relational projections. This revision replaces that target with append-only and updatable **ledger tables in the existing datastore**, as the coordinator directed on #153, and implements it behind a switch. Nothing is deployed or cut over. This record is not approval to process real procurement data.
 
 ## Context
 
-The current Azure SQL adapter stores the complete SQLite workspace image in one `varbinary(max)` checkpoint row. Each request loads and rewrites that image, and each process serializes its operations. The adapter is explicitly bounded to 16 MiB, was designed for low-volume synthetic use, and is not SQL Ledger. It cannot provide native relational concurrency or ledger-backed tamper evidence.
+The original Azure SQL adapter stores the complete SQLite workspace image in one `varbinary(max)` checkpoint row. Each request loads and rewrites that image. It is bounded to 16 MiB, serializes writes per process, cannot run more than one writer safely, and is not SQL Ledger.
 
-The checkpoint was a deliberate prototype boundary, not an accidental claim of production readiness. It reused the existing SQLite domain operations, kept each operation's state and audit changes in one replicated unit, and avoided coordinating writes across stores. The synthetic campaign decision also chose checkpoint-contained tender workspaces to avoid generalizing fixture-specific workflows or adding SQL schema and permission changes. Those choices made synthetic journeys durable and kept the first implementation small; their whole-image transfer, per-process queue, size ceiling and lack of ledger make them unsuitable for real use.
+The checkpoint was a deliberate prototype boundary: it reused the SQLite domain operations unchanged and kept each operation's state and audit changes in one replicated unit. Any replacement that rewrites every domain operation as relational SQL is a large, risky port. Individual ledger tables do not need a Ledger *database*, because `isLedgerOn` only forces every table to be a ledger table. Append-only and updatable ledger tables can be created in the existing database by an additive migration.
 
 ## Decision
 
-1. **Do not treat the checkpoint as a real-use system of record.** Keep it only for the existing synthetic implementation until a replacement has passed the gates below. Do not increase replicas on the checkpoint design as a substitute for replacing it.
-2. **Replace it with one native relational Azure SQL database created with Ledger enabled.** Store accepted case and offer actions and other immutable audit events in append-only ledger tables. Maintain current case, offer and workflow state in relational projections in the same database. A request that changes state writes its immutable event and projection changes in one database transaction; use stable action/event identifiers for idempotent retries and entity-scoped concurrency rather than a whole-workspace compare-and-swap.
-3. **Preserve the offer acknowledgement fence.** For an offer action, bind confirmation to the committed action/outcome transaction, wait for that transaction to reach the current geo-secondary, and read the matching action/outcome there before acknowledging. Keep the existing timeout, replay and fail-closed semantics. A healthy replication link alone is not confirmation.
-4. **Keep evidence outside the database and link it durably.** Where an event requires evidence, durably store the evidence first, then commit its protected reference and content hash with the event/projection change. The existing OCI campaign evidence store is not a legal or WORM evidence store. The digest destination and digest recovery objective remain unresolved under [#29](https://github.com/JoranBergfeld/procurement-automation/issues/29); do not claim a digest RPO or independent evidence protection until separately qualified.
-5. **Use additive, primary-only schema evolution.** Evolve the relational schema with versioned, additive migrations run by the migration job, wait for geo-replication before deploying an application revision, and retain the constraints from [#38](https://github.com/JoranBergfeld/procurement-automation/issues/38). This work does not change the deployment identity or SQL grants; those belong to [#158](https://github.com/JoranBergfeld/procurement-automation/issues/158).
-6. **Keep real-data onboarding separately blocked.** This record does not resolve the data-handling approval in [#154](https://github.com/JoranBergfeld/procurement-automation/issues/154), legal review, production qualification or any other approval.
-
-## Why this requires a replacement database
-
-Azure SQL's `isLedgerOn` database property is immutable after database creation. The existing checkpoint database was created without Ledger, so changing the existing resource in place is not a safe rollout. A target database must be provisioned side by side with Ledger enabled; the old database remains unchanged until migration and cutover gates pass. Do not deploy a template change that merely toggles Ledger on the existing database.
+1. **Keep the SQLite domain operations; replicate their row changes into SQL ledger tables.** Every replica keeps a disposable local SQLite cache. Each operation runs in a SQLite session; the resulting changeset names the rows it touched. The store commits those rows (and, for schema changes, the full schema and all rows) as one numbered change.
+2. **Two tables, added by migration v2** (`procurement-system/src/storage/migrations.ts`):
+   - `procurement.workspace_change`, an **append-only** ledger table. One row per change: `sequence`, `previous_sha256`, `sha256` over the previous hash and the rows' canonical hash, the row count and, for schema changes, the schema. It carries no row content. SQL Ledger rejects updates and deletes.
+   - `procurement.workspace_row`, an **updatable** ledger table with system versioning. It holds the current content of each row, keyed by a hash of table and primary key, and the sequence that last wrote it. A new replica restores from it without replaying history, and catch-up reads the rows written after its head. Its history table and the ledger views keep every earlier version.
+3. **Sequence writes globally.** A change commits only if its `sequence` is head + 1. Append takes `UPDLOCK, HOLDLOCK` on the checkpoint row, checks the head, inserts the change and upserts the rows in one transaction. A stale writer gets the existing `Checkpoint conflict` error, which the HTTP layer already retries; it then catches up from the ledger and re-runs the operation. Reads use `SNAPSHOT` isolation.
+4. **One authority flag, in the existing checkpoint row.** `checkpoint.format_version` is 1 while the checkpoint is authoritative and 2 while the ledger is. Ledger reads and appends throw `51010` unless it is 2; the checkpoint adapter refuses to write once it is 2. Either store fails closed rather than diverging.
+5. **Offer fence on the ledger head.** In ledger mode the offer fence and the runtime probe confirm that the geo-secondary holds the committed ledger head, using the same timeout and fail-closed semantics as the checkpoint fence ([offer geo-confirmation](offer-geo-confirmation.md)).
+6. **Grants stay least-privilege.** Bootstrap grants the runtime `SELECT, INSERT, UPDATE` on the `procurement` schema (no `DELETE`) and `VIEW LEDGER CONTENT`; any user may generate a digest, and SQL Server 2022 rejects a `GENERATE LEDGER DIGEST` grant, which would have failed the whole bootstrap batch. It grants the migration identity `ENABLE LEDGER` and keeps it denied the checkpoint, so it cannot read workspace data. This overlaps the bootstrap work in draft PR #172 for [#158](https://github.com/JoranBergfeld/procurement-automation/issues/158); whichever merges second must reconcile the grants. The deployment identity still gets no SQL admin.
+7. **Additive, job-run migration.** Migration v2 only creates tables and runs through the existing migrate job ([migrate before revision](migrate-before-revision.md)). The datastore Bicep does not change and no environment is recreated.
+8. **Evidence and digests stay unresolved.** `verify-ledger` and `verify-ledger-chain` run against a generated digest. The runtime probe that every promotion already runs also verifies the database ledger as the runtime identity and reports it as `deployment.datastore.sql_ledger`, so live verification needs no new job, runner mode or Bicep change. It reports `not-provisioned` before migration v2 and `failed` with the cause, rather than failing the probe. The trusted digest destination remains [#29](https://github.com/JoranBergfeld/procurement-automation/issues/29); a generated digest is not independent tamper evidence.
+9. **Real-data onboarding stays blocked** by [#154](https://github.com/JoranBergfeld/procurement-automation/issues/154), legal review and production qualification.
 
 ## Rollout plan
 
-1. **Implement and test the relational application path** against local synthetic data and a non-production Azure SQL Ledger database. Replace the checkpoint adapter for the case, event and offer stores; ensure each request's event and projection updates are atomic. Preserve the existing offer fence semantics against an event/action identifier, and support more than one application replica.
-2. **Resolve prerequisites before any environment change.** The owner approves this decision and the cutover window. The owner agrees the peak workload, transaction mix and latency/error thresholds; 9,137 published procurements in 2025 is the issue's annual-volume baseline, not a peak request rate. Resolve the digest destination and test the resulting verification path. Follow the attested-promotion gates; no direct deployment or identity/RBAC change is part of this decision.
-3. **Provision a separate Ledger-enabled database and migrate only approved data.** Stop writes to the old store for a consistent export. Transform its checkpoint into relational rows using a versioned, repeatable migration; preserve source identifiers and event order. Compare table counts, relationships, and canonical content hashes before permitting cutover. Keep the old checkpoint unchanged and read-only during the validation window.
-4. **Verify before switching traffic.** Run the geo-confirmation journey and the full SQL Ledger verification against the configured trusted digest locations. Record the observed results and missing evidence; a generated, unprotected digest is not independent tamper evidence.
-5. **Load-test the agreed peak with more than one replica.** Exercise representative read/write mixes, concurrent cases and offers, retries, and deadline-time offer actions. Record throughput, latency, errors, database utilization and replica count. Do not infer the peak from annual volume or claim this gate passed until the owner has agreed the workload and the test has run safely.
-6. **Cut over only after all gates pass.** Switch the application to the new database through the approved promotion, then keep the previous database read-only until the owner accepts the migration evidence. Before the new store accepts writes, traffic can return to the untouched source. After new writes begin, do not roll back to the old checkpoint without an explicit reconciliation plan; that would lose those writes.
+The data change is additive, but the cutover changes which store is authoritative, so it is gated:
+
+1. **Promote migration v2** through the attested-promotion workflow (datastore, bootstrap, migrate, app, probes). The application stays on `WORKSPACE_STORAGE=azure-sql-checkpoint`; the new tables stay empty. The migration probe must show v2 applied by the migration identity, and `deployment.datastore.sql_ledger` must show `verified` for the environment. This step creates the two ledger tables permanently: they cannot be dropped back to ordinary tables or emptied.
+2. **Owner approves the cutover window**, peak workload and thresholds, and the live load test below has passed.
+3. **Stop writes** (scale the application to zero or close the workspace).
+4. **Import**: run the storage job in `import-checkpoint` mode with `ALLOW_LEDGER_CUTOVER=true`. It verifies the checkpoint's SHA-256, writes every row of the image as change 1, and sets `format_version = 2` in one serializable transaction. Re-running it after the switch only reports the existing genesis; it refuses to import over non-empty ledger tables.
+5. **Verify**: run `verify-ledger-chain`, `verify-ledger` and `verify-persistence`.
+6. **Switch** the application to `WORKSPACE_STORAGE=azure-sql-ledger` through a promotion, then run the probes and the offer geo-confirmation journey.
+
+**Rollback:** run `export-ledger-to-checkpoint` with `ALLOW_LEDGER_ROLLBACK=true`, then switch `WORKSPACE_STORAGE` back. Export rebuilds the SQLite image from the ledger, checks the 16 MiB limit, writes it to the checkpoint, and sets `format_version = 1` only if the head did not move. No ledger writes are lost. Because append-only rows cannot be deleted, the ledger tables keep their history, and **a second import into the same database is not possible**. A second cutover would need new tables or a new database; that is a one-way door for this pair of tables.
 
 ## Consequences and gaps
 
-- The target removes the single-row 16 MiB storage limit and global checkpoint write path, but it does not by itself prove national-scale capacity. The agreed peak load test is required.
-- Enabling Ledger changes the database creation contract and requires a side-by-side database and controlled data migration. Existing environments cannot be converted by an in-place property change.
-- The application still uses SQLite domain operations today. This decision does not claim that those operations have been ported, that Ledger is enabled, or that more than one replica is safe.
-- Automatic SQL Ledger digests and their storage/recovery objective need separate qualification. The existing decision for #29 found no documented or SLA-backed 15-minute digest RPO.
-- Owner ratification, approved-data handling, digest storage, live Ledger verification, the peak-load test, cutover and production qualification remain open.
+- Removes the 16 MiB ceiling for live state (only an export back to the checkpoint is bounded). Lets more than one replica write safely, and makes every change tamper-evident through SQL Ledger and the hash chain.
+- **Write throughput is capped by global sequencing.** Any two concurrent writes conflict, even on different rows. Measured on SQL Server 2022 with four replicas, writes cap at roughly one per SQL round-trip; see the load results in the [assumption record](../assumptions/system-of-record-ledger.md). Per-entity optimistic checks would remove this cap and are the first mitigation if the agreed peak exceeds it.
+- Replica caches are consistent as of their last catch-up; every operation catches up first.
+- `verify-ledger-chain` checks the chain fields only. It does not recompute each change's `rows_sha256` against the versioned row history.
+- Tender images replicate as whole blob rows.
+- `offer-fence-check` and `geo-scenario-check` remain checkpoint-only exercises and fail closed after cutover.
+- **No per-record retention.** Append-only ledger rows and the history of updatable ledger tables cannot be deleted, so record content stored in them can never be erased by record type as the retention schedule requires ([#154](https://github.com/JoranBergfeld/procurement-automation/issues/154)). The adopted follow-up is crypto-shredding: the ledger keeps ciphertext and hashes, per-record keys live in a deletable non-ledger table, and a retention job deletes expired keys and purges replica caches. Tracked in [#202](https://github.com/JoranBergfeld/procurement-automation/issues/202).
+- **No case or tenant isolation boundary.** Every replica caches the whole workspace and the domain queries span all cases. The adopted follow-up is a partition key on every replicated row, Row-Level Security on `SESSION_CONTEXT`, and per-tenant caches, also in [#202](https://github.com/JoranBergfeld/procurement-automation/issues/202). Real-data cutover stays blocked on both.
 
 ## Evidence status
 
-- The agreed-peak load test has not run. The peak and test thresholds are not agreed, and no deployment was performed.
-- A `verify-ledger` command is implemented, but it has not run against a live Ledger-enabled database with qualified external digest storage.
+- **Verified locally:** unit and integration tests, including the full import, two-replica race, chain verification, `sys.sp_verify_database_ledger`, rejected update, export and restore against SQL Server 2022 in a container.
+- **Verified locally with least privilege:** against SQL Server 2022 with SQL logins holding the bootstrap grants, the migration grants created both ledger tables, the runtime's update to the append-only table was rejected (error 37359), and the runtime probe reported `not-provisioned` before the migration, `failed` while snapshot isolation was off, and `verified` both on empty tables and after a runtime write. This is not the Entra-backed identities.
+- **Not verified:** live Azure SQL in the test environment. The test server is private and reachable only from in-VNet jobs. The next coordinator-dispatched promotion from main applies migration v2 and its runtime probe records the result; read-only checks on 2026-12-06 showed the latest promotion predates migration v2.
+- **Not run:** the agreed-peak load test. The peak is not agreed.
 
 ## Sources
 
 - [#153 Blocker: the system of record can't carry real use](https://github.com/JoranBergfeld/procurement-automation/issues/153)
-- [#1 Map: Business case & KPIs for agent-to-agent procurement](https://github.com/JoranBergfeld/procurement-automation/issues/1), architecture decisions for #17, #18, #29 and #38
+- [System of record: ledger tables assumptions](../assumptions/system-of-record-ledger.md)
 - [Offer geo-confirmation](offer-geo-confirmation.md)
-- [Synthetic tender campaign](synthetic-tender-campaign.md)
-- [Campaign evidence store](campaign-evidence-store.md)
-- [Regional recovery evidence consistency](../research/regional-failover-evidence-consistency.md)
 - [Schema migration before the application revision](migrate-before-revision.md)
 - [SQL Ledger digest recovery within the 15-minute RPO](../research/ledger-digest-rpo.md)
 - [#154 Real personal and bid data handling](https://github.com/JoranBergfeld/procurement-automation/issues/154)
 - [#158 Reduce the CI deployment identity's access](https://github.com/JoranBergfeld/procurement-automation/issues/158)
-- [Azure SQL Ledger database configuration](https://learn.microsoft.com/en-us/sql/relational-databases/security/ledger/ledger-how-to-configure-ledger-database)
+- [Ledger overview](https://learn.microsoft.com/en-us/sql/relational-databases/security/ledger/ledger-overview)
 - [Create and use append-only ledger tables](https://learn.microsoft.com/en-us/sql/relational-databases/security/ledger/ledger-how-to-append-only-ledger-tables)
+- [Create and use updatable ledger tables](https://learn.microsoft.com/en-us/sql/relational-databases/security/ledger/ledger-how-to-updatable-ledger-tables)
 - [Verify a Ledger database](https://learn.microsoft.com/en-us/sql/relational-databases/security/ledger/ledger-verify-database)

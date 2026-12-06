@@ -12,8 +12,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { adoptedSubscription, environmentResourceGroup } from "./environment-resources.mjs";
 
-export const SUBSCRIPTION = "fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77";
+export const SUBSCRIPTION = adoptedSubscription();
 export const ENVIRONMENTS = { test: "tst", qualification: "qual", "prod-sim": "psim" };
 
 export const ROLES = [
@@ -58,7 +59,7 @@ export function registrationPlan({ environment, tenantId, publicBaseUrl, runtime
     servicePrincipal: { appRoleAssignmentRequired: true },
     runtimeIdentity: `id-procurement-${abbreviation}-runtime`,
     // The runtime identity lives in the owner-gated data scope (infrastructure/data.bicep).
-    resourceGroup: `rg-procurement-${environment}-synthetic-data`,
+    resourceGroup: `${environmentResourceGroup(environment, SUBSCRIPTION)}-data`,
     federatedCredential: {
       name: `runtime-${environment}`,
       issuer: `https://login.microsoftonline.com/${tenantId}/v2.0`,
@@ -97,7 +98,7 @@ async function main() {
   const tenantId = az(["account", "show", "--query", "tenantId"]);
   const abbreviation = ENVIRONMENTS[environment];
   const runtimePrincipalId = abbreviation
-    ? az(["identity", "show", "--subscription", SUBSCRIPTION, "--resource-group", `rg-procurement-${environment}-synthetic-data`, "--name", `id-procurement-${abbreviation}-runtime`, "--query", "principalId"])
+    ? az(["identity", "show", "--subscription", SUBSCRIPTION, "--resource-group", `${environmentResourceGroup(environment, SUBSCRIPTION)}-data`, "--name", `id-procurement-${abbreviation}-runtime`, "--query", "principalId"])
     : undefined;
   const plan = registrationPlan({ environment, tenantId, publicBaseUrl, runtimePrincipalId });
   if (!apply) {

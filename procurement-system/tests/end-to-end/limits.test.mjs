@@ -14,11 +14,11 @@ async function workspace(run) {
   async function start() {
     server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
       cwd: root,
-      env: { ...process.env, PORT: "0", CASE_DB: join(dir, "cases.sqlite") },
+      env: { ...process.env, PORT: "0", HARNESS_PORT: "0", CASE_DB: join(dir, "cases.sqlite") },
       stdio: ["ignore", "pipe", "inherit"],
     });
     const [chunk] = await once(server.stdout, "data");
-    return `http://127.0.0.1:${JSON.parse(chunk.toString()).port}`;
+    return `http://127.0.0.1:${JSON.parse(chunk.toString()).harness_port}`;
   }
   async function stop() {
     if (server && server.exitCode === null) {

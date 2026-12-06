@@ -48,6 +48,9 @@ param frontDoorOriginMode string = 'disabled'
 @description('The Front Door profile ID (properties.frontDoorId) the origin accepts in X-Azure-FDID. Required when frontDoorOriginMode is enabled.')
 param frontDoorId string = ''
 
+@description('Evidence registry login server; empty uses the shared campaign evidence registry, as in the release scope.')
+param evidenceRegistryLoginServer string = ''
+
 param foundryOpenAiEndpoint string = ''
 param foundryModelDeployment string = 'gpt-4.1-mini'
 param foundryModelName string = 'gpt-4.1-mini'
@@ -89,12 +92,19 @@ var locations = deployStandby ? [primaryLocation, standbyLocation] : [primaryLoc
 var names = environmentResourceNames(environmentName, locations, resourceSuffix, namingAdoption)
 var abbreviation = { test: 'tst', qualification: 'qual', 'prod-sim': 'psim' }[environmentName]
 var resolvedFoundryEndpoint = empty(foundryOpenAiEndpoint) ? 'https://${sharedResources.foundry.accountName}.openai.azure.com/' : foundryOpenAiEndpoint
+var resolvedEvidenceRegistry = empty(evidenceRegistryLoginServer) ? '${sharedResources.targets[1].expected[0].name}.azurecr.io' : evidenceRegistryLoginServer
 var insightsNames = [for (location, i) in locations: 'ai-${names.regions[i].monitoringPrefix}${empty(names.regions[i].monitoringSuffix) ? '' : '-${names.regions[i].monitoringSuffix}'}']
 var vaultNames = [for (location, i) in locations: names.regions[i].vault]
 
 resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = {
   scope: resourceGroup(registrySubscription, registryResourceGroup)
   name: registryName
+}
+
+// The release scope's journey identity. Only its use by the health probe is needed here; it holds no SQL grant.
+resource journeyIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
+  scope: resourceGroup(releaseResourceGroupName)
+  name: names.identities.journey
 }
 
 resource releaseInsights 'Microsoft.Insights/components@2020-02-02' existing = [for (location, i) in locations: {
@@ -186,11 +196,15 @@ module apps 'modules/runtime-app.bicep' = [for (location, i) in locations: if (d
     role: i == 0 ? 'primary' : 'warm-standby'
     environmentName: environmentName
     appName: names.regions[i].app
+    healthJobName: names.regions[i].healthJob
     environmentResourceId: resourceId(subscription().subscriptionId, releaseResourceGroupName, 'Microsoft.App/managedEnvironments', names.regions[i].containerEnvironment)
     vaultUri: 'https://${vaultNames[i]}${environment().suffixes.keyvaultDns}/'
     applicationInsightsConnectionString: releaseInsights[i].properties.ConnectionString
     runtimeIdentityId: identities.outputs.runtimeIdentityId
     runtimeClientId: identities.outputs.runtimeClientId
+    journeyIdentityId: journeyIdentity.id
+    journeyClientId: journeyIdentity.properties.clientId
+    evidenceRegistryLoginServer: resolvedEvidenceRegistry
     sqlServer: datastore.outputs.server
     sqlDatabase: datastore.outputs.database
     sqlGeoPartners: datastore.outputs.geoPartners
@@ -231,5 +245,6 @@ output SQL_RUNTIME_PROBE_JOB_NAME string = storageJobs.outputs.names[2]
 output SQL_MIGRATION_PROBE_JOB_NAME string = storageJobs.outputs.names[3]
 output PRIMARY_APP_NAME string = names.regions[0].app
 output STANDBY_APP_NAME string = deployStandby ? names.regions[1].app : ''
+output HEALTH_PROBE_JOB_NAMES string[] = [for (location, i) in locations: names.regions[i].healthJob]
 output JOURNEY_JOB_NAME string = names.regions[0].journeyJob
 output RUNTIME_IDENTITY_PRINCIPAL_ID string = identities.outputs.runtimePrincipalId
