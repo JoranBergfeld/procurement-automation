@@ -26,6 +26,7 @@ const safeValues = new Set([
   "properties.networkAcls.defaultAction", "properties.encryption.status",
   "properties.policies.azureADAuthenticationAsArmPolicy.status",
   "tags.data-classification", "tags.not-production",
+  "properties.dataEndpointEnabled", "properties.policies.exportPolicy.status", "properties.model.format",
 ]);
 
 const fail = (message) => { throw new Error(message); };
@@ -65,6 +66,18 @@ export function validateManifest(manifest) {
     names.add(target.name);
     if (bootstrap && !/^rg-procurement-(shared|evidence|foundry)-[a-z0-9]{4}$/.test(target.resourceGroup)) {
       fail(`${target.name}: bootstrap requires a fresh four-character resource-group name`);
+    }
+    if (bootstrap) {
+      const parameters = target.parameters;
+      if (["location", "costCenter", "owner"].some((key) =>
+        Object.hasOwn(parameters, key) && !nonemptyString(parameters[key])) ||
+        (target.template === "foundry" &&
+          ((Object.hasOwn(parameters, "location") && parameters.location !== "swedencentral") ||
+           (Object.hasOwn(parameters, "publicNetworkAccess") && !["Enabled", "Disabled"].includes(parameters.publicNetworkAccess)))) ||
+        (target.template === "evidence-registry" && Object.hasOwn(parameters, "sku") &&
+          !["Basic", "Standard", "Premium"].includes(parameters.sku))) {
+        fail(`${target.name}: invalid bootstrap template parameters`);
+      }
     }
     if (target.template === "shared-registry" && !emptyArray(target.parameters.pullDelegatePrincipalIds)) {
       fail(`${target.name}: registry role grants must remain an owner action`);
@@ -293,48 +306,55 @@ function assertResolved(value) {
 
 const valueAt = (object, path) => path.split(".").reduce((value, key) => isObject(value) ? value[key] : undefined, object);
 const nonemptyString = (value) => typeof value === "string" && value.trim().length > 0;
-const boolean = (value) => typeof value === "boolean";
-const networkAccess = (value) => ["Enabled", "Disabled"].includes(value);
-const networkAction = (value) => ["Allow", "Deny"].includes(value);
-const createRequirements = {
-  "Microsoft.ContainerRegistry/registries": {
-    location: nonemptyString, "sku.name": nonemptyString,
-    "properties.adminUserEnabled": boolean, "properties.anonymousPullEnabled": boolean,
-    "properties.publicNetworkAccess": networkAccess, "properties.roleAssignmentMode": nonemptyString,
-  },
-  "Microsoft.CognitiveServices/accounts": {
-    location: nonemptyString, kind: nonemptyString, "sku.name": nonemptyString, "identity.type": nonemptyString,
-    "properties.disableLocalAuth": boolean, "properties.allowProjectManagement": boolean,
-    "properties.publicNetworkAccess": networkAccess, "properties.networkAcls.defaultAction": networkAction,
-    "properties.customSubDomainName": nonemptyString,
-  },
-  "Microsoft.CognitiveServices/accounts/projects": {
-    location: nonemptyString, "identity.type": nonemptyString,
-    "properties.displayName": nonemptyString, "properties.description": nonemptyString,
-  },
-  "Microsoft.CognitiveServices/accounts/deployments": {
-    "sku.name": nonemptyString, "sku.capacity": (value) => Number.isInteger(value) && value > 0,
-    "properties.model.format": nonemptyString, "properties.model.name": nonemptyString,
-    "properties.model.version": nonemptyString, "properties.versionUpgradeOption": nonemptyString,
-    "properties.raiPolicyName": nonemptyString,
-  },
-};
+function expectedCreateValues(item, target) {
+  const parameters = target.parameters;
+  const common = {
+    "tags.data-classification": "synthetic-only", "tags.not-production": "true",
+    "tags.cost-center": parameters.costCenter ?? "procurement-synthetic",
+    "tags.owner": parameters.owner ?? "JoranBergfeld",
+  };
+  const location = parameters.location ?? "swedencentral";
+  const values = {
+    "Microsoft.ContainerRegistry/registries": {
+      location, "sku.name": target.template === "shared-registry" ? "Premium" : parameters.sku ?? "Basic",
+      "properties.adminUserEnabled": false, "properties.anonymousPullEnabled": false,
+      "properties.publicNetworkAccess": "Enabled", "properties.roleAssignmentMode": "LegacyRegistryPermissions",
+      ...(target.template === "shared-registry" ? {
+        "properties.networkRuleSet.defaultAction": "Allow", "properties.policies.exportPolicy.status": "enabled",
+      } : {
+        "properties.dataEndpointEnabled": false, "properties.encryption.status": "disabled",
+        "properties.policies.azureADAuthenticationAsArmPolicy.status": "enabled", "tags.purpose": "campaign-evidence",
+      }),
+    },
+    "Microsoft.CognitiveServices/accounts": {
+      location, kind: "AIServices", "sku.name": "S0", "identity.type": "SystemAssigned",
+      "properties.disableLocalAuth": true, "properties.allowProjectManagement": true,
+      "properties.publicNetworkAccess": parameters.publicNetworkAccess ?? "Enabled",
+      "properties.networkAcls.defaultAction": "Allow", "properties.customSubDomainName": parameters.accountName,
+    },
+    "Microsoft.CognitiveServices/accounts/projects": {
+      location, "identity.type": "SystemAssigned", "properties.displayName": "Procurement agents (synthetic)",
+      "properties.description": "Inference for government procurement agents. Synthetic data only.",
+    },
+    "Microsoft.CognitiveServices/accounts/deployments": {
+      "sku.name": parameters.deploymentSku, "sku.capacity": parameters.capacity,
+      "properties.model.format": "OpenAI", "properties.model.name": parameters.modelName,
+      "properties.model.version": parameters.modelVersion, "properties.versionUpgradeOption": "NoAutoUpgrade",
+      "properties.raiPolicyName": "Microsoft.DefaultV2",
+    },
+  };
+  return { ...common, ...values[item.type] };
+}
 
 function createSettings(after, item, target) {
-  const requirements = {
-    ...createRequirements[item.type],
-    "tags.data-classification": (value) => value === "synthetic-only",
-    "tags.not-production": (value) => value === "true",
-    ...(target.template === "shared-registry" ? { "properties.networkRuleSet.defaultAction": networkAction } : {}),
-    ...(target.template === "evidence-registry" ? {
-      "properties.encryption.status": nonemptyString,
-      "properties.policies.azureADAuthenticationAsArmPolicy.status": nonemptyString,
-    } : {}),
-  };
+  const expected = expectedCreateValues(item, target);
   if (!nonemptyString(after.name) || after.name.toLowerCase() !== item.name.toLowerCase() ||
       !nonemptyString(after.type) || after.type.toLowerCase() !== item.type.toLowerCase() ||
-      Object.entries(requirements).some(([path, validate]) => !validate(valueAt(after, path)))) {
+      Object.entries(expected).some(([path, value]) => typeof valueAt(after, path) !== typeof value)) {
     fail(`${target.name}: incomplete Create configuration for ${item.type}/${item.name}`);
+  }
+  for (const [path, value] of Object.entries(expected)) {
+    if (valueAt(after, path) !== value) fail(`${target.name}: ${path} contradicts reviewed Create settings`);
   }
   return Object.fromEntries([...safeValues].sort().flatMap((path) => {
     const value = valueAt(after, path);

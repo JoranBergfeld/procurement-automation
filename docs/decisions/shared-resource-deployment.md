@@ -227,6 +227,15 @@ resource-specific review fields must be present, typed and resolved: registry
 authentication/network settings; account local-auth, identity, network and
 subdomain settings; project identity/metadata; deployment model, SKU/capacity
 and upgrade/RAI settings; and synthetic-only tags on every resource.
+Predicted values must also match the reviewed target parameters (including
+model name/version, EU deployment SKU, capacity, location and account network
+mode) and the templates' explicit fixed settings: disabled registry admin and
+anonymous access, enabled Entra-only account authentication, system-assigned
+identities, registry/network policy values, project metadata, model format and
+upgrade/RAI policy, and template tags. A different typed value is not acceptable
+merely because the owner could see its hash or approve the report. The planner
+mirrors this explicit template contract; a template change requires reviewing
+and updating that contract, not silently accepting new predictions.
 The JSON and human-readable report expose allowlisted non-sensitive Create
 settings and hash the full configuration, including other values omitted from
 the summary. Repeated account/project resource IDs must have identical complete
