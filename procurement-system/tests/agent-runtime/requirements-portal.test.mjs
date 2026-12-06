@@ -138,37 +138,45 @@ test("the supplier gateway denies agents on an agents-off case despite an active
 test("a tender linked to an agents-off case inherits its assignment and refuses supplier agents", async () => {
   await workspace(async ({ base, store, post, get }) => {
     await store.run((db) => {
-      db.prepare("INSERT INTO access_assignments VALUES ('supplier-amber-pine', 'org-amber-pine', 'SYN-LIMIT-001', 'view-case', 'active', 'admin-amber-pine')").run();
+      for (const tender of ["SYN-LIMIT-001", "SYN-LIMIT-002"]) {
+        db.prepare("INSERT INTO access_assignments VALUES ('supplier-amber-pine', 'org-amber-pine', ?, 'view-case', 'active', 'admin-amber-pine')").run(tender);
+      }
     });
-    for (const [reference, mode] of [["CASE-001-SYNTHETIC", "off"], ["CASE-002-SYNTHETIC", "assisted"]]) {
-      assert.equal((await post("/cases", { reference, need: "Synthetic notebooks", quantity: "10", agent_mode: mode,
-        assignment_reason: "Synthetic comparison" })).status, 303);
-    }
+    const create = async (reference, mode) => assert.equal((await post("/cases", { reference, need: "Synthetic notebooks", quantity: "10",
+      agent_mode: mode, assignment_reason: "Synthetic comparison" })).status, 303);
     const link = (reference, workflow, identity) => post(`/cases/${reference}/workflow-links`,
       { workflow_reference: workflow, reason: "Tender for this need" }, identity);
     const cookie = async (identity) => (await fetch(`${base}/login?identity=${identity}`, { redirect: "manual" })).headers.get("set-cookie").split(";")[0];
     const agent = await cookie("agent-amber-pine-01");
     const token = await (await fetch(`${base}/mock/xroad-token?member=org-amber-pine`, { headers: { cookie: agent } })).json();
-    const gateway = () => fetch(`${base}/gateway/v1/cases/SYN-LIMIT-001`, { headers: { cookie: agent, "x-mock-xroad-token": token.token } });
+    const gateway = (tender = "SYN-LIMIT-001") => fetch(`${base}/gateway/v1/cases/${tender}`, { headers: { cookie: agent, "x-mock-xroad-token": token.token } });
+
+    await create("CASE-002-SYNTHETIC", "assisted");
+    // With no agents-off case in the workspace, no tender can belong to one, so an agent may act before any link.
+    assert.equal((await gateway()).status, 200);
+    await create("CASE-001-SYNTHETIC", "off");
+    // Once an agents-off case exists, an unlinked tender may be its tender: agents are refused until it is linked.
+    assert.equal((await gateway("SYN-LIMIT-002")).status, 403);
+    assert.equal((await gateway()).status, 403);
 
     assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-001", "staff-case-002")).status, 403);
     assert.equal((await link("CASE-001-SYNTHETIC", "bad reference")).status, 400);
     assert.equal((await link("CASE-404-SYNTHETIC", "SYN-LIMIT-001")).status, 404);
     assert.equal((await link("CASE-001-SYNTHETIC", "CASE-002-SYNTHETIC")).status, 409);
-    assert.equal((await gateway()).status, 200);
-    // Agent activity already recorded on a tender cannot be reclassified as agents-off afterwards.
+    // Agent activity recorded before the agents-off case existed cannot be reclassified as agents-off afterwards.
     assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-001")).status, 409);
+    // A refused agent attempt is not agent activity, so the tender can still be claimed by the agents-off case.
+    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-002")).status, 303);
+    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-002")).status, 303);
+    assert.equal((await gateway("SYN-LIMIT-002")).status, 403);
     assert.equal((await link("CASE-002-SYNTHETIC", "SYN-REVIEW-001")).status, 303);
     assert.equal((await link("CASE-001-SYNTHETIC", "SYN-REVIEW-001")).status, 409);
-    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-002")).status, 303);
-    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-002")).status, 303);
+    assert.equal((await link("CASE-002-SYNTHETIC", "SYN-LIMIT-001")).status, 303);
+    assert.equal((await gateway()).status, 200);
 
-    await store.run((db) => db.exec("DELETE FROM gateway_exchanges"));
-    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-001")).status, 303);
-    assert.equal((await gateway()).status, 403);
     const audit = await (await get("/audit/cases/CASE-001-SYNTHETIC", "auditor-case-001")).json();
     assert.deepEqual(audit.case.workflow_links.map((l) => [l.workflow_reference, l.linked_by, l.reason]).sort(),
-      [["SYN-LIMIT-001", "officer-case-001", "Tender for this need"], ["SYN-LIMIT-002", "officer-case-001", "Tender for this need"]]);
+      [["SYN-LIMIT-002", "officer-case-001", "Tender for this need"]]);
   });
 });
 

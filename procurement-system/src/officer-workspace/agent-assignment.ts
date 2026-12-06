@@ -31,6 +31,18 @@ export function agentsOff(db: DatabaseSync, reference: string): boolean {
   return agentAssignment(db, governingCase(db, reference))?.mode === "off";
 }
 
+/**
+ * Why no agent may act on a reference, or null when one may. A reference with a recorded assignment, its own or
+ * through a link to a case, follows that assignment. Any other reference, such as a tender no case has claimed or a
+ * case created before assignments were recorded, may serve an agents-off case, so while the workspace holds one,
+ * agents are refused there until the reference is linked. Without an agents-off case, none can belong to one.
+ */
+export function agentRestriction(db: DatabaseSync, reference: string): "agents-off" | "unlinked-workflow" | null {
+  const assignment = agentAssignment(db, governingCase(db, reference));
+  if (assignment) return assignment.mode === "off" ? "agents-off" : null;
+  return db.prepare("SELECT 1 FROM case_agent_assignments WHERE mode = 'off' LIMIT 1").get() ? "unlinked-workflow" : null;
+}
+
 export function workflowLinks(db: DatabaseSync, caseReference: string) {
   return db.prepare(`SELECT workflow_reference, reason, linked_by, linked_at FROM case_workflow_links
     WHERE case_reference = ? ORDER BY linked_at, workflow_reference`).all(caseReference);

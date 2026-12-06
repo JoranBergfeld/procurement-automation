@@ -6,7 +6,7 @@ import { evaluationAgent, type EvaluationAssessment } from "../agent-runtime/eva
 import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun } from "../agent-runtime/runtime.ts";
 import { initReviewTenders, reviewPermission, tenderRoute } from "./review-tenders.ts";
 import { hasPendingOfferActions } from "./offers.ts";
-import { agentsOff } from "./agent-assignment.ts";
+import { agentRestriction, agentsOff } from "./agent-assignment.ts";
 
 type Row = Record<string, any>;
 // A record reference an officer may assign instead of a generated identifier; it never changes what the record binds to.
@@ -222,8 +222,9 @@ export async function handleReviews(
   const values = await form(req);
   const now = new Date().toISOString();
   const agentsOffTender = agentsOff(db, caseId);
-  if (agentsOffTender && (url.pathname === `${prefix}/agent` || url.pathname === `${prefix}/start`)) {
-    json(res, 409, { status: "blocked", reason: "agents-off" }); return true;
+  const restriction = agentRestriction(db, caseId);
+  if (restriction && (url.pathname === `${prefix}/agent` || url.pathname === `${prefix}/start`)) {
+    json(res, 409, { status: "blocked", reason: restriction }); return true;
   }
   if (agentRoute?.[2] === "qualification") {
     const scenario = values.get("case_id") ?? "";

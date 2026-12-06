@@ -58,6 +58,18 @@ or establish comparability, matching or causality.
   has its own assignment, or (for an agents-off case) already shows agent
   activity. Links cannot be removed through an exposed route. This is an
   interim binding; #146's authoritative case model should replace it.
+- Binding is required before agents act. While a workspace holds any
+  agents-off case, the runtime, supplier authorization boundary, offer review
+  and requirements agent refuse agents (`unlinked-workflow`) on any reference
+  with no assignment of its own or through a link, because it may serve that
+  case. A refused attempt is not agent activity, so the tender can still be
+  linked to the agents-off case. Without an agents-off case no reference can
+  belong to one, and agents act as before. Consequence: cases created before
+  assignments were recorded also lose agents in such a workspace until they
+  are linked to an assisted case. Agent activity recorded before the first
+  agents-off case existed still blocks linking that tender to it, so such a
+  tender's run is left unclassified rather than counted in the agents-off
+  arm.
 - On an agents-off tender, agent offer review (`/start`, `/agent`) is refused
   and the officer records a manual review directly, without first needing a
   failed agent review.

@@ -38,12 +38,16 @@ assignment, blocking the registered agent runtime and gateway can prevent
 platform-mediated agent actions in the synthetic agents-off arm.
 
 **Evidence:** The runtime, supplier authorization boundary and offer review
-check the case identifier, resolving a linked tender to its governing case. A
+check the case identifier, resolving a linked tender to its governing case.
+While any agents-off case exists they refuse agents on a reference with no
+recorded assignment, so an unlinked tender cannot bypass the case; tests cover
+the runtime, apply, gateway and offer-review paths. A
 local scripted campaign runs the three award tenders in both arms and the
 agents-off arm reaches signature with no recorded agent run, agent review or
 supplier-agent stage. **Inference:** workflow links are a sufficient interim
-binding for the synthetic comparison; they rely on the officer linking every
-tender and are not #146's authoritative case model. External agent use and
+binding for the synthetic comparison. The officer must still link each tender
+to the right case; a tender wrongly linked to an assisted case would admit
+agents. Links are not #146's authoritative case model. External agent use and
 credential sharing are not observable through these checks.
 
 **Impact if false:** The agents-off arm may be contaminated and is not a
