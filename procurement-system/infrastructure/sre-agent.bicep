@@ -7,8 +7,10 @@
 targetScope = 'subscription'
 
 param location string = 'swedencentral'
-param resourceGroupName string = 'rg-procurement-sre-synthetic'
-param agentName string = 'sre-procurement-syn'
+@description('Set in sre-agent.parameters.json, the single home of the agent name.')
+param resourceGroupName string
+@description('Set in sre-agent.parameters.json, the single home of the agent name.')
+param agentName string
 
 @minLength(1)
 param costCenter string = 'procurement-synthetic'

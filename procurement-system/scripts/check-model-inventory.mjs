@@ -56,8 +56,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   const manifest = validateManifest(JSON.parse(readFileSync(new URL("../infrastructure/shared-resources.json", import.meta.url), "utf8")));
   const shared = account(subscription, manifest.foundry.resourceGroup, manifest.foundry.accountName);
-  const legacy = account(subscription, "rg-procurement-model-synthetic", "aoai-procmatch-mtzvs");
-  const id = `/subscriptions/${subscription}/resourceGroups/rg-procurement-sre-synthetic/providers/Microsoft.App/agents/sre-procurement-syn`;
+  const retired = manifest.retirements?.find((retirement) => retirement.name === "legacy-global-persona");
+  if (!retired) throw new Error("The shared manifest no longer lists the legacy Global Standard account");
+  const legacy = account(subscription, retired.resourceGroup, retired.accountName);
+  const sreParameters = JSON.parse(readFileSync(new URL("../infrastructure/sre-agent.parameters.json", import.meta.url), "utf8")).parameters;
+  const id = `/subscriptions/${subscription}/resourceGroups/${sreParameters.resourceGroupName.value}/providers/Microsoft.App/agents/${sreParameters.agentName.value}`;
   const sre = az(["resource", "show", "--ids", id, "--api-version", "2026-07-01"]);
   checkInventory(manifest, shared, legacy, sre);
   console.log("Model inventory uses DataZoneStandard in Sweden Central");

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, copyFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -34,7 +34,8 @@ export interface LedgerRepository {
   // sequence; a touched row absent from the result has never been committed.
   read(after: number, touched?: string[]): Promise<LedgerRead>;
   // Appends a change that must directly follow the head; otherwise it rejects with a "Checkpoint conflict".
-  append(change: LedgerChange): Promise<{ committedAt: string } | void>;
+  append(change: LedgerChange): Promise<{ committedAt: string; sha256?: string } | void>;
+  validateRead?(): Promise<void>;
   confirmOnSecondary?(commit: CheckpointCommit, timeoutMs: number): Promise<SecondaryConfirmation>;
   close(): Promise<void>;
 }
@@ -237,13 +238,14 @@ export function restoreDatabase(path: string, read: LedgerRead): DatabaseSync {
 export async function openLedgerWorkspace(
   repository: LedgerRepository,
   initialize: (db: DatabaseSync) => void = () => {},
-  options: { preserveOnDiscard?: DiscardPreservation } = {},
+  options: {
+    memoryOnly?: boolean; refreshEveryOperation?: boolean; discardAfterOperation?: boolean; preserveOnDiscard?: DiscardPreservation;
+  } = {},
 ): Promise<WorkspaceStore> {
   const directory = await mkdtemp(join(tmpdir(), "procurement-ledger-"));
   let generation = 0;
   let discards = 0;
   let db: DatabaseSync | undefined;
-  let dbPath = "";
   let head: LedgerHead | null = null;
   let cache = new Map<string, TableInfo>();
   // Local state an uncommitted or rejected operation may have changed, restored from SQL before the next operation.
@@ -252,15 +254,14 @@ export async function openLedgerWorkspace(
   let closed = false;
 
   async function sync() {
-    const full = repair === "full" || !db || !head;
+    const full = options.refreshEveryOperation || repair === "full" || !db || !head;
     const touched = repair === "full" ? [] : [...repair.entries()];
     const read = await repository.read(full ? 0 : head!.sequence, touched.map(([rowId]) => rowId));
     if (!read.head) throw new Error("The ledger store is empty; import the checkpoint before opening it");
     if (read.full) {
       db?.close();
       cache = new Map();
-      dbPath = join(directory, `workspace-${++generation}.sqlite`);
-      db = restoreDatabase(dbPath, read);
+      db = restoreDatabase(options.memoryOnly ? ":memory:" : join(directory, `workspace-${++generation}.sqlite`), read);
     } else {
       const returned = new Set(read.rows.map((row) => row.rowId));
       const missing = touched.filter(([rowId]) => !returned.has(rowId)).map(([, row]) => ({ ...row, data: null }));
@@ -284,14 +285,21 @@ export async function openLedgerWorkspace(
   }
 
   // Before the next sync reverts a discarded operation, keeps a copy of the local cache if the operation may have
-  // changed a preserved table. Uncommitted transaction contents are not in the file and are not kept.
+  // changed a preserved table. A copy cannot be taken while the operation left a transaction open.
   async function snapshot(changeset: Uint8Array | undefined): Promise<string | null> {
     const tables = options.preserveOnDiscard?.tables;
     if (!options.preserveOnDiscard || !db) return null;
     if (changeset && tables && !changedRows(changeset).some((row) => tables.includes(row.table))) return null;
     const copy = join(directory, `discarded-${++discards}.sqlite`);
-    await copyFile(dbPath, copy);
-    return copy;
+    try {
+      db.prepare("VACUUM INTO ?").run(copy);
+      return copy;
+    } catch (error) {
+      console.error(error);
+      options.preserveOnDiscard.lost(error);
+      await rm(copy, { force: true });
+      return null;
+    }
   }
 
   async function preserve(copy: string | null, reason: DiscardReason): Promise<void> {
@@ -373,7 +381,14 @@ export async function openLedgerWorkspace(
 
   function commit<T>(operation: (db: DatabaseSync) => T | Promise<T>) {
     if (closed) return Promise.reject(new Error("Workspace is closed"));
-    const result = pending.then(() => apply(operation, true));
+    const result = pending.then(() => apply(operation, true)).finally(() => {
+      if (options.discardAfterOperation) {
+        db?.close();
+        db = undefined;
+        cache = new Map();
+        repair = "full";
+      }
+    });
     pending = result.then(() => undefined, () => undefined);
     return result;
   }

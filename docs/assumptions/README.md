@@ -21,7 +21,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Regional health model](regional-health-model.md) - conditional thresholds, flow dependencies, probe thresholds, read-only flow probes, undeployed components and interim human routing require validation.
 - [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture and call attribution, billing tags and complete cohorts require validation.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - conditional; billing allocation and subscription-wide anomaly notification need validation.
-- [Personal-data release](personal-data-release.md) - conditional; accountable authority and future approval-verification mechanism remain unknown.
+- [Personal-data release](personal-data-release.md) - conditional assumptions in lieu of legal/DPIA review, not approval; partial synthetic audit controls and real-data technical gaps.
 - [Entra sign-in](entra-sign-in.md)
 - [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; Sandbox Entra ingestion validated in all three environments; post-deployment heartbeat grace and drill representativeness added; thresholds and noise await owner acceptance.
 - [Regional monitoring](regional-monitoring.md) - conditional; standby failover, shared routing and per-region costs await validation.
@@ -44,7 +44,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Regional recovery exercise](regional-recovery-exercise.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)
 - [Qualification report: protected oracle results](qualification-protected-results.md)
-- [Procurement records and retention](records-and-retention.md)
+- [Procurement records and retention](records-and-retention.md) - conditional #202 synthetic expiry interpretation pending ratification; authority schedule, holds, key custody and backup erasure remain unapproved.
 - [X-Road service scope and registration](xroad-service.md)
 - [X-Road A2A transport](xroad-a2a-transport.md) - conditional Security Server, intermediary failure, hosting, supplier trust and evidence assumptions; local stand-in only, unsigned fixtures isolated.
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)

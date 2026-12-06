@@ -12,8 +12,30 @@ binds to loopback only. Do not expose it on a network or use it for real data.
 `real-data`, refuses startup. If set, `SYNTHETIC_ONLY` must be `true` and
 `REAL_RIA_CONNECTION` must be `false`, including on loopback. `NODE_ENV=production`
 is refused even with Entra sign-in. These checks do not inspect or classify
-inputs: operators must not supply real data. Real-data controls and approvals
-are not implemented; see the [draft assessment](../docs/personal-data-handling-dpia.md).
+inputs: operators must not supply real data. Real-data technical controls are
+incomplete; see the [draft assessment](../docs/personal-data-handling-dpia.md)
+and [unapproved assumptions](../docs/assumptions/personal-data-release.md).
+
+An optional synthetic Entra access audit is **off by default**. Set
+`PRIVACY_AUDIT_ENABLED=true` and provide `PRIVACY_AUDIT_HMAC_KEY` as a
+cryptographically random 32-byte hexadecimal secret through the environment's
+secret management; do not commit it. The audit stores a bounded route/method,
+Entra object ID and role when known, status, time and keyed target digest, not
+request bodies, cookies, headers or arbitrary query values. Key rotation breaks
+target correlation across keys; digests and object IDs are still potentially
+personal data.
+
+`PRIVACY_AUDIT_RETENTION_DAYS` defaults to an **unapproved** 180 days (allowed
+range 1–3,650); `PRIVACY_AUDIT_RETENTION_HOLD=true` suspends cleanup of both
+audit events and expired sessions. Otherwise cleanup runs at startup, hourly
+and on audited requests. Disabling the feature also stops its cleanup. This
+deletes only rows in the active workspace, not ledger history, backups, replicas,
+physical copies, procurement records, telemetry or provider copies. It is not
+a records schedule. Early request guards, sign-in routes, the mock harness and direct
+database access are not covered; the shared store has no independent audit
+access restriction or tamper protection. An incomplete event can have no
+status, and a local business mutation is not guaranteed to roll back if its
+audit completion fails. None of these settings enables or approves real data.
 
 Observed-effort capture is **off by default** in local, test, qualification
 and prod-sim environments. Only the exact server setting
@@ -24,9 +46,11 @@ When enabled, the tracker shows a bilingual privacy notice. Its lawful basis,
 purpose limits, retention and rights are assumptions recorded in lieu of
 DPO/legal review, not approval; see
 [observed-effort monitoring](../docs/assumptions/observed-effort-monitoring.md).
-The assumed 12-month retention is not yet enforced by a deletion job, and
-objections have no workflow. Previously stored observations are not deleted by
-disabling capture.
+In every environment, whether or not capture is enabled, the server deletes
+observations older than 12 months from its live records at startup and hourly.
+Backup, ledger-history and exported-evidence copies are not removed, and
+objections have no workflow. Disabling capture does not delete newer
+observations.
 
 **Scenario approval status (2026-12-05):** The maintainer has accepted all 64
 exact scenario versions. The 62 new approval assertions and catalogue were
@@ -1781,6 +1805,66 @@ export path against a real SQL Server when `LEDGER_SQL_TEST_SERVER`,
 `LEDGER_SQL_TEST_PORT`, `LEDGER_SQL_TEST_USER` and `LEDGER_SQL_TEST_PASSWORD`
 are set; otherwise it is skipped.
 
+### Case-scoped crypto-shredding (#202)
+
+Additive migration v3 creates `case_change` (append-only Ledger), `case_row`
+(updatable Ledger with encrypted history), and deletable, **non-ledger**
+`case_data_key`. This requires a database with table-level Ledger, not a
+Ledger-only database that automatically makes the key table immutable.
+RLS filters current rows, history, change metadata and keys using
+`SESSION_CONTEXT('case_id')`, and blocks cross-partition inserts/updates.
+Each partition must uniquely identify a tenant and case.
+
+This is a **separate synthetic opt-in API**, not a switch of the existing
+`WORKSPACE_STORAGE=azure-sql-ledger` server. Use
+`connectCaseLedgerRepository(env, trustedPartition, retention)` from
+`src/storage/azure-sql-case-ledger.ts`, then `openCaseLedgerWorkspace` from
+`case-ledger.ts`. Start with an explicitly case-scoped synthetic snapshot;
+do not import the global checkpoint or reuse a fixture initializer that
+reseeds deleted content. Both case routing and the partition identifier
+must come from trusted authorization, not request headers. Production
+Entra routing, scope mapping for existing global rows, migration/cutover and
+the case-scoped offer geo-fence are not implemented.
+
+Each record generation has its own AES-256-GCM key, scoped to its partition,
+record type and row identity. Primary-key values are encrypted with the
+payload. Schema, record-type names and integrity hashes remain readable
+metadata: schema must contain code-owned DDL, not private record literals.
+Supply an explicit expiry callback; unknown schedules default to no expiry.
+`assumedRetentionExpiry` implements the conditional synthetic six-calendar-month
+AI-log and three-calendar-year post-award document examples, with unknown
+triggers and held records unexpired. These minimum-based examples are not
+approved deletion deadlines; see [the assumptions](../docs/assumptions/records-and-retention.md).
+
+The cache is an in-memory SQLite database, rebuilt from current primary
+rows/keys before each operation and closed after every operation, including
+failures. No persistent plaintext cache or cached key survives an operation.
+A changed key set rejects an in-flight result or write instead of resurrecting
+expired content. SQL requests set/reset the context on one connection; any
+request error drops the pool to avoid reusing a possibly scoped connection.
+Previously exported plaintext, process-memory forensic erasure, SQL backups
+and lagging geo-secondary keys are not covered.
+
+The administrator's bootstrap creates the `procurement_retention` role.
+Rerun bootstrap after v3 to grant only key deletion and expiry-column reads,
+and optionally supply a distinct `RETENTION_CLIENT_ID` to provision its
+contained job identity. Runtime key update/deletion is explicitly denied.
+No live identities or deployment resources are changed by this PR.
+Using that job identity's managed-identity SQL settings, run
+`node src\storage\case-retention-job.ts` to delete due keys and emit counts;
+failures propagate. The job refuses real-data/production mode before connecting.
+It is not scheduled or deployed by this change.
+
+`case-ledger.test.mjs` exercises store/domain isolation, expiry, minimum-based
+schedules and in-flight revocation. `case-ledger-sql.test.mjs` uses the same
+disposable-server environment variables as `ledger-sql.test.mjs`, verifies
+RLS/keys/ciphertext/history and native Ledger after shredding, and otherwise
+skips explicitly. The [decision](../docs/decisions/ledger-retention-and-isolation.md)
+remains pending ratification. Real-data startup remains refused, including
+until #146's case-scoped Entra roles and the remaining release gates are met.
+
+### Managed-identity storage commands
+
 `src/storage/command.ts` provides explicit managed-identity jobs:
 
 - `bootstrap`: the separate deployment administrator creates the SQL checkpoint
@@ -1795,11 +1879,15 @@ are set; otherwise it is skipped.
   statement of what it applied (see below). It has `CREATE TABLE` and `ALTER`
   only within the `procurement` schema, plus DML on the migration ledger.
   Checkpoint DML is explicitly denied to it; it also holds `ENABLE LEDGER`
-  for the ledger tables. The runtime has `SELECT`/`UPDATE` on the checkpoint,
+  for the ledger tables. Migration v3 additionally needs `CREATE FUNCTION`
+  and database-level `ALTER ANY SECURITY POLICY`; bootstrap grants these for
+  the case-scoped RLS functions and policy. The runtime has `SELECT`/`UPDATE` on the checkpoint,
   `SELECT`/`INSERT`/`UPDATE` (no `DELETE`) on the `procurement` schema for the
   ledger tables, `VIEW LEDGER CONTENT` and `GENERATE LEDGER DIGEST`, no schema
   DDL, and no access to the migration ledger.
   These intended grants are not live evidence until probed.
+- `verify-case-ledger`: verifies the v3 case ledger tables using the same
+  native Ledger verification path; a generated digest remains non-independent.
 - `verify-ledger`: runs `sp_verify_database_ledger_from_digest_storage` when
   external digest locations are configured, otherwise verifies against a
   freshly generated digest and reports `independent_digest: false`. Requires

@@ -6,6 +6,9 @@ import {
   createMemoryLedgerRepository, openLedgerWorkspace, snapshotChange, verifyChain,
 } from "../../src/storage/ledger-store.ts";
 import { initializeWorkspace } from "../../src/storage/initialize.ts";
+import {
+  applyPrivacyRetention, beginPrivacyAccess, finishPrivacyAccess, resolvePrivacyAuditPolicy,
+} from "../../src/identity/privacy-audit.ts";
 
 const fixture = (db) => {
   db.exec(`CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT, amount REAL, raw BLOB, note TEXT);
@@ -199,7 +202,37 @@ test("a model call survives when its ledger operation fails or its append is rej
       await assert.rejects(broken.run((db) => { recordInferenceCall(db, call("c3", "CASE-3")); throw new Error("again"); }), /again/);
     } finally { console.error = errors; await broken.close(); }
     assert.match(String(lost.at(-1)), /cannot copy/);
+
+    const memory = await openLedgerWorkspace({ ...repository, close: async () => {} }, initializeWorkspace,
+      { memoryOnly: true, discardAfterOperation: true, preserveOnDiscard: preservation });
+    try {
+      await assert.rejects(memory.run((db) => { recordInferenceCall(db, call("c4", "CASE-4")); throw new Error("memory"); }), /memory/);
+      assert.equal(await memory.run((db) => db.prepare("SELECT recovery_reason FROM inference_calls WHERE call_id = 'c4'").get()
+        ?.recovery_reason), "operation-failed");
+    } finally { await memory.close(); }
   } finally {
     await store.close();
+  }
+});
+
+test("privacy access events and active-row retention replicate across ledger replicas", async () => {
+  const repository = await seeded(initializeWorkspace);
+  const a = await replica(repository, initializeWorkspace);
+  const b = await replica(repository, initializeWorkspace);
+  const policy = resolvePrivacyAuditPolicy({
+    PRIVACY_AUDIT_ENABLED: "true", PRIVACY_AUDIT_HMAC_KEY: "a1".repeat(32), PRIVACY_AUDIT_RETENTION_DAYS: "1",
+  });
+  try {
+    await a.run((db) => {
+      const id = beginPrivacyAccess(db, policy, { method: "GET", url: "/cases/fictional" },
+        { oid: "aaaaaaaa-0000-4000-8000-000000000001", role: "Procurement.Officer" }, new Date("2026-01-01T00:00:00Z"));
+      finishPrivacyAccess(db, id, 403);
+    });
+    assert.equal(await b.run((db) => db.prepare("SELECT status_code FROM privacy_access_events").get().status_code), 403);
+    await a.run((db) => applyPrivacyRetention(db, policy, new Date("2026-12-06T00:00:00Z")));
+    assert.equal(await b.run((db) => db.prepare("SELECT count(*) AS n FROM privacy_access_events").get().n), 0);
+  } finally {
+    await a.close();
+    await b.close();
   }
 });

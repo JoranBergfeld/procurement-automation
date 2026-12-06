@@ -6,6 +6,8 @@ Each topic record identifies its status, decision, context, consequences, open q
 
 ## Current records
 
+- [Ledger retention and case isolation](ledger-retention-and-isolation.md) - partial synthetic #202 implementation pending owner ratification; disposable SQL RLS/shredding/integrity observed, while production routing, Azure qualification, backup erasure and Entra case roles remain open.
+
 - [Product measurement context and SME declarations](product-measurement-context.md) - synthetic implementation pending owner ratification; live register, real-use acceptance and single-case evidence remain open.
 - [Resource naming migration](resource-naming-migration.md) - four-character fresh defaults and explicit live-name adoption under delegation, pending owner ratification; fresh-subscription creation, access and #140 recreation remain open.
 - [Review-application register](review-application-register.md) - synthetic officer-entered register and coverage, pending owner ratification; authoritative source, legal review and real-use integration remain open.
@@ -17,7 +19,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 - [Programme cost instrumentation](programme-costs.md) - synthetic allocation and coverage rules under delegation, pending owner ratification; sourced operating data and live reconciliation remain open.
 - [X-Road hosting and signed A2A prototype](xroad-a2a-profile.md) - delegated signed product boundary and isolated unsigned fixture harness, plus local-only hosting/routing candidates, pending owner ratification; real registration, qualified signing and operations remain unverified.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - partial delegated implementation pending owner ratification; promotion-safe interim tag defaults and an undeployed email-only anomaly template outside release, with live coverage and monetary alerting open.
-- [Personal-data release gate](personal-data-release-gate.md) - synthetic-only startup gate under delegation, pending owner ratification; DPIA, retention and AI classification remain unapproved.
+- [Personal-data release gate](personal-data-release-gate.md) - engineering proceeds on unapproved assumptions; synthetic-only technical gate and partial audit controls under delegation, pending owner ratification.
 - [Microsoft Entra sign-in and accounts](entra-sign-in.md) - implemented for #130, off by default; enabling waits on user creation (User Administrator) and the Front Door host. Role mapping awaits the owner's review.
 - [Application Insights and application alerts](application-insights-and-alerts.md) - delegated implementation pending owner ratification; regional workspaces, components and local alerts for #161; test-only drill twins for dependency, latency, stuck and availability rules, a 30-minute post-deployment heartbeat grace and a healthy/idle noise check; live failover, shared routing and cost remain unverified.
 - [Front Door private-origin hand-off](front-door-origin-handoff.md) - conditional app/platform contract, deployed test edge inventory and the origin FDID control; public exposure remains gated on #130.
