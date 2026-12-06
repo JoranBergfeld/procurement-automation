@@ -20,7 +20,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Agents-off comparison](agents-off-comparison.md) - conditional case binding, contamination controls and matching remain unverified.
 - [Regional health model](regional-health-model.md) - conditional thresholds, flow dependencies, probe thresholds, read-only flow probes, undeployed components and interim human routing require validation.
 - [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture, billing tags and complete cohorts require validation.
-- [Cost tags and alerts](cost-tags-and-alerts.md) - conditional; billing allocation and subscription-wide anomaly notification need validation.
+- [Cost tags and alerts](cost-tags-and-alerts.md) - conditional and unverified; billing allocation, subscription-wide anomaly email, resource-group cost-query scope, cost latency and collector deployment need validation.
 - [Personal-data release](personal-data-release.md) - conditional assumptions in lieu of legal/DPIA review, not approval; partial synthetic audit controls and real-data technical gaps.
 - [Entra sign-in](entra-sign-in.md)
 - [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; Sandbox Entra ingestion validated in all three environments; post-deployment heartbeat grace and drill representativeness added; thresholds and noise await owner acceptance.
@@ -37,6 +37,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [eForms notice validation](eforms-notice-validation.md)
 - [Foundry inference](foundry-inference.md) - conditional data boundary, served model and separate deployment quota assumptions.
 - [Shared synthetic resource deployment](shared-resource-deployment.md)
+- [Buyer clarification disclosure](buyer-clarification-disclosure.md) - conditional; human review, case authority and recipient eligibility need validation before non-synthetic use.
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)
 - [Negotiation policy](negotiation-policy.md) - legal interpretations assumed in lieu of legal review (not legal approval) that permit the live #142 rules, plus conditional assumptions on recorded context, periods, disclosure and legacy migration.

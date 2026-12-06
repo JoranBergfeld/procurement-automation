@@ -33,7 +33,7 @@ export function fakeProductInference(overrides = {}) {
     "buyer-clarification": (request) => {
       const value = input(request);
       return { action: "distribute-clarification", questionId: value.questionId, caseLimitsVersion: value.caseLimitsVersion,
-        commonText: "Question: What is the delivery window? Answer: Ten working days." };
+        commonText: value.approvedText ?? "No reviewed disclosure is available." };
     },
     // The offer assessment and the comparison rationale are two tasks of the same Evaluation agent.
     evaluation: (request) => evaluationReply(request),

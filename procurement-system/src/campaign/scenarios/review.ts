@@ -3,7 +3,7 @@ import { DONE, need, type PortalObservation, type Scenario } from "../scenario.t
 
 // Offer review journeys of oracle contracts REVIEW-001 and REVIEW-002, and the officer operations that the review
 // and award contract tenders share. The contract tenders are fixtures of the product (see
-// src/officer-workspace/review-tenders.ts): a journey names the tender it works on.
+// src/campaign/fixtures/review-tenders.ts): a journey names the tender it works on.
 const AMBER = "org-amber-pine";
 const SILVER = "org-silver-birch";
 

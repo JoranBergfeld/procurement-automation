@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { recordReference, reviewState } from "./reviews.ts";
 import { escalationAuditEvidence, raisePolicyEscalation } from "./escalation.ts";
-import { REVIEW_TENDERS, reviewTenderGroup, tenderRoute, type ReviewTender } from "./review-tenders.ts";
+import { hasReviewProcedure, reviewPermission, reviewTenderGroup, tenderRoute, type ReviewTender } from "./review-tenders.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { evaluationComparisonAgent, type ComparisonInput, type ComparisonRationale } from "../agent-runtime/evaluation.ts";
 import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun } from "../agent-runtime/runtime.ts";
@@ -159,27 +159,6 @@ export function initAward(db: DatabaseSync): void {
   if (!(db.prepare("PRAGMA table_info(award_assessments)").all() as Row[]).some((column) => column.name === "correction_reason")) {
     db.exec("ALTER TABLE award_assessments ADD COLUMN correction_reason TEXT");
   }
-  for (const tender of REVIEW_TENDERS) {
-    const procedure = db.prepare("SELECT opened_at FROM review_procedures WHERE tender_id = ?").get(tender.id) as Row;
-    if (!procedure.opened_at) {
-      db.prepare("INSERT OR IGNORE INTO award_rubrics VALUES (?, ?, ?, ?, ?)")
-        .run(tender.id, tender.rubricVersion, tender.criteriaVersion, tender.rubricText, tender.criteriaPublishedAt);
-    }
-    db.prepare("INSERT OR IGNORE INTO cases VALUES (?, ?, ?, 1, ?)")
-      .run(tender.id, tender.title, tender.officer, tender.criteriaPublishedAt);
-    db.prepare("INSERT OR IGNORE INTO versions VALUES (?, ?, 1, 1, ?, NULL, ?)")
-      .run(`${tender.id}-REQ-V1`, tender.id, tender.officer, tender.criteriaPublishedAt);
-    if (tender.submissionWindowSeconds !== undefined) {
-      // A tender that takes offers in a journey has its case limits published as part of the fixture.
-      db.prepare(`INSERT OR IGNORE INTO case_limit_versions
-        (case_reference, version_number, version, status, policy_version, policy_source, policy_effective_from,
-         limits_json, visibility_json, amendment_reason, created_by, created_at)
-        VALUES (?, 1, 'case-limits-v1', 'published', 'synthetic-fixture-limits-v1', 'synthetic fixture', '2020-01-01', ?, ?, NULL, ?, ?)`)
-        .run(tender.id, JSON.stringify({ maximum_total_value_eur: 85000, maximum_negotiation_adjustment_eur: 0 }),
-          JSON.stringify({ maximum_total_value_eur: "supplier", maximum_negotiation_adjustment_eur: "internal" }),
-          tender.officer, tender.criteriaPublishedAt);
-    }
-  }
 }
 
 function selectedInputs(db: DatabaseSync, caseId: string): Row {
@@ -265,20 +244,24 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
   const group = /^\/audit\/award-cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (group) {
     // One read-only export for the tenders that a scenario contract describes together.
-    const tenders = reviewTenderGroup(group[1]);
+    const tenders = reviewTenderGroup(db, group[1]);
     if (!tenders.length) return false;
-    if (!tenders.every((item) => item.awardAuditors.includes(user))) { json(res, 403, { status: "denied" }); return true; }
+    if (!tenders.every((item) => reviewPermission(db, user, item, "audit-award"))) { json(res, 403, { status: "denied" }); return true; }
     if (req.method !== "GET") { json(res, 405, { status: "method-not-allowed" }); return true; }
+    if (!tenders.every((item) => hasReviewProcedure(db, item.id))) {
+      json(res, 409, { status: "review-procedure-unavailable" }); return true;
+    }
     json(res, 200, { group: group[1], cases: Object.fromEntries(tenders.map((item) => [item.id, awardState(db, item)])) }); return true;
   }
-  const route = tenderRoute(url.pathname, "award", "awards");
+  const route = tenderRoute(db, url.pathname, "award", "awards");
   if (!route) return false;
   const { tender, prefix, audit } = route;
   const caseId = tender.id;
   const officer = tender.officer;
-  if (audit ? !tender.awardAuditors.includes(user) : user !== officer) {
+  if (audit ? !reviewPermission(db, user, tender, "audit-award") : !reviewPermission(db, user, tender, "manage-award")) {
     json(res, 403, { status: "denied" }); return true;
   }
+  if (!hasReviewProcedure(db, caseId)) { json(res, 409, { status: "review-procedure-unavailable" }); return true; }
   let review = reviewState(db, caseId);
   if (req.method === "GET" && !audit && url.pathname === `${prefix}/portal`) {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });

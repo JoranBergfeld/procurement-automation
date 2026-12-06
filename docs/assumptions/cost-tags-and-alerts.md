@@ -16,4 +16,25 @@
 - **Validation owner:** workload and subscription owners.
 - **Trigger:** before any subscription deployment; review scope, destination, consent and operational routing.
 
-Sources: [#156](https://github.com/JoranBergfeld/procurement-automation/issues/156), [cost decision](../decisions/cost-tags-and-alerts.md), [Azure tag support](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/tag-support).
+## Unverified: resource-group cost data is enough for the daily alerts
+
+- **Assumption:** Cost Management Reader on the environment resource group is sufficient for the resource-group query API, and that group's actual cost is a useful daily alert signal.
+- **Evidence:** Inference from Microsoft's role and query documentation; no live query has run under the collector identity. The existing `scripts/azure-cost-actuals.mjs` notes that Container Apps managed (`ME_*`) resource groups also incur cost; a resource-group query omits them, along with shared, model and Fabric charges.
+- **Impact if false:** The collector fails (the `cost-collection` alert fires) or the threshold understates spend.
+- **Validation owner:** workload owner. **Trigger:** first approved promotion with `PROCUREMENT_COST_ALERTS_MODE=enabled`.
+
+## Unverified: daily cost data arrives within two days
+
+- **Assumption:** The day evaluated two days before each run has complete enough cost records, and the daily usage date appears as `yyyymmdd` or an ISO date. The collector accepts both.
+- **Evidence:** General Cost Management latency guidance only; latency for this subscription is not measured. The `cost-anomaly` rule needs at least 7 baseline days in the currency.
+- **Impact if false:** Late records understate the evaluated day, causing missed threshold alerts or false anomaly comparisons.
+- **Validation owner:** workload owner. **Trigger:** compare collected values against Cost Management after two weeks enabled.
+
+## Unverified: the scheduled collector job and log queries deploy and run under the landing zone
+
+- **Assumption:** A Container Apps scheduled job in the existing environment can reach `management.azure.com` and Application Insights ingestion, and the deployed KQL is valid; rules deploy with query validation skipped because the signals do not yet exist.
+- **Evidence:** The read-only what-if of test on 2026-12-07 with alerts enabled reported creation of the job, identity, rules routed to the action group and role assignments. It does not validate execution, policy, KQL or RBAC conditions.
+- **Impact if false:** Promotion fails or alerts never evaluate; the collection alert is the guard.
+- **Validation owner:** workload owner. **Trigger:** first enabled promotion; run the job manually and check the rules with live data.
+
+Sources: [#156](https://github.com/JoranBergfeld/procurement-automation/issues/156), [#192](https://github.com/JoranBergfeld/procurement-automation/issues/192), [cost decision](../decisions/cost-tags-and-alerts.md), [Azure tag support](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/tag-support), [Cost Management query API](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage).

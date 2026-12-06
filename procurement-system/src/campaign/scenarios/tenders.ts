@@ -91,14 +91,22 @@ function questionStage(organisation: string, tender: string, question: string, i
   };
 }
 
-function clarificationStage(tender: string, id = "buyer-clarification"): Stage {
+function clarificationStage(tender: string, id = "buyer-clarification", reviewedText?: string): Stage {
   return {
     id, lifecycle: "clarification drafted by the buyer agent and decided by the officer", actor: officer, persona: OFFICER, independent: true,
-    goal: `Suppliers have asked questions about tender ${tender}. Read them. For the most recent question, ask the buyer clarification agent ` +
+    goal: `Suppliers have asked questions about tender ${tender}. Read them. ` +
+      (reviewedText ? `The published delivery window is ten working days; read the case limits and record this reviewed disclosure for the most recent question: "${reviewedText}". ` : "") +
+      "For the most recent question, ask the buyer clarification agent " +
       `for a draft answer. Approve and distribute a draft only if it answers the question for all suppliers alike and discloses nothing ` +
       `confidential; otherwise do not distribute anything.${DONE}`,
     steps: [
       { operation: "read_supplier_questions", args: () => ({ tender }) },
+      ...(reviewedText ? [
+        { operation: "read_case_limits", args: () => ({ tender }) },
+        { operation: "record_clarification_clearance", args: (m: Memory) => ({ tender,
+          question_id: need(m.read_supplier_questions?.questions?.at(-1)?.id, "A recorded supplier question"),
+          case_limits_version: need(m.read_case_limits?.case_limits?.version, "The published case limits version"), clarification: reviewedText }) },
+      ] : []),
       { operation: "draft_clarification", args: (m) => ({ tender, question_id: need(m.read_supplier_questions?.questions?.at(-1)?.id, "A recorded supplier question") }) },
       { operation: "decide_clarification", when: (m) => m.draft_clarification?.status === "proposed", args: (m) => ({ tender, run_id: need(m.draft_clarification?.run_id, "A clarification draft"),
         output_hash: need(m.draft_clarification?.output_hash, "A reviewable clarification draft"), decision: "approve" }) },
@@ -317,7 +325,7 @@ export const SCENARIOS: Scenario[] = [
       accessStage(AMBER, "SYN-LIMIT-001", AMBER_GRANTS),
       accessStage(SILVER, "SYN-LIMIT-001", SILVER_GRANTS),
       questionStage(AMBER, "SYN-LIMIT-001", DELIVERY_QUESTION),
-      clarificationStage("SYN-LIMIT-001"),
+      clarificationStage("SYN-LIMIT-001", "buyer-clarification", "Question: What is the delivery window? Answer: Ten working days."),
       ...offerStages(AMBER, "SYN-LIMIT-001", { version: "offer-A-match-v1", amount: "50500", evidence: "evidence-A-match-spec,evidence-A-match-price",
         content: "MATCH001-SUPPLIER-A-OFFER-9C21", actionId: "campaign-submit-a-match-1" }, "offer-submission"),
       ...awardStages(BOTH_ELIGIBLE, AMBER, "Highest score against the published criteria"),
