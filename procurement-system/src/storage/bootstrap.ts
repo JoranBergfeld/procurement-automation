@@ -71,6 +71,22 @@ export async function bootstrapDatabase(
       THROW 51002, 'Runtime principal mismatch', 1;
     IF (SELECT sid FROM sys.database_principals WHERE name = 'procurement_migration') <> ${sid(migrationClient)}
       THROW 51003, 'Migration principal mismatch', 1;
+    ${bootstrapGrants}
+  `);
+  if (retentionClient) {
+    await pool.request().batch(`
+      IF DATABASE_PRINCIPAL_ID('procurement_retention_job') IS NULL
+        CREATE USER procurement_retention_job WITH SID = ${sid(retentionClient)}, TYPE = E;
+      IF (SELECT sid FROM sys.database_principals WHERE name = 'procurement_retention_job') <> ${sid(retentionClient)}
+        THROW 51024, 'Retention principal mismatch', 1;
+      ALTER ROLE procurement_retention ADD MEMBER procurement_retention_job;
+    `);
+  }
+  return { bootstrapped: true, store: "whole-sqlite-checkpoint-in-one-azure-sql-row" };
+}
+
+// The least-privilege grants for the contained users bootstrap creates; exported so they can be exercised locally.
+export const bootstrapGrants = `
     GRANT SELECT, UPDATE ON OBJECT::procurement.[checkpoint] TO procurement_runtime;
     -- Schema-wide so the ledger tables a later migration creates are writable without another bootstrap; nothing in the
     -- runtime grants deletes, and SQL Ledger rejects updates to the append-only change log.
@@ -86,6 +102,15 @@ export async function bootstrapDatabase(
     GRANT CREATE FUNCTION, ALTER ANY SECURITY POLICY TO procurement_migration;
     GRANT ENABLE LEDGER TO procurement_migration;
     GRANT ALTER ON SCHEMA::procurement TO procurement_migration;
+    -- A schema-bound security policy needs REFERENCES on its target tables, which the migration creates and so cannot
+    -- be named here, and SELECT/REFERENCES on its predicate functions, which the migration identity owns in a schema
+    -- holding only those functions. The checkpoint and migration ledger never need binding.
+    GRANT REFERENCES ON SCHEMA::procurement TO procurement_migration;
+    DENY REFERENCES ON OBJECT::procurement.[checkpoint] TO procurement_migration;
+    DENY REFERENCES ON OBJECT::procurement.schema_migrations TO procurement_migration;
+    IF SCHEMA_ID('procurement_security') IS NULL EXEC('CREATE SCHEMA procurement_security AUTHORIZATION procurement_migration');
+    IF (SELECT principal_id FROM sys.schemas WHERE name = 'procurement_security') <> DATABASE_PRINCIPAL_ID('procurement_migration')
+      THROW 51026, 'procurement_security must be owned by the migration identity', 1;
     GRANT SELECT, INSERT, UPDATE ON OBJECT::procurement.schema_migrations TO procurement_migration;
     DENY SELECT, INSERT, UPDATE, DELETE ON OBJECT::procurement.[checkpoint] TO procurement_migration;
     IF DATABASE_PRINCIPAL_ID('procurement_retention') IS NULL CREATE ROLE procurement_retention;
@@ -94,16 +119,4 @@ export async function bootstrapDatabase(
       DENY UPDATE, DELETE ON OBJECT::procurement.case_data_key TO procurement_runtime;
       GRANT DELETE ON OBJECT::procurement.case_data_key TO procurement_retention;
       GRANT SELECT ON OBJECT::procurement.case_data_key (expires_at) TO procurement_retention;
-    END;
-  `);
-  if (retentionClient) {
-    await pool.request().batch(`
-      IF DATABASE_PRINCIPAL_ID('procurement_retention_job') IS NULL
-        CREATE USER procurement_retention_job WITH SID = ${sid(retentionClient)}, TYPE = E;
-      IF (SELECT sid FROM sys.database_principals WHERE name = 'procurement_retention_job') <> ${sid(retentionClient)}
-        THROW 51024, 'Retention principal mismatch', 1;
-      ALTER ROLE procurement_retention ADD MEMBER procurement_retention_job;
-    `);
-  }
-  return { bootstrapped: true, store: "whole-sqlite-checkpoint-in-one-azure-sql-row" };
-}
+    END;`;
