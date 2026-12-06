@@ -3,6 +3,7 @@ targetScope = 'resourceGroup'
 param location string
 param environmentName string
 param namePrefix string
+param nameSuffix string = ''
 param workspaceId string
 param otherWorkspaceIds string[]
 param allInsightsIds string[]
@@ -13,7 +14,7 @@ param primary bool
 param tags object
 
 resource insights 'Microsoft.Insights/components@2020-02-02' = {
-  name: 'ai-${namePrefix}'
+  name: 'ai-${namePrefix}${empty(nameSuffix) ? '' : '-${nameSuffix}'}'
   location: location
   kind: 'web'
   tags: tags
@@ -160,7 +161,7 @@ expected
 ]
 
 resource alerts 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = [for rule in catalogue: {
-  name: 'alert-${namePrefix}-${rule.id}'
+  name: 'alert-${namePrefix}-${rule.id}${empty(nameSuffix) ? '' : '-${nameSuffix}'}'
   location: location
   tags: union(tags, { signal: rule.id, thresholds: 'provisional' })
   properties: {

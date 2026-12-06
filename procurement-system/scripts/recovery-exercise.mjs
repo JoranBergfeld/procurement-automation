@@ -11,12 +11,13 @@ import { buildRegionalRecoveryEvidence, runRegionalRecoveryExercise } from "../s
 import { containerAppsPlatform, containerInstancePlatform } from "../src/deployment/recovery-platforms.ts";
 import { recoveryCampaignEvidence } from "../src/deployment/recovery-observations.ts";
 import { args, clock, confirmSubscription, fail, runner } from "./cli.mjs";
+import { environmentResourceGroup } from "./environment-resources.mjs";
 
 const options = args({
   replay: { type: "string" }, log: { type: "string", default: "recovery-exercise.jsonl" }, exercise: { type: "string" },
   operator: { type: "string" }, "operator-type": { type: "string" }, "authorised-operators": { type: "string", default: "" },
   "business-owner": { type: "string" }, "approved-at": { type: "string" },
-  "resource-group": { type: "string", default: "rg-procurement-qualification-synthetic" },
+  "resource-group": { type: "string", default: process.env.AZURE_RESOURCE_GROUP ?? "" },
   "primary-app": { type: "string" }, "standby-journey-job": { type: "string" },
   "sql-failover": { type: "boolean", default: false }, environment: { type: "string", default: "qualification" },
   platform: { type: "string", default: "container-apps" }, "platform-config": { type: "string" },
@@ -53,6 +54,7 @@ function regionalReport(log, logPath, operator) {
 }
 
 try {
+  options["resource-group"] = environmentResourceGroup(options.environment, options.subscription, options["resource-group"]);
   if (options.replay && options["sql-failover"]) {
     const log = parse(options.replay);
     regionalReport(log, options.replay, log.find((e) => e.type === "failover-initiated")?.actor_id ?? "unknown");

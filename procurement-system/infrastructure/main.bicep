@@ -1,5 +1,7 @@
 targetScope = 'resourceGroup'
 
+import { environmentResourceNames } from 'modules/resource-names.bicep'
+
 @description('Synthetic environment, promoted in this order: test, qualification, prod-sim. prod-sim is an isolated stand-in, not production.')
 @allowed(['test', 'qualification', 'prod-sim'])
 param environmentName string
@@ -99,6 +101,12 @@ var registrySubscription = split(containerRegistryResourceId, '/')[2]
 var registryResourceGroup = split(containerRegistryResourceId, '/')[4]
 var registryName = last(split(containerRegistryResourceId, '/'))
 var sharedResources = loadJsonContent('shared-resources.json')
+var adoptionInventory = loadJsonContent('resource-adoptions.json')
+var adoptionKey = '${toLower(subscription().subscriptionId)}/${toLower(resourceGroup().name)}'
+var scopeAdoption = adoptionInventory.environments[?adoptionKey] ?? {}
+var namingAdoption = (scopeAdoption[?'environmentName'] ?? environmentName) != environmentName ? fail('The resource group is adopted for a different environment') : scopeAdoption
+var resourceSuffix = take(uniqueString(subscription().id, resourceGroup().id), 4)
+var resourceNames = environmentResourceNames(environmentName, deployStandby ? [primaryLocation, standbyLocation] : [primaryLocation], resourceSuffix, namingAdoption)
 var resolvedFoundryEndpoint = empty(foundryOpenAiEndpoint) ? 'https://${sharedResources.foundry.accountName}.openai.azure.com/' : foundryOpenAiEndpoint
 var resolvedEvidenceRegistry = empty(evidenceRegistryLoginServer) ? '${sharedResources.targets[1].expected[0].name}.azurecr.io' : evidenceRegistryLoginServer
 
@@ -123,6 +131,7 @@ module identities 'modules/identities.bicep' = {
     environmentName: environmentName
     location: primaryLocation
     githubRepository: githubRepository
+    resourceNames: resourceNames.identities
     tags: tags
   }
 }
@@ -142,6 +151,7 @@ module environment 'modules/environment.bicep' = {
   dependsOn: [registryAccess]
   params: {
     environmentName: environmentName
+    namingAdoption: namingAdoption
     locations: deployStandby ? [primaryLocation, standbyLocation] : [primaryLocation]
     imageReference: imageIsDigestOnly ? imageReference : fail('imageReference must be <registry>/<repository>@sha256:<64 hex> without a tag')
     registryLoginServer: imageRegistry == registry.properties.loginServer ? registry.properties.loginServer : fail('imageReference must come from the configured container registry')
@@ -186,6 +196,8 @@ module environment 'modules/environment.bicep' = {
 
 output AZURE_LOCATION string = primaryLocation
 output PROCUREMENT_ENVIRONMENT string = environmentName
+output RESOURCE_NAMES object = resourceNames
+output AZURE_RESOURCE_GROUP string = resourceGroup().name
 output RELEASE_IMAGE string = imageReference
 output PRIMARY_APP_NAME string = environment.outputs.appNames[0]
 output JOURNEY_JOB_NAME string = environment.outputs.journeyJobNames[0]

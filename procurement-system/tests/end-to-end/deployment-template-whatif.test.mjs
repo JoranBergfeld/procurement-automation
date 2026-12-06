@@ -10,6 +10,7 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { environmentAdoption, environmentResourceGroup } from "../../scripts/environment-resources.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const registryId = process.env.PROCUREMENT_REGISTRY_RESOURCE_ID ?? "";
@@ -19,6 +20,7 @@ const az = process.platform === "win32" ? "az.cmd" : "az";
 const run = promisify(execFile);
 
 const loginServer = `${registryId.split("/").pop()}.azurecr.io`;
+const subscriptionId = registryId.split("/")[2];
 const imageReference = `${loginServer}/procurement@sha256:${"a".repeat(64)}`;
 const placeholderKey = "whatif-placeholder-".padEnd(40, "k");
 const identity = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-whatif/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-whatif";
@@ -43,6 +45,7 @@ const environmentParameters = (environment) => ({
   foundry: { endpoint: "https://example.invalid/", deployment: "whatif", modelName: "whatif", modelVersion: "whatif" },
   evidenceRegistryLoginServer: loginServer, monitoringOwnerEmail: "monitoring-example@example.invalid", monitoringActionGroupId: "",
   syntheticAccessKey: placeholderKey,
+  namingAdoption: environmentAdoption(environment.name, subscriptionId) ?? {},
   auth: { mode: "mock", clientId: "", publicBaseUrl: "", bootstrapPlatformAdminOid: "", privilegedMfa: "require-amr" }, tags: {},
 });
 
@@ -53,7 +56,7 @@ async function deploymentCheck(command, directory, environment, file, parameters
     parameters: Object.fromEntries(Object.entries(parameters).map(([key, value]) => [key, { value }])),
   }));
   try {
-    const { stdout } = await run(az, ["deployment", "group", command, "--resource-group", `rg-procurement-${environment.name}-synthetic`,
+    const { stdout } = await run(az, ["deployment", "group", command, "--resource-group", environmentResourceGroup(environment.name, subscriptionId),
       "--template-file", resolve(root, "infrastructure", file), "--parameters", `@${parameterFile}`, ...(command === "what-if" ? ["--no-pretty-print"] : []), "--output", "json"],
     { shell: process.platform === "win32", maxBuffer: 256 * 1024 * 1024 });
     return JSON.parse(stdout);

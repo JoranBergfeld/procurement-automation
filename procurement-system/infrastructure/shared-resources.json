@@ -10,6 +10,7 @@
       "resourceGroup": "rg-procurement-shared-synthetic",
       "template": "shared-registry",
       "parameters": {
+        "registryName": "crprocurementsyndc66ej",
         "pullDelegatePrincipalIds": []
       },
       "expected": [
@@ -25,6 +26,7 @@
       "resourceGroup": "rg-procurement-evidence-synthetic",
       "template": "evidence-registry",
       "parameters": {
+        "registryName": "crprocevidysek22kr",
         "environments": []
       },
       "expected": [
@@ -40,6 +42,8 @@
       "resourceGroup": "rg-procurement-foundry-synthetic",
       "template": "foundry",
       "parameters": {
+        "accountName": "aif-procurement-syn-sgr7pk",
+        "projectName": "procurement-agents",
         "modelName": "gpt-4.1-mini",
         "modelVersion": "2025-04-14",
         "deploymentName": "gpt-4.1-mini",
@@ -69,6 +73,8 @@
       "resourceGroup": "rg-procurement-foundry-synthetic",
       "template": "foundry",
       "parameters": {
+        "accountName": "aif-procurement-syn-sgr7pk",
+        "projectName": "procurement-agents",
         "modelName": "gpt-6.1-sol",
         "modelVersion": "2026-09-29",
         "deploymentName": "oracle-judge-gpt-6-1-sol",

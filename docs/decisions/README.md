@@ -6,7 +6,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 
 ## Current records
 
-- [Resource naming migration](resource-naming-migration.md) - partial configuration deduplication pending owner ratification; four-character naming, fresh-resource creation and coordinated recreation remain open.
+- [Resource naming migration](resource-naming-migration.md) - four-character fresh defaults and explicit live-name adoption under delegation, pending owner ratification; fresh-subscription creation, access and #140 recreation remain open.
 - [Programme cost instrumentation](programme-costs.md) - synthetic allocation and coverage rules under delegation, pending owner ratification; sourced operating data and live reconciliation remain open.
 - [X-Road hosting and signed A2A prototype](xroad-a2a-profile.md) - delegated local-only protocol, hosting and routing candidates pending owner ratification; real registration, qualified signing and operations remain unverified.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - partial delegated implementation pending owner ratification; promotion-safe interim tag defaults and an undeployed email-only anomaly template outside release, with live coverage and monetary alerting open.

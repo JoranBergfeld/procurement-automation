@@ -1,10 +1,34 @@
 # Resource naming migration
 
-**Status:** Partial implementation under delegation, pending owner ratification.
+**Status:** Naming and adoption implementation under delegation, pending owner ratification.
 The [owner's four-character suffix decision](https://github.com/JoranBergfeld/procurement-automation/issues/155)
-is not implemented yet. No Azure resource or grant was changed.
+is implemented for fresh scopes. No Azure resource or grant was changed.
 
 ## Decision and context
+
+Fresh workload names use `take(uniqueString(subscription().id, resourceGroup().id), 4)`.
+The shared registry, evidence registry, Foundry account, project and model
+deployment templates use the same four-character default. Compact vault and
+registry prefixes meet provider naming rules; short job type prefixes
+(`job-j`, `job-c`, `job-m`, `job-b`, `job-s`, `job-pr`, `job-pm`) keep every
+Container Apps job within 32 characters. There is no random collision fallback:
+that would break deterministic redeployment.
+
+`procurement-system/infrastructure/resource-adoptions.json` explicitly adopts
+the existing subscription/resource-group scopes. It pins test `zycb3j`,
+qualification `pcx3je` / secondary SQL `dmo5ko`, and prod-sim `iy5p6g` /
+secondary SQL `g6ggbp`, including the unsuffixed identity, app, job and network
+names and AVM vault private-endpoint names. It separately pins the datastore
+validation scope. A different subscription or resource group gets fresh names;
+an adopted group cannot be provisioned as a different environment.
+Do not edit an adoption entry to rename a live resource.
+
+Application promotion defaults to the adopted resource group with owner
+variables unset. `PROCUREMENT_RESOURCE_GROUP` can select an explicit fresh
+`rg-procurement-<environment>-<suffix4>` group. Deployment outputs expose actual
+resource names; the campaign CLI reads `CAMPAIGN_JOB_NAME` from the latest
+successful deployment or accepts explicit `--resource-group` / `--job-name`.
+The legacy job-name fallback is limited to the exact adopted CLI scope.
 
 The shared-resource manifest remains the adoption guard for the existing
 synthetic registries and Foundry account. Application promotion, campaign
@@ -28,8 +52,8 @@ belongs to [#160](https://github.com/JoranBergfeld/procurement-automation/issues
 
 ## Migration sequence, not authorization to execute
 
-1. Complete the fresh-resource naming and creation path, scoped identity
-   grants, collision checks and a what-if that names every affected resource.
+1. Prepare the fresh-resource creation path, scoped identity
+   grants, availability checks and a what-if that names every affected resource.
    The existing shared planner rejects creating accounts and registries; its
    guard must not be bypassed.
 2. Coordinate the environment recreation with the address-plan work in
@@ -49,12 +73,41 @@ belongs to [#160](https://github.com/JoranBergfeld/procurement-automation/issues
 
 ## Remaining gaps
 
-The four-character naming convention, fresh-subscription creation path, general
-literal-name enforcement and full live migration remain open. Other hard-coded
-resource-group and SRE references are not changed here. The CI check introduced
-by this change covers only the touched deployment and campaign paths; it is not
-a repository-wide naming policy. Azure-hosted promotion, deployment and
-cross-subscription behavior have not been verified by this change.
+Fresh-subscription live creation, name availability, identity grants, general
+literal-name enforcement and full live migration remain open. The gated shared
+planner still deliberately rejects new accounts and registries: new template
+defaults are not permission to bypass its adoption guard. Cross-subscription
+behavior is tested by offline snapshots, not a live deployment. Environment
+recreation and address changes remain with #140.
+
+Deliberately retained names and references:
+
+| Area | Retained reference and reason |
+| --- | --- |
+| Adoption manifests | Existing workload suffixes, validation SQL names, shared registry/account/project/model names and scope IDs pin live resources. |
+| `foundry-access.bicep`, `evidence-registry.bicep` grants | Legacy environment resource groups and release/managed identity names remain in the owner-operated access helpers; the gated shared manifest passes `environments=[]`. Fresh access must be explicitly planned from deployment outputs. |
+| `entra-app-registration.mjs`, SRE and validation runbooks | Existing subscription, environment, identity and resource-group references are owner-operated administration/recovery paths; no Entra or SRE migration is authorized here. |
+| `src/campaign/deployed.ts` | Pure API compatibility defaults remain legacy; fresh callers pass both explicit names, and the CLI resolves actual deployment outputs. |
+| Provider child resources | Private DNS zone names, subnets, SQL database, secret, billing-feature and private DNS zone-group names are stable child/protocol identifiers. Role assignments and workbooks retain required GUID names. |
+| AVM nested deployments | Provider module-generated deployment/child names remain stable; the vault private endpoint explicitly preserves its prior AVM name in adopted scopes. |
+
+## Verification
+
+Offline Bicep snapshots exercise the main template for fresh and all three
+existing environments, another subscription with the same group name, fresh
+shared templates, and the adopted datastore-validation scope. They assert
+the actual predicted names, four-character suffixes and provider length rules.
+Related deployment, workflow, shared-resource and campaign tests also pass.
+
+Read-only Azure previews on 2026-12-06 at 11:55 UTC used the existing test
+deployment configuration and placeholder secure values. The direct nested
+environment preview succeeded with 16 `NoChange`, 27 `Modify`, 11 `Ignore`,
+and **zero `Create`, `Delete` or `Unsupported`** resources. The top-level preview
+also reported zero creates/deletes, but could not evaluate eight role assignments
+whose principal IDs come from module references; it is not complete RBAC
+assurance. Existing names, including both private endpoints, were preserved.
+Provider-default, alert/workbook, and placeholder-secret differences are
+modifications, not evidence of a live no-op or authorization to deploy.
 
 ## Sources
 

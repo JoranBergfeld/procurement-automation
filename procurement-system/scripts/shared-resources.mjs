@@ -60,11 +60,19 @@ export function validateManifest(manifest) {
     if (target.template === "foundry") {
       if (!emptyArray(target.parameters.inferencePrincipals)) fail(`${target.name}: Foundry grants must remain an owner action`);
       if (target.resourceGroup !== manifest.foundry.resourceGroup ||
+          target.parameters.accountName !== manifest.foundry.accountName ||
+          !validName(target.parameters.projectName) ||
           !validName(target.parameters.deploymentName) ||
           !validName(target.parameters.modelName) || !validName(target.parameters.modelVersion) ||
           !Number.isInteger(target.parameters.capacity) || target.parameters.capacity < 1 ||
           (target.parameters.deploymentSku !== undefined && target.parameters.deploymentSku !== "DataZoneStandard")) {
         fail(`${target.name}: invalid Foundry deployment parameters`);
+      }
+      if (target.template.endsWith("registry")) {
+        const registry = target.expected.filter((item) => item.type === "Microsoft.ContainerRegistry/registries");
+        if (registry.length !== 1 || target.parameters.registryName !== registry[0].name) {
+          fail(`${target.name}: the adopted registry name must be pinned in parameters`);
+        }
       }
     }
     const seen = new Set();
@@ -86,7 +94,7 @@ export function validateManifest(manifest) {
       const deployment = target.parameters.deploymentName;
       for (const key of [
         `Microsoft.CognitiveServices/accounts/${account}`,
-        `Microsoft.CognitiveServices/accounts/projects/${account}/procurement-agents`,
+        `Microsoft.CognitiveServices/accounts/projects/${account}/${target.parameters.projectName}`,
         `Microsoft.CognitiveServices/accounts/deployments/${account}/${deployment}`,
       ]) {
         if (!seen.has(key.toLowerCase())) fail(`${target.name}: missing expected Foundry resource ${key}`);

@@ -230,6 +230,7 @@ jobs:
           CAMPAIGN_OIDC_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           SCENARIOS: ${{ inputs.scenarios }}
           EVIDENCE_EXECUTION: ${{ inputs.evidence_execution }}
+          AZURE_RESOURCE_GROUP: ${{ vars.PROCUREMENT_RESOURCE_GROUP }}
         run: |
           mkdir -p "$RUNNER_TEMP/result/deployed"
           node scripts/campaign-deployed.mjs \

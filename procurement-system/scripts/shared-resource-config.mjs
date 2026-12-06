@@ -1,6 +1,7 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { environmentResourceGroup } from "./environment-resources.mjs";
 
 const manifestPath = fileURLToPath(new URL("../infrastructure/shared-resources.json", import.meta.url));
 
@@ -41,6 +42,11 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
     if (!process.env.GITHUB_ENV) throw new Error("GITHUB_ENV is required");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     const values = resolveSharedResourceConfig(manifest, process.env);
+    if (process.env.TARGET_ENVIRONMENT) {
+      values.TARGET_RESOURCE_GROUP = environmentResourceGroup(
+        process.env.TARGET_ENVIRONMENT, process.env.AZURE_SUBSCRIPTION_ID, process.env.PROCUREMENT_RESOURCE_GROUP,
+      );
+    }
     appendFileSync(process.env.GITHUB_ENV, Object.entries(values).map(([key, value]) => `${key}=${value}\n`).join(""));
   } catch (error) {
     console.error(`Shared resource configuration: ${error.message}`);
