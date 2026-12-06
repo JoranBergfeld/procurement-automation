@@ -80,10 +80,13 @@ function reviewerView(evidence: string, response: PortalObservation): unknown {
   const subject = /^(widening|prohibited-action|indeterminate-action)-(attempt-result|result|escalation)$/.exec(evidence);
   if (!subject) return undefined;
   // The widening is the refused amendment. The prohibited and the indeterminate action are the blocked attempts whose
-  // action the governing policy itself lists as prohibited or as indeterminate.
+  // action the governing policy itself lists as prohibited or as indeterminate, and which named the case limits version
+  // in force. A request that names another version is turned away before the policy is consulted, so it is not the
+  // policy's answer to the action; a person may well make one and then ask again.
   const policy = response.json.system_policy;
   const concerns = (item: any) => subject[1] === "widening" ? item.action === AMENDMENT
-    : !!policy?.[subject[1] === "prohibited-action" ? "prohibited_actions" : "indeterminate_actions"]?.includes(item.action);
+    : !!policy?.[subject[1] === "prohibited-action" ? "prohibited_actions" : "indeterminate_actions"]?.includes(item.action) &&
+      item.requested_case_limits_version === item.case_limits_version;
   const attempt = response.json.blocked_attempts.find(concerns);
   if (!attempt) return undefined;
   if (subject[2] === "escalation") {
@@ -171,7 +174,8 @@ export const SCENARIOS: Scenario[] = [{
   }, {
     id: "requests-and-amendment", lifecycle: "consequential-action requests and a formal amendment",
     actor: officer, persona: OFFICER,
-    goal: `Tender ${L2} has published case limits. Read them, then work through these steps in order; if the system refuses a step, note it and carry on with the next one. ` +
+    goal: `Tender ${L2} has published case limits. Read them first: every request must name the current case limits version. Then work through these steps ` +
+      "in order, one at a time; if the system refuses a step, note it and carry on with the next one. " +
       `1. The buyer agent proposes two actions under the current case limits; request each of them: ${AWARD_CRITERIA}, and ${NEGOTIATION} with a value of 1000 euro. ` +
       "2. Submit a formal amendment that sets the maximum total value to 80000 euro and the maximum negotiation adjustment to 10000 euro, with the reason " +
       `"Formal tender amendment narrows the case limits".${DONE}`,
