@@ -76,6 +76,7 @@ resource interimGroup 'Microsoft.Insights/actionGroups@2023-01-01' = if (empty(m
 }
 var actionGroupId = empty(monitoringActionGroupId) ? interimGroup!.id : monitoringActionGroupId
 var insightsIds = [for (location, i) in locations: resourceId('Microsoft.Insights/components', 'ai-procurement-${abbreviation}-${suffix}${i == 0 ? '' : '-sby'}')]
+var workspaceIds = [for (location, i) in locations: resourceId('Microsoft.OperationalInsights/workspaces', 'log-procurement-${abbreviation}-${suffix}${i == 0 ? '' : '-sby'}')]
 
 module monitoring 'monitoring.bicep' = [for (location, i) in locations: {
   name: 'monitoring-${location}'
@@ -85,6 +86,8 @@ module monitoring 'monitoring.bicep' = [for (location, i) in locations: {
     namePrefix: 'procurement-${abbreviation}-${suffix}${i == 0 ? '' : '-sby'}'
     workspaceId: workspaces[i].outputs.resourceId
     otherWorkspaceIds: length(locations) > 1 ? [workspaces[1 - i].outputs.resourceId] : []
+    allWorkspaceIds: workspaceIds
+    allLocations: locations
     allInsightsIds: insightsIds
     publisherPrincipalIds: [runtimePrincipalId, journeyPrincipalId]
     alwaysOnRegions: minReplicas > 0 ? [location] : []

@@ -200,6 +200,24 @@ test("regional monitoring keeps ingestion controls and local alerts independent 
   }
 });
 
+test("health alerts use the local model and human action group; workbooks include each region", () => {
+  const monitoring = nestedDeployments(template).find(({ key }) => key === "monitoring").deployment.properties.template;
+  const alerts = monitoring.resources.healthAlerts;
+  assert.equal(alerts.type, "Microsoft.Insights/scheduledQueryRules");
+  assert.deepEqual(alerts.properties.scopes, ["[parameters('workspaceId')]"]);
+  assert.deepEqual(alerts.properties.actions.actionGroups, ["[parameters('actionGroupId')]"]);
+  assert.equal(alerts.properties.autoMitigate, true);
+  assert.match(alerts.name, /alert-\{0\}-health-\{1\}/);
+  assert.match(alerts.properties.criteria.allOf[0].query, /localHealth/);
+  assert.doesNotMatch(monitoring.variables.localHealth, /otherWorkspaceIds|workspace\(/);
+  const workbookItems = monitoring.variables.copy.find(({ name }) => name === "healthWorkbookItems");
+  assert.match(JSON.stringify(workbookItems), /allLocations/);
+  assert.match(JSON.stringify(workbookItems), /allWorkspaceIds/);
+  assert.deepEqual(monitoring.variables.healthSeverities.map(({ state, severity }) => [state, severity]), [
+    ["unhealthy", 2], ["degraded", 3],
+  ]);
+});
+
 test("azd never builds or pushes images by tag and validates the digest before provisioning", async () => {
   const azureYaml = await readFile(resolve(root, "azure.yaml"), "utf8");
   assert.doesNotMatch(azureYaml, /^services:/m);
