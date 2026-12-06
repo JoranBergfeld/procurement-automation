@@ -30,10 +30,16 @@ param minReplicas int
 param deployApplication bool
 @secure()
 param syntheticAccessKey string
+@description('Sign-in mode. In entra mode the public port signs people in and the fixture identities move to an internal harness port.')
+param auth { mode: string, clientId: string, publicBaseUrl: string, bootstrapPlatformAdminOid: string, privilegedMfa: string }
 param tags object
 
 var regionTags = union(tags, { 'procurement-region-role': role })
 var accessKeySecret = 'synthetic-access-key'
+var entraSignIn = auth.mode == 'entra'
+// The fixture-identity harness the journey and campaign jobs use when people sign in with Entra. It is never
+// external and still requires the synthetic access key on every request.
+var harnessPort = 3100
 
 module vault 'br/public:avm/res/key-vault/vault:0.15.0' = {
   name: 'kv-${location}'
@@ -109,6 +115,22 @@ var runtimeEnv = [
   { name: 'SYNTHETIC_ACCESS_KEY', secretRef: accessKeySecret }
 ]
 
+// The runtime identity signs the app registration's client assertion (federated credential), so no client secret exists.
+var authEnv = entraSignIn
+  ? concat([
+      { name: 'AUTH_MODE', value: 'entra' }
+      { name: 'ENTRA_TENANT_ID', value: tenant().tenantId }
+      { name: 'ENTRA_CLIENT_ID', value: auth.clientId }
+      { name: 'ENTRA_CLIENT_ASSERTION_MI_CLIENT_ID', value: runtimeClientId }
+      { name: 'PUBLIC_BASE_URL', value: auth.publicBaseUrl }
+      { name: 'ENTRA_PRIVILEGED_MFA', value: auth.privilegedMfa }
+      { name: 'HARNESS_PORT', value: string(harnessPort) }
+    ], empty(auth.bootstrapPlatformAdminOid) ? [] : [{ name: 'ENTRA_BOOTSTRAP_PLATFORM_ADMIN_OID', value: auth.bootstrapPlatformAdminOid }])
+  : [{ name: 'AUTH_MODE', value: 'mock' }]
+
+// The jobs speak to the fixture identities: the public port in mock mode, the internal harness port in entra mode.
+var jobTargetUrl = entraSignIn ? 'http://ca-${namePrefix}:${harnessPort}' : 'https://${app!.outputs.fqdn}'
+
 // Ingress is not exposed outside the internal environment; only the journey job in the same environment can reach it.
 module app 'br/public:avm/res/app/container-app:0.23.1' = if (deployApplication) {
   name: 'ca-${location}'
@@ -121,6 +143,7 @@ module app 'br/public:avm/res/app/container-app:0.23.1' = if (deployApplication)
     ingressExternal: false
     ingressTargetPort: 3000
     ingressAllowInsecure: false
+    additionalPortMappings: entraSignIn ? [{ external: false, targetPort: harnessPort, exposedPort: harnessPort }] : null
     activeRevisionsMode: 'Single'
     managedIdentities: { userAssignedResourceIds: [runtimeIdentityId] }
     registries: [{ server: registryLoginServer, identity: runtimeIdentityId }]
@@ -133,7 +156,7 @@ module app 'br/public:avm/res/app/container-app:0.23.1' = if (deployApplication)
         image: imageReference
         // Sized for the eForms SDK validation worker that runs inside this container (about 345 MB when active).
         resources: { cpu: json('1.0'), memory: '2Gi' }
-        env: runtimeEnv
+        env: concat(runtimeEnv, authEnv)
         probes: [
           { type: 'Liveness', httpGet: { path: '/healthz', port: 3000 }, periodSeconds: 30 }
           { type: 'Readiness', httpGet: { path: '/healthz', port: 3000 }, periodSeconds: 10 }
@@ -165,7 +188,7 @@ module journey 'br/public:avm/res/app/job:0.7.2' = if (deployApplication) {
         command: ['node', 'src/deployment/journey.ts']
         resources: { cpu: '0.25', memory: '0.5Gi' }
         env: [
-          { name: 'JOURNEY_TARGET_URL', value: 'https://${app!.outputs.fqdn}' }
+          { name: 'JOURNEY_TARGET_URL', value: jobTargetUrl }
           { name: 'EXPECTED_RELEASE_IMAGE', value: imageReference }
           { name: 'SYNTHETIC_ACCESS_KEY', secretRef: accessKeySecret }
         ]
@@ -199,7 +222,7 @@ module campaign 'br/public:avm/res/app/job:0.7.2' = if (deployApplication) {
         command: ['node', 'src/campaign/job.ts']
         resources: { cpu: '0.5', memory: '1Gi' }
         env: [
-          { name: 'CAMPAIGN_TARGET_URL', value: 'https://${app!.outputs.fqdn}' }
+          { name: 'CAMPAIGN_TARGET_URL', value: jobTargetUrl }
           { name: 'CAMPAIGN_ENVIRONMENT', value: environmentName }
           { name: 'CAMPAIGN_PROFILE', value: 'deployed' }
           { name: 'EXPECTED_RELEASE_IMAGE', value: imageReference }

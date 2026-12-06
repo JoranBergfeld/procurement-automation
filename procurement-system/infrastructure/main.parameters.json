@@ -7,6 +7,10 @@
     "imageReference": { "value": "${PROCUREMENT_IMAGE_REFERENCE}" },
     "agentVersion": { "value": "${PROCUREMENT_AGENT_VERSION}" },
     "containerRegistryResourceId": { "value": "${PROCUREMENT_REGISTRY_RESOURCE_ID}" },
-    "deploymentPhase": { "value": "${PROCUREMENT_DEPLOYMENT_PHASE=application}" }
+    "deploymentPhase": { "value": "${PROCUREMENT_DEPLOYMENT_PHASE=application}" },
+    "authMode": { "value": "${PROCUREMENT_AUTH_MODE=mock}" },
+    "entraClientId": { "value": "${PROCUREMENT_ENTRA_CLIENT_ID=}" },
+    "publicBaseUrl": { "value": "${PROCUREMENT_PUBLIC_BASE_URL=}" },
+    "entraBootstrapPlatformAdminOid": { "value": "${PROCUREMENT_ENTRA_BOOTSTRAP_ADMIN_OID=}" }
   }
 }

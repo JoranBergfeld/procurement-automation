@@ -13,7 +13,7 @@ export type RuntimeMode =
   };
 
 // Non-loopback binding is allowed only for the internal Container Apps deployment,
-// and only with every synthetic-only control set; mock identities stay impersonable.
+// and only with every synthetic-only control set. Mock identities stay impersonable there only behind the access key.
 export function resolveRuntimeMode(env: NodeJS.ProcessEnv): RuntimeMode {
   const requested = env.SYNTHETIC_PRIVATE_DEPLOYMENT;
   if (requested === undefined || requested === "") return { kind: "loopback", host: "127.0.0.1" };
@@ -47,8 +47,9 @@ function keyMatches(expected: string, supplied: string | string[] | undefined) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-// Returns true when the request was fully handled by the guard.
-export function guardRequest(mode: RuntimeMode, req: IncomingMessage, res: ServerResponse) {
+// Returns true when the request was fully handled by the guard. The Entra sign-in listener passes keyRequired false:
+// people authenticate there with Entra, while the release endpoint and the mock-identity harness keep the access key.
+export function guardRequest(mode: RuntimeMode, req: IncomingMessage, res: ServerResponse, keyRequired = true) {
   const path = new URL(req.url ?? "/", "http://synthetic.invalid").pathname;
   if (path === "/healthz") {
     res.writeHead(200, { "content-type": "application/json" });
@@ -56,7 +57,8 @@ export function guardRequest(mode: RuntimeMode, req: IncomingMessage, res: Serve
     return true;
   }
   if (mode.kind === "loopback") return false;
-  if (!keyMatches(mode.accessKey, req.headers["x-synthetic-access-key"])) {
+  const keyed = keyMatches(mode.accessKey, req.headers["x-synthetic-access-key"]);
+  if (!keyed && (keyRequired || path === "/deployment/release")) {
     res.writeHead(401, { "content-type": "text/plain" });
     res.end("Synthetic access key required.");
     return true;

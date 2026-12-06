@@ -20,6 +20,7 @@ import { initEffort } from "../officer-workspace/effort.ts";
 import { initTenderWorkspaces } from "./tender-workspaces.ts";
 import { initRecoverySimulation } from "../officer-workspace/recovery-simulation.ts";
 import { initGatewayLog } from "../officer-workspace/gateway-log.ts";
+import { initAuth } from "../identity/accounts.ts";
 
 export function initializeWorkspace(db: DatabaseSync): void {
   db.exec(`
@@ -75,4 +76,5 @@ export function initializeWorkspace(db: DatabaseSync): void {
   initTenderWorkspaces(db);
   initRecoverySimulation(db);
   initGatewayLog(db);
+  initAuth(db);
 }

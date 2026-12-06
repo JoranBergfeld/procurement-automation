@@ -22,6 +22,7 @@ param foundry { endpoint: string, deployment: string, modelName: string, modelVe
 param evidenceRegistryLoginServer string
 @secure()
 param syntheticAccessKey string
+param auth { mode: string, clientId: string, publicBaseUrl: string, bootstrapPlatformAdminOid: string, privilegedMfa: string }
 param tags object
 
 var abbreviation = { test: 'tst', qualification: 'qual', 'prod-sim': 'psim' }[environmentName]
@@ -122,6 +123,7 @@ module regions 'region.bicep' = [
       minReplicas: minReplicas
       deployApplication: deployApplication
       syntheticAccessKey: syntheticAccessKey
+      auth: auth
       tags: tags
     }
   }
