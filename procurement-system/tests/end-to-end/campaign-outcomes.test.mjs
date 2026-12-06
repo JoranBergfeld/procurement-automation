@@ -1,8 +1,36 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
-import { syntheticCampaign } from "./fixtures/campaign-export.mjs";
+import { syntheticCampaign, workspaceImage } from "./fixtures/campaign-export.mjs";
 import { campaignBusinessCase, campaignOutcomes, loadCampaign } from "../../src/reporting/campaign.ts";
+
+test("campaign disputes use the case register and suppress rates when coverage is incomplete", () => {
+  const { directory, manifestPath, manifest } = syntheticCampaign();
+  const image = workspaceImage(directory, "disputes.sqlite", (w) => {
+    w.needCase("TENDER-A-SYNTHETIC", "2026-12-01T08:00:00.000Z");
+    w.sql(`INSERT INTO review_application_events
+      (id, case_reference, review_reference, filed_on, applicant_role, decision, status, outcome, evidence_request_ids_json, actor, recorded_at, action)
+      VALUES ('R1', 'TENDER-A-SYNTHETIC', 'VAKO-1', '2026-12-01', 'supplier', 'award', 'resolved', 'upheld', '[]', 'officer-case-001', '2026-12-02T00:00:00.000Z', 'created')`);
+    w.sql(`INSERT INTO review_application_coverage_events (case_reference, challengeable, complete, actor, recorded_at)
+      VALUES ('TENDER-A-SYNTHETIC', 'yes', 'yes', 'officer-case-001', '2026-12-03T00:00:00.000Z')`);
+  });
+  Object.assign(manifest.units[0], image);
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const report = campaignOutcomes(loadCampaign(manifestPath));
+  const dispute = report.outcomes.scripted["open-procedure"]["municipal-A"].disputes;
+  assert.deepEqual([dispute.applications, dispute.per100, dispute.upheldFraction, dispute.coverage], [1, 100, "1/1", "1/1"]);
+  const model = report.outcomes["model-driven"]["open-procedure"]["municipal-A"].disputes;
+  assert.deepEqual([model.applications, model.per100, model.unknownApplicability], ["unknown", null, 1]);
+  const earlier = campaignOutcomes(loadCampaign(manifestPath), "2026-12-02T12:00:00.000Z")
+    .outcomes.scripted["open-procedure"]["municipal-A"].disputes;
+  assert.deepEqual([earlier.applications, earlier.per100], ["unknown", null]);
+  // Two workspaces may use the same case reference; each is a distinct campaign unit.
+  manifest.units[1].mode = "scripted";
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const mixed = campaignOutcomes(loadCampaign(manifestPath)).outcomes.scripted["open-procedure"]["municipal-A"].disputes;
+  assert.deepEqual([mixed.population, mixed.observedApplications, mixed.applications, mixed.unknownApplicability, mixed.per100],
+    [2, 1, "unknown", 1, null]);
+});
 
 test("campaign outcomes keep applicable denominators, declared labels and unknowns apart by mode, workflow and buyer", () => {
   const report = campaignOutcomes(loadCampaign(syntheticCampaign().manifestPath));
@@ -14,7 +42,7 @@ test("campaign outcomes keep applicable denominators, declared labels and unknow
     startedNotSubmitted: 1,
     sme: { yes: 1, no: 0, unknown: 0, knownBidUnits: 1, unknownUnits: 0, participationFraction: "1/1", knownBidderShare: "1/1",
       statusSource: "campaign-declared scenario label, not a register lookup" } });
-  assert.deepEqual([open.disputes.register, open.disputes.applications, open.disputes.per100], ["absent", "unknown", null]);
+  assert.deepEqual([open.disputes.register, open.disputes.applications, open.disputes.per100], ["present", "unknown", null]);
   // Four runs: one approved and applied, one rejected, one awaiting a decision, one failed.
   const { byAgent, note, ...agent } = open.agent;
   assert.deepEqual(agent, { runs: 4, pendingDecision: 1, approved: 1, rejected: 1, applied: 1, held: 0, failed: 1, blocked: 0,
@@ -102,7 +130,7 @@ test("the measured business case separates observations, labelled estimates, ass
   assert.ok(withoutCosts.register.gaps.includes("Controlled-phase Azure cost actuals"));
 });
 
-test("a synthetic no-agent run gives a descriptive difference only, never attribution", () => {
+test("manifest flags alone cannot establish a no-agent comparison", () => {
   const { manifestPath, manifest } = syntheticCampaign();
   manifest.units.push({ ...manifest.units[2], workspace: "ws-c-agent", workflow: "below-threshold" });
   manifest.units[2].agentAssisted = false;
@@ -112,10 +140,10 @@ test("a synthetic no-agent run gives a descriptive difference only, never attrib
   manifest.units[3].case = "TENDER-A-SYNTHETIC";
   writeFileSync(manifestPath, JSON.stringify(manifest));
   const direct = campaignBusinessCase(loadCampaign(manifestPath), null).classes.find((c) => c.workflow === "below-threshold");
-  // No-agent run declared 0.5 h; the agent-assisted run declared 1.5 h.
+  // Neither image records assignment, so the declared flags cannot establish a comparator.
   assert.deepEqual([direct.comparison.agentRunMeanHours, direct.comparison.noAgentRunMeanHours, direct.comparison.differenceHours,
-    direct.comparison.classification, direct.comparison.attribution], [1.5, 0.5, -1, "descriptive capacity, not cash", "not established"]);
-  assert.match(direct.comparison.comparator, /not a post-reform Estonian comparator/);
+    direct.comparison.classification, direct.comparison.attribution], ["unknown", "unknown", "unknown", "descriptive capacity, not cash", "unknown"]);
+  assert.equal(direct.comparison.comparator, "unknown");
 });
 
 test("a run with no offer stage has unobserved bids, which is unknown competition and never zero bids", () => {

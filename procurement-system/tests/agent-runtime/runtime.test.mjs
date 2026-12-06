@@ -138,6 +138,18 @@ test("an unauthorised requester cannot start an agent and the model is never cal
   assert.equal(inference.calls.length, 0);
 });
 
+test("the shared runtime refuses every agent on an agents-off case before model access", async () => {
+  const db = setup();
+  db.prepare("INSERT INTO case_agent_assignments VALUES (?, 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)")
+    .run("AGENT-RT-SYNTHETIC", new Date().toISOString());
+  const inference = fakeInference({ quantity: 1, rationale: "x" });
+  const result = await runAgent(draftAgent, { need: "x" }, context(db, inference));
+  assert.equal(result.status, "blocked");
+  assert.equal(result.reason, "agents-off");
+  assert.equal(inference.calls.length, 0);
+  assert.equal(agentPin(db, "AGENT-RT-SYNTHETIC", "test-drafter"), null);
+});
+
 test("a paused agent, case or runtime blocks runs before inference", async () => {
   for (const scope of [{ scope: "global" }, { scope: "agent", agentId: "test-drafter" }, { scope: "case", caseReference: "AGENT-RT-SYNTHETIC" }]) {
     const db = setup();
@@ -288,6 +300,17 @@ test("an approved proposal is applied once, and only if still allowed at apply t
   pauseAgents(db2, { scope: "agent", agentId: "test-drafter", pausedBy: "authority-holder-001", reason: "drill" });
   const paused = await applyProposal(db2, { runId: run2.runId, appliedBy: "officer-case-001", apply: () => { throw new Error("must not run"); } });
   assert.equal(paused.reason, "agent-paused");
+});
+
+test("an agents-off assignment blocks application of an earlier approved proposal", async () => {
+  const db = setup();
+  const run = await proposedRun(db);
+  decideProposal(db, { runId: run.runId, decidedBy: "officer-case-001", authorised: true, decision: "approved", outputHash: run.record.outputHash });
+  db.prepare("INSERT INTO case_agent_assignments VALUES (?, 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)")
+    .run("AGENT-RT-SYNTHETIC", new Date().toISOString());
+  const outcome = await applyProposal(db, { runId: run.runId, appliedBy: "officer-case-001", apply: () => { throw new Error("must not run"); } });
+  assert.equal(outcome.status, "blocked");
+  assert.equal(outcome.reason, "agents-off");
 });
 
 test("a rejected proposal is never applied", async () => {
