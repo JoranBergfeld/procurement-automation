@@ -80,9 +80,10 @@ degraded at one, unknown without a sample, and otherwise healthy.
 - **Foundry:** stays decided by real model-call telemetry. A synthetic model call
   would cost tokens, so it is probed only by a drill.
 - **Flows:** one authenticated read of each core flow's page, as a fixture
-  identity on the internal app URL. Reads don't create records, so the journey's
-  mutation and retention problem doesn't apply. A read doesn't prove the write
-  path; see the assumptions.
+  identity on the internal app URL. The synthetic identities and routes live in
+  [`health-probes.ts`](../../procurement-system/src/campaign/fixtures/health-probes.ts).
+  Reads don't create records, so the journey's mutation and retention problem
+  doesn't apply. A read doesn't prove the write path; see the assumptions.
 
 The job reuses the runtime and journey identities and the existing secret
 reference, so it adds no role assignment and no promotion input. A

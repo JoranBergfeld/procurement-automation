@@ -4,6 +4,7 @@
 import { lookup } from "node:dns/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SYNTHETIC_HEALTH_FLOWS } from "../campaign/fixtures/health-probes.ts";
 
 export type ProbeOutcome = "completed" | "failed" | "not-configured";
 export type ProbeResult = { kind: "component" | "flow"; name: string; outcome: ProbeOutcome; reason: string; fault: boolean; durationMs: number };
@@ -11,15 +12,7 @@ export type ProbeResult = { kind: "component" | "flow"; name: string; outcome: P
 export const COMPONENTS = ["container-app", "sql", "sql-failover-group", "key-vault", "evidence-registry", "x-road", "fabric-refresh", "foundry"] as const;
 // One read-only route per flow, read as a fixture identity that may see it. A read proves the flow is served and its
 // state is readable; it does not prove the flow's write path.
-export const FLOWS: Record<string, { identity: string; path: string }> = {
-  "create-approve": { identity: "officer-case-001", path: "/cases" },
-  publish: { identity: "supplier-case-001", path: "/supplier/notices" },
-  "submit-offer": { identity: "officer-case-001", path: "/officer/cases/SYN-VARIANTS-001/offer-readiness" },
-  clarify: { identity: "officer-case-001", path: "/cases/SYN-LIMIT-001/clarifications" },
-  negotiate: { identity: "officer-case-001", path: "/cases/SYN-LIMIT-001/negotiation" },
-  evaluate: { identity: "officer-case-001", path: "/officer/cases/SYN-REVIEW-001/reviews/window" },
-  award: { identity: "officer-case-001", path: "/officer/cases/SYN-REVIEW-001/award/portal" },
-};
+export const FLOWS = SYNTHETIC_HEALTH_FLOWS;
 const ENTITIES = new Set<string>([...COMPONENTS, ...Object.keys(FLOWS)]);
 // A reserved name (RFC 2606) never resolves, so a drilled component fails without sending any credential anywhere.
 export const FAULT_HOST = "health-probe-fault.invalid";
