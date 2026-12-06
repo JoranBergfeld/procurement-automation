@@ -48,9 +48,9 @@ import { createInferenceClientFromEnv, type InferenceClient } from "../agent-run
 import { inferenceCallPreservation } from "../agent-runtime/runtime.ts";
 import { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } from "../agent-runtime/call-journal.ts";
 import {
-  TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, createTenderWorkspace, exportTenderWorkspace,
-  listTenderWorkspaces, releaseTenderWorkspace, tenderWorkspaceStore,
+  TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, imageTenderWorkspaces, type TenderWorkspaceProvider,
 } from "../storage/tender-workspaces.ts";
+import { partitionedCaseIn } from "../storage/case-partition-map.ts";
 import { createHash } from "node:crypto";
 import { handleGatewayClients, recordGatewayCall } from "./gateway-clients.ts";
 import { resolveAuthConfig, type AuthConfig } from "../identity/config.ts";
@@ -276,6 +276,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 // Tender workspaces are provisioned and exported from the shared workspace only.
 async function handleTenderWorkspaces(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string | undefined, inTender: boolean,
+  tenders: TenderWorkspaceProvider,
 ): Promise<boolean> {
   const route = /^\/campaign\/tender-workspaces(?:\/([A-Z0-9-]+)\/(export|release))?$/.exec(url.pathname);
   if (!route) return false;
@@ -285,13 +286,13 @@ async function handleTenderWorkspaces(
   if (route[2] === "release") {
     // Short-lived scenario workspaces are released after their image is exported, so the shared checkpoint stays small.
     if (req.method !== "POST" || !operator) { sendJson(res, 403, { status: "denied" }); return true; }
-    const released = releaseTenderWorkspace(db, route[1]);
+    const released = tenders.release(db, route[1]);
     sendJson(res, released ? 200 : 404, { status: released ? "released" : "unknown-tender-workspace", workspace_id: route[1] });
     return true;
   }
   if (route[1]) {
     if (req.method !== "GET" || !collector) { sendJson(res, 403, { status: "denied" }); return true; }
-    const image = exportTenderWorkspace(db, route[1]);
+    const image = await tenders.export(db, route[1]);
     if (!image) { sendJson(res, 404, { status: "unknown-tender-workspace" }); return true; }
     res.writeHead(200, {
       "content-type": "application/vnd.sqlite3", "cache-control": "no-store",
@@ -302,12 +303,12 @@ async function handleTenderWorkspaces(
   }
   if (req.method === "GET") {
     if (!operator && !collector) sendJson(res, 403, { status: "denied" });
-    else sendJson(res, 200, { synthetic_only: true, workspaces: listTenderWorkspaces(db) });
+    else sendJson(res, 200, { synthetic_only: true, workspaces: tenders.list(db) });
     return true;
   }
   if (req.method !== "POST" || !operator) { sendJson(res, 403, { status: "denied" }); return true; }
   const id = (await form(req)).get("workspace_id") ?? "";
-  const status = await createTenderWorkspace(db, id, user!, initializeWorkspace);
+  const status = await tenders.create(db, id, user!);
   sendJson(res, status === "created" ? 201 : status === "invalid" ? 400 : 409, { status, workspace_id: id });
   return true;
 }
@@ -315,13 +316,17 @@ async function handleTenderWorkspaces(
 async function handle(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient, inTender: boolean, user: string | undefined,
   businessRegister?: BusinessRegisterAdapter, session?: Session,
+  tenders: TenderWorkspaceProvider = imageTenderWorkspaces(initializeWorkspace),
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const permissions = session ? humanPermissions(session) : user ? identities[user] : undefined;
   const mayView = session
     ? (identity: string, reference: string) => identity === session.principal && !!permissions?.view && hasCaseAssignment(db, session, reference)
     : mockMayView;
-  if (await handleTenderWorkspaces(db, req, res, url, user, inTender)) return;
+  // A case moved into its own partition leaves only a stub here; refuse it until a route is integrated with its partition.
+  const partitioned = partitionedCaseIn(db, url);
+  if (partitioned) return sendJson(res, 409, { status: "case-partition-not-routed", case_reference: partitioned });
+  if (await handleTenderWorkspaces(db, req, res, url, user, inTender, tenders)) return;
   if (handleGatewayClients(db, req, res, url, user)) return;
   if (user) recordGatewayCall(db, req, url, user);
   if (await handleQualification(db, req, res, user, url.pathname)) return;
@@ -792,6 +797,8 @@ async function handle(
 
 export type OfficerServerOptions = {
   auth?: AuthConfig; keyRequired?: boolean; businessRegister?: BusinessRegisterAdapter; syntheticHarness?: boolean;
+  // Where tender workspaces live; defaults to images inside the shared workspace.
+  tenderWorkspaces?: TenderWorkspaceProvider;
 };
 
 function refuseProductGateway(req: IncomingMessage, res: ServerResponse, syntheticHarness = false): boolean {
@@ -843,6 +850,7 @@ export function createOfficerServer(
   store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv(), options: OfficerServerOptions = {},
 ) {
   const auth = options.auth ?? authConfig;
+  const tenders = options.tenderWorkspaces ?? imageTenderWorkspaces(initializeWorkspace);
   if (options.syntheticHarness) {
     resolveRuntimeMode(process.env);
     if (auth.kind !== "mock" || process.env.NODE_ENV === "production" ||
@@ -855,8 +863,8 @@ export function createOfficerServer(
     if (refuseProductGateway(req, res, options.syntheticHarness)) return;
     if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res, options.keyRequired ?? true)) return;
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
-    const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
-    serveStoredRequest(target, req, res, (database, response) => handle(database, req, response, inference, tender !== undefined, actor(req), options.businessRegister),
+    const target = tender === undefined ? store : tenders.store(store, String(tender));
+    serveStoredRequest(target, req, res, (database, response) => handle(database, req, response, inference, tender !== undefined, actor(req), options.businessRegister, undefined, tenders),
       gatewayExchangeRecorder(req, () => actor(req))).catch((error: unknown) => {
       if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
       failed(res, error);
@@ -952,7 +960,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const storageMode = process.env.WORKSPACE_STORAGE ?? "sqlite";
   if (!["sqlite", ...DURABLE_SQL_STORAGE].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
   const harness = harnessPort();
-  const store = storageMode === "azure-sql-checkpoint"
+  // Case-ledger mode keeps each registered tender in its own encrypted partition (synthetic-only).
+  const caseLedger = storageMode === "azure-sql-case-ledger"
+    ? await (await import("../storage/azure-sql-case-ledger.ts")).connectCaseLedgerWorkspaces(process.env, initializeWorkspace)
+    : undefined;
+  const store = caseLedger ? caseLedger.store : storageMode === "azure-sql-checkpoint"
     ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env), initializeWorkspace,
       { preserveOnDiscard: inferenceCallPreservation })
     : storageMode === "azure-sql-ledger"
@@ -980,7 +992,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const callReconciliation = setInterval(() => { void reconcileCalls(); }, 5 * 60 * 1000);
   callReconciliation.unref();
   const inference = journaledInference(createInferenceClientFromEnv(), inferenceCallJournal);
-  const server = createOfficerServer(store, inference);
+  const server = createOfficerServer(store, inference, { tenderWorkspaces: caseLedger?.tenderWorkspaces });
   const xroadConfigPath = process.env.XROAD_ADAPTER_CONFIG;
   const xroadServer = xroadConfigPath
     ? createXRoadAdapterServer(store, loadXRoadAdapterConfig(xroadConfigPath, runtimeMode.kind === "loopback")) : undefined;
@@ -992,7 +1004,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   // The synthetic journeys and campaign keep their mock and agent identities on a second, internal-only listener.
   const harnessServer = harness === undefined ? undefined
-    : createOfficerServer(store, inference, { auth: { kind: "mock" }, keyRequired: true, syntheticHarness: true });
+    : createOfficerServer(store, inference, {
+      auth: { kind: "mock" }, keyRequired: true, syntheticHarness: true, tenderWorkspaces: caseLedger?.tenderWorkspaces,
+    });
   const listening = (target: ReturnType<typeof createServer>) => {
     const address = target.address();
     if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");

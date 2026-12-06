@@ -8,9 +8,13 @@ import { probeDatabaseLedger, verifyDatabaseLedger } from "./ledger.ts";
 import { openCheckpointWorkspace } from "./checkpoint.ts";
 import { rollbackSqlTransaction } from "./transaction.ts";
 import {
-  LEDGER_AUTHORITATIVE, connectLedgerRepository, exportLedgerToCheckpoint, importCheckpointToLedger, storeAuthority,
+  LEDGER_AUTHORITATIVE, connectLedgerRepository, exportLedgerToCheckpoint, importCheckpointToLedger, readLedgerImage, storeAuthority,
   verifyLedgerChain,
 } from "./azure-sql-ledger.ts";
+import { sqlCaseLedgerBackend } from "./azure-sql-case-ledger.ts";
+import { caseLedgerRepository } from "./case-ledger.ts";
+import { assertCaseLedgerSyntheticOnly } from "./case-retention-job.ts";
+import { migrateWorkspaceToCaseLedger, syntheticPartitionRetention } from "./case-workspaces.ts";
 import { LEDGER_STORE, openLedgerWorkspace, type LedgerRepository } from "./ledger-store.ts";
 import type { WorkspaceStore } from "./workspace.ts";
 
@@ -145,6 +149,25 @@ try {
   } else if (mode === "export-ledger-to-checkpoint") {
     if (process.env.ALLOW_LEDGER_ROLLBACK !== "true") throw new Error("Explicit ALLOW_LEDGER_ROLLBACK is required");
     console.log(JSON.stringify({ source: "azure-sql", ...(await exportLedgerToCheckpoint(pool)) }));
+  } else if (mode === "migrate-to-case-ledger") {
+    // Synthetic-only: the legacy store keeps its plaintext in append-only tables that crypto-shredding cannot reach.
+    if (process.env.ALLOW_CASE_LEDGER_MIGRATION !== "true") throw new Error("Explicit ALLOW_CASE_LEDGER_MIGRATION is required");
+    assertCaseLedgerSyntheticOnly(process.env);
+    const ledgerAuthoritative = (await storeAuthority(pool)) === LEDGER_AUTHORITATIVE;
+    let image: Buffer;
+    if (ledgerAuthoritative) image = (await readLedgerImage(pool)).bytes;
+    else {
+      const repository = await connectCheckpointRepository(process.env);
+      try { image = (await repository.load()).bytes; } finally { await repository.close(); }
+    }
+    const backend = sqlCaseLedgerBackend(pool);
+    // Optional comma-separated case references, each split into its own partition before shared is first seeded.
+    const cases = (process.env.CASE_LEDGER_SPLIT_CASES ?? "").split(",").map((item) => item.trim()).filter(Boolean);
+    const result = await migrateWorkspaceToCaseLedger(image, {
+      repository: (id) => caseLedgerRepository(backend, id, syntheticPartitionRetention(process.env, id)),
+    }, ledgerAuthoritative ? "migrated-from-workspace-ledger" : "migrated-from-checkpoint", cases.length ? { cases } : {});
+    console.log(JSON.stringify({ source: "azure-sql", synthetic_only: true, from: ledgerAuthoritative ? "ledger" : "checkpoint",
+      source_sha256: createHash("sha256").update(image).digest("hex"), ...result }));
   } else if (mode === "verify-cas") {
     const repository = await connectCheckpointRepository(process.env);
     try {
@@ -180,7 +203,7 @@ try {
     } finally { await store.close(); }
   } else {
     throw new Error("Use bootstrap, migrate, probe, verify-ledger, verify-case-ledger, verify-ledger-chain, verify-cas, verify-offer-fence, " +
-      "verify-persistence, import-checkpoint or export-ledger-to-checkpoint");
+      "verify-persistence, import-checkpoint, export-ledger-to-checkpoint or migrate-to-case-ledger");
   }
 } finally {
   await pool.close();

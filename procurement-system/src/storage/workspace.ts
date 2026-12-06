@@ -24,8 +24,10 @@ export type SecondaryConfirmation = {
   late_confirmation?: SecondaryConfirmation | null;
 };
 
-// Durable SQL storage modes: the whole-file checkpoint, and row changes committed to Azure SQL ledger tables.
-export const DURABLE_SQL_STORAGE = ["azure-sql-checkpoint", "azure-sql-ledger"] as const;
+// Durable SQL storage modes: the whole-file checkpoint, row changes committed to Azure SQL ledger tables, and those
+// row changes encrypted per record in case partitions (synthetic-only; it has no geo-secondary fence, so acknowledgements
+// that need one fail closed as unconfirmed).
+export const DURABLE_SQL_STORAGE = ["azure-sql-checkpoint", "azure-sql-ledger", "azure-sql-case-ledger"] as const;
 
 /** Whether the workspace runs on durable Azure SQL storage, where acknowledgements need real evidence. */
 export function durableSqlStorage(env: NodeJS.ProcessEnv = process.env): boolean {

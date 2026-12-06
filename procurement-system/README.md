@@ -1871,16 +1871,45 @@ RLS filters current rows, history, change metadata and keys using
 `SESSION_CONTEXT('case_id')`, and blocks cross-partition inserts/updates.
 Each partition must uniquely identify a tenant and case.
 
-This is a **separate synthetic opt-in API**, not a switch of the existing
-`WORKSPACE_STORAGE=azure-sql-ledger` server. Use
-`connectCaseLedgerRepository(env, trustedPartition, retention)` from
-`src/storage/azure-sql-case-ledger.ts`, then `openCaseLedgerWorkspace` from
-`case-ledger.ts`. Start with an explicitly case-scoped synthetic snapshot;
-do not import the global checkpoint or reuse a fixture initializer that
-reseeds deleted content. Both case routing and the partition identifier
-must come from trusted authorization, not request headers. Production
-Entra routing, scope mapping for existing global rows, migration/cutover and
-the case-scoped offer geo-fence are not implemented.
+`WORKSPACE_STORAGE=azure-sql-case-ledger` starts the officer server on these
+tables (`src/storage/case-workspaces.ts`). Each tender workspace registered by
+the campaign operator is its own case partition; everything else is the
+`shared-synthetic` partition. The partition is chosen from the tender
+registry, never from a request field, and unregistered or cross-tender ids are
+refused. Before first start, migrate a synthetic workspace with
+`STORAGE_COMMAND=migrate-to-case-ledger` and `ALLOW_CASE_LEDGER_MIGRATION=true`
+(see below); the server refuses an empty shared partition. Image-mode servers
+refuse a migrated tender instead of reading it as empty.
+`CASE_LEDGER_SYNTHETIC_RETENTION_DAYS` optionally expires tender and case partitions
+for exercises; it never applies to the shared partition.
+
+Known gaps: the legacy checkpoint, v2 ledger and migration source image stay
+as unshreddable plaintext, so this is acceptable only for synthetic data. The
+legacy store is not fenced after migration; stop image-mode servers first.
+Release can race a write that already passed the registry check. A failed
+shared commit after seeding orphans that partition. Offers fail closed because
+this mode has no geo-secondary fence. The Entra server still uses only the
+shared partition until #146's case-scoped roles exist.
+
+Partition contents: a new tender partition is seeded by the same
+`initializeWorkspace` as an image-mode tender. It therefore holds the full
+deterministic synthetic baseline (many synthetic cases and offers) plus that
+tender's own writes. Isolation means a partition receives no writes from the
+shared partition or other tenders. It does not mean a partition holds a single
+case. Case partitions differ: see below.
+
+Case partitions (`src/storage/case-partitions.ts`, pending ratification): a
+case can have its own `case_<reference>` partition. References must match
+`^[A-Z0-9-]{1,80}$`. The shared `case_partition_map` is the authoritative
+case-to-partition map, and a content-free stub `cases` row stays in shared so
+account grants and foreign keys still resolve. `CASE_LEDGER_SPLIT_CASES`
+(comma-separated) splits named legacy cases during migration, before shared
+is first seeded. Authorization tables stay shared; a case with other leftover
+mentions is recorded as unassigned and is not routable. New case partitions
+use the minimal seed `initializeWorkspace(db, { fixtures: false })`. Routing
+fails closed: unknown, released or incomplete cases throw, and the shared
+server answers `409 case-partition-not-routed` for a partitioned case until
+#203 integrates a route. Unnamed cases stay in `shared-synthetic`.
 
 Each record generation has its own AES-256-GCM key, scoped to its partition,
 record type and row identity. Primary-key values are encrypted with the
@@ -1909,7 +1938,13 @@ No live identities or deployment resources are changed by this PR.
 Using that job identity's managed-identity SQL settings, run
 `node src\storage\case-retention-job.ts` to delete due keys and emit counts;
 failures propagate. The job refuses real-data/production mode before connecting.
-It is not scheduled or deployed by this change.
+Its report states `primary_expired_keys_remaining`; `secondary_erasure`, polled
+on `AZURE_SQL_SECONDARY_SERVER` or `no-geo-secondary-configured`; and
+`backup_erasure`, the declared `SQL_BACKUP_RETENTION_DAYS` window (1-35,
+otherwise `unknown`) with long-term retention `must-be-disabled-unverified`.
+It exits non-zero while keys remain or erasure is unconfirmed. Backup erasure
+is a declared bound, not an observation. It is not scheduled or deployed by
+this change.
 
 `case-ledger.test.mjs` exercises store/domain isolation, expiry, minimum-based
 schedules and in-flight revocation. `case-ledger-sql.test.mjs` uses the same
@@ -1950,6 +1985,11 @@ until #146's case-scoped Entra roles and the remaining release gates are met.
   migration ledger. Any user may generate a ledger digest; SQL Server 2022
   rejects a `GENERATE LEDGER DIGEST` grant, so bootstrap does not issue one.
   These intended grants are not live evidence until probed.
+- `migrate-to-case-ledger`: with `ALLOW_CASE_LEDGER_MIGRATION=true` and synthetic
+  mode only, copies the authoritative legacy workspace (ledger or checkpoint)
+  into case partitions using the tender registry. It verifies each tender image
+  digest and is idempotent. `CASE_LEDGER_SPLIT_CASES` optionally names cases to
+  split into their own partitions. The legacy source is left in place as plaintext.
 - `verify-case-ledger`: verifies the v3 case ledger tables using the same
   native Ledger verification path; a generated digest remains non-independent.
 - `verify-ledger`: runs `sp_verify_database_ledger_from_digest_storage` when

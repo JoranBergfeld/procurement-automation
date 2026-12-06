@@ -193,31 +193,35 @@ export async function importCheckpointToLedger(pool: sql.ConnectionPool) {
  * Rollback: rebuilds the workspace from the ledger head and writes it back as the next checkpoint version, making the
  * checkpoint the system of record again. The ledger tables are left in place; a later import requires them emptied.
  */
-export async function exportLedgerToCheckpoint(pool: sql.ConnectionPool) {
+/** The whole ledger as one SQLite workspace image, read at a single snapshot. */
+export async function readLedgerImage(pool: sql.ConnectionPool) {
   const read = await inTransaction(pool, sql.ISOLATION_LEVEL.SNAPSHOT, (transaction) => readLedger(transaction, 0, []));
   if (!read.head) throw new Error("The ledger is empty");
   const directory = await mkdtemp(join(tmpdir(), "procurement-export-"));
-  let bytes: Buffer;
   try {
     const path = join(directory, "workspace.sqlite");
     restoreDatabase(path, read).close();
-    bytes = await readFile(path);
+    return { head: read.head, bytes: await readFile(path) };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+}
+
+export async function exportLedgerToCheckpoint(pool: sql.ConnectionPool) {
+  const { head, bytes } = await readLedgerImage(pool);
   if (bytes.length > MAX_CHECKPOINT_BYTES) throw new Error("Checkpoint size limit exceeded; the ledger cannot be exported to one row");
   const digest = createHash("sha256").update(bytes).digest("hex");
   return inTransaction(pool, sql.ISOLATION_LEVEL.READ_COMMITTED, async (transaction) => {
     const result = await new sql.Request(transaction)
       .input("payload", sql.VarBinary(sql.MAX), bytes).input("sha256", sql.Char(64), digest)
-      .input("head", sql.BigInt, read.head!.sequence).input("from", sql.Int, LEDGER_AUTHORITATIVE).input("to", sql.Int, CHECKPOINT_AUTHORITATIVE)
+      .input("head", sql.BigInt, head.sequence).input("from", sql.Int, LEDGER_AUTHORITATIVE).input("to", sql.Int, CHECKPOINT_AUTHORITATIVE)
       .query(`UPDATE procurement.[checkpoint] SET payload = @payload, sha256 = @sha256, version = version + 1,
           format_version = @to, updated_at = SYSUTCDATETIME() OUTPUT inserted.version
         WHERE id = 1 AND format_version = @from;
         IF @@ROWCOUNT <> 1 THROW 51010, 'The ledger store is not the system of record', 1;
         IF (SELECT MAX(sequence) FROM procurement.workspace_change) <> @head THROW 51001, 'Checkpoint conflict', 1;`);
     return {
-      exported: true, ledger_sequence: read.head!.sequence, ledger_sha256: read.head!.sha256,
+      exported: true, ledger_sequence: head.sequence, ledger_sha256: head.sha256,
       checkpoint_version: Number(result.recordset[0]?.version), checkpoint_sha256: digest, bytes: bytes.length,
     };
   });
