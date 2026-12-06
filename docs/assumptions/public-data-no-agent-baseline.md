@@ -81,6 +81,33 @@ permission to publish every derived field.
 or operationally reusing the baseline, check applicable notice-specific
 exceptions and privacy requirements.
 
+## The agreed-review-method gate is sufficient to admit a comparator
+
+**Status:** Unverified; no review method is agreed, so no record is admitted.
+
+**Assumption:** Once an owner records an agreed method, a record with sourced
+no-agent status, a known post-reform initiation date and a review under that
+method is comparable enough to contribute to the baseline. The review must
+confirm every criterion of the method and name the KPIs judged comparable.
+
+**Evidence:** The code requires the method id and version to match an entry in
+`agreedCohortReviewMethods`, which is empty and must cite a `docs/decisions/`
+record. It also requires the review to follow the method's agreement and to
+confirm each criterion, and it admits a record only for the KPIs it lists.
+Tests cover the empty default, partial confirmation, a pre-agreement review, a
+version mismatch and a per-KPI exclusion. **Inference:** the baseline's quality
+still depends on the method's content and the reviewers' judgement, which the
+code cannot verify. The three criteria are a provisional minimum, not an
+agreed method.
+
+**Impact if false:** Reviewed records could still include agent-assisted,
+pre-reform or non-equivalent cases. The report keeps the residual-confounding
+label and source definitions visible.
+
+**Validation:** Owner unknown; trigger: before adding the first method, agree
+its criteria, reviewer role and evidence retention outside this repository,
+and record the decision.
+
 ## Sources
 
 - [Source assessment](../research/issue-149-comparator-sources.md)

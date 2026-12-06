@@ -9,13 +9,14 @@ import { fileURLToPath } from "node:url";
 import { adoptedSubscription } from "./environment-resources.mjs";
 import sql from "mssql";
 import { fabricKpiReconciliationScopes, syntheticKpiEvidence } from "../src/campaign/fixtures/reporting.ts";
-import { buildFabricKpiDataset, fabricSchemas, publishFabricKpis, readFabricTables, reconcileFabricKpis } from "../src/reporting/fabric-kpis.ts";
+import { buildFabricKpiDataset, coerceRow, fabricSchemas, publishFabricKpis, readFabricTables, reconcileFabricKpis } from "../src/reporting/fabric-kpis.ts";
 import { checkVisual, publishReconciliation, reconciliationRows, reportDefinition, semanticModelDefinition, visualChecks } from "../src/reporting/fabric-dashboard.ts";
 import { loadCampaign } from "../src/reporting/campaign.ts";
 import { recomputeCampaignKpis } from "../src/reporting/campaign-recompute.ts";
 import { campaignFabricDatasets, reconcileCampaignFabric } from "../src/reporting/fabric-campaign.ts";
 import { campaignSystemCases, parseComparisonContexts } from "../src/reporting/baseline-campaign.ts";
 import { baselineFabricTables, publishBaselineTables, reconcileBaselineTable } from "../src/reporting/fabric-baseline.ts";
+import { baselineCalculationVersion } from "../src/reporting/external-baseline.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const env = (name, fallback) => process.env[name] || fallback;
@@ -217,12 +218,14 @@ async function apply() {
       for (const d of campaignDatasets) results.push(reconcileCampaignFabric(d, await readFabricTables(port, d.manifest.dataset), recompute));
       await refresh();
       const baselineChecks = [];
+      const baselineReadBack = {};
       for (const [table, rows] of Object.entries(baselineTables)) {
-        const check = reconcileBaselineTable(table, rows, await query(`SELECT * FROM dbo.[${table}]`));
+        baselineReadBack[table] = await query(`SELECT * FROM dbo.[${table}]`);
+        const check = reconcileBaselineTable(table, rows, baselineReadBack[table]);
         baselineChecks.push({ id: `fabric-${table}-roundtrip`, kind: "required", ...check });
       }
       results.push({ contract: baseline ? "external source; no oracle contract" : "external source not configured",
-        dataset: "EXTERNAL-BASELINE", as_of: baseline?.asOf ?? config.asOf, calculation_version: "external-baseline-v1",
+        dataset: "EXTERNAL-BASELINE", as_of: baseline?.asOf ?? config.asOf, calculation_version: baselineCalculationVersion,
         source_digest: baselineTables.external_baseline_coverage[0].source_digest, checks: baselineChecks,
         passed: baselineChecks.every((check) => check.passed) });
       await publishReconciliation(port, results);
@@ -278,7 +281,10 @@ async function apply() {
         campaign: campaign ? { id: campaign.manifest.campaign, exported_at: campaign.manifest.exportedAt,
           units: campaign.units.map((u) => ({ id: u.id, mode: u.mode, workflow: u.workflow, image_sha256: u.image.sha256, excluded: u.excluded })) } : null,
         external_baseline: baseline ? { source: baseline.source, as_of: baseline.asOf, records: baseline.records.length,
-          source_digest: baselineTables.external_baseline_coverage[0].source_digest } : null,
+          verified_comparators: baselineTables.external_baseline_coverage[0].verified_comparators,
+          source_digest: baselineTables.external_baseline_coverage[0].source_digest,
+          // The reconciled rows Fabric holds, so the comparison can be assessed from what was published.
+          comparison_rows: baselineReadBack.external_baseline_comparisons.map((row) => coerceRow("external_baseline_comparisons", row)) } : null,
         reconciliation: results, dashboard, passed: results.every((r) => r.passed) && dashboard.passed };
       writeFileSync(config.evidence, JSON.stringify(evidence, null, 2) + "\n");
       for (const r of results) log(`${r.dataset}: ${r.checks.filter((c) => c.passed).length}/${r.checks.length} checks passed`);

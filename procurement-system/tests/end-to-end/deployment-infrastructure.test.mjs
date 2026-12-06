@@ -287,6 +287,9 @@ test("every application region runs a scheduled health probe that feeds the heal
   assert.deepEqual(container.command, ["node", "src/monitoring/probe.ts"]);
   const env = Object.fromEntries(container.env.map(({ name, value, secretRef }) => [name, value ?? `secret:${secretRef}`]));
   assert.match(env.HEALTH_PROBE_FLOWS, /greater\(parameters\('minReplicas'\), 0\)/, "flows are probed on the schedule only when the app is always on");
+  // Where it isn't, an awake replica reads its own flows over loopback instead, so exactly one source reads them.
+  const selfProbe = /"name":"HEALTH_PROBE_SELF_FLOWS","value":"\[if\(greater\(parameters\('minReplicas'\), 0\), 'false', 'true'\)\]"/;
+  assert.match(JSON.stringify(data), selfProbe, "a scale-to-zero app probes its own flows while awake");
   assert.equal(env.HEALTH_PROBE_FAULT, undefined, "faults are injected only by a manual drill start");
   assert.equal(env.AZURE_CLIENT_ID, "[parameters('runtimeClientId')]");
   assert.equal(env.PROBE_REGISTRY_CLIENT_ID, "[parameters('journeyClientId')]");

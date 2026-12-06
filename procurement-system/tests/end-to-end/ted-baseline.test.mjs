@@ -75,9 +75,10 @@ test("TED iteration produces sourced candidate records and only linked single-lo
     dimensions: snapshot.records[0].dimensions, agentAssisted: true,
     metrics: { bids: { value: 2, eligible: 1, observed: 1, definition: "distinct-submitted-bidders" } } };
   const comparison = compareExternalBaseline(snapshot, [system]).find((row) => row.metric === "bids");
-  assert.deepEqual([comparison.system_value, comparison.baseline_value, comparison.baseline_observed], [2, 3, 1]);
+  assert.deepEqual([comparison.system_value, comparison.baseline_value, comparison.candidate_value, comparison.candidate_observed], [2, null, 3, 1]);
   assert.equal(comparison.no_agent_unknown, 1);
-  assert.match(comparison.definition_status, /different/);
+  assert.equal(comparison.verified_comparators, 0);
+  assert.match(comparison.candidate_definition_status, /different/);
 });
 
 test("ambiguous multi-lot links and unpaired or repeated statistics remain unknown", async () => {

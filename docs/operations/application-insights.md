@@ -233,8 +233,21 @@ registry, and in always-on environments `/healthz` and one read of each core
 flow. Its results appear as `component.probe` and `flow.probe` dependencies
 with a coded `probe.reason`. A `not-configured` outcome shows as `not-deployed` (X-Road, Fabric refresh, and the
 failover group in single-region test) is ignored by the rollup. In test, the
-schedule doesn't wake the app, so the flows stay unknown. To probe them once,
-start the job with `HEALTH_PROBE_FLOWS=true`.
+schedule doesn't wake the app. Instead an awake replica reads its own flows
+over loopback every five minutes (`HEALTH_PROBE_SELF_FLOWS=true`); while it is
+asleep the flows stay unknown. To probe them once, start the job with
+`HEALTH_PROBE_FLOWS=true`. A self-probe failure that is not a flow result is
+logged as `health.self_probe.failed`. Self probes run only against a mock
+listener: the harness (its bound port) or a mock-mode main listener. Without
+one, for example Entra without `HARNESS_PORT`, they are skipped and logged as
+`health.self_probe.skipped` with `reason: no-mock-listener`; the startup line
+shows `self_flow_probes`. Flow reads send
+`x-health-probe: read-only`. The app honours it only for the exact health-flow
+reads as their fixture identities. With checkpoint storage those reads use a
+snapshot and commit nothing. They are refused if the checkpoint changes during
+the read. A route that would write fails the probe with 500 instead of dropping
+the write. Write paths aren't probed; see the
+[decision](../decisions/regional-health-model.md).
 
 #### Drills
 
