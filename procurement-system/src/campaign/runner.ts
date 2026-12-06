@@ -96,6 +96,11 @@ function lifecycleFacts(observations: Observation[]): Record<string, unknown> {
   const awards = read("awards-audit");
   const summaries = read("audit-summaries");
   const submissions: any[] = offers?.submissions ?? [];
+  // Escalations as the audit views show them: those of the case limits and those of the award.
+  const awardEscalations: any[] = awards?.escalations ?? [];
+  const escalations: any[] = [...(limits?.case_limits?.escalations ?? []), ...awardEscalations];
+  const signed = awards ? awards.awards.some((award: any) => award.signature) : null;
+  const stopped = awardEscalations.some((item) => item.status === "Resolved" && item.decision_record?.typed_outcome === "stop");
   const versions = Object.values(need?.requirements?.version ?? {}) as any[];
   return {
     requirement_agent_runs: need ? need.requirements.agent_runs.length : null,
@@ -123,7 +128,14 @@ function lifecycleFacts(observations: Observation[]): Record<string, unknown> {
     human_assessments: awards ? awards.assessments.length : null,
     comparisons: awards ? awards.comparisons.length : null,
     awards_decided: awards ? awards.awards.length : null,
-    award_signed_simulated: awards ? awards.awards.some((award: any) => award.signature) : null,
+    award_signed_simulated: signed,
+    escalations: limits || awards ? { raised: escalations.length, open: escalations.filter((item) => item.status !== "Resolved").length,
+      resolved: escalations.filter((item) => item.status === "Resolved").length } : null,
+    award_escalation_decisions: awards ? awardEscalations.map((item) => item.decision_record?.typed_outcome).filter(Boolean) : null,
+    // Where the tender stood when the campaign read it. An ending is an observation, not a verdict.
+    ending: !awards ? "ended-before-opening" : signed ? "award-signed"
+      : awardEscalations.some((item) => item.status !== "Resolved") ? "award-blocked-by-open-escalation"
+      : stopped ? "award-stopped-by-reviewer" : awards.awards.length ? "award-decided-not-signed" : "no-award-decided",
     audit_summaries_published: summaries ? summaries.publications.length : null,
   };
 }
@@ -407,6 +419,7 @@ export async function runCampaign(options: CampaignOptions): Promise<Record<stri
       agentAssisted: run.profile.agentAssisted, scenario: run.scenario_id, mode: run.mode, workspace: run.workspace,
       image: `tenders/${run.scenario_id}/${run.mode}/workspace.sqlite`, imageSha256: run.evidence.workspace_image.sha256,
       fixtures: run.fixtures, lots: run.profile.lots, journeyStatus: run.status, effort: run.declared_effort ?? "not-reported",
+      plannedEnding: run.profile.plannedEnding, observedEnding: run.lifecycle_facts?.ending ?? "not-observed",
     })),
     suppliers: { "org-amber-pine": { sme: "unknown" }, "org-silver-birch": { sme: "unknown" } },
   };

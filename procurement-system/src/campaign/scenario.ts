@@ -96,6 +96,8 @@ export type TenderBinding = {
      * environment has an effort endpoint. They are scenario inputs, never measured and never derived from elapsed time.
      */
     declaredEffortHours: { buyer: number; suppliers: Record<string, number> };
+    /** How the tender is meant to end. A tender that is meant to stop at a block says so here and in its title. */
+    plannedEnding: "signed-award" | "stops-before-opening";
   };
   fixtures: { needCase: string; limitsTender: string | null; reviewTender: string | null };
 };

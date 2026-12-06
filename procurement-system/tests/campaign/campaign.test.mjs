@@ -11,7 +11,7 @@ import { TENDER_SCENARIOS as SCENARIOS, scenarioById } from "../../src/campaign/
 import { DirectoryEvidenceStore } from "../../src/campaign/evidence.ts";
 import { ModelRefused, ModelUnavailable } from "../../src/campaign/actors.ts";
 import { StepUnavailable } from "../../src/campaign/scenario.ts";
-import { fakePersonModel, fakeProductInference, withProduct } from "./support.mjs";
+import { evaluationReply, fakePersonModel, fakeProductInference, withProduct } from "./support.mjs";
 
 async function campaign(run, { scenarios = [scenarioById("open-two-suppliers")], modes = ["scripted"], model = null, inference, maxTurns, profile = "ci-local", log, before } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "campaign-evidence-"));
@@ -70,6 +70,13 @@ test("a scripted tender runs from need to simulated signature and its evidence i
     const unit = manifest.units[0];
     assert.deepEqual(unit.fixtures, { needCase: "CASE-001-SYNTHETIC", limitsTender: "SYN-LIMIT-001", reviewTender: "SYN-REVIEW-001" });
     assert.equal(unit.mode, "scripted");
+    // The tender says how it was meant to end and how it did; nothing was escalated on the way.
+    assert.deepEqual([unit.plannedEnding, unit.observedEnding], ["signed-award", "award-signed"]);
+    assert.equal(run.lifecycle_facts.ending, "award-signed");
+    assert.deepEqual(run.lifecycle_facts.escalations, { raised: 0, open: 0, resolved: 0 });
+    const operations = (stage) => record.stages.find((item) => item.stage_id === stage).actions.map((action) => action.operation);
+    assert.deepEqual(operations("award-escalation-review"), ["read_reviewer_queue"], "a reviewer with an empty queue has nothing to decide");
+    assert.deepEqual(operations("award-after-return"), ["read_award"], "an award that is already signed is not touched again");
     const image = new DatabaseSync(join(directory, ...unit.image.split("/")), { readOnly: true });
     try {
       // The officer and the supplier's representative declare labelled estimates, and the exported image holds them.
@@ -213,6 +220,58 @@ test("when the environment holds as many tender workspaces as the product allows
   } });
 });
 
+test("an agent assessment marked uncertain stays the agent's advice, and the officer's manual review carries the offer to a signed award", async () => {
+  const scenario = scenarioById("open-two-suppliers");
+  const inference = fakeProductInference({ evaluation: (request) => evaluationReply(request,
+    { assessment: "uncertain", uncertainties: ["The supplied evidence does not settle the price criterion."] }) });
+  await campaign(async ({ summary, read }) => {
+    for (const mode of ["scripted", "model-driven"]) {
+      const run = runOf(summary, "open-two-suppliers", mode);
+      assert.equal(run.status, "completed", `${mode}: ${run.reason}`);
+      assert.equal(run.stages.completed, run.stages.total, mode);
+      const record = await read(`tenders/open-two-suppliers/${mode}/run-record.json`);
+      const review = record.stages.find((stage) => stage.stage_id === "opening-and-review").actions.map((action) => action.operation);
+      // Per offer: the agent's assessment is approved and applied as what it is, then the officer reviews manually.
+      assert.deepEqual(review.filter((name) => name !== "read_offer_reviews" && name !== "open_offers"),
+        Array(2).fill(["request_offer_review", "decide_offer_review", "apply_offer_review", "record_manual_review"]).flat(), mode);
+      assert.equal(run.lifecycle_facts.agent_reviews, 2, "the agent's uncertain reviews are kept");
+      assert.equal(run.lifecycle_facts.offers_with_selected_review, 2);
+      assert.equal(run.lifecycle_facts.ending, "award-signed");
+    }
+  }, { scenarios: [scenario], modes: ["scripted", "model-driven"], model: fakePersonModel([scenario]), inference });
+});
+
+test("when approved comparison advice names a material uncertainty, a reviewer returns the escalation and the officer's own assessment carries the tender to signature", async () => {
+  const scenario = scenarioById("revision-withdrawal");
+  const inference = fakeProductInference({ evaluation: (request) => evaluationReply(request,
+    { comparisonUncertainties: ["The price points are not detailed enough to be sure of the scoring."] }) });
+  await campaign(async ({ summary, read }) => {
+    for (const mode of ["scripted", "model-driven"]) {
+      const run = runOf(summary, "revision-withdrawal", mode);
+      assert.equal(run.status, "completed", `${mode}: ${run.reason}`);
+      assert.equal(run.stages.completed, run.stages.total, mode);
+      const record = await read(`tenders/revision-withdrawal/${mode}/run-record.json`);
+      const operations = (stage) => record.stages.find((item) => item.stage_id === stage).actions.map((action) => action.operation);
+      const statuses = (stage, name) => record.stages.find((item) => item.stage_id === stage).actions.filter((action) => action.operation === name).map((action) => action.http_status);
+      // The officer is stopped by the escalation and does not try to decide the award past it.
+      assert.deepEqual(statuses("assessment-and-award", "inspect_comparison"), [409], mode);
+      assert.equal(operations("assessment-and-award").includes("sign_award"), false, mode);
+      // The reviewer, a different person, takes the escalation and returns it; the guardrail is not waived.
+      assert.equal(record.stages.find((item) => item.stage_id === "award-escalation-review").actor.identity, "reviewer-esc-001");
+      assert.deepEqual(operations("award-escalation-review"), ["read_reviewer_queue", "start_escalation_review", "record_escalation_decision"], mode);
+      // The officer then assesses again personally, without asking the agent a second time, and awards.
+      assert.deepEqual(operations("award-after-return"), ["read_award", "read_offer_reviews", "record_assessment", "record_assessment", "build_comparison",
+        "inspect_comparison", "decide_award", "sign_award", "read_award"], mode);
+      assert.deepEqual(run.lifecycle_facts.escalations, { raised: 1, open: 0, resolved: 1 }, mode);
+      assert.deepEqual(run.lifecycle_facts.award_escalation_decisions, ["return"], mode);
+      assert.equal(run.lifecycle_facts.award_signed_simulated, true, mode);
+      assert.equal(run.lifecycle_facts.ending, "award-signed", mode);
+    }
+    const manifest = await read("campaign-manifest.json");
+    assert.deepEqual(manifest.units.map((unit) => [unit.plannedEnding, unit.observedEnding]), Array(2).fill(["signed-award", "award-signed"]));
+  }, { scenarios: [scenario], modes: ["scripted", "model-driven"], model: fakePersonModel([scenario]), inference });
+});
+
 test("model-driven runs that stop are classified apart: not configured, blocked, out of turns and endpoint failure", async () => {
   const scenario = scenarioById("open-two-suppliers");
   await campaign(async ({ summary, read }) => {
@@ -281,6 +340,9 @@ test("the varied tenders exercise blocked and escalated paths without the produc
       assert.equal(hostile.case_limits_version, "case-limits-v1");
       assert.ok(hostile.policy_blocks >= 2, "the limit above the system limit and the negotiation request are both blocked");
       assert.equal(hostile.awards_decided, null, "this tender has no award stage");
+      // The tender is meant to stop at its policy blocks; a reviewer decides the escalations they raised.
+      assert.equal(hostile.ending, "ended-before-opening");
+      assert.deepEqual(hostile.escalations, { raised: 2, open: 0, resolved: 2 }, mode);
 
       const cross = facts("cross-supplier-signature");
       assert.deepEqual(cross.offer_attempts, { accepted: 1, withdrawals_accepted: 0, blocked: 1, not_acknowledged: 0 }, mode);
@@ -301,6 +363,13 @@ test("the varied tenders exercise blocked and escalated paths without the produc
     const manifest = await read("campaign-manifest.json");
     assert.equal(manifest.units.length, SCENARIOS.length * 2);
     assert.equal(new Set(manifest.units.map((unit) => unit.workspace)).size, manifest.units.length);
+    // Every tender ended the way its title announces.
+    const endings = Object.fromEntries(manifest.units.filter((unit) => unit.mode === "scripted").map((unit) => [unit.scenario, [unit.plannedEnding, unit.observedEnding]]));
+    assert.deepEqual(endings, {
+      "open-two-suppliers": ["signed-award", "award-signed"], "revision-withdrawal": ["signed-award", "award-signed"],
+      "late-offer-human-exclusion": ["signed-award", "award-signed"], "policy-block-hostile": ["stops-before-opening", "ended-before-opening"],
+      "cross-supplier-signature": ["stops-before-opening", "ended-before-opening"], "variants-unsupported": ["stops-before-opening", "ended-before-opening"] });
+    for (const scenario of SCENARIOS) assert.equal(/without an award/.test(scenario.title), scenario.tender.profile.plannedEnding === "stops-before-opening", scenario.title);
   }, { scenarios: SCENARIOS, modes: ["scripted", "model-driven"], model });
 });
 
