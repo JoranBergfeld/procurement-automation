@@ -15,7 +15,8 @@ param pullDelegatePrincipalIds string[] = []
 var acrPull = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
 var rbacAdministrator = 'f58310d9-a9f6-439a-9e8d-f62e7b41a168'
 
-var registryName = 'crprocurementsyn${take(uniqueString(resourceGroup().id), 6)}'
+@description('Fresh default; shared-resources.json explicitly pins the adopted registry for existing promotions.')
+param registryName string = 'crprocurementsyn${take(uniqueString(subscription().id, resourceGroup().id), 4)}'
 
 module registry 'br/public:avm/res/container-registry/registry:0.13.3' = {
   name: 'acr'
