@@ -57,6 +57,29 @@ limits of the synthetic system: it does not check them.
 
 ## Validation
 
+### Candidate rule model for #142
+
+**Status: conditional, unverified.** The 2026 ordinary public-sector threshold
+bands and simple-procedure safeguards recorded in the candidate rule set are
+an operational interpretation of the research, not a qualified legal review.
+The owner stated in #142 that the law sets no particular price limit and the
+buyer sets commercial limits; that is a project input, not a legal opinion.
+The candidate relies on authoritative classification of each commercial term,
+the estimated value net of VAT, the buyer type and the published and buyer
+rules. It does not establish those facts, assess aggregation or splitting,
+compute deadlines, or verify a notice. Misclassification could allow an
+impermissible term or wrong procedure; the candidate is therefore not
+connected to the live gate. Legal review and a reliable fact-recording and
+evidence model are required before integration can support non-synthetic use.
+
+**Validation owner:** Unknown; a qualified procurement lawyer and responsible
+policy owner are needed. **Trigger:** before non-synthetic use, before
+enabling a newly covered procedure or a later legal version, and whenever the
+governing law or applicable buyer rules change. Evidence and sources are the
+[#142 issue](https://github.com/JoranBergfeld/procurement-automation/issues/142),
+the [decision](../decisions/negotiation-policy.md), and the research linked
+below; these do not constitute approval.
+
 - **Owner:** Unknown. It should be a qualified procurement lawyer appointed
   by the repository owner, with the policy owner for the system rules.
 - **Trigger:** before any non-synthetic use; before negotiation is extended

@@ -25,7 +25,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Foundry inference](foundry-inference.md)
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)
-- [Negotiation policy](negotiation-policy.md)
+- [Negotiation policy](negotiation-policy.md) - conditional, unreviewed assumptions for the live synthetic policy and the separate #142 candidate rules.
 - [Offer geo-confirmation](offer-geo-confirmation.md)
 - [Regional recovery exercise](regional-recovery-exercise.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)

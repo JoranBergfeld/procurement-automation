@@ -1,5 +1,46 @@
 # Negotiation policy
 
+## 2026-12-06: candidate rules for #142
+
+**Status:** Partial synthetic implementation under delegation, pending owner
+ratification and qualified legal review. The existing operational policy below
+is unchanged. This is not permission for real procurement.
+
+The candidate rule set in
+`procurement-system/src/officer-workspace/negotiation-rules.ts` records the
+researched procedure classifications, source citations, conditions and period
+information as versioned data. It evaluates ordinary supplies, services and
+works against the recorded 2026 threshold bands, requires buyer and published
+term restrictions, and models a multi-term envelope including price. Price
+has no law-derived numeric cap in this model; each case supplies its own
+commercial bounds. Amendments may remove terms or narrow bounds, not add terms,
+widen bounds or change their meaning.
+
+This is a candidate evaluator, **not the live negotiation gate**. It does not
+change the policy versions or fixture bindings described below, and it cannot
+yet control the routes, agent, stored records or published messages. The
+existing synthetic gate still accepts only its fixture-specific delivery term
+and does not check values, buyer rules or periods. Integrating the candidate
+requires case facts and versioned buyer-policy records, migration of existing
+records, and coordination with #146's fixture decoupling. #143 owns the
+autonomy-level decision. No other procedure has been enabled.
+
+The rules block all non-synthetic use, all unreviewed procedures, unknown
+legal versions and missing facts. Framework and DPS call-off bargaining is
+prohibited; an electronic auction is a separate, unimplemented mechanism.
+The threshold data is restricted to the researched 1 November–31 December
+2026 RHS edition. Social/special services, utilities, defence, concessions,
+transitional procedures and later editions are not assessed by the threshold
+calculator. The published period descriptions are not deadline calculations:
+counting, holidays, exceptions and transitional treatment remain unresolved.
+Term classification, published conditions and buyer rules require reliable
+evidence; an officer's assertion alone is not legal verification.
+
+Sources: [#142](https://github.com/JoranBergfeld/procurement-automation/issues/142),
+[#11](https://github.com/JoranBergfeld/procurement-automation/issues/11),
+[#56](https://github.com/JoranBergfeld/procurement-automation/issues/56), the
+research and the official legal text cited below.
+
 **Status:** Synthetic-implementation policy, decided 2026-12-05 under the
 repository owner's delegation. It is pending qualified legal review. It is not
 legal advice, not a compliance determination and not authorisation to

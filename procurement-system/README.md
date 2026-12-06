@@ -612,6 +612,13 @@ in [the assumptions record](../docs/assumptions/negotiation-policy.md).
 
 ### Rules
 
+Issue #142 adds a separate candidate rule set and evaluator in
+`src/officer-workspace/negotiation-rules.ts`. It models cited procedure rules,
+2026 value bands, buyer restrictions and multi-term price envelopes, but is
+**not connected to the live workspace gate**. It does not compute deadlines,
+replace fixture bindings or establish legal permission. See the decision
+record for the integration and qualified-review gaps.
+
 `src/officer-workspace/negotiation.ts` holds the system rules, the case
 records and one deterministic gate.
 
