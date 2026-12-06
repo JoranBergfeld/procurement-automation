@@ -107,6 +107,27 @@ test("the workflow starts the environment's campaign job, waits for it and retri
   assert.equal(commands.every((command) => command.includes("--subscription sub-1")), true);
 });
 
+test("an existing execution's evidence is retrieved without starting the job again, and only for this environment's job", async () => {
+  const { runner, commands } = fakeRunner(["Succeeded"]);
+  const pulls = [];
+  const pull = async (options) => { pulls.push(options.reference); return { digest: `sha256:${"c".repeat(64)}`, files: ["a"] }; };
+  const result = await deployed({ runner, pull, execution: "job-procurement-psim-pri-tenders-ab12" });
+  assert.equal(result.status, "evidence-retrieved");
+  assert.equal(result.execution, "job-procurement-psim-pri-tenders-ab12");
+  assert.equal(result.job_status, "Succeeded");
+  assert.equal(result.started_by_this_run, false);
+  assert.deepEqual(pulls, ["job-procurement-psim-pri-tenders-ab12"]);
+  assert.equal(commands.some((command) => /job start| rest /.test(command)), false, "no new execution is started");
+  assert.equal((await deployed({ runner: fakeRunner(["Succeeded"]).runner })).started_by_this_run, true);
+
+  const other = await deployed({ runner, pull, execution: "job-procurement-tst-pri-tenders-zz99" });
+  assert.equal(other.status, "job-not-started");
+  assert.match(other.reason, /not an execution of job-procurement-psim-pri-tenders/);
+  const running = await deployed({ runner: fakeRunner(["Running"]).runner, pull, execution: "job-procurement-psim-pri-tenders-ab12" });
+  assert.equal(running.status, "evidence-unavailable", "evidence of an execution that has not finished is not retrieved");
+  assert.equal(pulls.length, 1);
+});
+
 test("a scenario selection applies to one execution only, by starting the job with its own container plus that setting", async () => {
   const commands = [];
   const runner = async (command, args) => {
@@ -211,6 +232,15 @@ test("the campaign workflow is manual, OIDC-only, pinned, and publishes an attes
   assert.ok(signIns.includes(at(journeys) - 1), "the journeys start right after a fresh sign-in");
   assert.ok(signIns.some((index) => index > at(journeys) && index < judged), "the oracle step signs in again after the journeys");
   assert.equal(workflow.jobs.deployed.steps.some((step) => step.run?.includes("run-journeys")), false, "the private environment has no browser");
+  // An earlier execution's evidence can be judged again, and every profile keeps its content-free stage outcomes.
+  assert.equal(workflow.on.workflow_dispatch.inputs.evidence_execution.default, "");
+  assert.equal(remote.env.EVIDENCE_EXECUTION, "${{ inputs.evidence_execution }}");
+  assert.match(remote.run, /\$\{EVIDENCE_EXECUTION:\+--execution "\$EVIDENCE_EXECUTION"\}/);
+  for (const name of ["ci-local", "deployed"]) {
+    const outcomes = workflow.jobs[name].steps.find((step) => step.run?.includes("campaign-stage-outcomes.mjs"));
+    assert.equal(outcomes.if, "always()");
+    assert.match(outcomes.run, new RegExp(`--output "\\$RUNNER_TEMP/result/${name}/stage-outcomes\\.json"`));
+  }
   const publish = workflow.jobs.publish;
   assert.deepEqual(publish.needs, ["ci-local", "deployed"]);
   assert.equal(publish.if, "always()");
@@ -218,4 +248,5 @@ test("the campaign workflow is manual, OIDC-only, pinned, and publishes an attes
   const attest = publish.steps.find((step) => step.uses?.startsWith("actions/attest-build-provenance@"));
   assert.match(attest.with["subject-path"], /campaign-result\.json/);
   assert.match(attest.with["subject-path"], /visible-results\.json/);
+  assert.match(attest.with["subject-path"], /stage-outcomes-\*\.json/);
 });

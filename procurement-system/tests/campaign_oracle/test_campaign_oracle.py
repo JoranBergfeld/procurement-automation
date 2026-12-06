@@ -147,6 +147,23 @@ class CampaignOracleTest(unittest.TestCase):
         self.assertEqual(report["unjudged"][0]["campaign_scenario"], "case-001")
         self.assertIn("not oracle judgments", report["unjudged"][0]["reason"])
 
+    def test_declared_control_runs_are_listed_as_unjudged_and_change_no_count(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = campaign(directory.name)
+        summary = json.loads((root / "summary.json").read_text(encoding="utf-8"))
+        summary["controls"] = [{"scenario_id": "case-001", "mode": "model-driven", "status": "infrastructure-failure",
+                                "control": {"id": "model-endpoint-unavailable", "fault": "model-endpoint-unavailable"}}]
+        write(root / "summary.json", summary)
+        without = self.judge()
+        report = evaluate(directory.name, Path(directory.name) / "oracle")
+        self.assertEqual(report["status_counts"], without["status_counts"])
+        self.assertEqual(len(report["results"]), len(without["results"]))
+        control = report["unjudged"][0]
+        self.assertEqual((control["campaign_scenario"], control["control"]["id"], control["journey_status"]),
+                         ("case-001", "model-endpoint-unavailable", "infrastructure-failure"))
+        self.assertIn("control", control["reason"])
+
     def test_no_evidence_is_not_a_success(self):
         with tempfile.TemporaryDirectory() as directory:
             self.assertEqual(main(["--evidence-dir", directory, "--output-dir", str(Path(directory) / "oracle")]), 2)

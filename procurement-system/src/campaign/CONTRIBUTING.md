@@ -171,6 +171,36 @@ a deployed environment. `simulatedConfirmationFaults` (by offer action id)
 makes the local simulation report one action as `late` or `missing`; the
 actor never chooses it and a deployed environment ignores it.
 
+### Control runs
+
+A contract scenario may declare `controls`: extra runs of the same journey
+in which the runner applies one fault itself. The oracle uses them as real
+records of a journey that failed, stopped or produced no evidence.
+
+```ts
+controls: [
+  { id: "model-endpoint-unavailable", mode: "model-driven", fault: "model-endpoint-unavailable" },
+  { id: "journey-cut-short",          mode: "scripted",     fault: "stop-after-first-stage" },
+  { id: "observations-withheld",      mode: "scripted",     fault: "withhold-observations" },
+]
+```
+
+- `model-endpoint-unavailable`: the model-driven actor's model client calls
+  a loopback port that refuses the connection. The run ends as
+  `infrastructure-failure` with the reason from that error.
+- `stop-after-first-stage`: the runner stops after the first stage; the run
+  ends as `incomplete`. The scenario needs at least two stages.
+- `withhold-observations`: the journey runs normally and the runner reads no
+  contract observation; every entry is unavailable with the reason
+  "withheld by declared control".
+
+A control runs after the scenario's real runs, in its own workspace, only when
+its mode is part of the campaign and never in the `deployed` profile. It
+never changes the campaign's status, the manifest or the real runs. The actor
+never chooses the fault, and a scenario must not simulate one by writing a
+status itself. Which control counts for which check is decided on the oracle
+side; `match-001` declares the three the oracle reads for MATCH-002.
+
 Use `oneOrList(items)` for evidence such as a blocking scope: exactly one
 item is reported as that item, several as a list.
 
@@ -203,6 +233,17 @@ For every run the runner writes, under
 
 - `observations.json` (raw responses), `actor-transcript.json`,
   `requests.json`, `workspace.sqlite`.
+
+A control run writes the same files under
+`campaigns/<campaign>/controls/<scenario>/<control id>/`. Its run record has
+`"control": { "id", "fault", "declared_in": "scenario", "applied_by": "campaign-runner" }`;
+an ordinary run has `"control": null`. `summary.json` lists controls under
+`controls`, apart from `runs`.
+
+The workflow publishes `stage-outcomes-<profile>.json` from the run records:
+run and stage statuses, their reasons and the names and HTTP statuses of the
+operations called, without arguments, results or page text. Use it to see
+where a run stopped.
 
 ## Testing a scenario locally
 

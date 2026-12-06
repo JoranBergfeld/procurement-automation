@@ -14,6 +14,8 @@ export type DeployedCampaignInput = {
   output: string;
   /** Optional scenario selection for this execution only (CAMPAIGN_SCENARIOS); the job's own definition is not changed. */
   scenarios?: string;
+  /** Retrieve the evidence of this earlier execution of the environment's campaign job instead of starting a new one. */
+  execution?: string;
   runner: CommandRunner;
   pull: (options: { registry: string; repository: string; reference: string; output: string }) => Promise<{ digest: string; files: string[] }>;
   sleep?: (ms: number) => Promise<void>;
@@ -26,6 +28,8 @@ export type DeployedCampaignInput = {
 export type DeployedCampaignResult = {
   status: "evidence-retrieved" | "job-not-started" | "job-timed-out" | "evidence-unavailable";
   environment: string; job: string; execution: string | null; job_status: string | null;
+  /** False when the evidence of an earlier execution was retrieved and no job was started. */
+  started_by_this_run: boolean;
   evidence: { registry: string; repository: string; tag: string; digest: string; files: number } | null;
   reason: string | null;
 };
@@ -43,10 +47,14 @@ export async function runDeployedCampaign(input: DeployedCampaignInput): Promise
   const sleep = input.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   const now = input.now ?? Date.now;
   const result: DeployedCampaignResult = { status: "job-not-started", environment: input.environment, job, execution: null,
-    job_status: null, evidence: null, reason: null };
+    job_status: null, started_by_this_run: !input.execution, evidence: null, reason: null };
 
   let started: CommandResult;
-  if (input.scenarios) {
+  if (input.execution) {
+    // The tag of an evidence artifact is the execution name, and an execution name starts with its job's name.
+    if (!input.execution.startsWith(`${job}-`) || !/^[a-z0-9-]{1,100}$/.test(input.execution)) return { ...result, reason: `${input.execution.slice(0, 80)} is not an execution of ${job}` };
+    started = { exitCode: 0, stderr: "", stdout: JSON.stringify({ name: input.execution }) };
+  } else if (input.scenarios) {
     if (!/^[a-z0-9*,-]{1,2000}$/.test(input.scenarios)) return { ...result, reason: "The scenario selection may contain only scenario ids, commas and a trailing *" };
     // One execution with one extra setting: start the job with its own container definition plus CAMPAIGN_SCENARIOS.
     const shown = await input.runner("az", ["containerapp", "job", "show", "--name", job, ...scope, "--output", "json"]);
@@ -64,7 +72,7 @@ export async function runDeployedCampaign(input: DeployedCampaignInput): Promise
   const execution = String(JSON.parse(started.stdout).name ?? "");
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(execution)) return { ...result, reason: "The job start did not return an execution name" };
   result.execution = execution;
-  input.log?.(`started ${job} execution ${execution}`);
+  input.log?.(input.execution ? `retrieving the evidence of earlier execution ${execution}` : `started ${job} execution ${execution}`);
 
   const deadline = now() + (input.timeoutMinutes ?? 200) * 60_000;
   let status = "Unknown";
@@ -73,6 +81,8 @@ export async function runDeployedCampaign(input: DeployedCampaignInput): Promise
     // A failed poll is retried until the deadline; it says nothing about the job.
     if (shown.exitCode === 0) status = JSON.parse(shown.stdout).properties?.status ?? "Unknown";
     if (!["Running", "Processing", "Unknown"].includes(status)) break;
+    // An earlier execution is read once: this run does not wait for a job it did not start.
+    if (input.execution) return { ...result, status: "evidence-unavailable", job_status: status, reason: `Execution ${execution} has not finished (${status}); its evidence is not retrieved` };
     if (now() >= deadline) return { ...result, status: "job-timed-out", job_status: status, reason: "The campaign job did not finish before the deadline" };
     await sleep((input.pollSeconds ?? 30) * 1000);
   }

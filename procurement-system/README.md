@@ -1110,7 +1110,10 @@ az deployment group create --subscription <id> --resource-group rg-procurement-f
 campaign") is manual. Inputs: `environment` (`prod-sim`, `qualification` or
 `test`), `profiles` (`both`, `ci-local` or `deployed`), `scenarios` (an
 optional comma-separated selection for both profiles; a trailing `*` selects
-by prefix) and `browser_journeys` (`auto`, `only` or `never`). The
+by prefix), `browser_journeys` (`auto`, `only` or `never`) and
+`evidence_execution` (the name of an earlier execution of the environment's
+campaign job, to retrieve and judge its preserved evidence without starting
+the job again). The
 `ci-local` job starts an ephemeral product on the runner and runs the
 contract scenarios with the real model. It then runs the bilingual keyboard
 journeys (`tests/browser/run-journeys.mjs`) in the runner's browser when the
@@ -1120,8 +1123,16 @@ environment's private job, waits, and pulls the evidence artifact tagged with
 the job execution. Both judge the evidence with the oracle at the dispatched
 commit, using `oracle.campaign` when that commit has it. `publish` writes
 the attested artifact `campaign-result-<attempt>` with `campaign-result.json`
-and `visible-results.json`, listing the profiles separately. Evidence files
-never become workflow artifacts.
+and `visible-results.json`, listing the profiles separately, and
+`stage-outcomes-<profile>.json` with each run's and stage's status, reason
+and operation names. Evidence files never become workflow artifacts.
+
+**Control runs.** A contract scenario can declare extra runs in which the
+runner applies one fault itself (an unreachable model endpoint, a journey
+stopped after its first stage, observations not read). They are written under
+`campaigns/<campaign>/controls/`, never change the campaign's status and never
+run in the `deployed` profile. The oracle uses those of `match-001` to judge
+MATCH-002.
 
 **Rate limits.** The product's agents, the synthetic actors and the browser
 journeys share one model deployment (500 requests and 500,000 tokens per
@@ -1148,10 +1159,11 @@ it; after that the agent request fails closed as before.
   tender. Lots are unsupported.
 - Observers are mock read-only identities of the same application, so the
   product-side oracle step reports matched pairs as `inconclusive` at best.
-- The workflow's `ci-local` profile has run once on a runner, where 21 of 34
-  model-driven runs were rate-limited; the fixes for that have not run there
-  yet. The deployed job has not run. One repetition per mode; no statistical
-  claim.
+- The workflow's `ci-local` profile has run twice on a runner; after the
+  deployment's capacity was raised every scenario ran. The deployed job has
+  run once in prod-sim and completed, but the workflow could not retrieve its
+  evidence, so no deployed result has been published. The fixes made since
+  have not run on a runner. One repetition per mode; no statistical claim.
 - The evidence registry is tamper-evident and append-only by role, not a
   write-once lock, and has no retention rule.
 
@@ -2325,9 +2337,12 @@ npm run report:campaign -- --manifest=<campaign-manifest.json> --costs=azure-cos
 - keep scripted and model-driven runs apart, because they are two runs of one synthetic tender;
 - treat workflow, buyer context, competitiveness and SME status as campaign-declared labels;
 - exclude a run whose image digest does not match the manifest or whose case is not in its image;
+- treat the bids of a run with no offer stage as unknown, never as zero bids;
 - report disputes and incident classification as unknown, because the workspace records neither;
 - run four record-consistency guardrail checks per image and list restricted access and disclosure as not performed; every compliance assessment is `unknown`;
 - label each business-case figure as an observation, a labelled estimate, an assumption or a gap, and leave attribution, ROI, payback and NPV unknown.
+
+The first deployed campaign (`C261206004139`, prod-sim, 2026-12-06) has been processed this way; its reports are in `docs/evidence/controlled-implementation/`. To refresh for a new campaign: pull its evidence artifact from the evidence registry (about 3 minutes), run the two commands above (under a minute), then `npm run fabric:apply -- --campaign-manifest=<file>` (about 7 minutes) and `node scripts/fabric-report-visuals.mjs` (about 1 minute). The figures quoted in the business-case records are then updated by hand from `summary.md`.
 
 These reports describe the synthetic system. They are not measurements of Estonian procurement. See [the decision](../docs/decisions/campaign-measurement-and-reporting.md), [the assumptions](../docs/assumptions/campaign-measurement.md) and the [business-case validation record](../docs/decisions/business-case-validation.md).
 

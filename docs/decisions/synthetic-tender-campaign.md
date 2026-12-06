@@ -106,6 +106,34 @@ once per workspace.
 17. **The job log gives the reason for a stage that failed or is incomplete.** The first run could not be
     diagnosed from its log, only from the result artifact. Those two reasons are written by the runner or the
     scenario and hold no page or offer content. A blocked actor's own words are still kept out of the log.
+18. **Declared control runs** (shape agreed with the oracle custody session). A contract scenario may declare
+    controls: extra runs of the same journey in which the runner applies one fault itself, so that the oracle has
+    a real record of a journey that failed, stopped or produced no evidence. The faults are
+    `model-endpoint-unavailable` (the model-driven actor's client calls a loopback port that refuses the
+    connection, a real failed request), `stop-after-first-stage` and `withhold-observations`. A control runs after
+    the scenario's real runs, in its own workspace, and is written under
+    `campaigns/<campaign>/controls/<scenario>/<control id>/`, not under `tenders/`. Its run record carries
+    `control: { id, fault, declared_in: "scenario", applied_by: "campaign-runner" }`. Controls never change the
+    campaign's status, the manifest or the real runs, and are never performed in the `deployed` profile. Which
+    control is evidence for which check is decided on the oracle side. `match-001` declares the three controls the
+    oracle uses for MATCH-002. Alternatives rejected: separate control scenarios bound to the same contract, which
+    would look like extra ordinary runs; and a status typed into a record without a real fault. No control exists
+    for an incompatible pair, because relabelling a run's inputs would be a false record; the oracle composes that
+    case from two ordinary runs.
+19. **Run and stage outcomes are published** (coordinator request). Scenario authors could not diagnose a run from
+    the published result. Each profile now publishes `stage-outcomes-<profile>.json`: for every run and control,
+    its status and reason, and for every stage its status, reason and the names and HTTP statuses of the
+    operations called. Only listed fields are copied, so arguments, results, page text and anything another runner
+    writes into a record stay with the evidence. The files are attested with the result.
+20. **An earlier execution's evidence can be judged without running the job again.** The workflow input
+    `evidence_execution` names an earlier execution of the environment's campaign job; the deployed job then only
+    retrieves and judges its preserved evidence. The first deployed run needed this: its job succeeded and the
+    runner could not retrieve the evidence. The retrieval now signs in again right before it pulls.
+21. **At the workspace limit, the oldest workspace of an earlier campaign makes room.** The product keeps at most
+    40 tender workspaces and a deployed run retains twelve, so a fourth run in one environment would have failed
+    at provisioning. The runner now releases the oldest workspace that belongs to an earlier campaign and tries
+    again, and records which ones in the run record. Their images are already preserved in that campaign's
+    evidence artifact. A campaign never releases its own workspaces this way.
 
 ## Consequences
 
@@ -151,6 +179,24 @@ repository. One repetition per mode; no statistical claim.
   judged 34 contracts: 26 pass, 2 fail, 6 inconclusive. Three scripted stages were incomplete (`award-001`,
   `neg-001`, `review-001`) for reasons the published files do not hold. This run predates decisions 14, 16
   and 17 and the capacity change; none of them has been observed on a runner yet.
+- Second `ci-local` run after the capacity change (run 47587880381, main at `abd02cc`): every scenario ran;
+  `oracle.campaign` judged 34 contracts, 27 pass, 3 fail, 4 inconclusive, as the coordinator reported.
+- First `deployed` run (run 47588977097, prod-sim, main at `abd02cc`, 2026-12-06). The private job ran 21 minutes
+  and ended `Succeeded` with campaign status `completed`: 40 scenarios in both modes, 80 runs, all completed.
+  The model-driven actors made 615 model calls with about 1.3 million input tokens from the private network as
+  the journey managed identity, without rate limiting. The job pushed one evidence artifact (470 files, 52 MB,
+  digest `sha256:5caf79460d9180a25254e325dfd91cec3df6c311d0f95a5fadb4d82fce0068e6`) to the evidence registry
+  with that identity. Declared effort reached the product, and the manifest has twelve units. The workflow then
+  failed to retrieve the artifact (`Evidence registry unreachable: CredentialUnavailableError`): the registry
+  exchange asked the Azure CLI for a token 22 minutes after sign-in, when GitHub's assertion had expired. Nothing
+  was published for this run. Decision 20 addresses it and has not been observed on a runner.
+- The same artifact, pulled with a developer sign-in and judged locally with `oracle.campaign` at main (a local
+  reading, not a published or attested result): 32 contracts judged, 25 pass, 3 fail (AWARD-001, AWARD-002,
+  REV-002), 4 inconclusive (AGENT-001, ESC-002, MATCH-002, NEG-002); SUBMIT-001 and SUBMIT-002 not judged in this
+  profile, as the oracle's profile list intends.
+- Control runs, locally with the live model: `match-001` with its three controls and `match-002`, judged with the
+  oracle custody session's reader (`1f2a8ad`): all three controls and the composed incompatible pair were
+  accepted, and MATCH-001 and MATCH-002 were both `pass`. Not yet run on a runner.
 - SDK actor, live: the reference agent on Agent Framework 1.26.0 with the sandbox model read its tender, asked a
   clarification, read its offers and requested approval for one submission. A model-driven representative
   approved it, the SDK sent it and the product accepted it. The gateway recorded all four requests as
@@ -163,7 +209,6 @@ repository. One repetition per mode; no statistical claim.
 - Running a browser inside the private environment, and running the Python SDK actor anywhere but locally (the
   SDK refuses non-local origins and the release image has no Python).
 - An observer that is independent of the application, without which no matched pair can pass.
-- Whether one deployed run can cover every contract scenario within the job's three-hour limit.
 
 ## Sources
 

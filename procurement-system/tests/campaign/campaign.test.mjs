@@ -5,16 +5,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { runCampaign } from "../../src/campaign/runner.ts";
+import { ProductClient } from "../../src/campaign/client.ts";
+import { createTenderWorkspace } from "../../src/storage/tender-workspaces.ts";
 import { TENDER_SCENARIOS as SCENARIOS, scenarioById } from "../../src/campaign/registry.ts";
 import { DirectoryEvidenceStore } from "../../src/campaign/evidence.ts";
 import { ModelRefused, ModelUnavailable } from "../../src/campaign/actors.ts";
 import { StepUnavailable } from "../../src/campaign/scenario.ts";
 import { fakePersonModel, fakeProductInference, withProduct } from "./support.mjs";
 
-async function campaign(run, { scenarios = [scenarioById("open-two-suppliers")], modes = ["scripted"], model = null, inference, maxTurns, profile = "ci-local", log } = {}) {
+async function campaign(run, { scenarios = [scenarioById("open-two-suppliers")], modes = ["scripted"], model = null, inference, maxTurns, profile = "ci-local", log, before } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "campaign-evidence-"));
   try {
-    await withProduct(async (target, fake) => {
+    await withProduct(async (target, fake, store) => {
+      await before?.(store);
       const summary = await runCampaign({
         campaignId: "TEST0001", profile, target: { target, simulatedSecondaryConfirmation: "positive", warmupSeconds: 0 },
         environmentProfile: "local-loopback", applicationVersion: "test", release: null, scenarios, modes, model, maxTurns, log,
@@ -125,6 +128,89 @@ test("waits for the model provider's rate limit are counted in the run record, a
     assert.equal(driven.cost.model_throttled_waits, 2 * driven.cost.model_calls);
     assert.equal((await read("tenders/case-001/scripted/run-record.json")).cost.model_throttled_waits, null);
   }, { scenarios: [scenario], modes: ["scripted", "model-driven"], model });
+});
+
+test("declared controls are extra runs the runner performs with a real fault, kept apart from the real runs and out of the campaign's status", async () => {
+  const original = scenarioById("case-001");
+  const [create, ...rest] = original.stages[0].steps;
+  const scenario = { ...original, id: "case-001-controls",
+    stages: [{ ...original.stages[0], id: "create", goal: `${original.stages[0].goal} First part.`, steps: [create] },
+      { ...original.stages[0], id: "correct-and-approve", goal: `${original.stages[0].goal} Second part.`, steps: rest }],
+    controls: [
+      { id: "model-endpoint-unavailable", mode: "model-driven", fault: "model-endpoint-unavailable" },
+      { id: "journey-cut-short", mode: "scripted", fault: "stop-after-first-stage" },
+      { id: "observations-withheld", mode: "scripted", fault: "withhold-observations" },
+    ] };
+  const model = fakePersonModel([scenario]);
+  const progress = [];
+  await campaign(async ({ summary, read }) => {
+    // The real runs are untouched: both complete, carry no control, and alone decide the campaign's status.
+    for (const mode of ["scripted", "model-driven"]) {
+      const real = await read(`tenders/case-001-controls/${mode}/run-record.json`);
+      assert.equal(real.status, "completed");
+      assert.equal(real.control, null);
+    }
+    assert.equal(summary.status, "completed", "a control's expected failure is not the campaign's failure");
+    assert.deepEqual(summary.runs.map((run) => [run.scenario_id, run.mode]), [["case-001-controls", "scripted"], ["case-001-controls", "model-driven"]]);
+    assert.deepEqual(summary.controls.map((run) => [run.scenario_id, run.control.id, run.mode, run.status]), [
+      ["case-001-controls", "model-endpoint-unavailable", "model-driven", "infrastructure-failure"],
+      ["case-001-controls", "journey-cut-short", "scripted", "incomplete"],
+      ["case-001-controls", "observations-withheld", "scripted", "completed"]]);
+    assert.equal((await read("campaign-manifest.json")).units.length, 0);
+
+    // The model control really called an unreachable endpoint; the configured model was not asked for it.
+    const asked = model.requests.length;
+    const unavailable = await read("controls/case-001-controls/model-endpoint-unavailable/run-record.json");
+    assert.deepEqual(unavailable.control, { id: "model-endpoint-unavailable", fault: "model-endpoint-unavailable", declared_in: "scenario", applied_by: "campaign-runner" });
+    assert.equal(unavailable.status, "infrastructure-failure");
+    assert.match(unavailable.reason, /^Model endpoint failed: request failed: \w+ \(ECONNREFUSED\)/);
+    assert.match(unavailable.model.endpoint_host, /^127\.0\.0\.1:\d+$/, "the record names the endpoint that was actually called");
+    assert.equal(unavailable.cost.model_calls, 0);
+    for (const field of ["scenario_id", "contract_id", "scenario_intent_sha256", "input_profile", "campaign_profile", "environment_profile"]) {
+      assert.deepEqual(unavailable[field], (await read("tenders/case-001-controls/model-driven/run-record.json"))[field], field);
+    }
+    assert.notEqual(unavailable.workspace, (await read("tenders/case-001-controls/model-driven/run-record.json")).workspace);
+    assert.ok(asked > 0 && model.requests.every((request) => request.messages.length > 0));
+
+    // The journey control stops after the first stage through the normal path for a journey that did not finish.
+    const cut = await read("controls/case-001-controls/journey-cut-short/run-record.json");
+    assert.equal(cut.status, "incomplete");
+    assert.match(cut.reason, /declared control/);
+    assert.deepEqual(cut.stages.map((stage) => stage.status), ["completed", "not-attempted"]);
+
+    // The observation control runs the whole journey and then reads nothing.
+    const withheld = await read("controls/case-001-controls/observations-withheld/run-record.json");
+    assert.equal(withheld.status, "completed");
+    const file = await read("controls/case-001-controls/observations-withheld/oracle-observations.json");
+    assert.equal(file.observations.length, original.contract.observations[0].evidence.length);
+    assert.equal(file.observations.every((item) => item.available === false && item.reason === "withheld by declared control" && !("value" in item)), true);
+    assert.equal(withheld.evidence.oracle_observations.sha256.length, 64);
+    assert.ok(progress.includes("case-001-controls/control/journey-cut-short: incomplete"));
+  }, { scenarios: [scenario], modes: ["scripted", "model-driven"], model, log: (line) => progress.push(line) });
+
+  // A control runs only when its mode is part of the campaign, and never in a deployed environment.
+  await campaign(async ({ summary }) => {
+    assert.deepEqual(summary.controls.map((run) => run.control.id), ["journey-cut-short", "observations-withheld"]);
+  }, { scenarios: [scenario], modes: ["scripted"] });
+  await campaign(async ({ summary }) => {
+    assert.deepEqual(summary.controls, []);
+    assert.match(summary.controls_not_performed, /deployed profile/);
+  }, { scenarios: [scenario], modes: ["scripted"], profile: "deployed" });
+});
+
+test("when the environment holds as many tender workspaces as the product allows, the oldest one of an earlier campaign makes room", async () => {
+  const earlier = Array.from({ length: 40 }, (_, index) => `TENDER-EARLIER01-T${String(index + 1).padStart(2, "0")}-S-SYNTHETIC`);
+  await campaign(async ({ summary, read, target }) => {
+    const record = await read("tenders/case-001/scripted/run-record.json");
+    assert.equal(record.status, "completed", record.reason);
+    assert.deepEqual(record.released_earlier_workspaces, [earlier[0]], "only as many as needed, oldest first");
+    assert.equal(summary.status, "completed");
+    const listed = await new ProductClient({ target, warmupSeconds: 0 }).call("campaign-operator", "GET", "/campaign/tender-workspaces");
+    assert.deepEqual(listed.json.workspaces.map((item) => item.workspace_id).sort(), earlier.slice(1), "the other earlier workspaces are untouched");
+  }, { scenarios: [scenarioById("case-001")], before: async (store) => {
+    // Earlier campaigns' workspaces, placed through the product's own storage with an empty image to keep the test fast.
+    for (const id of earlier) assert.equal(await store.run((db) => createTenderWorkspace(db, id, "campaign-operator", () => {})), "created");
+  } });
 });
 
 test("model-driven runs that stop are classified apart: not configured, blocked, out of turns and endpoint failure", async () => {

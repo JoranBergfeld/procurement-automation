@@ -4,7 +4,7 @@
 
 This is the current index to the agent-to-agent public procurement business case. The agreed output is a planning thesis, illustrative model and KPI framework, not a validated national investment case. The national rollout decision follows a controlled implementation; no positive return has yet been established.
 
-A synthetic controlled implementation has now been built and measured. Its [validation record](decisions/business-case-validation.md) concludes that the evidence supports further controlled work only. It replaces none of the illustrative inputs below, because synthetic tenders are not measurements of Estonian procurement.
+A synthetic controlled implementation has now been built and measured with one synthetic campaign in a non-production environment (campaign `C261206004139`, 2026-12-06). Its [validation record](decisions/business-case-validation.md) concludes that the evidence supports further controlled work only. It replaces none of the illustrative inputs below, because synthetic tenders are not measurements of Estonian procurement.
 
 The [business case and KPI map](https://github.com/JoranBergfeld/procurement-automation/issues/1) remains open while its 15 decision tickets are closed. The separate [post-implementation validation issue](https://github.com/JoranBergfeld/procurement-automation/issues/14) is open and outside the map.
 
@@ -30,17 +30,19 @@ Each input has one of four statuses:
 
 | Status | Meaning | Inputs |
 |---|---|---|
-| Observation | Read from a record, with its source and coverage | Run timestamps, bids, agent runs and guardrail records from the synthetic campaign; declared effort marked `measured`; Azure cost actuals from Cost Management (USD 4.96 for 2026-10-01 to 2026-12-05, before the campaign's own consumption appears) |
-| Labelled estimate | A declared value that is not a measurement | Declared effort marked `stubbed-estimate`; any allocation of shared Azure cost |
+| Observation | Read from a record, with its source and coverage | From 12 synthetic tender runs (six tenders, each scripted and model-driven): 2 of 6 runs per mode reached a signed award, in 14 to 59 seconds from case creation; 3 of 5 started responses per mode were submitted; 23 and 24 agent runs with no rejection; 12 of 12 returned guardrail checks passed per mode. Azure cost actuals from Cost Management: USD 5.89 for 2026-10-01 to 2026-12-06, read before most of the campaign's consumption appeared. No effort was declared as `measured`. |
+| Labelled estimate | A declared value that is not a measurement | Declared effort marked `stubbed-estimate`: 34 buyer hours and 15 supplier hours per mode, which are fixed scenario inputs (6 h or 4 h per tender for the buyer, 3 h per response). No allocation of shared Azure cost is made. |
 | Assumption | A planning input with no supporting evidence | 20%, 35% and 50% effort changes; 3-, 5- and 7-year linear adoption; 4% real discount rate; five-year horizon; 70-hour and 160-hour transferred buyer-effort references |
 | Unresolved gap | Not available | Real buyer and supplier effort; a comparable post-reform no-agent comparator; evidenced cash savings; programme costs other than Azure consumption; national build and run costs; every class-level effect |
 
 What this does to the model:
 
-- **No illustrative input is replaced.** Synthetic declared hours are not Estonian effort measurements, and synthetic run times are not procurement durations.
+- **No illustrative input is replaced.** The declared hours are scenario inputs, not Estonian effort measurements, and run times of seconds are not procurement durations. The campaign has no no-agent run, so it offers no comparison at all, even a synthetic one.
 - **No class is extrapolated.** Below-threshold purchases, simple procurements, procedures above the EU threshold, framework call-offs and DPS call-offs all stay unquantified. Procedure and call-off denominators stay separate in the reports.
 - **Returns stay unknown.** Government cash payback, five-year NPV and ROI are not computed. Freed hours are capacity, supplier effort is outside the government return, and purchase-price savings are not forecast.
-- **Costs are partial.** The Azure figure is an observation of consumption in the synthetic resource groups. It is not the controlled-phase cost, which also includes labour.
+- **Costs are partial.** The Azure figure is an observation of consumption in the synthetic resource groups, read within the hour after the campaign. It is not the controlled-phase cost, which also includes labour.
+
+The campaign's reports are in the [evidence folder](evidence/controlled-implementation/README.md). A second campaign will run on the final build; its figures replace these by rerunning the report command.
 
 The conclusion and its reasons are in the [validation record](decisions/business-case-validation.md). The evidence register is the first section of the [evidence pack](business-case-evidence.md).
 

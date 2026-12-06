@@ -25,19 +25,30 @@ write("outcomes.json", outcomes);
 write("outcomes-audit.json", { ...outcomes, provenance });
 write("business-case.json", businessCase);
 
+// Elapsed times are kept in hours in the data; a synthetic run lasts seconds, so the summary shows short ones in seconds.
+const elapsed = (hours) => hours.map((h) => h < 1 ? `${Math.round(h * 3600)} s` : `${Math.round(h * 100) / 100} h`);
 const cell = (value) => value === null || value === undefined ? "n/a" : Array.isArray(value) ? value.join("; ") || "none" : String(value);
 const table = (head, rows) => [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...rows.map((r) => `| ${r.map(cell).join(" | ")} |`)].join("\n");
 const lines = [`# Campaign ${campaign.manifest.campaign}: KPI, outcomes and business-case summary`, "",
-  `Synthetic tender runs only. As of ${asOf}. ${campaign.units.length} declared runs, ${campaign.units.filter((u) => !u.excluded).length} measured.`,
+  `One synthetic campaign${campaign.manifest.profile ? ` (profile ${campaign.manifest.profile})` : ""}; not measurements of Estonian procurement. As of ${asOf}. ` +
+    `${campaign.units.length} declared runs, ${campaign.units.filter((u) => !u.excluded).length} measured.`,
   "Scripted and model-driven runs of one tender are separate rows and must not be added together.", "",
   "## KPIs by mode and workflow", "",
   table(["Mode", "Workflow", "Runs", "Buyer effort observed/eligible", "Buyer hours (measured + labelled estimate)", "Started responses", "Supplier effort observed",
-    "Full flow hours", "Publication to signature hours", "Not applicable"],
+    "Full flow, elapsed", "Publication to signature, elapsed", "Signed runs", "Publication not applicable"],
   Object.entries(kpis.datasets).flatMap(([mode, d]) => Object.entries(d.workflows).map(([workflow, w]) => [mode, workflow, w.units,
     `${w.buyer.observed}/${w.buyer.eligible}`, w.buyer.totalHours === null ? "unknown" : `${w.buyer.measuredHours} + ${w.buyer.estimatedHours}`,
-    w.supplier.started, `${w.supplier.observed}/${w.supplier.started}`, w.fullFlow.durations, w.publicationToSignature.durations,
-    w.publicationToSignature.notApplicable]))), "",
+    w.supplier.started, `${w.supplier.observed}/${w.supplier.started}`, elapsed(w.fullFlow.durations), elapsed(w.publicationToSignature.durations),
+    `${w.fullFlow.eligibleSigned}/${w.units}`, w.publicationToSignature.notApplicable]))), "",
   `Separate SQL recompute: ${recompute.agrees ? "agrees" : `DISAGREES (${recompute.differences.length} differences)`}. ${recompute.independence}`, "",
+  "## Competition and agent runs", "",
+  table(["Mode", "Workflow", "Buyer context", "Competitive runs with observed bids", "Competition unknown", "Bidders per run", "Exactly one bidder", "SME participation",
+    "Agent runs", "Approved", "Rejected", "Awaiting decision", "Failed or held"],
+  Object.entries(outcomes.outcomes).flatMap(([mode, workflows]) => Object.entries(workflows).flatMap(([workflow, buyers]) =>
+    Object.entries(buyers).map(([buyer, v]) => [mode, workflow, buyer, v.competition.applicable, v.competition.unknownApplicability,
+      Object.values(v.competition.bidderCountsByUnit), v.competition.exactlyOneFraction, v.competition.sme.participationFraction,
+      v.agent.runs, v.agent.approved, v.agent.rejected, v.agent.pendingDecision, v.agent.failed + v.agent.held + v.agent.blocked])))), "",
+  "Disputes: unknown (the workspace has no review-application register). Agent compute time is not human effort.", "",
   "## Guardrail checks", "",
   table(["Mode", "Rule", "Applicable", "Results", "Pass", "Breach", "Inconclusive", "Missing evidence", "Not performed", "Compliance"],
     Object.entries(outcomes.guardrails).flatMap(([mode, g]) => Object.entries(g.checks).map(([rule, c]) => [mode, rule, c.applicable, c.resultsReturned,
