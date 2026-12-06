@@ -1736,6 +1736,21 @@ parameters instead. Current deployments and alert gaps are described in the
 [cost decision](../docs/decisions/cost-tags-and-alerts.md); do not use manual
 deployment commands in place of the gated, attested-promotion workflow.
 
+Promotion also merges these tags onto the environment resource group and its
+`id-procurement-<environment>-release` identity, keeping existing tags; it changes
+no other identity property. The bootstrap below tags newly created groups and
+identities; the shared resource group and build identity are tagged only there.
+
+Daily cost alerts are off (`PROCUREMENT_COST_ALERTS_MODE=disabled`) pending owner
+ratification ([#192](https://github.com/JoranBergfeld/procurement-automation/issues/192)).
+When enabled, a scheduled job reads the environment resource group's daily
+actual cost and three log alerts (threshold, anomaly, collection failure) notify
+the monitoring action group. Enabling requires `PROCUREMENT_COST_CURRENCY`,
+`PROCUREMENT_COST_DAILY_THRESHOLD`, `PROCUREMENT_COST_ANOMALY_PERCENT` (above 100)
+and `PROCUREMENT_COST_ANOMALY_FLOOR`, plus an owner action: the release identity's
+role-delegation condition must also permit Cost Management Reader
+(`72fafb9e-0641-4937-9268-a91bfd8191a3`), or provisioning fails.
+
 1. The owner configures the shared-resource environments, identities and scoped
    permissions described in the shared-resource decision below.
 2. The owner reviews the shared-resource what-if and, when ready, dispatches and
@@ -2462,9 +2477,9 @@ Remove-Item $roleFile
 
 foreach ($stage in @('build', 'test', 'qualification', 'prod-sim')) {
   $group = if ($stage -eq 'build') { 'rg-procurement-shared-synthetic' } else { "rg-procurement-$stage-synthetic" }
-  az group create --name $group --location swedencentral --subscription $subscription --tags data-classification=synthetic-only not-production=true
+  az group create --name $group --location swedencentral --subscription $subscription --tags data-classification=synthetic-only not-production=true cost-center=procurement-synthetic owner=JoranBergfeld
   $identityName = "id-procurement-$stage-release"
-  $identity = az identity create --name $identityName --resource-group $group --location swedencentral --subscription $subscription | ConvertFrom-Json
+  $identity = az identity create --name $identityName --resource-group $group --location swedencentral --subscription $subscription --tags cost-center=procurement-synthetic owner=JoranBergfeld | ConvertFrom-Json
   az identity federated-credential create --name "github-$stage" --identity-name $identityName --resource-group $group --issuer 'https://token.actions.githubusercontent.com' --subject "repo:${repository}:environment:$stage" --audiences 'api://AzureADTokenExchange' --subscription $subscription
   # This repository issues immutable OIDC subjects (repo:Owner@id/name@id:...); trust the subject GitHub actually presents.
   $prefix = gh api "repos/$repository/actions/oidc/customization/sub" --jq .sub_claim_prefix

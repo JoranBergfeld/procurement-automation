@@ -24,6 +24,8 @@ param deploymentPrincipalId string
 param journeyIdentityId string
 param journeyPrincipalId string
 param journeyClientId string
+@description('Gated daily cost alerts. Disabled leaves no collector, identity grant or rule.')
+param costAlerts { enabled: bool, currency: string, dailyThreshold: int, anomalyPercent: int, anomalyFloor: int, identityId: string, principalId: string, clientId: string } = { enabled: false, currency: '', dailyThreshold: 0, anomalyPercent: 0, anomalyFloor: 0, identityId: '', principalId: '', clientId: '' }
 param foundry { endpoint: string, deployment: string, modelName: string, modelVersion: string, campaignDeployment: string, campaignModelName: string, campaignModelVersion: string }
 param evidenceRegistryLoginServer string
 @secure()
@@ -207,6 +209,33 @@ module storageJobs 'storage-jobs.bicep' = {
   }
 }
 
+// Primary region only: the cost is per resource group, not per region.
+module costAlertRules 'cost-alerts.bicep' = if (costAlerts.enabled) {
+  name: 'cost-alerts'
+  params: {
+    location: locations[0]
+    environmentName: environmentName
+    environmentResourceId: regions[0].outputs.environmentId
+    imageReference: imageReference
+    registryLoginServer: registryLoginServer
+    agentVersion: agentVersion
+    costIdentityId: costAlerts.identityId
+    costPrincipalId: costAlerts.principalId
+    costClientId: costAlerts.clientId
+    applicationInsightsId: monitoring[0].outputs.resourceId
+    applicationInsightsConnectionString: monitoring[0].outputs.connectionString
+    workspaceId: workspaces[0].outputs.resourceId
+    actionGroupId: actionGroupId
+    jobName: names.costJob
+    namePrefix: names.regions[0].monitoringPrefix
+    currency: costAlerts.currency
+    dailyThreshold: costAlerts.dailyThreshold
+    anomalyPercent: costAlerts.anomalyPercent
+    anomalyFloor: costAlerts.anomalyFloor
+    tags: tags
+  }
+}
+
 output appNames string[] = [for (location, i) in locations: regions[i].outputs.appName]
 output journeyJobNames string[] = [for (location, i) in locations: regions[i].outputs.journeyJobName]
 output campaignJobNames string[] = [for (location, i) in locations: regions[i].outputs.campaignJobName]
@@ -220,5 +249,7 @@ output applicationInsightsResourceIds string[] = [for (location, i) in locations
 output monitoringWorkspaceResourceIds string[] = [for (location, i) in locations: workspaces[i].outputs.resourceId]
 output monitoringAlertResourceIdsByRegion array = [for (location, i) in locations: monitoring[i].outputs.alertResourceIds]
 output monitoringActionGroupResourceId string = actionGroupId
+output costAlertResourceIds string[] = costAlerts.enabled ? costAlertRules!.outputs.alertResourceIds : []
+output costJobName string = costAlerts.enabled ? costAlertRules!.outputs.jobName : ''
 output monitoringWorkbookResourceId string = monitoring[0].outputs.workbookResourceId
 output monitoringWorkbookResourceIds string[] = [for (location, i) in locations: monitoring[i].outputs.workbookResourceId]
