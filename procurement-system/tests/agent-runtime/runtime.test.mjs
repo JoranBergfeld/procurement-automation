@@ -222,6 +222,38 @@ test("an agent working on a tender linked to an agents-off case is refused befor
   assert.equal(inference.calls.length, 0);
 });
 
+test("while an agents-off case exists, an agent cannot act on a tender no case has claimed until it is linked to an assisted case", async () => {
+  const db = setup();
+  const tender = { caseReference: "SYN-LIMIT-001" };
+  const inference = fakeInference({ quantity: 1, rationale: "x" });
+  assert.equal((await runAgent(draftAgent, { need: "x" }, context(db, inference, tender))).status, "proposed",
+    "without an agents-off case no tender can belong to one");
+  db.prepare("INSERT INTO case_agent_assignments VALUES (?, 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)")
+    .run("AGENT-RT-SYNTHETIC", new Date().toISOString());
+  const unlinked = await runAgent(draftAgent, { need: "x" }, context(db, inference, tender));
+  assert.equal(unlinked.reason, "unlinked-workflow");
+  assert.equal(inference.calls.length, 1);
+
+  db.prepare("INSERT INTO cases VALUES (?, 'synthetic chairs', 'officer-case-001', 1, ?)").run("AGENT-RT-ASSISTED-SYNTHETIC", new Date().toISOString());
+  db.prepare("INSERT INTO case_agent_assignments VALUES (?, 'assisted', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)")
+    .run("AGENT-RT-ASSISTED-SYNTHETIC", new Date().toISOString());
+  assert.equal(linkWorkflow(db, "AGENT-RT-ASSISTED-SYNTHETIC", "SYN-LIMIT-001", "Tender for this need", "officer-case-001"), "linked");
+  assert.equal((await runAgent(draftAgent, { need: "x" }, context(db, inference, tender))).status, "proposed");
+});
+
+test("an unlinked tender cannot apply an approved proposal once an agents-off case exists", async () => {
+  const db = setup();
+  const inference = fakeInference({ quantity: 1, rationale: "x" });
+  const run = await runAgent(draftAgent, { need: "x" }, context(db, inference, { caseReference: "SYN-LIMIT-001" }));
+  decideProposal(db, { runId: run.runId, decidedBy: "officer-case-001", authorised: true, decision: "approved", outputHash: run.record.outputHash });
+  db.prepare("INSERT INTO case_agent_assignments VALUES (?, 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)")
+    .run("AGENT-RT-SYNTHETIC", new Date().toISOString());
+  let applied = false;
+  const outcome = await applyProposal(db, { runId: run.runId, appliedBy: "officer-case-001", apply: () => { applied = true; } });
+  assert.equal(outcome.reason, "unlinked-workflow");
+  assert.equal(applied, false);
+});
+
 test("a paused agent, case or runtime blocks runs before inference", async () => {
   for (const scope of [{ scope: "global" }, { scope: "agent", agentId: "test-drafter" }, { scope: "case", caseReference: "AGENT-RT-SYNTHETIC" }]) {
     const db = setup();

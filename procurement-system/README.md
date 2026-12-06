@@ -101,9 +101,13 @@ independent per case and does not by itself establish comparable groups;
 manual assignment is not matching. Enter a quantity for agents-off or
 randomised assignment. In an agents-off case, prepare and approve the
 requirements yourself. The case-scoped agent runtime and supplier gateway
-refuse agents for that case. The existing campaign's separate fixture identifiers are not
-automatically bound to it, so a complete agents-off campaign is not yet
-available. Lawfulness and feasibility are assumed, not approved; see the
+refuse agents for that case. Link each tender that serves a case with
+`POST /cases/:ref/workflow-links` so the case's assignment governs it. While
+any agents-off case exists, agents are refused on every reference with no
+assignment of its own or through a link (`unlinked-workflow`), so a tender
+cannot escape an agents-off case by staying unlinked. Run the agents-off arm
+with `CAMPAIGN_SCENARIOS=agents-off` or both arms with `comparison`.
+Lawfulness and feasibility are assumed, not approved; see the
 [decision](../docs/decisions/agents-off-comparison.md) and
 [assumptions](../docs/assumptions/agents-off-comparison.md).
 
