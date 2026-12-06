@@ -15,7 +15,7 @@ PROFILES = {
     "campaign_profiles": {"ci-local": {"*": "local-simulation"},
                           "deployed": {"prod-sim": "deployed-two-region", "test": "deployed-single-region"}},
     "profiles": {
-        "local-simulation": {"not_judged": {}},
+        "local-simulation": {"not_judged": {}, "labels": {"CASE-905": "confirmation in this profile is the labelled local simulation"}},
         "deployed-two-region": {"not_judged": {"SIM-001": "fixture precondition (controlled stub) absent in this profile"}},
         "deployed-single-region": {"not_judged": {"SIM-001": "fixture precondition (controlled stub) absent in this profile",
                                                   "CASE-900": "requires a second region"}},
@@ -121,7 +121,7 @@ class CampaignEvaluationTests(unittest.TestCase):
         visible, report = self.evidence.evaluate()
         self.assertEqual(visible, [{"scenario_id": "CASE-900", "contract_sha256": contract_hash(item), "status": "pass",
                                     "modes": {"scripted": "pass", "model-driven": "pass"}, "campaign_profile": "ci-local",
-                                    "environment_profile": "ci-local-loopback",
+                                    "environment_profile": "ci-local-loopback", "profile_label": None,
                                     "deterministic": report["runs"][0]["deterministic"]}])
         self.assertEqual([(run["mode"], run["outcome_status"], run["model_runtime_status"]) for run in report["runs"]],
                          [("scripted", "pass", "not-applicable"), ("model-driven", "pass", "configured")])
@@ -222,6 +222,21 @@ class CampaignEvaluationTests(unittest.TestCase):
         self.assertEqual((visible[0]["status"], report["comparisons"][0]["status"], report["comparisons"][0]["pair_status"]),
                          ("inconclusive", "not-comparable", "inconclusive"))
 
+    def test_a_contract_judged_under_a_profile_caveat_carries_that_label_with_its_verdict(self):
+        for identifier in ("CASE-900", "CASE-905"):
+            self.evidence.approve(identifier)
+            self.evidence.run(identifier, "scripted")
+        visible, report = self.evidence.evaluate()
+        labels = {item["scenario_id"]: item["profile_label"] for item in visible}
+        self.assertEqual(labels, {"CASE-900": None, "CASE-905": "confirmation in this profile is the labelled local simulation"})
+        self.assertEqual({run["scenario_id"]: run["profile_label"] for run in report["runs"]}, labels)
+        self.assertEqual(report["summary"]["judged_with_label"], 1)
+        with tempfile.TemporaryDirectory() as directory:
+            deployed = Evidence(directory)
+            deployed.approve("CASE-905")
+            deployed.run("CASE-905", "scripted", profile="deployed")
+            self.assertIsNone(deployed.evaluate()[0][0]["profile_label"])
+
     def test_checks_that_rest_on_a_state_projection_are_listed_per_run(self):
         self.evidence.approve("CASE-900")
         self.evidence.run("CASE-900", "scripted", derivations={"requirements.status": "field", "escalation.blocking_scope": "projection"})
@@ -246,7 +261,8 @@ class CampaignEvaluationTests(unittest.TestCase):
             cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(json.loads(out.read_text(encoding="utf-8"))[0]["status"], "fail")
-        self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["summary"], {"contracts": 1, "pass": 0, "fail": 1, "inconclusive": 0, "not_judged": 0})
+        self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["summary"],
+                         {"contracts": 1, "pass": 0, "fail": 1, "inconclusive": 0, "not_judged": 0, "judged_with_label": 0})
 
 
 if __name__ == "__main__":

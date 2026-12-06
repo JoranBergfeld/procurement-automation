@@ -215,7 +215,7 @@ def evaluate_campaign(evidence_dir, campaign_id, *, contracts_dir, approvals_dir
     """Return ``(visible_results, report)`` for one campaign's preserved evidence."""
     contracts = load_approved_contracts(contracts_dir, approvals_dir)
     tenders = Path(evidence_dir) / "campaigns" / campaign_id / "tenders"
-    grouped, not_judged, profile_of = {}, {}, {}
+    grouped, not_judged, profile_of, label_of = {}, {}, {}, {}
     for directory in sorted(path for path in tenders.glob("*/*") if (path / "run-record.json").exists()):
         try:
             record = json.loads((directory / "run-record.json").read_text(encoding="utf-8"))
@@ -238,6 +238,8 @@ def evaluate_campaign(evidence_dir, campaign_id, *, contracts_dir, approvals_dir
                 "contract_id": contract_id, "campaign_profile": profile, "environment_profile": environment, "reason": reason}
             continue
         profile_of[directory] = profile
+        # A contract may be judged in a profile under a stated caveat; the caveat travels with every verdict.
+        label_of[contract_id] = ((profiles.get("profiles") or {}).get(profile_class) or {}).get("labels", {}).get(contract_id)
         grouped.setdefault(contract_id, {})[mode] = directory
 
     visible, runs, comparisons = [], [], []
@@ -254,6 +256,8 @@ def evaluate_campaign(evidence_dir, campaign_id, *, contracts_dir, approvals_dir
                           **compare_runs(replayed["scripted"], replayed["model-driven"], observe_pair=observer),
                           "pair_observation": details}
             comparisons.append(comparison)
+        for run in replayed.values():
+            run["profile_label"] = label_of.get(contract_id)
         runs.extend(replayed.values())
         decisive = next((run for run in replayed.values() if run["outcome_status"] == "fail"),
                         replayed.get("scripted") or next(iter(replayed.values())))
@@ -261,11 +265,13 @@ def evaluate_campaign(evidence_dir, campaign_id, *, contracts_dir, approvals_dir
             "scenario_id": contract_id, "contract_sha256": contract_hash(contract), "status": _combine(replayed, comparison),
             "modes": {mode: run["outcome_status"] for mode, run in replayed.items()},
             "campaign_profile": profile_of[next(iter(grouped[contract_id].values()))],
+            "profile_label": label_of.get(contract_id),
             "environment_profile": decisive["environment_profile"], "deterministic": decisive["deterministic"],
         })
     summary = {"contracts": len(visible), **{status: sum(1 for item in visible if item["status"] == status)
                                               for status in ("pass", "fail", "inconclusive")},
-               "not_judged": len({key[0] for key in not_judged})}
+               "not_judged": len({key[0] for key in not_judged}),
+               "judged_with_label": sum(1 for item in visible if item["profile_label"])}
     report = {"campaign": campaign_id, "summary": summary, "results": visible, "runs": runs, "comparisons": comparisons,
               "not_judged": sorted(not_judged.values(), key=lambda item: (item["contract_id"], item["reason"])),
               "qualitative_label": QUALITATIVE_LABEL,

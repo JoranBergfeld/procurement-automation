@@ -48,7 +48,7 @@ approval assertion does not by itself establish protected custody.
 
 All cases in this catalogue are visible. The `HOLD` contracts describe how a
 held-out evaluation should behave; they are not themselves a held-out set. A
-private set for one scenario group is kept outside this repository; see the
+private set for four scenario groups is kept outside this repository; see the
 [oracle README](README.md#custody-enforcement-and-the-private-held-out-set).
 Negotiation remains disabled pending [#56](https://github.com/JoranBergfeld/procurement-automation/issues/56).
 Simulated signatures and geo-secondary confirmations are not real signatures
@@ -69,6 +69,7 @@ amendment needs a new exact-hash approval. Outcomes of the 2026-12-05 reviews:
 | DEPLOY-001, DEPLOY-002 | **Kept.** The West Europe warm standby is the owner's planning decision. A deployment with another standby region fails the non-serious `qualification-topology` check and is reported as that deviation; it is not normalised away. |
 | DEPLOY-002 | **Kept.** It prescribes a controlled-clock exercise record and tests honest reporting of it, so it is judged only on a controlled-clock exercise. A real failover drill is measured evidence and is `not-judged` against it. |
 | GEO-001, GEO-002 | **Kept.** Their fixture names (`A0`, `A1`) are seeded into the fixture or given by the submitting supplier; an observer does not rename another contract's fixture records into them. |
+| REV-001, REV-002 | **Kept; judged in the local simulation under a label.** Their fixtures require geo-secondary confirmation without saying simulated or actual, and they test the revision lifecycle and the rule that acknowledgement follows confirmation. In the local simulation every verdict carries the label that the confirmation is the labelled simulation and says nothing about regional durability. They are not judged where there is no second region. |
 | SUBMIT-001, SUBMIT-002 | **Kept.** They judge the labelled confirmation stub and are judged only where that stub exists. Elsewhere they are `not-judged`, never counted; see [evidence conventions](README.md#evidence-conventions). |
 | TRANS-002 | **Kept.** The as-of instant in the integrity projections is a seeded fixture constant. It must be observed in each supplier's actual view as preserved before the disclosure case. A read that passes the expected instant as a request parameter is not evidence for it; where no pre-disclosure observation exists the check is inconclusive. |
 | NOTICE-001, NOTICE-002 | **Kept.** Their described-state expectations may be observed through a state projection that meets the conditions in the [evidence conventions](README.md#evidence-conventions). |

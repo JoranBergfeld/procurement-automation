@@ -50,11 +50,16 @@ The author of the cases (this session) does not approve them. The coordinating a
 
 `oracle.qualification` evaluates each group separately against the settings and reports every reason for a flag. It never reports "qualified". Results do not gate a release.
 
+### 8. Set `held-out-v2` (added 2026-12-06)
+
+`held-out-v2` carries the seven v1 cases unchanged and adds thirteen: six for system and case limits, four for human escalation and three for organisation access. Set hash `4713744e0640b9de630d33790f64b9dd4563832825039644049ea70c5a2e7f23`, approved by the coordinating agent on a content-free summary, as v1 was. The new cases are variants of public campaign scenarios: other step arguments, run by a product-side bridge under the local simulation and observed through the public scenario's own read-only observers. They add private checks that values and texts existing only in the private journey do not reach suppliers.
+
+In the authoring check twelve of the thirteen passed and one was inconclusive for an unavailable observation; it was not changed. The first protected run of v1 on `main` (run 47576728358) reported six of seven correct and one inconclusive, as predicted.
 ## Consequences
 
 - A change to a contract without a new approval record now fails the required check.
 - A pull request that changes only `oracle/` is still not blocked by anyone other than its author.
-- The private set covers one group. The first protected result for that group is expected to be inconclusive: one of the seven cases found evidence unavailable in the authoring check and was deliberately not changed to fit the product.
+- The private set covers four groups. Two of them are expected to report inconclusive, each because one case finds an observation unavailable; those cases were deliberately not changed to fit the product.
 - Product code from `main` runs in the same job that can read the private cases. A change merged to `main` could therefore disclose them; the pull-request requirement is the only control.
 - The registry costs roughly EUR 5 a month.
 
