@@ -7,28 +7,93 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { campaignKpis, loadCampaign } from "../../src/reporting/campaign.ts";
 
-async function withServer(run) {
+async function withServer(run, environment = {}) {
   const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
-    cwd: new URL("../..", import.meta.url), env: { ...process.env, PORT: "0", CASE_DB: ":memory:" },
+    cwd: new URL("../..", import.meta.url),
+    env: { ...process.env, PORT: "0", CASE_DB: ":memory:", OBSERVED_EFFORT_ENABLED: undefined, ...environment },
     stdio: ["ignore", "pipe", "inherit"],
   });
   try {
-    const [chunk] = await once(server.stdout, "data");
+    const [chunk] = await Promise.race([
+      once(server.stdout, "data"),
+      once(server, "exit").then(([code]) => { throw new Error(`Workspace exited before startup: ${code}`); }),
+    ]);
     await run(`http://127.0.0.1:${JSON.parse(chunk.toString()).port}`);
   } finally {
-    server.kill();
-    await once(server, "exit");
+    if (server.exitCode === null && server.signalCode === null) {
+      const exited = once(server, "exit");
+      server.kill();
+      await exited;
+    }
   }
 }
 
 const as = (identity) => ({ cookie: `mock_session=${identity}`, "content-type": "application/x-www-form-urlencoded" });
-async function accessCookie(base, identity) {
-  const login = await fetch(`${base}/login?identity=${identity}`, { redirect: "manual" });
-  return { cookie: login.headers.get("set-cookie").split(";")[0], "content-type": "application/x-www-form-urlencoded" };
+async function accessCookie(base, identity, headers = {}) {
+  const login = await fetch(`${base}/login?identity=${identity}`, { redirect: "manual", headers });
+  return { ...headers, cookie: login.headers.get("set-cookie").split(";")[0], "content-type": "application/x-www-form-urlencoded" };
 }
 const post = (base, headers, fields) => fetch(`${base}/measurement/effort`, { method: "POST", headers, body: new URLSearchParams(fields) });
 const postObserved = (base, headers, fields) => fetch(`${base}/measurement/observed-effort`, {
   method: "POST", headers, body: new URLSearchParams(fields),
+});
+
+test("observed effort is disabled by default on workspace pages and the API in every deployment environment", async () => {
+  const accessKey = "synthetic-access-key-for-tests-123456";
+  const privateMode = {
+    SYNTHETIC_PRIVATE_DEPLOYMENT: "internal-container-apps", SYNTHETIC_ONLY: "true",
+    REAL_RIA_CONNECTION: "false", SYNTHETIC_ACCESS_KEY: accessKey,
+    RELEASE_IMAGE: `example.test/workspace@sha256:${"a".repeat(64)}`, AGENT_VERSION: "test-agent",
+    APPLICATIONINSIGHTS_CONNECTION_STRING: "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://127.0.0.1:9/",
+    AZURE_CLIENT_ID: "00000000-0000-0000-0000-000000000000",
+  };
+  for (const environment of [
+    {},
+    { OBSERVED_EFFORT_ENABLED: "false" },
+    { OBSERVED_EFFORT_ENABLED: "TRUE" },
+    ...["test", "qualification", "prod-sim"].map((name) => ({ ...privateMode, DEPLOYMENT_ENVIRONMENT: name })),
+  ]) {
+    await withServer(async (base) => {
+      const key = environment.SYNTHETIC_ACCESS_KEY ? { "x-synthetic-access-key": accessKey } : {};
+      const officer = { ...as("officer-case-001"), ...key };
+      const reference = "EFFORT-DEFAULT-SYNTHETIC";
+      const created = await fetch(`${base}/cases`, { method: "POST", headers: officer, redirect: "manual",
+        body: new URLSearchParams({ reference, need: "Synthetic chairs", quantity: "3" }) });
+      assert.ok(created.status < 400);
+      const supplier = await accessCookie(base, "supplier-amber-pine", key);
+      const admin = await accessCookie(base, "admin-amber-pine", key);
+      const grant = await fetch(`${base}/access/grants`, { method: "POST", headers: admin, redirect: "manual",
+        body: new URLSearchParams({ subject: "supplier-amber-pine", organisation: "org-amber-pine",
+          case: "SYN-LIMIT-001", action: "view-case" }) });
+      assert.ok(grant.status < 400);
+      for (const [path, headers] of [
+        [`/workspace/officer/${reference}`, officer],
+        ["/workspace/supplier/SYN-LIMIT-001/offer-A-v1", supplier],
+        ["/officer/cases/SYN-REVIEW-001/award/portal", officer],
+      ]) {
+        const page = await fetch(`${base}${path}`, { headers });
+        assert.equal(page.status, 200);
+        assert.doesNotMatch(await page.text(), /data-observed-effort-tracker|\/measurement\/observed-effort/);
+      }
+      for (const [headers, event] of [
+        [officer, { case: reference, activity: "case-review" }],
+        [supplier, { case: "SYN-LIMIT-001", activity: "response-preparation", response_reference: "offer-A-v1" }],
+      ]) {
+        const denied = await postObserved(base, headers, { ...event,
+          event_id: "75e4c945-2041-41c4-86b8-8ded4f0ef951", active_seconds: "30" });
+        assert.equal(denied.status, 403);
+        assert.equal((await denied.json()).status, "observed-effort-disabled");
+      }
+      for (const caseId of [reference, "SYN-LIMIT-001"]) {
+        const view = await (await fetch(`${base}/measurement/effort?case=${caseId}`, {
+          headers: { ...as("assurance-owner"), ...key },
+        })).json();
+        assert.deepEqual(view.observed, []);
+      }
+      assert.equal((await post(base, officer, { case: reference, subject: "buyer", hours: "1",
+        kind: "measured", activity: "case review" })).status, 201);
+    }, environment);
+  }
 });
 
 test("focused active time is recorded once per user, case, activity and supplier response without replacing self-reports", async () => {
@@ -37,6 +102,11 @@ test("focused active time is recorded once per user, case, activity and supplier
     const created = await fetch(`${base}/cases`, { method: "POST", headers: officer, redirect: "manual",
       body: new URLSearchParams({ reference: "EFFORT-OBS-001-SYNTHETIC", need: "Synthetic chairs", quantity: "3" }) });
     assert.ok(created.status < 400);
+    for (const path of ["/workspace/officer/EFFORT-OBS-001-SYNTHETIC", "/officer/cases/SYN-REVIEW-001/award/portal"]) {
+      const page = await fetch(`${base}${path}`, { headers: officer });
+      assert.equal(page.status, 200);
+      assert.match(await page.text(), /data-observed-effort-tracker/);
+    }
 
     const buyerEvent = { event_id: "75e4c945-2041-41c4-86b8-8ded4f0ef951", case: "EFFORT-OBS-001-SYNTHETIC",
       activity: "case-review", active_seconds: "30" };
@@ -50,6 +120,9 @@ test("focused active time is recorded once per user, case, activity and supplier
       body: new URLSearchParams({ subject: "supplier-amber-pine", organisation: "org-amber-pine",
         case: "SYN-LIMIT-001", action: "view-case" }) });
     assert.ok(granted.status < 400, await granted.text());
+    const supplierPage = await fetch(`${base}/workspace/supplier/SYN-LIMIT-001/offer-A-v1`, { headers: supplier });
+    assert.equal(supplierPage.status, 200);
+    assert.match(await supplierPage.text(), /data-observed-effort-tracker/);
     const supplierEvent = { event_id: "20a42f26-8aa2-4c53-8ce7-539124ae14e4", case: "SYN-LIMIT-001",
       activity: "response-preparation", response_reference: "OFFER-V2", active_seconds: "15" };
     assert.equal((await postObserved(base, supplier, supplierEvent)).status, 201);
@@ -74,7 +147,7 @@ test("focused active time is recorded once per user, case, activity and supplier
     assert.deepEqual([supplierView.observed[0].actor, supplierView.observed[0].subject,
       supplierView.observed[0].responseReference, supplierView.observed[0].activeSeconds],
     ["supplier-amber-pine", "org-amber-pine", "OFFER-V2", 15]);
-  });
+  }, { OBSERVED_EFFORT_ENABLED: "true" });
 });
 
 test("officers and supplier representatives record explicit effort, corrections and completeness for their own side", async () => {

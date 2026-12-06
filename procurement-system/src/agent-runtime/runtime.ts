@@ -4,6 +4,7 @@ import { InferenceUnavailable, type ChatMessage, type InferenceClient, type Infe
 import { validateAgainstSchema } from "./schema.ts";
 import { checkAgentAction } from "../officer-workspace/limits.ts";
 import { agentLabel, observeOperation, setOperationStatus, signal } from "../monitoring/telemetry.ts";
+import { agentsOff } from "../officer-workspace/agent-assignment.ts";
 
 export type JsonSchema = Record<string, unknown>;
 
@@ -63,7 +64,7 @@ export type AgentRunResult<Output> =
   | { status: "proposed"; runId: string; output: Output; proposals: ProposedAction[]; policy: PolicyOutcome[]; requiresHumanApproval: true; record: AgentRunRecord }
   | { status: "held"; runId: string; reason: "policy-blocked"; problems: string[]; policy: PolicyOutcome[]; record: AgentRunRecord }
   | { status: "failed"; runId: string; reason: "model-unavailable" | "invalid-output"; problems: string[]; record: AgentRunRecord }
-  | { status: "blocked"; runId: string; reason: "requester-not-authorised" | "agent-paused" | "version-pin-mismatch"; problems: string[]; record: AgentRunRecord };
+  | { status: "blocked"; runId: string; reason: "requester-not-authorised" | "agent-paused" | "version-pin-mismatch" | "agents-off"; problems: string[]; record: AgentRunRecord };
 
 export type AgentPin = { caseReference: string; agentId: string; agentVersion: string; model: ModelBinding; pinnedAt: string; pinnedBy: string };
 
@@ -211,9 +212,10 @@ async function executeAgent<Input, Output>(
     return record;
   };
 
-  const block = (reason: "requester-not-authorised" | "agent-paused" | "version-pin-mismatch", problems: string[]): AgentRunResult<Output> =>
+  const block = (reason: "requester-not-authorised" | "agent-paused" | "version-pin-mismatch" | "agents-off", problems: string[]): AgentRunResult<Output> =>
     ({ status: "blocked", runId, reason, problems, record: finish("blocked", reason, { problems }) });
   if (!context.requesterAuthorised || isAgentActor(context.requestedBy)) return block("requester-not-authorised", ["requester is not an authorised human on this case"]);
+  if (agentsOff(context.db, context.caseReference)) return block("agents-off", ["agents are unavailable for this case"]);
   if (isAgentPaused(context.db, definition.agentId, context.caseReference)) return block("agent-paused", ["agent is paused by a recorded authority decision"]);
   const pin = agentPin(context.db, context.caseReference, definition.agentId);
   if (pin && (pin.agentVersion !== definition.agentVersion || modelKey(pin.model) !== modelKey(context.inference.binding))) {
@@ -320,6 +322,7 @@ export async function applyProposal(db: DatabaseSync, request: {
 }): Promise<ApplyResult> {
   const run = runRow(db, request.runId);
   if (!run) return { status: "blocked", reason: "unknown-run" };
+  if (agentsOff(db, run.case_reference)) return { status: "blocked", reason: "agents-off" };
   if (isAgentActor(request.appliedBy)) return { status: "blocked", reason: "applier-not-authorised" };
   if (run.status === "applied") return { status: "blocked", reason: "already-applied" };
   if (run.status === "rejected") return { status: "blocked", reason: "proposal-rejected" };

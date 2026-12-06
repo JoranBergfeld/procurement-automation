@@ -7,6 +7,8 @@ import { kpiFixtureCases, type DeclaredEffort } from "./kpis.ts";
 
 export const effortSource = "explicit self-declared report in the workspace";
 
+const observedEffortEnabled = () => process.env.OBSERVED_EFFORT_ENABLED === "true";
+
 export function initEffort(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS effort_reports (
@@ -68,6 +70,7 @@ document.querySelectorAll("form[data-effort-prompt]").forEach((form) => form.add
 export function observedEffortTracking(
   caseReference: string, activity: string, responseReference?: string, language: "en" | "et" = "en",
 ): string {
+  if (!observedEffortEnabled()) return "";
   const notice = language === "et"
     ? "Selles sünteetilises näidiskeskkonnas mõõdetakse aktiivset aega ainult siis, kui see leht on nähtav, fookuses ja hiljuti kasutatud (60 sekundi tegevusetuse piir). Klahvivajutusi ega lehe sisu ei salvestata. Tegelike kasutajate jälgimise õiguslik alus, teavitus ja säilitamine vajavad omaniku ning õigusnõustaja kinnitust."
     : "This synthetic demonstration records active time only while this page is visible, focused and recently used (60-second idle cutoff). Keystrokes and page content are not recorded. The legal basis, notice and retention for monitoring real users require owner and legal approval.";
@@ -152,6 +155,7 @@ export async function handleEffort(
   const person = supplierIdentity(db, user);
   const officer = roles.officer || person?.kind === "officer";
   if (url.pathname === "/measurement/observed-effort") {
+    if (!observedEffortEnabled()) { json(res, 403, { status: "observed-effort-disabled" }); return true; }
     if (req.method !== "POST") { json(res, 405, { status: "method-not-allowed" }); return true; }
     const values = await form(req);
     const reference = values.get("case") ?? "", activity = values.get("activity") ?? "";

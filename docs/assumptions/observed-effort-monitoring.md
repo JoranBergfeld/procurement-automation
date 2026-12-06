@@ -11,11 +11,13 @@ reporting](../decisions/campaign-measurement-and-reporting.md) for
 
 **Status:** Conditional; it is not total human effort.
 
-The synthetic client accumulates time only while its page is visible, focused
-and recently active, with a 60-second idle cutoff. It sends intervals capped
-at 60 seconds and records no keystrokes or page content. The server associates
-each interval with the authenticated actor, case, activity and, for suppliers,
-the response version.
+When explicitly enabled for a synthetic exercise, the client accumulates time
+only while its page is visible, focused and recently active, with a 60-second
+idle cutoff. It sends intervals capped at 60 seconds and records no keystrokes
+or page content. The server associates each interval with the authenticated
+actor, case, activity and, for suppliers, the response version. Capture is
+off by default in every environment; the opt-in flag does not verify that a
+user is synthetic or establish approval for monitoring.
 
 **Inference:** Time spent in other tools, away from the focused page, or during
 longer pauses is not represented. Active workspace time therefore cannot be

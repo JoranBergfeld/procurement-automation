@@ -40,6 +40,8 @@ The six reporting contracts (KPI-001, KPI-002, OUTCOME-001, OUTCOME-002, VALUE-0
 
 This amendment is a delegated implementation proposal pending owner ratification, not a settled measurement policy. It does not determine a lawful basis, retention period, employee-monitoring classification or approved notice. The synthetic interface warns that real-user monitoring requires owner and legal approval; this warning is not a privacy notice or legal basis. The workspace has no real case-close transition, so the buyer prompt currently follows the latest simulated award signature, which is not a legally effective signature or proof of case closure. Do not treat either behavior as approved for real users. See [observed-effort monitoring assumptions](../assumptions/observed-effort-monitoring.md).
 
+**Default-off safeguard:** Observed-effort capture is disabled unless the server is explicitly configured with `OBSERVED_EFFORT_ENABLED=true`, including in test, qualification and prod-sim. With the flag absent or set to any other value, workspace pages omit the tracker and the ingestion endpoint refuses observations. The flag is for authorised synthetic exercises only; it is not legal approval, does not verify users are synthetic, and does not erase existing observations. Self-reports remain available. This delegated safeguard awaits owner ratification.
+
 ## Context
 
 The existing reports used closed fictional fixtures and stated that a future adapter must establish provenance and completeness before using product data. The tender campaign runs varied synthetic tenders in the deployed prod-sim environment, each in its own workspace. Its stages reuse the product's fixed fixture tenders, so one run combines a need case, an offer tender and the seeded review tender.

@@ -15,6 +15,16 @@ is refused even with Entra sign-in. These checks do not inspect or classify
 inputs: operators must not supply real data. Real-data controls and approvals
 are not implemented; see the [draft assessment](../docs/personal-data-handling-dpia.md).
 
+Observed-effort capture is **off by default** in local, test, qualification
+and prod-sim environments. Only the exact server setting
+`OBSERVED_EFFORT_ENABLED=true` enables it for explicitly authorised synthetic
+exercises. When off, workspace pages do not load the tracker and the
+observed-effort endpoint refuses submissions; self-reports remain available.
+This switch is not approval for monitoring people: a lawful basis, notice,
+retention and safeguards require owner and legal/privacy review before any
+real-user collection. Previously stored observations are not deleted by
+disabling capture.
+
 **Scenario approval status (2026-12-05):** The maintainer has accepted all 64
 exact scenario versions. The 62 new approval assertions and catalogue were
 recorded in the separate [scenario-only commit](https://github.com/JoranBergfeld/procurement-automation/commit/3a7c7e1ef5c3dbf2eec967cf65198ddda4a10974)
@@ -52,7 +62,15 @@ result. Run `npm run eforms:prepare` before `npm start` if you have not run
 the tests; without the prepared rules every notice validation is inconclusive.
 
 Open `http://127.0.0.1:3000`, select the fictional officer, and create a
-synthetic case. A reference must end in `-SYNTHETIC`. The agent is a
+synthetic case. A reference must end in `-SYNTHETIC`. Choose an agent mode and
+record the reason; this is manual, non-randomised assignment, not matching.
+For agents-off, enter a quantity and prepare and approve the requirements
+yourself. The case-scoped agent runtime and supplier gateway refuse agents for
+that case. The existing campaign's separate fixture identifiers are not
+automatically bound to it, so a complete agents-off campaign is not yet
+available. See the [decision](../docs/decisions/agents-off-comparison.md).
+
+For an agent-assisted case, the agent is a
 model-driven Requirement Structuring agent (L2) using the shared Foundry
 inference runtime; the [autonomy decision](../docs/decisions/agent-autonomy.md)
 records the remaining historical prompt-label discrepancy. The case creation
