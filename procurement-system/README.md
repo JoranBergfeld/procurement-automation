@@ -42,6 +42,10 @@ a partial synthetic implementation: unsupported case routes are denied, not
 migrated, and the real-data gate remains closed. See the [case-scoped
 authorization decision](../docs/decisions/case-scoped-authorization.md) for
 the legacy-binding migration, supported routes and remaining work.
+The locally injected case-ledger server supports synthetic audit, requirement,
+clarification, negotiation and evaluation-agent runs with shared governance
+and shared and case-local pause checks. Those checks are not an atomic in-flight
+fence; executable Entra case-ledger startup remains refused.
 
 Observed-effort capture is **off by default** in local, test, qualification
 and prod-sim environments. Only the exact server setting
@@ -52,11 +56,13 @@ When enabled, the tracker shows a bilingual privacy notice. Its lawful basis,
 purpose limits, retention and rights are assumptions recorded in lieu of
 DPO/legal review, not approval; see
 [observed-effort monitoring](../docs/assumptions/observed-effort-monitoring.md).
-In every environment, whether or not capture is enabled, the server deletes
-observations older than 12 months from its live records at startup and hourly.
-Backup, ledger-history and exported-evidence copies are not removed, and
-objections have no workflow. Disabling capture does not delete newer
-observations.
+Whether or not capture is enabled, the server schedules deletion of observations
+older than 12 months at startup and hourly. Case-ledger cleanup records a
+retryable historical-key shred request with each deletion; the retention job
+deletes the keys later. Cleanup fails rather than losing those requests when
+shredding is unavailable. Previously tombstoned history, backups and exports
+are not recovered or removed by this change, and objections have no workflow.
+Disabling capture does not delete newer observations.
 
 **Scenario approval status (2026-12-05):** The maintainer has accepted all 64
 exact scenario versions. The 62 new approval assertions and catalogue were
@@ -1913,8 +1919,9 @@ as unshreddable plaintext, so this is acceptable only for synthetic data. The
 legacy store is not fenced after migration; stop image-mode servers first.
 Release can race a write that already passed the registry check. A failed
 shared commit after seeding orphans that partition. Offers fail closed because
-this mode has no geo-secondary fence. The Entra server still uses only the
-shared partition until #146's case-scoped roles exist.
+this mode has no geo-secondary fence. Entra case-ledger startup remains refused
+while route integration, inference-journal fencing and retention, and X-Road
+routing are incomplete.
 
 Partition contents: a new tender partition is seeded by the same
 `initializeWorkspace` as an image-mode tender. It therefore holds the full
@@ -1931,10 +1938,76 @@ account grants and foreign keys still resolve. `CASE_LEDGER_SPLIT_CASES`
 (comma-separated) splits named legacy cases during migration, before shared
 is first seeded. Authorization tables stay shared; a case with other leftover
 mentions is recorded as unassigned and is not routable. New case partitions
-use the minimal seed `initializeWorkspace(db, { fixtures: false })`. Routing
-fails closed: unknown, released or incomplete cases throw, and the shared
-server answers `409 case-partition-not-routed` for a partitioned case until
-#203 integrates a route. Unnamed cases stay in `shared-synthetic`.
+use the minimal seed `initializeWorkspace(db, { fixtures: false })`. In local
+HTTP/store tests, assigned Entra users can read case and measurement context,
+see the officer queue across assigned partitions, edit and approve requirements,
+publish and amend case limits, and edit and validate notices through the
+mapped partition; assigned reviewers and suppliers can read their limit views,
+and auditors can read case evidence. Supplier questions, manual reviewed
+clarifications and their audit are routed using current shared case authority;
+publication snapshots shared supplier memberships as case-local recipients.
+Manual negotiation actions and supplier and auditor correspondence use the
+same case scope; negotiation positions snapshot shared supplier memberships,
+and agent mutations remain unavailable. Supplier reads recheck membership.
+Configured case-local offer reviews and manual award actions, including their
+audits, use the same shared case authority. Evaluation and comparison agent
+mutations remain unavailable.
+Evidence requests, packages, release, delivery and audit use assigned case
+partitions; opaque IDs are resolved only across current assignments, and
+registration snapshots shared supplier membership. A missing assigned
+partition fails the list or ID lookup closed. Cross-case or unknown-source
+records in a historical package prevent export.
+Supplier case-offer and response-SME routes, including draft signing and
+submission, check the shared grant and membership before opening the case
+partition. Successful offer views are recorded in shared before the response;
+the case and audit commits are not atomic. Supplier-wide offer lists aggregate
+only currently assigned member cases and fail closed if an eligible partition
+is unavailable. The configured offer-confirmation policy still applies; a
+case partition without a secondary fence cannot establish geo-confirmation.
+Case-scoped offer readiness, deadline snapshots, registers, supplier history,
+offer, gateway and A2A audits are read from the authorized partition.
+Case-access audit remains in shared; routed gateway responses are recorded in
+the case partition. Shared membership and actor-kind snapshots used for
+eligibility and historical attribution are not atomic with case reads.
+Supplier record, download and timeline deliveries are logged in the case
+partition; their auditor trace uses a shared membership snapshot. Requests
+denied before partition access do not create a case-local delivery event.
+The snapshots and case commits are not atomic, and legacy split recipients
+need a migration fix. Human escalation creation, safe workflow steps, reviewer
+actions and the reviewer queue use the current shared case grants, and
+escalation records carry the acting role into the partition. Officers can read
+and update the case-scoped review-application
+register; its submitted case is authorized before routing, and application IDs
+are looked up only in that case. The queue fails closed if any assigned case
+is not routable.
+Officers can create a non-model synthetic case in a minimal partition, with a
+shared ownership record and no automatic case grant. A retry after a lost map
+commit verifies a partition-local request/context receipt before publishing the
+map; different content or actors are refused and the original context is kept.
+Model-driven and randomised creation are unavailable in this mode.
+Buyer and supplier effort submissions check the current shared case grant and,
+for suppliers, current organisation membership before accessing the partition.
+The locally tested partitioned retention path records retryable historical-key
+shred requests alongside deletion and reserves retired event IDs. The memory
+backend was exercised; SQL v5 and the retention job still require verification.
+Notice publication is routed but remains blocked unless current requirements
+and SDK validation pass.
+In the locally injected server, the requirement, audit, clarification,
+negotiation and evaluation agents check shared global and agent-wide pauses
+and local case pauses before inference and application; an unavailable shared
+check fails closed. A recorded shared governing assignment is required.
+These checks are not atomic with the action; case-pause and old local
+assignment migration, retention and linked-workflow routing remain unresolved.
+Unknown, released or incomplete cases and unsupported workflows fail closed.
+This is not yet a runnable Entra case-ledger deployment. Unnamed cases stay
+in `shared-synthetic`.
+
+The locally tested partition journal recovery defers recent calls and refuses
+older calls until their originating workspace can be established. A 15-minute
+lease cannot prove that a model call has stopped: the runtime timer only emits
+telemetry. The SQL journal also retains case references in plaintext outside
+case keys. Neither safe recovery of a long-running call nor per-case journal
+erasure is established.
 
 Each record generation has its own AES-256-GCM key, scoped to its partition,
 record type and row identity. Primary-key values are encrypted with the

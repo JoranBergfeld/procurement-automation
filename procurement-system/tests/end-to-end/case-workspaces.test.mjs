@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -470,14 +471,22 @@ test("a released case's shared authorization rows are deleted and every key that
   const ledger = createMemoryCaseLedger();
   const partitions = partitionsOf(ledger);
   const SHREDDED = "NEED-SHRED-SYNTHETIC";
+  const KEPT_AUTH = "NEED-KEPT-SYNTHETIC";
   await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace, "synthetic-test");
   const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
   try {
     const cases = casePartitionedCases(partitions);
     assert.equal(await shared.run((root) => cases.create(root, SHREDDED, "officer-case-001")), "created");
+    assert.equal(await shared.run((root) => cases.create(root, KEPT_AUTH, "officer-case-001")), "created");
     await shared.run((root) => {
       root.prepare("INSERT INTO access_assignments VALUES ('officer-shred', 'org-shred', ?, 'read', 'active', 'synthetic')").run(SHREDDED);
       root.prepare("INSERT INTO negotiation_case_access VALUES (?, 'officer-shred', 'buyer')").run(SHREDDED);
+      root.prepare("INSERT INTO case_agent_assignments VALUES (?, 'off', 'manual', 'Synthetic', 'officer-shred', ?)")
+        .run(SHREDDED, new Date().toISOString());
+      root.prepare("INSERT INTO case_agent_assignments VALUES (?, 'assisted', 'manual', 'Synthetic', 'officer-kept', ?)")
+        .run(KEPT_AUTH, new Date().toISOString());
+      root.prepare("INSERT INTO case_workflow_links VALUES ('WORKFLOW-SHRED', ?, 'Synthetic', 'officer-shred', ?)")
+        .run(SHREDDED, new Date().toISOString());
       // Per-case reporting grants are shared authorisation rows; wildcard grants name no case and stay.
       root.prepare("INSERT INTO workspace_case_permissions VALUES ('reporter-shred', ?, 'report', 'active')").run(SHREDDED);
       root.prepare("UPDATE workspace_case_permissions SET status = 'revoked' WHERE case_reference = ?").run(SHREDDED);
@@ -497,21 +506,25 @@ test("a released case's shared authorization rows are deleted and every key that
     const shredded = await shredCaseAuthorization(shared, partitions, SHREDDED, journal);
     assert.deepEqual(erasedCases, [SHREDDED]);
     assert.equal(shredded.journal_keys_erased, 1);
-    assert.deepEqual(shredded.tables.sort(), ["access_assignments", "negotiation_case_access", "workspace_case_permissions"]);
-    assert.equal(shredded.rows_deleted, 3);
-    // Three live rows, each with its committed versions' keys (the grant's insert and revocation share one commit)
+    assert.deepEqual(shredded.tables.sort(), ["access_assignments", "case_agent_assignments", "case_workflow_links",
+      "negotiation_case_access", "workspace_case_permissions"]);
+    assert.equal(shredded.rows_deleted, 5);
+    // Five live rows, each with its committed versions' keys (the grant's insert and revocation share one commit)
     // and its deletion key.
-    assert.equal(shredded.keys_requested, 7);
+    assert.equal(shredded.keys_requested, 11);
     await shared.run((root) => {
       assert.equal(root.prepare("SELECT count(*) AS n FROM access_assignments WHERE case_id = ?").get(SHREDDED).n, 0);
       assert.equal(root.prepare("SELECT count(*) AS n FROM negotiation_case_access WHERE case_reference = ?").get(SHREDDED).n, 0);
+      assert.equal(root.prepare("SELECT count(*) AS n FROM case_agent_assignments WHERE case_reference = ?").get(SHREDDED).n, 0);
+      assert.equal(root.prepare("SELECT count(*) AS n FROM case_workflow_links WHERE case_reference = ?").get(SHREDDED).n, 0);
+      assert.equal(root.prepare("SELECT count(*) AS n FROM case_agent_assignments WHERE case_reference = ?").get(KEPT_AUTH).n, 1);
       assert.equal(root.prepare("SELECT count(*) AS n FROM access_assignments WHERE case_id = 'KEPT-CASE'").get().n, 1);
       assert.equal(root.prepare("SELECT count(*) AS n FROM workspace_case_permissions WHERE case_reference = ?").get(SHREDDED).n, 0);
       assert.equal(root.prepare("SELECT count(*) AS n FROM workspace_case_permissions WHERE identity = 'reporter-all' AND case_reference = '*'").get().n, 1);
     });
     // Requested shreds are due for the retention job, which alone may delete keys.
-    assert.equal(await ledger.expiredKeys(now), dueBefore + 7);
-    assert.equal(await ledger.retain(now), dueBefore + 7);
+    assert.equal(await ledger.expiredKeys(now), dueBefore + 11);
+    assert.equal(await ledger.retain(now), dueBefore + 11);
     assert.equal(await ledger.expiredKeys(now), 0);
 
     // Re-running is idempotent and finds no keys left; the kept case's rows still read.
@@ -521,10 +534,258 @@ test("a released case's shared authorization rows are deleted and every key that
     assert.equal(again.keys_requested, 0);
     await restored(ledger, SHARED_CASE_PARTITION, (db) => {
       assert.equal(db.prepare("SELECT count(*) AS n FROM access_assignments WHERE case_id = 'KEPT-CASE'").get().n, 1);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM case_agent_assignments WHERE case_reference = ?").get(KEPT_AUTH).n, 1);
       assert.equal(casePartitionOf(db, SHREDDED).status, "released");
     });
   } finally { await shared.close(); }
 });
+
+test("one reconciler per store recovers each located call into its own store and leaves unlocated calls sealed", async () => {
+  const { bindJournalToStore, reconcileInferenceCallJournalByStore, sqliteCallJournal } =
+    await import("../../src/agent-runtime/call-journal.ts");
+  const { recordInferenceCall } = await import("../../src/agent-runtime/runtime.ts");
+  const ledger = createMemoryCaseLedger();
+  const partitions = { repository: (id) => ledger.forCase(id) };
+  await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace, "journal-test");
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  const cases = casePartitionedCases(partitions);
+  const tenders = casePartitionedTenders(partitions, initializeWorkspace);
+  const journal = sqliteCallJournal(":memory:", "active-instance");
+  const referenceA = "JOURNAL-A-SYNTHETIC", referenceB = "JOURNAL-B-SYNTHETIC";
+  const tender = "TENDER-JOURNAL-SYNTHETIC";
+  const startTime = "2026-01-01T00:00:00.000Z";
+  const model = { provider: "fake", deployment: "synthetic", modelName: "synthetic", modelVersion: "1", endpointHost: "fake.invalid" };
+  const call = (reference) => ({
+    callId: randomUUID(), runId: randomUUID(), caseReference: reference, agentId: "journal-test",
+    agentVersion: "journal-test@1", model, startedAt: startTime,
+  });
+  const inCase = (reference) => bindJournalToStore(journal, { kind: "case-partition", partitionId: `case_${reference}` });
+  const stores = {
+    tender: (id) => tenders.store(shared, id),
+    casePartition: (reference) => cases.store(shared, reference),
+  };
+  const recorded = (store) => store.run((db) => db.prepare(
+    "SELECT case_reference, outcome, recovery_reason FROM inference_calls").all().map((row) => ({ ...row })));
+  try {
+    for (const reference of [referenceA, referenceB]) {
+      assert.equal(await shared.run((db) => cases.create(db, reference, "synthetic-officer")), "created");
+      await cases.store(shared, reference).run((db) =>
+        db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run(reference, "Synthetic need", "synthetic-officer", startTime));
+    }
+    assert.equal(await shared.run((db) => tenders.create(db, tender, "synthetic-officer")), "created");
+    await tenders.store(shared, tender).run((db) =>
+      db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run(referenceB, "Synthetic need", "synthetic-officer", startTime));
+    const answered = call(referenceA), interrupted = call(referenceB), inTender = call(referenceB), unlocated = call(referenceA);
+    await inCase(referenceA).begin(answered);
+    await journal.settle(answered.callId, {
+      outcome: "answered", servedModel: "synthetic-model", usage: { inputTokens: 2, outputTokens: 3 }, completedAt: startTime,
+    });
+    await cases.store(shared, referenceA).run((db) => recordInferenceCall(db, {
+      ...answered, outcome: "answered", servedModel: "synthetic-model",
+      usage: { inputTokens: 2, outputTokens: 3 }, completedAt: startTime,
+    }));
+    await inCase(referenceB).begin(interrupted);
+    // The tender's case reference collides with a mapped case; only its sealed locator says where it ran.
+    await bindJournalToStore(journal, { kind: "tender-partition", workspaceId: tender }).begin(inTender);
+    await journal.begin(unlocated);
+
+    const options = { now: () => Date.parse(startTime) + 60_000 };
+    await reconcileInferenceCallJournalByStore(shared, journal, stores, options);
+    assert.equal((await journal.open(10)).length, 4, "every partition call waits for the lease, this instance's included");
+
+    options.now = () => Date.parse(startTime) + 16 * 60_000;
+    const results = await reconcileInferenceCallJournalByStore(shared, journal, stores, options);
+    assert.deepEqual(results.map(({ store, unrouted }) => [store.kind, unrouted]).sort(),
+      [["case-partition", 0], ["case-partition", 0], ["shared", 1], ["tender-partition", 0]]);
+    assert.deepEqual(await recorded(cases.store(shared, referenceA)),
+      [{ case_reference: referenceA, outcome: "answered", recovery_reason: null }]);
+    assert.deepEqual((await recorded(cases.store(shared, referenceB))).map((row) => row.case_reference), [referenceB]);
+    assert.deepEqual((await recorded(tenders.store(shared, tender))).map((row) => row.case_reference), [referenceB]);
+    assert.deepEqual(await recorded(shared), []);
+    assert.deepEqual((await journal.open(10)).map((item) => item.callId), [unlocated.callId]);
+  } finally {
+    await journal.close();
+    await shared.close();
+  }
+});
+
+test("partitioned observed-effort retention refuses to delete without a key-shred backend", async () => {
+  const { applyPartitionedObservedEffortRetention } = await import("../../src/officer-workspace/effort.ts");
+  const ledger = createMemoryCaseLedger();
+  const partitions = { repository: (id) => ledger.forCase(id) };
+  await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace, "effort-retention-test");
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  const cases = casePartitionedCases(partitions);
+  const reference = "EFFORT-NO-SHRED-SYNTHETIC";
+  try {
+    assert.equal(await shared.run((db) => cases.create(db, reference, "synthetic-officer")), "created");
+    await cases.store(shared, reference).run((db) => db.prepare(`INSERT INTO observed_effort
+      (id, case_reference, subject, actor, activity, active_seconds, recorded_at)
+      VALUES ('expired-event', ?, 'buyer', 'synthetic', 'case-review', 10, '2024-01-01T00:00:00.000Z')`).run(reference));
+    await assert.rejects(applyPartitionedObservedEffortRetention(shared, cases, partitions, new Date("2026-01-01T00:00:00.000Z")),
+      /cannot shred/i);
+    assert.equal(await cases.store(shared, reference).run((db) => db.prepare("SELECT COUNT(*) AS n FROM observed_effort").get().n), 1);
+  } finally { await shared.close(); }
+});
+
+test("shared case-ledger retention also requires recoverable key shredding", async () => {
+  const { applyLedgerObservedEffortRetention } = await import("../../src/officer-workspace/effort.ts");
+  const { ledgerRowIdsWhere } = await import("../../src/storage/ledger-store.ts");
+  const ledger = createMemoryCaseLedger();
+  const partitions = { repository: (id) => ledger.forCase(id), shred: (id, rowIds) => ledger.shred(id, rowIds) };
+  await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace, "effort-retention-test");
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  const now = new Date("2026-01-01T00:00:00.000Z");
+  try {
+    const rowId = await shared.run((db) => {
+      db.prepare(`INSERT INTO observed_effort
+        (id, case_reference, subject, actor, activity, active_seconds, recorded_at)
+        VALUES ('shared-expired', 'SYN-LIMIT-001', 'buyer', 'synthetic', 'case-review', 10, '2024-01-01T00:00:00.000Z')`).run();
+      return ledgerRowIdsWhere(db, "observed_effort", "id = ?", "shared-expired")[0];
+    });
+    await assert.rejects(applyLedgerObservedEffortRetention(shared, { repository: partitions.repository }, SHARED_CASE_PARTITION, now),
+      /cannot shred/i);
+    assert.equal(await shared.run((db) => db.prepare("SELECT COUNT(*) AS n FROM observed_effort").get().n), 1);
+    await applyLedgerObservedEffortRetention(shared, partitions, SHARED_CASE_PARTITION, now);
+    await ledger.retain(now.toISOString());
+    assert.equal(await ledger.shred(SHARED_CASE_PARTITION, [rowId]), 0);
+    assert.equal(await shared.run((db) => db.prepare("SELECT COUNT(*) AS n FROM observed_effort").get().n), 0);
+  } finally { await shared.close(); }
+});
+
+test("partitioned observed-effort shredding survives a failed request and forbids event ID reuse", async () => {
+  const { applyPartitionedObservedEffortRetention } = await import("../../src/officer-workspace/effort.ts");
+  const { ledgerRowIdsWhere } = await import("../../src/storage/ledger-store.ts");
+  const ledger = createMemoryCaseLedger();
+  let outage = "before";
+  const partitions = {
+    repository: (id) => ledger.forCase(id),
+    async shred(id, rowIds) {
+      if (outage === "before") throw new Error("synthetic shred outage");
+      const count = await ledger.shred(id, rowIds);
+      if (outage === "after") throw new Error("synthetic lost shred response");
+      return count;
+    },
+  };
+  await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace, "effort-retention-test");
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  const cases = casePartitionedCases(partitions);
+  const reference = "EFFORT-RETRY-SYNTHETIC";
+  const event = "11111111-1111-4111-8111-111111111111";
+  const now = new Date("2026-01-01T00:00:00.000Z");
+  try {
+    assert.equal(await shared.run((db) => cases.create(db, reference, "synthetic-officer")), "created");
+    const rowId = await cases.store(shared, reference).run((db) => {
+      db.prepare(`INSERT INTO observed_effort
+        (id, case_reference, subject, actor, activity, active_seconds, recorded_at)
+        VALUES (?, ?, 'buyer', 'synthetic', 'case-review', 10, '2024-01-01T00:00:00.000Z')`).run(event, reference);
+      return ledgerRowIdsWhere(db, "observed_effort", "id = ?", event)[0];
+    });
+    await assert.rejects(applyPartitionedObservedEffortRetention(shared, cases, partitions, now), AggregateError);
+    assert.equal(await cases.store(shared, reference).run((db) => db.prepare("SELECT COUNT(*) AS n FROM observed_effort").get().n), 0);
+    await assert.rejects(cases.store(shared, reference).run((db) => db.prepare(`INSERT INTO observed_effort
+      (id, case_reference, subject, actor, activity, active_seconds, recorded_at)
+      VALUES (?, ?, 'buyer', 'synthetic', 'case-review', 10, '2026-01-01T00:00:00.000Z')`).run(event, reference)),
+    /event-id-retired/);
+    outage = "after";
+    await assert.rejects(applyPartitionedObservedEffortRetention(shared, cases, partitions, now), AggregateError);
+    outage = undefined;
+    await applyPartitionedObservedEffortRetention(shared, cases, partitions, now);
+    assert.ok(await ledger.expiredKeys(now.toISOString()) > 0);
+    await ledger.retain(now.toISOString());
+    assert.equal(await ledger.shred(casePartitionId(reference), [rowId]), 0);
+    await assert.rejects(cases.store(shared, reference).run((db) => db.prepare(`INSERT INTO observed_effort
+      (id, case_reference, subject, actor, activity, active_seconds, recorded_at)
+      VALUES (?, ?, 'buyer', 'synthetic', 'case-review', 10, '2026-01-01T00:00:00.000Z')`).run(event, reference)),
+    /event-id-retired/);
+  } finally { await shared.close(); }
+});
+
+test("overlapping retention workers cannot shred a newer observation", async () => {
+  const { applyCaseObservedEffortRetention } = await import("../../src/officer-workspace/effort.ts");
+  const ledger = createMemoryCaseLedger();
+  let releaseFirst, enteredFirst;
+  const firstEntered = new Promise((resolve) => { enteredFirst = resolve; });
+  const firstReleased = new Promise((resolve) => { releaseFirst = resolve; });
+  let requests = 0;
+  const partitions = {
+    repository: (id) => ledger.forCase(id),
+    async shred(id, rowIds) {
+      if (++requests === 1) { enteredFirst(); await firstReleased; }
+      return ledger.shred(id, rowIds);
+    },
+  };
+  await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace, "effort-retention-test");
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  const cases = casePartitionedCases(partitions);
+  const reference = "EFFORT-RACE-SYNTHETIC";
+  const otherCase = "EFFORT-OTHER-SYNTHETIC";
+  const oldId = "11111111-1111-4111-8111-111111111111";
+  const newId = "22222222-2222-4222-8222-222222222222";
+  const now = new Date("2026-01-01T00:00:00.000Z");
+  const insert = (db, id, date, caseReference = reference) => db.prepare(`INSERT INTO observed_effort
+    (id, case_reference, subject, actor, activity, active_seconds, recorded_at)
+    VALUES (?, ?, 'buyer', 'synthetic', 'case-review', 10, ?)`).run(id, caseReference, date);
+  let first;
+  try {
+    assert.equal(await shared.run((db) => cases.create(db, reference, "synthetic-officer")), "created");
+    assert.equal(await shared.run((db) => cases.create(db, otherCase, "synthetic-officer")), "created");
+    await cases.store(shared, reference).run((db) => insert(db, oldId, "2024-01-01T00:00:00.000Z"));
+    await cases.store(shared, otherCase).run((db) => insert(db, oldId, now.toISOString(), otherCase));
+    first = applyCaseObservedEffortRetention(shared, cases, partitions, reference, now);
+    await Promise.race([firstEntered, first]);
+    await applyCaseObservedEffortRetention(shared, cases, partitions, reference, now);
+    await assert.rejects(cases.store(shared, reference).run((db) => insert(db, oldId, now.toISOString())), /event-id-retired/);
+    await cases.store(shared, reference).run((db) => insert(db, newId, now.toISOString()));
+    releaseFirst();
+    await first;
+    await ledger.retain(now.toISOString());
+    assert.deepEqual(await cases.store(shared, reference).run((db) =>
+      db.prepare("SELECT id FROM observed_effort").all().map((row) => row.id)), [newId]);
+    assert.deepEqual(await cases.store(shared, otherCase).run((db) =>
+      db.prepare("SELECT id FROM observed_effort").all().map((row) => row.id)), [oldId]);
+  } finally {
+    releaseFirst();
+    if (first) await first;
+    await shared.close();
+  }
+});
+
+test("observed-effort retention visits each active case partition even if another is unavailable", async () => {
+  const { applyPartitionedObservedEffortRetention } = await import("../../src/officer-workspace/effort.ts");
+  assert.equal(typeof applyPartitionedObservedEffortRetention, "function");
+  const ledger = createMemoryCaseLedger();
+  const partitions = { repository: (id) => ledger.forCase(id), shred: (id, rowIds) => ledger.shred(id, rowIds) };
+  await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace, "effort-retention-test");
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  const cases = casePartitionedCases(partitions);
+  const references = ["EFFORT-A-SYNTHETIC", "EFFORT-B-SYNTHETIC"];
+  try {
+    for (const reference of references) {
+      assert.equal(await shared.run((db) => cases.create(db, reference, "synthetic-officer")), "created");
+      await cases.store(shared, reference).run((db) => {
+        const insert = db.prepare(`INSERT INTO observed_effort
+          (id, case_reference, subject, actor, activity, active_seconds, recorded_at) VALUES (?, ?, 'buyer', 'synthetic', 'case-review', 10, ?)`);
+        insert.run(`expired-${reference}`, reference, "2024-01-01T00:00:00.000Z");
+        insert.run(`current-${reference}`, reference, "2025-12-01T00:00:00.000Z");
+      });
+    }
+    await shared.run((db) => db.prepare("UPDATE case_partition_map SET unassigned_tables = ? WHERE case_reference = ?")
+      .run(JSON.stringify(["unassigned_case_records"]), references[0]));
+    const now = new Date("2026-01-01T00:00:00.000Z");
+    await assert.rejects(applyPartitionedObservedEffortRetention(shared, cases, partitions, now), AggregateError);
+    assert.deepEqual(await cases.store(shared, references[1]).run((db) =>
+      db.prepare("SELECT id FROM observed_effort ORDER BY id").all().map((row) => row.id)), [`current-${references[1]}`]);
+    await shared.run((db) => db.prepare("UPDATE case_partition_map SET unassigned_tables = '[]' WHERE case_reference = ?")
+      .run(references[0]));
+    await applyPartitionedObservedEffortRetention(shared, cases, partitions, now);
+    for (const reference of references) {
+      assert.deepEqual(await cases.store(shared, reference).run((db) =>
+        db.prepare("SELECT id FROM observed_effort ORDER BY id").all().map((row) => row.id)), [`current-${reference}`]);
+    }
+  } finally { await shared.close(); }
+});
+
 
 test("a legacy split moves clarification recipients with their clarification and fails closed on undeclared references", async () => {
   const clarify = (db, reference) => {

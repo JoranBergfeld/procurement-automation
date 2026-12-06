@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { InferenceClient } from "../agent-runtime/inference.ts";
 import { requirementStructuringAgent, type RequirementOutput } from "../agents/requirements.ts";
-import { applyProposal, decideProposal, isAgentActor, runAgent, type AgentRunContext, type ApplyResult } from "../agent-runtime/runtime.ts";
+import { applyProposal, decideProposal, isAgentActor, runAgent, type AgentPartitionScope, type AgentRunContext, type ApplyResult } from "../agent-runtime/runtime.ts";
 import { validateAgainstSchema } from "../agent-runtime/schema.ts";
 import { noticeContext, noticeContextHash, noticeContexts } from "./notice-validation.ts";
 import { initRequirementVersioning, requirementDraftAuthor, requirementVersionId } from "./requirement-versioning.ts";
@@ -62,6 +62,7 @@ function checkedOutput(output: unknown): RequirementOutput {
 
 export async function applyRequirementProposal(db: DatabaseSync, request: {
   runId: string; caseReference: string; appliedBy: string; authorised: boolean;
+  casePartition?: AgentPartitionScope;
 }): Promise<ApplyResult> {
   if (!request.authorised || isAgentActor(request.appliedBy)) return { status: "blocked", reason: "applier-not-authorised" };
   const input = db.prepare(`SELECT * FROM requirement_proposal_inputs WHERE run_id = ? AND case_reference = ?`)
@@ -82,7 +83,7 @@ export async function applyRequirementProposal(db: DatabaseSync, request: {
   }
 
   return applyProposal(db, {
-    runId: request.runId, appliedBy: request.appliedBy,
+    runId: request.runId, appliedBy: request.appliedBy, casePartition: request.casePartition,
     apply: (_proposals, output) => {
       const draft = checkedOutput(output);
       const current = db.prepare("SELECT number FROM versions WHERE id = ?").get(input.requirement_version ?? "") as { number: number } | undefined;
@@ -120,6 +121,7 @@ function escape(value: unknown): string {
 
 export async function handleRequirementAgent(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, options: {
   caseReference: string; user: string; canEdit: boolean; canApprove: boolean; inference: InferenceClient;
+  casePartition?: AgentPartitionScope;
 }, operation: string): Promise<void> {
   const path = `/cases/${options.caseReference}/requirements-agent`;
   const send = (status: number, content: string) => {
@@ -167,7 +169,7 @@ export async function handleRequirementAgent(db: DatabaseSync, req: IncomingMess
     if (snapshot(db, options.caseReference).published) return send(409, "Published requirements are locked.");
     await proposeRequirements({
       db, caseReference: options.caseReference, requestedBy: options.user, requesterAuthorised: options.canEdit,
-      inference: options.inference,
+      inference: options.inference, casePartition: options.casePartition,
     }, context);
     return redirect();
   }
@@ -178,6 +180,7 @@ export async function handleRequirementAgent(db: DatabaseSync, req: IncomingMess
   if (operation === "apply") {
     const applied = await applyRequirementProposal(db, {
       runId, caseReference: options.caseReference, appliedBy: options.user, authorised: options.canApprove,
+      casePartition: options.casePartition,
     });
     if (applied.status !== "applied") return send(409, escape(applied.reason));
   } else {

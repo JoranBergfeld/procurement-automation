@@ -1,5 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { activeAssignment, supplierIdentity } from "./access.ts";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
+import type { PartitionedEscalationAccess } from "./escalation.ts";
 
 export type ReviewTender = {
   id: string;
@@ -31,7 +33,26 @@ export function reviewTenderGroup(db: DatabaseSync, group: string): ReviewTender
   return db.prepare(`${selection} WHERE c.group_id = ? ORDER BY c.group_position, c.tender_id`).all(group) as ReviewTender[];
 }
 
-export function reviewPermission(db: DatabaseSync, user: string, tender: ReviewTender, action: ReviewPermission): boolean {
+export function reviewPermission(
+  db: DatabaseSync, user: string, tender: ReviewTender, action: ReviewPermission, access?: PartitionedEscalationAccess,
+): boolean {
+  if (access) {
+    if (access.principal !== user || access.caseReference !== tender.id) return false;
+    if (action === "audit-reviews" || action === "audit-award") return access.role === "Procurement.Auditor";
+    if (action === "view-reviews") return ["Procurement.Officer", "Procurement.Staff", "Procurement.Reviewer"].includes(access.role);
+    return access.role === "Procurement.Officer";
+  }
+  const officer = assignedEntraCaseRole(db, user, tender.id, "Procurement.Officer");
+  if (officer !== undefined) {
+    if (action === "audit-reviews" || action === "audit-award") {
+      return assignedEntraCaseRole(db, user, tender.id, "Procurement.Auditor") === true;
+    }
+    if (action === "view-reviews") {
+      return officer || assignedEntraCaseRole(db, user, tender.id, "Procurement.Staff") === true ||
+        assignedEntraCaseRole(db, user, tender.id, "Procurement.Reviewer") === true;
+    }
+    return officer;
+  }
   const kind = supplierIdentity(db, user)?.kind;
   const isAuditor = action === "audit-reviews" || action === "audit-award";
   const isManager = action === "manage-reviews" || action === "manage-award";

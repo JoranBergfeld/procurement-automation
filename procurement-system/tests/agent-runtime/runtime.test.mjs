@@ -266,6 +266,32 @@ test("a paused agent, case or runtime blocks runs before inference", async () =>
   }
 });
 
+test("an unavailable shared pause check fails closed even when the case is already paused", async () => {
+  const db = setup();
+  const inference = fakeInference({ quantity: 1, rationale: "x" });
+  try {
+    const run = await runAgent(draftAgent, { need: "x" }, context(db, inference));
+    assert.equal(run.status, "proposed");
+    decideProposal(db, { runId: run.runId, decidedBy: "officer-case-001", authorised: true,
+      decision: "approved", outputHash: run.record.outputHash });
+    pauseAgents(db, { scope: "case", caseReference: "AGENT-RT-SYNTHETIC",
+      pausedBy: "authority-holder-001", reason: "synthetic incident drill" });
+    db.prepare("INSERT INTO case_agent_assignments VALUES (?, 'assisted', 'manual', 'Synthetic', 'officer', ?)")
+      .run("AGENT-RT-SYNTHETIC", new Date().toISOString());
+    const casePartition = {
+      governance: async () => ({ restriction: null, assignment: null, workflowLinks: [] }),
+      sharedPaused: async () => { throw new Error("shared pause store unavailable"); },
+    };
+    await assert.rejects(runAgent(draftAgent, { need: "x" }, context(db, inference, { casePartition })),
+      /shared pause store unavailable/);
+    let applied = false;
+    await assert.rejects(applyProposal(db, { runId: run.runId, appliedBy: "officer-case-001", casePartition,
+      apply: () => { applied = true; } }), /shared pause store unavailable/);
+    assert.equal(inference.calls.length, 1);
+    assert.equal(applied, false);
+  } finally { db.close(); }
+});
+
 test("an in-flight case stays on the agent and model version it started with", async () => {
   const db = setup();
   await runAgent(draftAgent, { need: "x" }, context(db, fakeInference({ quantity: 1, rationale: "x" })));

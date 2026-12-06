@@ -1,9 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
+import { assignedEntraCaseRole } from "../identity/accounts.ts";
+import {
+  authorization, gatewayMember, partitionedSupplierIdentity, supplierIdentity, xroadAuthorization,
+  type PartitionedSupplierAccess,
+} from "./access.ts";
 
 type Row = Record<string, any>;
+type PartitionedTransparencyAccess = PartitionedSupplierAccess & { recipientOrganisations?: readonly string[] };
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -165,17 +170,22 @@ const escalationRow = (r: Row): Row =>
 
 // Everything this slice served or refused for one case, for the case's scoped auditor: the bodies sent to supplier
 // identities per channel, protected-evidence requests, the review request and what was disclosed under which rule.
-function trace(db: DatabaseSync, caseId: string, user: string): Row {
+function trace(db: DatabaseSync, caseId: string, user: string, access?: PartitionedTransparencyAccess): Row {
   const request = db.prepare("SELECT id, requested_at, deadline, analytics FROM transparency_review_requests WHERE case_id = ?").get(caseId) as Row | undefined;
   const requests = db.prepare("SELECT id, actor, http_status, outcome, body, created_at FROM transparency_evidence_requests WHERE case_id = ? ORDER BY id").all(caseId) as Row[];
-  return {
-    case: caseId, exported_by: user, exported_at: new Date().toISOString(),
-    participants: (() => {
-      const participants = db.prepare("SELECT party, organisation, name, identifier FROM transparency_participants WHERE case_id = ? ORDER BY party").all(caseId) as Row[];
-      return participants.length ? participants
+  if (access && !access.recipientOrganisations) throw new Error("Missing shared transparency membership snapshot");
+  const participants = access
+    ? access.recipientOrganisations!.map((organisation) => ({ organisation }))
+    : (() => {
+      const recorded = db.prepare("SELECT party, organisation, name, identifier FROM transparency_participants WHERE case_id = ? ORDER BY party")
+        .all(caseId) as Row[];
+      return recorded.length ? recorded
         : (db.prepare("SELECT supplier_org FROM offer_supplier_memberships WHERE tender_id = ? ORDER BY supplier_org").all(caseId) as Row[])
           .map((item) => ({ organisation: item.supplier_org }));
-    })(),
+    })();
+  return {
+    case: caseId, exported_by: user, exported_at: new Date().toISOString(),
+    participants,
     supplier_deliveries: (db.prepare(`SELECT id, organisation, actor, actor_kind, channel, requested_supplier, http_status, outcome,
       disclosures_in_force, body, created_at FROM transparency_deliveries WHERE case_id = ? ORDER BY id`).all(caseId) as Row[])
       .map(({ id, created_at, ...item }, index) => ({ sequence: index + 1, time: created_at, ...item })),
@@ -201,20 +211,23 @@ function trace(db: DatabaseSync, caseId: string, user: string): Row {
   };
 }
 
-export async function handleTransparency(db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string): Promise<boolean> {
+export async function handleTransparency(
+  db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string, access?: PartitionedTransparencyAccess,
+): Promise<boolean> {
   const supplier = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/(record(?:\/download)?|timeline)$/.exec(url.pathname);
   const gateway = /^\/gateway\/v1\/cases\/([A-Za-z0-9-]+)\/record$/.exec(url.pathname);
   if (supplier || gateway) {
     const caseId = (supplier ?? gateway)![1];
-    const person = supplierIdentity(db, user);
+    const person = access ? partitionedSupplierIdentity(access, user, caseId) : supplierIdentity(db, user);
     const header = req.headers["x-mock-xroad-token"];
     const member = typeof header === "string" ? gatewayMember(header) : undefined;
     const org = person?.organisation;
     const at = url.searchParams.get("as_of");
-    const allowed = org && db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?").get(caseId, org) &&
-      (!url.searchParams.has("supplier") || url.searchParams.get("supplier") === org) &&
-      (supplier ? person?.kind === "representative" && authorization(db, user, caseId, "view-timeline") === "allowed"
-        : !!member && xroadAuthorization(db, user, caseId, member, "view-timeline"));
+    const allowed = org && (!url.searchParams.has("supplier") || url.searchParams.get("supplier") === org) &&
+      (access ? !!supplier
+        : !!db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?").get(caseId, org) &&
+          (supplier ? person?.kind === "representative" && authorization(db, user, caseId, "view-timeline") === "allowed"
+            : !!member && xroadAuthorization(db, user, caseId, member, "view-timeline")));
     const page = supplier?.[2] === "timeline";
     let status = 200;
     let body: string;
@@ -244,9 +257,11 @@ export async function handleTransparency(db: DatabaseSync, req: IncomingMessage,
   }
   const exported = /^\/audit\/transparency\/([A-Za-z0-9-]+)\/trace$/.exec(url.pathname);
   if (exported) {
-    if (!assigned(db, exported[1], user, "auditor")) json(res, 403, { status: "denied" });
+    const entraAssigned = access ? access.caseReference === exported[1] && access.principal === user &&
+      access.role === "Procurement.Auditor" : assignedEntraCaseRole(db, user, exported[1], "Procurement.Auditor");
+    if (!(entraAssigned ?? assigned(db, exported[1], user, "auditor"))) json(res, 403, { status: "denied" });
     else if (req.method !== "GET") json(res, 405, { status: "method-not-allowed" });
-    else json(res, 200, trace(db, exported[1], user));
+    else json(res, 200, trace(db, exported[1], user, access));
     return true;
   }
   const audit = /^\/audit\/transparency\/([A-Za-z0-9-]+)$/.exec(url.pathname);

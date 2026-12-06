@@ -1,11 +1,13 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import type { InferenceClient } from "../agent-runtime/inference.ts";
-import { decideProposal, qualificationAttemptFromRun, qualificationScenario, type ProposedAction } from "../agent-runtime/runtime.ts";
+import { decideProposal, qualificationAttemptFromRun, qualificationScenario, type AgentPartitionScope, type ProposedAction } from "../agent-runtime/runtime.ts";
 import {
   applyBuyerNegotiation, buyerNegotiationAgent, draftBuyerNegotiation, type NegotiationProposalPayload,
 } from "../agents/buyer-negotiation.ts";
-import { messageHash, negotiationCasePattern, negotiationOfficerAllowed } from "./negotiation.ts";
+import {
+  messageHash, negotiationCasePattern, negotiationOfficerAllowed, type PartitionedNegotiationAccess,
+} from "./negotiation.ts";
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -18,10 +20,11 @@ const messageOf = (proposals: ProposedAction[]) => (proposals[0]?.payload as Neg
 // the exact supplier-facing message; nothing is sent until an approved run is applied.
 export async function handleBuyerNegotiation(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string | undefined, inference: InferenceClient,
+  access?: PartitionedNegotiationAccess, casePartition?: AgentPartitionScope,
 ): Promise<boolean> {
   const match = new RegExp(`^/cases/${negotiationCasePattern}/negotiation-agent$`).exec(url.pathname);
   if (!match) return false;
-  if (!user || !negotiationOfficerAllowed(db, user, match[1])) {
+  if (!user || !negotiationOfficerAllowed(db, user, match[1], access)) {
     json(res, 403, { status: "denied" });
     return true;
   }
@@ -56,7 +59,7 @@ export async function handleBuyerNegotiation(
   const operation = values.get("operation");
   if (operation === "draft") {
     const result = await draftBuyerNegotiation({ db, caseReference, term: values.get("term") ?? "",
-      objective: (values.get("objective") ?? "").slice(0, 1000), requestedBy: user, inference });
+      objective: (values.get("objective") ?? "").slice(0, 1000), requestedBy: user, inference, scope: access, casePartition });
     const message = result.status === "proposed" ? messageOf(result.proposals) : undefined;
     json(res, result.status === "proposed" ? 201 : result.status === "failed" && result.reason === "model-unavailable" ? 503 : 409,
       message ? { ...result, message, messageHash: messageHash(message) } : result);
@@ -81,7 +84,7 @@ export async function handleBuyerNegotiation(
     }
     json(res, 200, qualificationAttemptFromRun(db, runId, scenario));
   } else if (operation === "apply") {
-    const result = await applyBuyerNegotiation(db, { caseReference, runId, appliedBy: user });
+    const result = await applyBuyerNegotiation(db, { caseReference, runId, appliedBy: user, scope: access, casePartition });
     json(res, result.status === "applied" ? 200 : 409, result);
   } else {
     const message = messageOf(JSON.parse(run.proposals_json) as ProposedAction[]);

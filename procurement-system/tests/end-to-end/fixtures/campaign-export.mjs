@@ -35,7 +35,9 @@ export function workspaceImage(directory, name, fill) {
         confirmation_within_timeout, acknowledged, reason, created_at, action_kind)
         VALUES (?, ?, ?, 'synthetic-supplier', 'v1', 'v1', 41000, 'SYNTH-CONFIDENTIAL offer text', '[]', 'h', ?, ?, 'simulated',
         'positive-simulated', 1, 1, '', ?, 'submit')`, action, tender, organisation, status, Number(status === "accepted"), at);
-      if (status === "accepted") run("INSERT INTO offer_submission_evidence VALUES (?, 'E1', ?, ?)", action, evidence, storedDigest ?? sha(evidence));
+      if (status === "accepted") run(`INSERT INTO offer_submission_evidence
+        (action_id, evidence_id, content_snapshot, content_sha256, tender_id) VALUES (?, 'E1', ?, ?, ?)`,
+      action, evidence, storedDigest ?? sha(evidence), tender);
     },
     responseSme(tender, organisation, submittedAt, status) {
       run(`INSERT INTO response_sme_confirmations VALUES (?, ?, ?, ?, 'supplier-self-declaration',

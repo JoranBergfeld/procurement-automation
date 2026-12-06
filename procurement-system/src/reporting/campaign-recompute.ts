@@ -28,6 +28,8 @@ export function recomputeCampaignKpis(manifestPath: string, asOf: string): Recom
       const needCase = unit.fixtures?.needCase ?? unit.case, tender = unit.fixtures?.limitsTender ?? unit.tenderId ?? needCase;
       const reviewTender = unit.fixtures?.reviewTender ?? tender;
       const has = (table: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
+      const hasColumn = (table: string, column: string) => has(table) &&
+        db.prepare(`PRAGMA table_info(${table})`).all().some((entry) => entry.name === column);
       const scopedAwards = has("award_decisions") && has("award_signatures") &&
         db.prepare("PRAGMA table_info(award_decisions)").all().some((column) => column.name === "tender_id");
       const signed = scopedAwards ? `(SELECT s.signed_at FROM award_decisions d JOIN award_signatures s ON s.award_id = d.award_id
@@ -67,7 +69,8 @@ export function recomputeCampaignKpis(manifestPath: string, asOf: string): Recom
       totals.buyer.eligible += 1;
       add(totals.buyer, "buyer");
       const suppliers = new Map<string, boolean>();
-      const confirmationJoin = has("offer_confirmations") ? "LEFT JOIN offer_confirmations c ON c.action_id = s.action_id" : "";
+      const confirmationJoin = has("offer_confirmations") ? `LEFT JOIN offer_confirmations c ON c.action_id = s.action_id
+        ${hasColumn("offer_confirmations", "tender_id") ? "AND c.tender_id = s.tender_id" : ""}` : "";
       const acceptedAt = confirmationJoin ? "COALESCE(c.resolved_at, s.created_at)" : "s.created_at";
       // A run with no offer stage (limitsTender null) has no observed submissions.
       if (unit.fixtures?.limitsTender !== null) for (const row of db.prepare(`SELECT s.supplier_org,

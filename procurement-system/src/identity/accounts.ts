@@ -81,6 +81,17 @@ export function hasCaseAssignment(db: DatabaseSync, session: Session, reference:
     .get(session.principal, reference, session.role);
 }
 
+export function assignedEntraCaseRole(
+  db: DatabaseSync, principal: string, reference: string, role: EntraRole,
+): boolean | undefined {
+  const row = db.prepare(`SELECT p.role,
+    EXISTS(SELECT 1 FROM auth_accounts a WHERE a.principal = p.principal AND a.role = p.role AND a.status = 'active') AS active,
+    EXISTS(SELECT 1 FROM auth_case_assignments c WHERE c.principal = p.principal AND c.role = p.role
+      AND c.case_reference = ? AND c.status = 'active') AS assigned
+    FROM auth_principals p WHERE p.principal = ?`).get(reference, principal);
+  return row ? row.role === role && row.active === 1 && row.assigned === 1 : undefined;
+}
+
 export function recordCaseOwner(db: DatabaseSync, session: Session, reference: string, recordedAt: string): void {
   const principal = db.prepare("SELECT organisation FROM auth_principals WHERE principal = ? AND role = 'Procurement.Officer'")
     .get(session.principal);

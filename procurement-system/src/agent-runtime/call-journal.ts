@@ -11,8 +11,13 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import { DatabaseSync } from "node:sqlite";
 import type { InferenceClient, ModelBinding, TokenUsage } from "./inference.ts";
 import type { WorkspaceStore } from "../storage/workspace.ts";
-import { casePartitionId, casePartitionOf, casePartitionsRequired, isCaseReference } from "../storage/case-partition-map.ts";
-import { isTenderPartition, validTenderWorkspaceId } from "../storage/tender-workspaces.ts";
+import {
+  IncompleteCasePartition, UnknownCasePartition, casePartitionId, casePartitionOf, casePartitionsRequired, isCaseReference,
+  listCasePartitions,
+} from "../storage/case-partition-map.ts";
+import {
+  UnknownTenderWorkspace, isTenderPartition, listTenderWorkspaces, validTenderWorkspaceId,
+} from "../storage/tender-workspaces.ts";
 import { recoverJournaledCall } from "./runtime.ts";
 
 /**
@@ -447,4 +452,94 @@ export async function reconcileInferenceCallJournal(
     if (!page.full || !page.last) return totals;
     after = page.last;
   }
+}
+
+/**
+ * Reconciles the calls located in one partition store, `self`, opened as `store`: a registered tender partition or an
+ * active case partition. Routing is decided from `root`, the shared workspace holding the case map and tender registry,
+ * in its own operation before the partition is opened, so the reconciler never nests the shared and partition stores.
+ * A partition store does not serialise its operations within this process, so every call, this process's included,
+ * waits for the `staleAfterMs` lease before it is taken as interrupted. A call that is released, erased, located
+ * elsewhere, mismatched or recent is left as the shared reconciler and `journaledCallRoute` leave it; a call whose
+ * partition becomes unavailable before it is written stays open for the next pass.
+ */
+export async function reconcileLocatedInferenceCallJournal(
+  root: WorkspaceStore, store: WorkspaceStore, self: JournalStoreLocator, journal: InferenceCallJournal,
+  options: { staleAfterMs?: number; now?: () => number; limit?: number } = {},
+): Promise<{ recovered: number; deferred: number; erased: number; unrouted: number; elsewhere: number }> {
+  if (self.kind === "shared") throw new Error("Use reconcileInferenceCallJournal for the shared store");
+  const staleAfterMs = options.staleAfterMs ?? RECONCILE_STALE_AFTER_MS;
+  const now = options.now ?? Date.now;
+  const limit = options.limit ?? RECONCILE_BATCH;
+  const totals = { recovered: 0, deferred: 0, erased: 0, unrouted: 0, elsewhere: 0 };
+  let after = "";
+  for (;;) {
+    const calls = await journal.open(limit, after);
+    const done: string[] = [];
+    const recover: JournaledCall[] = [];
+    await root.run((db) => {
+      for (const call of calls) {
+        if (isErasedCall(call)) { totals.erased++; done.push(call.callId); continue; }
+        if (now() - Date.parse(call.startedAt) < staleAfterMs) { totals.deferred++; continue; }
+        const route = journaledCallRoute(db, call, self);
+        if (route.route === "erase") { totals.erased++; done.push(call.callId); continue; }
+        if (route.route === "defer") {
+          if (route.reason === "other-store" || route.reason === "unlocated") totals.elsewhere++;
+          else totals.unrouted++;
+          continue;
+        }
+        recover.push(call);
+      }
+    });
+    if (recover.length) {
+      try {
+        const recovered = await store.run((db) => {
+          let count = 0;
+          for (const call of recover) if (recoverJournaledCall(db, call)) count++;
+          return count;
+        });
+        totals.recovered += recovered;
+        done.push(...recover.map((call) => call.callId));
+      } catch (error) {
+        if (!(error instanceof UnknownCasePartition || error instanceof IncompleteCasePartition
+          || error instanceof UnknownTenderWorkspace)) throw error;
+        totals.unrouted += recover.length;
+      }
+    }
+    if (done.length) await journal.reconciled(done);
+    if (calls.length < limit || !calls.at(-1)) return totals;
+    after = calls.at(-1)!.callId;
+  }
+}
+
+/**
+ * One reconciler per store: the shared workspace, then every registered tender partition and every routable case
+ * partition, each recovering only the calls sealed as located in it. `stores` opens a partition's store.
+ */
+export async function reconcileInferenceCallJournalByStore(
+  shared: WorkspaceStore, journal: InferenceCallJournal,
+  stores: { tender?: (workspaceId: string) => WorkspaceStore; casePartition?: (reference: string) => WorkspaceStore },
+  options: { staleAfterMs?: number; now?: () => number; limit?: number } = {},
+): Promise<{ store: JournalStoreLocator; unrouted: number }[]> {
+  const results: { store: JournalStoreLocator; unrouted: number }[] = [];
+  const { tenders, cases } = await shared.run((db) => ({
+    tenders: stores.tender ? listTenderWorkspaces(db).map((row) => String(row.workspace_id))
+      .filter((id) => isTenderPartition(db, id)) : [],
+    cases: stores.casePartition ? listCasePartitions(db).filter((entry) => entry.routable) : [],
+  }));
+  for (const workspaceId of tenders) {
+    const self: JournalStoreLocator = { kind: "tender-partition", workspaceId };
+    const outcome = await reconcileLocatedInferenceCallJournal(shared, stores.tender!(workspaceId), self, journal, options);
+    results.push({ store: self, unrouted: outcome.unrouted });
+  }
+  for (const entry of cases) {
+    const self: JournalStoreLocator = { kind: "case-partition", partitionId: entry.partition_id };
+    const outcome = await reconcileLocatedInferenceCallJournal(
+      shared, stores.casePartition!(entry.case_reference), self, journal, options);
+    results.push({ store: self, unrouted: outcome.unrouted });
+  }
+  // Last, so a call already recovered into its partition is not counted as unrouted here.
+  const own = await reconcileInferenceCallJournal(shared, journal, options);
+  results.push({ store: { kind: "shared" }, unrouted: own.unrouted });
+  return results;
 }
