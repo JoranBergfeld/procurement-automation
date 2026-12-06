@@ -238,9 +238,11 @@ over loopback every five minutes (`HEALTH_PROBE_SELF_FLOWS=true`); while it is
 asleep the flows stay unknown. To probe them once, start the job with
 `HEALTH_PROBE_FLOWS=true`. A self-probe failure that is not a flow result is
 logged as `health.self_probe.failed`. Flow reads send
-`x-health-probe: read-only`. With checkpoint storage they read a snapshot and
-commit nothing. A route that would write fails the probe with 500 instead of
-dropping the write. Write paths aren't probed; see the
+`x-health-probe: read-only`. The app honours it only for the exact health-flow
+reads as their fixture identities. With checkpoint storage those reads use a
+snapshot and commit nothing. They are refused if the checkpoint changes during
+the read. A route that would write fails the probe with 500 instead of dropping
+the write. Write paths aren't probed; see the
 [decision](../decisions/regional-health-model.md).
 
 #### Drills

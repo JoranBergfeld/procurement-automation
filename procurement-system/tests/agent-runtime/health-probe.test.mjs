@@ -126,11 +126,13 @@ test("flow probes commit no checkpoint, and a read-only probe that would write f
   const { openCheckpointWorkspace } = await import("../../src/storage/checkpoint.ts");
   const { initializeWorkspace } = await import("../../src/storage/initialize.ts");
   const { serveReadOnlyRequest } = await import("../../src/storage/http.ts");
-  const { createOfficerServer } = await import("../../src/officer-workspace/server.ts");
+  const { createOfficerServer, healthProbeRead } = await import("../../src/officer-workspace/server.ts");
   let image = { version: 0, bytes: Buffer.alloc(0) };
   let commits = 0;
+  let version;
   const store = await openCheckpointWorkspace({
     async load() { return image; },
+    async version() { return version ? version() : image.version; },
     async compareExchange(version, bytes) {
       if (version !== image.version) throw new Error("Checkpoint conflict");
       commits++;
@@ -155,10 +157,38 @@ test("flow probes commit no checkpoint, and a read-only probe that would write f
     assert.equal(ordinary.status, 200);
     assert.equal(commits, seeded + 1, "ordinary reads still commit");
 
+    // The header alone selects nothing: off the exact health-flow read it is served, and committed, as usual.
+    const key = { "x-synthetic-access-key": "synthetic", "x-health-probe": "read-only" };
+    for (const [path, headers] of [
+      ["/cases?probe=1", { authorization: "Bearer officer-case-001" }],
+      ["/cases/SYN-LIMIT-001", { authorization: "Bearer officer-case-001" }],
+      ["/cases", { authorization: "Bearer supplier-case-001" }],
+    ]) {
+      const before = commits;
+      await (await fetch(`${target}${path}`, { headers: { ...key, ...headers } })).arrayBuffer();
+      assert.equal(commits, before + 1, `${path} ${JSON.stringify(headers)} is not a probe read`);
+    }
+    const probeRequest = (headers, method = "GET") => ({ method, url: "/cases", headers: { ...key, authorization: "Bearer officer-case-001", ...headers } });
+    assert.equal(healthProbeRead(probeRequest({})), true);
+    assert.equal(healthProbeRead(probeRequest({ "x-synthetic-tender-workspace": "SYN-LIMIT-001" })), false, "tender workspaces are never probe reads");
+    assert.equal(healthProbeRead(probeRequest({}, "POST")), false);
+    assert.equal(healthProbeRead(probeRequest({ "x-health-probe": "yes" })), false);
+
+    // A commit by another replica while the probe reads (a revocation, say) refuses the answer, as the CAS would.
+    const fenced = commits;
+    let racing = Infinity;
+    version = async () => { if (racing-- > 0) image = { version: image.version + 1, bytes: image.bytes }; return image.version; };
+    const raced = await runProbes({ environment: "test", flows: true, components: false, target, accessKey: "synthetic" });
+    assert.ok(raced.every(({ outcome, reason }) => outcome === "failed" && reason === "http-500"), "no answer is released past a newer checkpoint");
+    racing = 1;
+    const retried = await fetch(`${target}/cases`, { headers: { ...key, authorization: "Bearer officer-case-001" } });
+    assert.equal(retried.status, 200, "one interleaved commit is retried on the newer checkpoint");
+    assert.equal(commits, fenced, "the fence itself writes nothing");
+    version = undefined;
     await new Promise((r) => writer.listen(0, "127.0.0.1", r));
     const write = await fetch(`http://127.0.0.1:${writer.address().port}/`, { headers: { "x-health-probe": "read-only" } });
     assert.equal(write.status, 500, "a write on the probe path fails the probe");
-    assert.equal(commits, seeded + 1);
+    assert.equal(commits, fenced);
     assert.equal(await store.run((db) => db.prepare("SELECT name FROM sqlite_master WHERE name = 'probe_audit'").get()), undefined);
   } finally {
     officer.close(); writer.close();

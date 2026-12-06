@@ -11,6 +11,8 @@ export interface CheckpointRepository {
   load(): Promise<{ version: number; bytes: Buffer }>;
   // May report the primary's own commit timestamp; the adapter's clock is used otherwise.
   compareExchange(expectedVersion: number, bytes: Buffer): Promise<{ committedAt: string } | void>;
+  // The current version without the payload. Optional: load() is used when absent.
+  version?(): Promise<number>;
   // Present only when the datastore has a geo-secondary. It never throws: an unreachable or lagging
   // secondary is an unconfirmed result, and link health alone is never a confirmation.
   confirmOnSecondary?(commit: CheckpointCommit, timeoutMs: number): Promise<SecondaryConfirmation>;
@@ -103,6 +105,8 @@ export async function openCheckpointWorkspace(
     return result;
   }
   // Initialization is skipped: it upserts the profile, so even an unchanged workspace would no longer be read-only.
+  // The version is checked again after the operation, so a commit made meanwhile (a revocation, say) refuses the
+  // answer just as a commit's compare-and-swap would, without writing.
   function read<T>(operation: (db: DatabaseSync) => T | Promise<T>) {
     if (closed) return Promise.reject(new Error("Workspace is closed"));
     const result = pending.then(async () => {
@@ -110,10 +114,14 @@ export async function openCheckpointWorkspace(
       if (checkpoint.bytes.length > MAX_CHECKPOINT_BYTES) throw new Error("Checkpoint size limit exceeded");
       await writeFile(readPath, checkpoint.bytes);
       const db = new DatabaseSync(readPath, { readOnly: true });
+      let output: T;
       try {
         db.exec("PRAGMA foreign_keys = ON");
-        return await operation(db);
+        output = await operation(db);
       } finally { db.close(); }
+      const current = repository.version ? await repository.version() : (await repository.load()).version;
+      if (current !== checkpoint.version) throw new Error("Checkpoint conflict");
+      return output;
     });
     pending = result.then(() => undefined, () => undefined);
     return result;

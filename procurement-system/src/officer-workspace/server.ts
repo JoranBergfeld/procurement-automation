@@ -5,7 +5,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { DURABLE_SQL_STORAGE, openLocalWorkspace, type WorkspaceStore } from "../storage/workspace.ts";
 import { openCheckpointWorkspace } from "../storage/checkpoint.ts";
 import { initializeWorkspace } from "../storage/initialize.ts";
-import { readOnlyProbe, serveReadOnlyRequest, serveStoredRequest } from "../storage/http.ts";
+import { READ_ONLY_PROBE_HEADER, serveReadOnlyRequest, serveStoredRequest } from "../storage/http.ts";
+import { SYNTHETIC_HEALTH_FLOWS } from "../campaign/fixtures/health-probes.ts";
 import crypto, { randomBytes } from "node:crypto";
 import { activeAssignment, handleAccess, knownAccessIdentity } from "./access.ts";
 import { handleAccessAudit } from "./access-audit.ts";
@@ -821,6 +822,18 @@ function failed(res: ServerResponse, _error: unknown): void {
   else res.destroy();
 }
 
+// Only the exact synthetic health-flow reads (and their drill routes), made as the flow's own fixture identity, may be
+// served from a read-only snapshot. Any other request carrying the probe header is served and committed as usual.
+const HEALTH_PROBE_READS = new Map(Object.entries(SYNTHETIC_HEALTH_FLOWS).flatMap(([name, flow]) => [
+  [flow.path, `Bearer ${flow.identity}`], [`/health-probe-fault/${name}`, `Bearer ${flow.identity}`],
+]));
+
+export function healthProbeRead(req: IncomingMessage): boolean {
+  return req.method === "GET" && req.headers[READ_ONLY_PROBE_HEADER] === "read-only" &&
+    req.headers[TENDER_WORKSPACE_HEADER] === undefined && req.url !== undefined &&
+    HEALTH_PROBE_READS.get(req.url) === req.headers.authorization;
+}
+
 export function createOfficerServer(
   store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv(), options: OfficerServerOptions = {},
 ) {
@@ -840,7 +853,7 @@ export function createOfficerServer(
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
     const target = tender === undefined ? store : tenders.store(store, String(tender));
     let user: string | undefined;
-    const serve = readOnlyProbe(req) ? serveReadOnlyRequest : serveStoredRequest;
+    const serve = healthProbeRead(req) ? serveReadOnlyRequest : serveStoredRequest;
     serve(target, req, res, (database, response) => {
       user = actor(database, req);
       return handle(database, req, response, inference, tender !== undefined, user, options.businessRegister, undefined, tenders);

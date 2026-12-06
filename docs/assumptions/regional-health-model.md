@@ -46,17 +46,22 @@ pending owner ratification.
    keeping a scale-to-zero app warm. **Impact:** test's region can't roll up to
    healthy while idle. **Validation owner:** procurement operations owner.
    **Trigger:** a cost decision on keeping test warm.
-8. Loopback self probes don't wake or hold a scale-to-zero replica.
-   **Evidence:** the requests go to `127.0.0.1` inside the replica and never
-   reach the Container Apps ingress. **Inference:** the HTTP scale rule counts
-   only ingress traffic, so the idle timer is unaffected. **Impact:** if wrong,
+8. Loopback self probes are expected not to wake or hold a scale-to-zero
+   replica. This is unverified. **Evidence:** the requests go to `127.0.0.1`
+   inside the replica and don't reach the Container Apps ingress.
+   **Inference:** the HTTP scale rule counts only ingress traffic, so the idle
+   timer should be unaffected. **Impact:** if wrong,
    test stays warm and costs more. **Validation owner:** unknown (procurement
    operations owner proposed). **Trigger:** after the next promotion, confirm
    test replicas drop to zero when idle.
-9. A probe read may be slightly stale. **Evidence:** a read-only probe reads
-   the latest checkpoint without the compare-and-swap fence that a commit
-   provides. **Inference:** a few seconds of staleness doesn't change whether a
-   flow is reachable and answers. **Impact:** a flow could be reported healthy
-   from a checkpoint that was superseded moments earlier. **Validation owner:**
-   unknown (procurement operations owner proposed). **Trigger:** health needs
-   to reflect the freshest data, or the flows probed start writing.
+9. Commit-free probe reads need no dedicated health-probe credential.
+   **Evidence:** a request is served commit-free only for an exact health-flow
+   route as that flow's fixture identity. The read re-checks the checkpoint
+   version and refuses the answer if it changed. The database copy rejects
+   writes. **Inference:** a caller holding the synthetic access key gets the
+   same answer it would get from a committed read, so a separate secret would
+   add Key Vault wiring without narrowing access. **Impact:** if wrong, a
+   holder of the synthetic access key could make commit-free fixture reads.
+   **Validation owner:** unknown (procurement security owner proposed).
+   **Trigger:** a probed route starts returning non-synthetic data, or the
+   commit-free path is extended to other routes.

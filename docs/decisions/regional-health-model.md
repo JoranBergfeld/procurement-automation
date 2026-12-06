@@ -97,8 +97,9 @@ While a test replica is already awake, the app reads each core flow itself
 every five minutes over loopback (`HEALTH_PROBE_SELF_FLOWS`, set from
 `minReplicas`, so exactly one source reads flows per environment). The read is
 the same fixture read the job makes and is reported as the same `flow.probe`
-signal. Loopback requests never pass the ingress whose traffic the scaler counts,
-so they neither wake nor hold the replica. While it is asleep there is no
+signal. Loopback requests don't pass the ingress whose traffic the scaler
+counts, so they are expected not to wake or hold the replica. This is
+unverified until observed after promotion (assumption 8). While it is asleep there is no
 sample and flows stay unknown, which doesn't alert. A drill still raises the
 alert: two failures in the window decide unhealthy regardless of self-probe
 successes.
@@ -107,17 +108,31 @@ Flow probes must not write. In checkpoint storage (`WORKSPACE_STORAGE=azure-sql-
 every officer request, including a GET, commits a full checkpoint image with a
 compare-and-swap. Without a guard, one probe round would add seven checkpoint
 writes that contend with real work. This applies to self probes and to the
-scheduled job in always-on environments. Probe flow reads therefore send
-`x-health-probe: read-only`. With that header, the officer harness serves a GET
-from a read-only copy of the latest checkpoint and commits nothing
-(`serveReadOnlyRequest` in
-[`http.ts`](../../procurement-system/src/storage/http.ts)). The path fails
-closed: any write, including an authorization or audit write, throws on the
-read-only database. A deferred or gated handler is also refused. Either case
-returns 500, which the probe reports as a failed flow. A required write is
-never silently dropped; a route that needs one can't be probed this way. Stores
-without a read-only path, such as local SQLite and the ledger modes, fall back
-to the normal commit.
+scheduled job in always-on environments (qualification and prod-sim). Probe
+flow reads therefore send `x-health-probe: read-only`. The header alone selects
+nothing. The officer harness honours it only for a GET of an exact health-flow
+route, or its drill route, with no query string, made as that flow's own
+fixture identity and outside any tender workspace (`healthProbeRead` in
+[`server.ts`](../../procurement-system/src/officer-workspace/server.ts)). Any
+other request with the header is served and committed as usual, so ordinary
+callers can't select a commit-free read of business routes.
+
+A selected read is served from a read-only copy of the latest checkpoint and
+commits nothing (`serveReadOnlyRequest` in
+[`http.ts`](../../procurement-system/src/storage/http.ts)). Two properties of
+the normal path are kept:
+
+- **The authorization fence.** After the read, the checkpoint version is read
+  again. If another replica committed meanwhile (for example a revocation), the
+  answer is refused, as a failed compare-and-swap would refuse it. The read is
+  retried up to three times and then returns 500.
+- **Fail closed.** Any write, including an authorization or audit write, throws
+  on the read-only database. A deferred or gated handler is also refused. Either
+  case returns 500, which the probe reports as a failed flow. A required write
+  is never silently dropped; a route that needs one can't be probed this way.
+
+Stores without a read-only path, such as local SQLite and the ledger modes,
+fall back to the normal commit.
 
 Two further steps were considered and left for the owner:
 

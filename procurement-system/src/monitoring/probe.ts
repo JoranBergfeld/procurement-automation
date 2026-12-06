@@ -237,7 +237,8 @@ export function probeSignal(result: ProbeResult): ["component.probe" | "flow.pro
 
 /**
  * Reads each core flow from inside a running replica, over loopback, while a scale-to-zero app happens to be awake.
- * Loopback requests never pass the ingress the scaler counts, so this neither wakes the app nor keeps it awake; when
+ * Loopback requests don't pass the ingress the scaler counts, so this is expected (unverified until observed after
+ * promotion) neither to wake the app nor keep it awake; when
  * the app is asleep no flow sample exists and the model reports unknown. Read-only, like the scheduled job.
  */
 export function startSelfFlowProbes(options: { environment: string; target: string; accessKey: string; emit: (result: ProbeResult) => void;

@@ -143,6 +143,14 @@ export async function connectCheckpointRepository(env: NodeJS.ProcessEnv): Promi
       if (createHash("sha256").update(row.payload).digest("hex") !== row.sha256) throw new Error("Checkpoint integrity failure");
       return { version: Number(row.version), bytes: row.payload };
     },
+    async version() {
+      const result = await pool.request().query<{ version: number }>(
+        "SELECT version FROM procurement.[checkpoint] WHERE id = 1 AND format_version = 1",
+      );
+      const row = result.recordset[0];
+      if (!row) throw new Error("Checkpoint migration is required");
+      return Number(row.version);
+    },
     async compareExchange(expectedVersion, bytes) {
       if (bytes.length > MAX_CHECKPOINT_BYTES) throw new Error("Checkpoint size limit exceeded");
       const transaction = new sql.Transaction(pool);
