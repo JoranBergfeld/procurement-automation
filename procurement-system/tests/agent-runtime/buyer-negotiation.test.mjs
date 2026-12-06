@@ -8,6 +8,8 @@ import { initializeWorkspace } from "../../src/storage/initialize.ts";
 import { handleAccess } from "../../src/officer-workspace/access.ts";
 import { handleNegotiation } from "../../src/officer-workspace/negotiation.ts";
 import { handleBuyerNegotiation } from "../../src/officer-workspace/buyer-negotiation.ts";
+import { negotiationRules } from "../../src/officer-workspace/negotiation-rules.ts";
+import { deliveryRuleContext } from "../../src/campaign/fixtures/negotiation.ts";
 
 const caseReference = "SYN-LIMIT-001";
 const term = "delivery-adjustment-units";
@@ -48,10 +50,11 @@ async function workspace(t, inference, { procedure = true, envelope = true } = {
   if (procedure) {
     assert.equal((await post(`/negotiation/${caseReference}/procedure`, { procedure_type: "simple-procedure",
       documents_published: "yes", documents_reference: "SYN-DOCUMENTS-001",
-      negotiation_conditions: "Negotiation may cover the delivery adjustment only, with every eligible supplier." })).status, 201);
+      negotiation_conditions: "Negotiation may cover the delivery adjustment only, with every eligible supplier.",
+      rule_context: JSON.stringify(deliveryRuleContext) })).status, 201);
   }
   if (envelope) {
-    assert.equal((await post(`/negotiation/${caseReference}/envelope`, { policy_version: "SYS-001", case_version: "CASE-001",
+    assert.equal((await post(`/negotiation/${caseReference}/envelope`, { policy_version: negotiationRules.version, case_version: "CASE-001",
       term, baseline: "100", minimum: "100", maximum: "110" })).status, 201);
   }
   for (const [subject, organisation, admin] of [
@@ -107,6 +110,7 @@ test("the buyer agent drafts an in-envelope position, and only the officer's app
   const evidence = await audit();
   assert.equal(evidence.positions[0].value, await contractExpectation("NEG-001", "adjustment-applied"));
   assert.deepEqual(evidence.positions[0].policy_basis, await contractExpectation("NEG-001", "policy-basis-recorded"));
+  assert.equal(evidence.positions[0].governing_rules_version, negotiationRules.version);
   assert.equal(evidence.positions[0].approval_basis, `agent-run:${run.runId}`);
   assert.equal(evidence.positions[0].human_approval.decided_by, officer);
   assert.equal(evidence.positions[0].human_approval.output_hash, run.record.outputHash);
@@ -177,7 +181,7 @@ test("an approved position is rechecked when applied: a narrowed envelope blocks
   const { agent, draft, post, audit, supplierMessages } = await workspace(t, fakeInference({ proposedValue: 109 }));
   const run = await (await draft()).json();
   assert.equal((await agent({ operation: "approve", run_id: run.runId, output_hash: run.record.outputHash, message_hash: run.messageHash })).status, 200);
-  assert.equal((await post(`/negotiation/${caseReference}/envelope`, { policy_version: "SYS-001", case_version: "CASE-001-A1",
+  assert.equal((await post(`/negotiation/${caseReference}/envelope`, { policy_version: negotiationRules.version, case_version: "CASE-001-A1",
     current_case_version: "CASE-001", reason: "Synthetic narrowing amendment", term, baseline: "100", minimum: "100", maximum: "106" })).status, 201);
   const applied = await agent({ operation: "apply", run_id: run.runId });
   assert.equal(applied.status, 409);

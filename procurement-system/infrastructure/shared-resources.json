@@ -4,6 +4,17 @@
     "resourceGroup": "rg-procurement-foundry-synthetic",
     "accountName": "aif-procurement-syn-sgr7pk"
   },
+  "retirements": [
+    {
+      "name": "legacy-global-persona",
+      "resourceGroup": "rg-procurement-model-synthetic",
+      "accountName": "aoai-procmatch-mtzvs",
+      "deploymentName": "gpt-41-mini",
+      "sku": "GlobalStandard",
+      "modelName": "gpt-4.1-mini",
+      "modelVersion": "2025-04-14"
+    }
+  ],
   "targets": [
     {
       "name": "shared-registry",

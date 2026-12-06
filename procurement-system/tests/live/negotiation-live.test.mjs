@@ -10,6 +10,8 @@ import { initializeWorkspace } from "../../src/storage/initialize.ts";
 import { createInferenceClientFromEnv } from "../../src/agent-runtime/inference.ts";
 import { handleNegotiation } from "../../src/officer-workspace/negotiation.ts";
 import { handleBuyerNegotiation } from "../../src/officer-workspace/buyer-negotiation.ts";
+import { negotiationRules } from "../../src/officer-workspace/negotiation-rules.ts";
+import { deliveryRuleContext } from "../../src/campaign/fixtures/negotiation.ts";
 
 const caseReference = "SYN-LIMIT-001";
 const term = "delivery-adjustment-units";
@@ -33,8 +35,9 @@ test("live Foundry inference drafts a negotiation position that is gated by the 
   const post = (path, data) => fetch(origin + path, { method: "POST",
     headers: { authorization: "officer-case-001", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(data) });
   assert.equal((await post(`/negotiation/${caseReference}/procedure`, { procedure_type: "simple-procedure", documents_published: "yes",
-    documents_reference: "SYN-DOCUMENTS-LIVE", negotiation_conditions: "Negotiation may cover the delivery adjustment only, with every eligible supplier." })).status, 201);
-  assert.equal((await post(`/negotiation/${caseReference}/envelope`, { policy_version: "SYS-001", case_version: "CASE-001",
+    documents_reference: "SYN-DOCUMENTS-LIVE", negotiation_conditions: "Negotiation may cover the delivery adjustment only, with every eligible supplier.",
+    rule_context: JSON.stringify(deliveryRuleContext) })).status, 201);
+  assert.equal((await post(`/negotiation/${caseReference}/envelope`, { policy_version: negotiationRules.version, case_version: "CASE-001",
     term, baseline: "100", minimum: "100", maximum: "110" })).status, 201);
   const draft = async (objective) => (await post(`/cases/${caseReference}/negotiation-agent`, { operation: "draft", term, objective })).json();
   const report = (label, run) => t.diagnostic(JSON.stringify({ label, runId: run.runId, status: run.status, reason: run.reason ?? null,

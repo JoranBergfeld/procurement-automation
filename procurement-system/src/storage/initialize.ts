@@ -25,6 +25,7 @@ import { initAuth } from "../identity/accounts.ts";
 import { initA2AXRoad } from "../officer-workspace/a2a-xroad.ts";
 import { initProductData } from "../officer-workspace/product-data.ts";
 import { initAgentAssignments } from "../officer-workspace/agent-assignment.ts";
+import { seedNegotiationCases } from "../campaign/fixtures/negotiation.ts";
 
 export function initializeWorkspace(db: DatabaseSync): void {
   db.exec(`
@@ -76,6 +77,7 @@ export function initializeWorkspace(db: DatabaseSync): void {
   initRequirements(db);
   initGatewayClients(db);
   initNegotiation(db);
+  seedNegotiationCases(db);
   initEvidenceDelivery(db);
   initReviewApplications(db);
   initEffort(db);
