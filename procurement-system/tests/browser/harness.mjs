@@ -17,14 +17,17 @@ export const findBrowser = () => candidates.find((path) => path && existsSync(pa
 
 export async function startPortal(root) {
   const server = spawn(process.execPath, ["src/officer-workspace/server.ts"], {
-    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:" }, stdio: ["ignore", "pipe", "inherit"],
+    cwd: root, env: { ...process.env, PORT: "0", CASE_DB: ":memory:", WORKSPACE_PROFILE: "test" }, stdio: ["ignore", "pipe", "inherit"],
   });
   const [chunk] = await once(server.stdout, "data");
   const base = `http://127.0.0.1:${JSON.parse(chunk.toString()).port}`;
   return {
     base,
     async login(identity) {
-      return (await fetch(`${base}/login?identity=${identity}`, { redirect: "manual" })).headers.get("set-cookie").split(";")[0];
+      const response = await fetch(`${base}/login?identity=${identity}`, { redirect: "manual" });
+      const cookie = response.headers.get("set-cookie");
+      assert.ok(cookie, `Login for ${identity} returned ${response.status} without a session cookie`);
+      return cookie.split(";")[0];
     },
     post(path, cookie, values) {
       return fetch(base + path, { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
