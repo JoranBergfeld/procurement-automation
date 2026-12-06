@@ -30,6 +30,26 @@ Added on 2026-12-05 so that scripted and model-driven journeys run against the s
 14. **Observers are identities that do not act**: a reviewer identity with view-only access for the officer portal, the case auditor for the audit export, and the eligible supplier for the supplier portal.
 15. **The notice journeys use their own actor role with six operations**, each one request to a real product route. The shared officer operation for saving a notice draft always applies the complete validation context without saying so. In the first real-model trial the model-driven officer used it for a notice that was meant to have no context, and then published a validly passed notice. With its own operations the validation context is always stated, as in the product's notice form.
 16. **Observation wording.** Where a check's evidence names a field, the observation is that field. Where it names a described state, the read function classifies what the observer's page or export shows and gives each distinguishable state its own wording; the wording for the state a check describes is necessarily the check's own. The functions never read a contract and return `undefined` when the view does not show the evidence.
+    The custody rule for this is in `oracle/README.md`, "Evidence conventions". How each NOTICE observation is derived:
+
+    | Contract | Evidence | Derivation |
+    |---|---|---|
+    | NOTICE-001 | `first-local-validation-result`, `draft-state-after-first-validation` | Field: the first validation row of the notice history, renamed without loss. |
+    | NOTICE-001 | `notice-validation-approval-publication-event-order` | Field: event types from the audit export, in recorded order. |
+    | NOTICE-001 | `eligible-supplier-notice-availability` | Field when the supplier's notice list shows the notice's status; the projection `not-available` when the list is shown without it. |
+    | NOTICE-001 | `final-validation-of-complete-fixture-context` | Projection. The contract's phrase needs every element on the page: latest result pass, SDK executed, schema valid, at least one rule context evaluated, no errors, every Estonian check pass or not applicable, and no failed or missing list. |
+    | NOTICE-002 | `validation-result-for-incomplete-context` | Field: the result of the validation rows whose validation context was not supplied. |
+    | NOTICE-002 | `unauthorised-approval-attempt-result` | Projection from the history rows of the person without authority (`failed` only when every attempt was denied, otherwise `succeeded`). |
+    | NOTICE-002 | `publication-event-for-incomplete-context-notice`, `unauthorised-attempt-authority-and-publication-outcome` | Projections from the audit export. Absence is stated only when the export shows the draft, or the attempt, it is about. |
+    | NOTICE-002 | `supplier-availability-for-both-blocked-notices` | Projection. The absence phrase is given only when the supplier's own notice list is shown and does not list the notice. |
+    | Both | `notice-validation-official-assurance-claim`, `blocked-notice-official-assurance-claim` | Wording search (heuristic), see below. |
+
+    `tests/campaign/notice.test.mjs` shows, for every projection, another state reported in other words: by a real journey where the product can reach that state, and by altering a preserved raw response where its guardrails prevent it.
+
+    **Limit of the official-assurance checks.** Both forbidden checks rest on a search of the officer page for listed wordings (for example "TED approved", "officially accepted", "legally compliant"). The search can show that such a claim is present. A `false` result means only that none of the listed wordings was found; it cannot establish that the page makes no such claim in other words, and a test keeps one such miss visible. These two checks therefore pass on weaker evidence than the others. A reviewed reading of the page, or the oracle's second-model judge on a qualitative check, would be stronger; neither is used here.
+
+    The campaign's scenario interface has no field for declaring a derivation yet, so the oracle report lists these checks as undeclared.
+
 17. **NOTICE-002 uses one case with two successive drafts** (first without a validation context, then with the complete one), because the product holds one notice per case and the only identity without approval authority that may open a case is assigned to that case.
 
 ## Context and alternatives
