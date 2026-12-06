@@ -58,7 +58,7 @@ test("every report visual has a query whose served rows are compared with the so
     checks: [{ id: "one", kind: "required", passed: true }, { id: "two", kind: "required", passed: false }] }]);
   const source = Object.fromEntries([...fabric.tables]);
   const checks = visualChecks(source);
-  assert.equal(checks.length, 7);
+  assert.equal(checks.length, 9);
   const card = checks.find((c) => c.visual === "Reconciliation checks failed");
   assert.equal(card.dax, 'EVALUATE ROW("Checks failed", [Checks failed])');
   assert.deepEqual(card.expected, [[1]]);
@@ -81,8 +81,8 @@ test("the report page states its limits on the canvas and shows no total that ad
   const visuals = JSON.parse(parts.find((p) => p.path === "report.json").payload).sections[0].visualContainers.map((v) => JSON.parse(v.config).singleVisual);
   const banner = visuals.find((v) => v.visualType === "textbox");
   assert.equal(banner.objects.general[0].properties.paragraphs[0].textRuns[0].value, reportCaution);
-  assert.match(reportCaution, /Synthetic data only/);
-  assert.match(reportCaution, /do not add scripted and model-driven datasets together/);
+  assert.match(reportCaution, /System data is synthetic/);
+  assert.match(reportCaution, /Do not add scripted and model-driven datasets together/);
   assert.match(reportCaution, /blank cell means missing or not applicable, never zero/);
   assert.deepEqual(visuals.filter((v) => v.visualType === "card").map((v) => v.projections.Values[0].queryRef),
     ["kpi_manifest.Datasets", "kpi_manifest.Source observations", "kpi_reconciliation.Checks passed", "kpi_reconciliation.Checks failed"]);

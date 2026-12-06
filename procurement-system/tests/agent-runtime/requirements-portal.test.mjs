@@ -16,6 +16,30 @@ const reply = {
   uncertainties: ["Confirm quantity."],
 };
 
+test("an agents-off case records its assignment and cannot request a requirements agent", async () => {
+  await workspace(async ({ post, get, calls }) => {
+    const path = "/cases/CASE-001-SYNTHETIC";
+    assert.equal((await post("/cases", {
+      reference: "CASE-001-SYNTHETIC", need: "Synthetic notebooks", quantity: "10",
+      agent_mode: "off", assignment_reason: "Synthetic comparison", draft_mode: "model",
+    })).status, 303);
+    const page = await (await get(path)).text();
+    assert.match(page, /Agents off/);
+    assert.doesNotMatch(page, /Requirement Structuring agent proposals/);
+    assert.equal((await post(`${path}/requirements-agent/propose`, { context: "fixture" })).status, 409);
+    assert.equal(calls.length, 0);
+    const audit = await (await get("/audit/cases/CASE-001-SYNTHETIC", "auditor-case-001")).json();
+    assert.equal(audit.case.agent_assignment.mode, "off");
+    assert.equal(audit.case.agent_assignment.method, "manual-non-randomised");
+    assert.equal(audit.case.agent_assignment.reason, "Synthetic comparison");
+    assert.equal(audit.requirements.version["CASE-001-REQ-V1"].author_id, "officer-case-001");
+    assert.match(page, /Synthetic notebooks/);
+    assert.equal((await post(`${path}/edit`, { version: "CASE-001-REQ-V1", quantity: "12", description: "Twelve notebooks" })).status, 303);
+    assert.match(await (await get(path)).text(), /Twelve notebooks/);
+    assert.equal((await post(`${path}/approve`, { version: "CASE-001-REQ-V2" })).status, 303);
+  });
+});
+
 async function workspace(run, output = reply) {
   const directory = await mkdtemp(join(tmpdir(), "requirement-agent-"));
   const store = await openLocalWorkspace(join(directory, "workspace.sqlite"), initializeWorkspace);
@@ -38,10 +62,27 @@ async function workspace(run, output = reply) {
     body: new URLSearchParams(data),
   });
 
-  const get = (path, identity = "officer-case-001") => fetch(base + path, { headers: { cookie: `mock_session=${identity}` } });
-  try { await run({ post, get, calls, store }); }
+  const get = (path, identity = "officer-case-001", headers = {}) => fetch(base + path, { headers: { cookie: `mock_session=${identity}`, ...headers } });
+  try { await run({ post, get, calls, store, base }); }
   finally { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); await store.close(); await rm(directory, { recursive: true, force: true }); }
 }
+
+test("the supplier gateway denies agents on an agents-off case despite an active grant", async () => {
+  await workspace(async ({ base, store }) => {
+    await store.run((db) => {
+      db.prepare("INSERT INTO access_assignments VALUES ('supplier-amber-pine', 'org-amber-pine', 'SYN-LIMIT-001', 'view-case', 'active', 'admin-amber-pine')").run();
+    });
+    const cookie = async (identity) => (await fetch(`${base}/login?identity=${identity}`, { redirect: "manual" })).headers.get("set-cookie").split(";")[0];
+    const agent = await cookie("agent-amber-pine-01");
+    const token = await (await fetch(`${base}/mock/xroad-token?member=org-amber-pine`, { headers: { cookie: agent } })).json();
+    const gateway = () => fetch(`${base}/gateway/v1/cases/SYN-LIMIT-001`, { headers: { cookie: agent, "x-mock-xroad-token": token.token } });
+    const before = await gateway();
+    assert.equal(before.status, 200, await before.text());
+    await store.run((db) => db.prepare("INSERT INTO case_agent_assignments VALUES ('SYN-LIMIT-001', 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)").run(new Date().toISOString()));
+    assert.equal((await gateway()).status, 403);
+    assert.equal((await fetch(`${base}/supplier/cases/SYN-LIMIT-001/offers`, { headers: { cookie: await cookie("supplier-amber-pine") } })).status, 200);
+  });
+});
 
 test("the officer creates a case from a need, reviews Foundry output, and explicitly accepts an unapproved draft", async () => {
   await workspace(async ({ post, get, calls }) => {
@@ -52,6 +93,7 @@ test("the officer creates a case from a need, reviews Foundry output, and explic
     assert.equal(created.status, 303);
     assert.equal(calls.length, 1);
     let page = await (await get(`${path}/requirements-agent`)).text();
+    assert.match(page, /Requirement Structuring agent \(L2\)/);
     assert.match(page, /Standard notebooks/);
     assert.match(page, /Confirm quantity/);
     assert.match(page, /proposed/);

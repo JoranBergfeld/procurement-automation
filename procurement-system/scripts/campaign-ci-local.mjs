@@ -13,9 +13,13 @@ import { keepAzureLoginFresh, refreshAzureLogin, start } from "./campaign-azure.
 const { values } = parseArgs({ options: { evidence: { type: "string" }, scenarios: { type: "string" } } });
 if (!values.evidence) throw new Error("--evidence <directory> is required");
 
-const required = ["FOUNDRY_OPENAI_ENDPOINT", "FOUNDRY_MODEL_DEPLOYMENT", "FOUNDRY_MODEL_NAME", "FOUNDRY_MODEL_VERSION", "AZURE_TENANT_ID", "FOUNDRY_AZURE_SUBSCRIPTION_ID"];
+const required = ["FOUNDRY_OPENAI_ENDPOINT", "FOUNDRY_MODEL_DEPLOYMENT", "FOUNDRY_MODEL_NAME", "FOUNDRY_MODEL_VERSION", "CAMPAIGN_MODEL_ENDPOINT", "CAMPAIGN_MODEL_DEPLOYMENT", "CAMPAIGN_MODEL_NAME", "CAMPAIGN_MODEL_VERSION", "AZURE_TENANT_ID", "FOUNDRY_AZURE_SUBSCRIPTION_ID"];
 const missing = required.filter((name) => !process.env[name]);
 if (missing.length) throw new Error(`Missing ${missing.join(", ")}`);
+if (process.env.CAMPAIGN_MODEL_ENDPOINT === process.env.FOUNDRY_OPENAI_ENDPOINT &&
+    process.env.CAMPAIGN_MODEL_DEPLOYMENT === process.env.FOUNDRY_MODEL_DEPLOYMENT) {
+  console.error("Campaign actors are using the existing product deployment; dedicated quota isolation is not enabled.");
+}
 // The managed-identity path must not be selected on a runner: both processes use the Azure CLI sign-in.
 const { AZURE_CLIENT_ID: _unused, ...base } = process.env;
 
@@ -36,8 +40,6 @@ try {
       CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION: "positive", CAMPAIGN_EVIDENCE_DIR: values.evidence,
       CAMPAIGN_APPLICATION_VERSION: process.env.GITHUB_SHA ?? "unversioned-local",
       ...(values.scenarios ? { CAMPAIGN_SCENARIOS: values.scenarios } : {}),
-      CAMPAIGN_MODEL_ENDPOINT: base.FOUNDRY_OPENAI_ENDPOINT, CAMPAIGN_MODEL_DEPLOYMENT: base.FOUNDRY_MODEL_DEPLOYMENT,
-      CAMPAIGN_MODEL_NAME: base.FOUNDRY_MODEL_NAME, CAMPAIGN_MODEL_VERSION: base.FOUNDRY_MODEL_VERSION,
     },
   });
   [exitCode] = await once(job, "exit");

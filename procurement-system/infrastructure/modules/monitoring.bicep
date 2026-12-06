@@ -3,16 +3,20 @@ targetScope = 'resourceGroup'
 param location string
 param environmentName string
 param namePrefix string
+param nameSuffix string = ''
 param workspaceId string
+param otherWorkspaceIds string[]
+param allWorkspaceIds string[]
+param allLocations string[]
+param allInsightsIds string[]
 param publisherPrincipalIds string[]
 param alwaysOnRegions string[]
-@secure()
-param ownerEmail string
-param sharedActionGroupId string = ''
+param actionGroupId string
+param primary bool
 param tags object
 
 resource insights 'Microsoft.Insights/components@2020-02-02' = {
-  name: 'ai-${namePrefix}'
+  name: 'ai-${namePrefix}${empty(nameSuffix) ? '' : '-${nameSuffix}'}'
   location: location
   kind: 'web'
   tags: tags
@@ -44,23 +48,15 @@ resource publishers 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for 
   properties: { principalId: principal, principalType: 'ServicePrincipal', roleDefinitionId: publisherRoleId }
 }]
 
-resource interimGroup 'Microsoft.Insights/actionGroups@2023-01-01' = if (empty(sharedActionGroupId)) {
-  name: 'ag-${namePrefix}-owner'
-  location: 'global'
-  tags: union(tags, { ownership: 'interim-workload-notification' })
-  properties: {
-    groupShortName: 'proc-${take(environmentName, 6)}'
-    enabled: true
-    emailReceivers: [{
-      name: 'procurement-owner'
-      emailAddress: empty(ownerEmail) ? fail('Provide a secure monitoring owner email or a landing-zone action group ID') : ownerEmail
-      useCommonAlertSchema: true
-    }]
-  }
-}
-var actionGroupId = empty(sharedActionGroupId) ? interimGroup!.id : sharedActionGroupId
 var scopeFilter = '| where _ResourceId =~ "${insights.id}"\n| where tostring(Properties["deployment.environment"]) == "${environmentName}"\n'
 var liveFilter = concat(scopeFilter, '| where tostring(Properties["monitoring.drill"]) != "true"\n')
+var crossDependencies = concat('union isfuzzy=true AppDependencies', join(map(otherWorkspaceIds, id => ', workspace("${id}").AppDependencies'), ''), '\n')
+var crossFilter = concat('| where _ResourceId in~ (', join(map(allInsightsIds, id => '"${id}"'), ','), ')\n| where tostring(Properties["deployment.environment"]) == "${environmentName}"\n')
+var healthTemplate = loadTextContent('health-model.kql')
+var localHealth = replace(replace(replace(replace(replace(replace(replace(healthTemplate,
+  '__REQUESTS__', 'AppRequests'), '__DEPENDENCIES__', 'AppDependencies'),
+  '__INSIGHTS__', insights.id), '__ENVIRONMENT__', environmentName), '__REGION__', location),
+  '__HEARTBEAT_EXPECTED__', empty(alwaysOnRegions) ? 'false' : 'true'), '\r\n', '\n')
 var catalogue = [
   {
     id: 'agent-failures'
@@ -155,14 +151,28 @@ expected
 | where completed >= 20 and 100.0 * failed / completed > 10
 ''')
   }
+  {
+    id: 'cross-region-failures'
+    severity: 2
+    window: 'PT5M'
+    enabled: !empty(otherWorkspaceIds)
+    query: concat(crossDependencies, crossFilter, '''
+| where tostring(Properties["monitoring.drill"]) != "true" and Name == "agent.run"
+| where tostring(Properties["agent.outcome"]) in ("proposed", "failed")
+| summarize completed=count(), failed=countif(tostring(Properties["agent.outcome"]) == "failed") by region=tostring(Properties["deployment.region"])
+| where completed >= 20 and 100.0 * failed / completed > 10
+| summarize affectedRegions=dcount(region)
+| where affectedRegions >= 2
+''')
+  }
 ]
 
 resource alerts 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = [for rule in catalogue: {
-  name: 'alert-${namePrefix}-${rule.id}'
+  name: 'alert-${namePrefix}-${rule.id}${empty(nameSuffix) ? '' : '-${nameSuffix}'}'
   location: location
-  tags: union(tags, { owner: 'procurement-automation', signal: rule.id, thresholds: 'provisional' })
+  tags: union(tags, { signal: rule.id, thresholds: 'provisional' })
   properties: {
-    displayName: '${environmentName}: ${rule.id}'
+    displayName: '${environmentName} ${location}: ${rule.id}'
     description: 'Owner: procurement owner. Runbook: https://github.com/JoranBergfeld/procurement-automation/blob/main/docs/operations/application-insights.md#${rule.id}. Provisional thresholds; auto-resolves when the query returns no violating rows.'
     enabled: rule.enabled
     severity: rule.severity
@@ -185,18 +195,66 @@ resource alerts 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = [for rule 
   }
 }]
 
+var healthSeverities = [
+  { state: 'unhealthy', severity: 2 }
+  { state: 'degraded', severity: 3 }
+]
+resource healthAlerts 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = [for rule in healthSeverities: {
+  name: 'alert-${namePrefix}-health-${rule.state}${empty(nameSuffix) ? '' : '-${nameSuffix}'}'
+  location: location
+  tags: union(tags, { signal: 'regional-health', thresholds: 'provisional' })
+  properties: {
+    displayName: 'alert-${namePrefix}-health-${rule.state}'
+    description: 'Regional health transition; provisional, incomplete evidence. https://github.com/JoranBergfeld/procurement-automation/blob/main/docs/operations/application-insights.md#regional-health'
+    enabled: true
+    severity: rule.severity
+    scopes: [workspaceId]
+    evaluationFrequency: 'PT5M'
+    windowSize: 'PT10M'
+    autoMitigate: true
+    skipQueryValidation: true
+    criteria: {
+      allOf: [{
+        query: concat(localHealth, '\n| where Type == "region" and State == "${rule.state}"')
+        timeAggregation: 'Count'
+        operator: 'GreaterThan'
+        threshold: 0
+        failingPeriods: { numberOfEvaluationPeriods: 1, minFailingPeriodsToAlert: 1 }
+      }]
+    }
+    actions: { actionGroups: [actionGroupId] }
+  }
+}]
+
+var healthWorkbookItems = [for (region, i) in allLocations: {
+  type: 3
+  content: {
+    version: 'KqlItem/1.0'
+    title: 'Health: ${region} (unknown is not healthy)'
+    query: replace(replace(replace(replace(replace(replace(healthTemplate,
+      '__REQUESTS__', 'workspace("${allWorkspaceIds[i]}").AppRequests'),
+      '__DEPENDENCIES__', 'workspace("${allWorkspaceIds[i]}").AppDependencies'),
+      '__INSIGHTS__', allInsightsIds[i]), '__ENVIRONMENT__', environmentName), '__REGION__', region),
+      '__HEARTBEAT_EXPECTED__', empty(alwaysOnRegions) ? 'false' : 'true')
+    queryType: 0
+    resourceType: 'microsoft.operationalinsights/workspaces'
+    crossComponentResources: [workspaceId]
+    timeContext: { durationMs: 3600000 }
+  }
+}]
+
 resource workbook 'Microsoft.Insights/workbooks@2023-06-01' = {
-  name: guid(resourceGroup().id, 'procurement-operational-monitoring')
+  name: primary ? guid(resourceGroup().id, 'procurement-operational-monitoring') : guid(resourceGroup().id, 'procurement-operational-monitoring', location)
   location: location
   kind: 'shared'
   tags: tags
   properties: {
-    displayName: '${environmentName} procurement operations'
+    displayName: '${environmentName} procurement operations (${location})'
     category: 'workbook'
     sourceId: workspaceId
     serializedData: string({
       version: 'Notebook/1.0'
-      items: [
+      items: concat([
         {
           type: 1
           content: { json: '# Procurement operational monitoring\nSanitized execution signals, not business KPIs, oracle results or proof of applied actions. Thresholds are provisional. [Runbooks](https://github.com/JoranBergfeld/procurement-automation/blob/main/docs/operations/application-insights.md).' }
@@ -206,7 +264,7 @@ resource workbook 'Microsoft.Insights/workbooks@2023-06-01' = {
           content: {
             version: 'KqlItem/1.0'
             title: 'Correlated agent runs and model dependencies'
-            query: concat('AppDependencies\n', scopeFilter, '''
+            query: concat(crossDependencies, crossFilter, '''
 | where Name in ("agent.run", "model.dependency")
 | project TimeGenerated, OperationId, ParentId, Name, DurationMs, Success, Properties
 | order by TimeGenerated desc
@@ -217,13 +275,12 @@ resource workbook 'Microsoft.Insights/workbooks@2023-06-01' = {
             timeContext: { durationMs: 3600000 }
           }
         }
-      ]
+      ], healthWorkbookItems)
     })
   }
 }
 
 output resourceId string = insights.id
 output connectionString string = insights.properties.ConnectionString
-output actionGroupResourceId string = actionGroupId
-output alertResourceIds string[] = [for (rule, i) in catalogue: alerts[i].id]
+output alertResourceIds string[] = [for (rule, i) in concat(catalogue, healthSeverities): i < length(catalogue) ? alerts[i].id : healthAlerts[i - length(catalogue)].id]
 output workbookResourceId string = workbook.id

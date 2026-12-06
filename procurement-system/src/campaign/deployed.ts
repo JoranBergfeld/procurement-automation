@@ -12,6 +12,8 @@ export type DeployedCampaignInput = {
   subscriptionId: string;
   registry: string;
   output: string;
+  resourceGroup?: string;
+  jobName?: string;
   /** Optional scenario selection for this execution only (CAMPAIGN_SCENARIOS); the job's own definition is not changed. */
   scenarios?: string;
   /** Retrieve the evidence of this earlier execution of the environment's campaign job instead of starting a new one. */
@@ -42,7 +44,15 @@ export function campaignJob(environment: string): { job: string; resourceGroup: 
 }
 
 export async function runDeployedCampaign(input: DeployedCampaignInput): Promise<DeployedCampaignResult> {
-  const { job, resourceGroup, repository } = campaignJob(input.environment);
+  const legacy = campaignJob(input.environment);
+  if ((input.jobName === undefined) !== (input.resourceGroup === undefined)) {
+    throw new Error("Pass both campaign job name and resource group for a fresh deployment");
+  }
+  const job = input.jobName ?? legacy.job;
+  const resourceGroup = input.resourceGroup ?? legacy.resourceGroup;
+  const repository = legacy.repository;
+  if (!/^[a-z](?!.*--)[a-z0-9-]{0,30}[a-z0-9]$/.test(job)) throw new Error("Invalid campaign job name");
+  if (!/^[A-Za-z0-9_.()-]{1,89}[A-Za-z0-9_()-]$/.test(resourceGroup)) throw new Error("Invalid campaign resource group");
   const scope = ["--resource-group", resourceGroup, "--subscription", input.subscriptionId];
   const sleep = input.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   const now = input.now ?? Date.now;

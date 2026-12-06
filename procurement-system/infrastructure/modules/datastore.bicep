@@ -4,16 +4,20 @@ targetScope = 'resourceGroup'
 @maxLength(2)
 param locations string[]
 param namePrefix string
+param serverNameOverrides string[] = []
+param failoverGroupNameOverride string = ''
 param privateEndpointSubnetIds string[]
 param virtualNetworkIds string[]
 param administratorPrincipalId string
 param tags object
 
 // The standby name is region-scoped so moving the standby region never collides with a server name held elsewhere.
-var secondaryServerName = '${namePrefix}-sby-${take(uniqueString(resourceGroup().id, locations[length(locations) - 1]), 6)}'
-var serverNames = [for (location, i) in locations: i == 0 ? '${namePrefix}-pri-${take(uniqueString(resourceGroup().id), 6)}' : secondaryServerName]
+var suffix = take(uniqueString(subscription().id, resourceGroup().id), 4)
+var serverNames = empty(serverNameOverrides) ? map(range(0, length(locations)), i => '${namePrefix}-${i == 0 ? 'pri' : 'sby'}-${suffix}') : serverNameOverrides
+// ARM still resolves the inactive single-region secondary, so it must never share the primary database's ID.
+var secondaryServerName = length(locations) > 1 ? serverNames[length(locations) - 1] : '${namePrefix}-sby-${suffix}'
 var databaseName = 'procurement'
-var failoverGroupName = '${namePrefix}-fog'
+var failoverGroupName = empty(failoverGroupNameOverride) ? '${namePrefix}-fog-${suffix}' : failoverGroupNameOverride
 
 // Native resources keep the Basic SKU and Entra-only administrator explicit; no SQL passwords exist.
 resource servers 'Microsoft.Sql/servers@2023-08-01' = [for (location, i) in locations: {
@@ -63,6 +67,7 @@ resource secondary 'Microsoft.Sql/servers/databases@2023-08-01' = if (length(loc
 
 resource failoverGroup 'Microsoft.Sql/servers/failoverGroups@2023-08-01' = if (length(locations) > 1) {
   name: '${serverNames[0]}/${failoverGroupName}'
+  tags: tags
   properties: {
     databases: [primary.id]
     partnerServers: [{ id: servers[length(locations) - 1].id }]
@@ -81,6 +86,7 @@ resource links 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2024-06-01
   parent: dns
   name: 'sql-${location}'
   location: 'global'
+  tags: tags
   properties: { registrationEnabled: false, virtualNetwork: { id: virtualNetworkIds[i] } }
 }]
 resource endpoints 'Microsoft.Network/privateEndpoints@2024-05-01' = [for (location, i) in locations: {

@@ -42,6 +42,10 @@ resource agent 'Microsoft.App/agents@2026-07-01' = {
     userAssignedIdentities: { '${identityId}': {} }
   }
   properties: {
+    defaultModel: {
+      name: 'Automatic'
+      provider: 'OpenAI'
+    }
     knowledgeGraphConfiguration: {
       identity: identityId
       managedResources: monitoredResourceGroupIds

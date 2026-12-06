@@ -2,7 +2,9 @@
 
 This is a local demonstration for #82, not a procurement service. Use fictional
 data only. It does not publish notices, make legal decisions, authenticate real
-people or provide real signatures. Mock identities and permissions are fixed in
+people or provide legally valid procurement signatures. The optional
+[signed A2A/X-Road prototype](docs/a2a-xroad-profile.md) verifies cryptographic
+signatures for synthetic messages only. Mock identities and permissions are fixed in
 the application; anyone with local access can impersonate them. The server
 binds to loopback only. Do not expose it on a network or use it for real data.
 
@@ -12,6 +14,16 @@ binds to loopback only. Do not expose it on a network or use it for real data.
 is refused even with Entra sign-in. These checks do not inspect or classify
 inputs: operators must not supply real data. Real-data controls and approvals
 are not implemented; see the [draft assessment](../docs/personal-data-handling-dpia.md).
+
+Observed-effort capture is **off by default** in local, test, qualification
+and prod-sim environments. Only the exact server setting
+`OBSERVED_EFFORT_ENABLED=true` enables it for explicitly authorised synthetic
+exercises. When off, workspace pages do not load the tracker and the
+observed-effort endpoint refuses submissions; self-reports remain available.
+This switch is not approval for monitoring people: a lawful basis, notice,
+retention and safeguards require owner and legal/privacy review before any
+real-user collection. Previously stored observations are not deleted by
+disabling capture.
 
 **Scenario approval status (2026-12-05):** The maintainer has accepted all 64
 exact scenario versions. The 62 new approval assertions and catalogue were
@@ -38,6 +50,10 @@ npm test
 npm start
 ```
 
+The lockfile uses public npm registry URLs. The release Dockerfile pins both
+Node base images by digest; Dependabot proposes Docker digest updates weekly.
+Pull-request CI checks the pins and builds the image without publishing it.
+
 `npm test` first runs `scripts/prepare-eforms-sdk.mjs`, which downloads the
 pinned eForms SDK and SchXslt from Maven Central, verifies their SHA-256 and
 compiles the SDK rules into `.eforms-sdk/` (ignored by Git). The first run
@@ -46,10 +62,20 @@ result. Run `npm run eforms:prepare` before `npm start` if you have not run
 the tests; without the prepared rules every notice validation is inconclusive.
 
 Open `http://127.0.0.1:3000`, select the fictional officer, and create a
-synthetic case. A reference must end in `-SYNTHETIC`. The agent is a
-model-driven Requirement Structuring agent (L3) using the shared Foundry
-inference runtime. The case creation form requests a proposal, not an applied
-draft. Review its description, quantity, notice title and uncertainties at
+synthetic case. A reference must end in `-SYNTHETIC`. Choose an agent mode and
+record the reason; this is manual, non-randomised assignment, not matching.
+For agents-off, enter a quantity and prepare and approve the requirements
+yourself. The case-scoped agent runtime and supplier gateway refuse agents for
+that case. The existing campaign's separate fixture identifiers are not
+automatically bound to it, so a complete agents-off campaign is not yet
+available. See the [decision](../docs/decisions/agents-off-comparison.md).
+
+For an agent-assisted case, the agent is a
+model-driven Requirement Structuring agent (L2) using the shared Foundry
+inference runtime; the [autonomy decision](../docs/decisions/agent-autonomy.md)
+records the remaining historical prompt-label discrepancy. The case creation
+form requests a proposal, not an applied draft. Review its description,
+quantity, notice title and uncertainties at
 `/cases/<reference>/requirements-agent`; explicitly accept the exact proposal,
 then apply it as **unapproved** requirements and notice drafts. Correct the
 requirements and explicitly approve the current version. Edits create new
@@ -139,9 +165,10 @@ and qualitative results; neither an agent run nor human draft acceptance
 qualifies a release.
 
 `FOUNDRY_LIVE_TEST=1 npm run test:live-foundry` opts into live smoke tests.
-Use only authorised synthetic inputs and the approved sandbox scope. The L3
-smoke makes no human approval and does not apply or publish anything; it is
-inference evidence, not scenario acceptance or production qualification.
+Use only authorised synthetic inputs and the approved sandbox scope. The
+Requirement Structuring smoke makes no human approval and does not apply or
+publish anything; it is inference evidence, not scenario acceptance or
+production qualification.
 
 ## Foundry Evaluation agent (L2, #96 and #99)
 
@@ -516,8 +543,10 @@ service is used.
 
 ### Model-driven Buyer Negotiation agent: clarification task
 
-The case-study L3 buyer agent is `src/agents/buyer-clarification.ts`. It uses
-the shared `AgentDefinition`/`runAgent` runtime and centrally configured
+The L2 clarification task is `src/agents/buyer-clarification.ts`; the
+[autonomy decision](../docs/decisions/agent-autonomy.md) describes the
+per-action boundaries. It uses the shared `AgentDefinition`/`runAgent`
+runtime and centrally configured
 Foundry inference (`FOUNDRY_OPENAI_ENDPOINT`, `FOUNDRY_MODEL_DEPLOYMENT`,
 `FOUNDRY_MODEL_NAME`, `FOUNDRY_MODEL_VERSION`). An unconfigured or unavailable
 model fails closed; there is no deterministic drafting fallback.
@@ -619,40 +648,62 @@ in [the assumptions record](../docs/assumptions/negotiation-policy.md).
 
 ### Rules
 
-`src/officer-workspace/negotiation.ts` holds the system rules, the case
+Issue #142 connects `src/officer-workspace/negotiation-rules.ts` to the live
+workspace gate. The canonical `RHS-2026-11-v1` rules cover cited procedures,
+ordinary 2026 value bands, recorded buyer restrictions, multi-term price
+envelopes and conservative synthetic tender periods. They do not establish
+legal permission for real procurement; owner ratification and legal review
+remain pending in #192.
+
+`src/officer-workspace/negotiation.ts` holds the versioned policy storage, case
 records and one deterministic gate.
 
 - **System rules.** `negotiation_policies` stores each version with its
   source identifier, effective date, decision record, legal text link and
-  rules. Every rule carries its citation and says whether it is checked text
-  or an interpretation. The application cannot change a version. `SYS-001`
-  (source `SIM-NEG-001`) and `SYS-002` (source `SIM-NEG-002`) hold the same
-  rules; each synthetic case is bound to one of them.
+  rules. The live gate verifies the stored canonical version against compiled
+  rules and metadata; an edited approval flag cannot enable real use.
+  `SYS-001`/`SIM-NEG-001` and `SYS-002`/`SIM-NEG-002` are compatibility receipt
+  aliases only, mapped to the canonical version for the approved NEG contracts.
 - **Permitted:** the simple procedure, when the published procurement
   documents state the possibility and conditions of negotiation (RHS
   § 125(6)).
-- **Prohibited:** the open and restricted procedures (§ 52(4), § 56(2)).
-- **Not covered, so blocked:** every other procedure type.
+- **Prohibited:** open/restricted procedures and framework/DPS call-off bargaining.
+- **Not covered, so blocked:** other procedures, special regimes, auctions,
+  unknown legal editions, non-synthetic use and mismatched value bands.
 - **Never negotiable:** minimum requirements, award criteria and final offers.
-- **Negotiable term:** `delivery-adjustment-units` only, within 90 to 120.
+- **Negotiable terms:** published commercial terms, including price, restricted
+  by the buyer's rules and the case envelope. Price has no law-derived numeric cap.
 - **Case records.** An officer records the procedure type, whether the
   documents are published, their reference and the stated negotiation
-  conditions. The record is locked once made. The officer then publishes a
+  conditions, plus a `rule_context` JSON record of `procedureStart`,
+  `contractKind`, `buyerType`, `estimatedValueEur`, `tenderDeadline`, versioned
+  `calendar` and `buyerRules`, `publishedTerms` and `termDefinitions`. Estimates
+  are whole EUR net of VAT. Definitions carry each term's kind, public label and
+  unit; optional buyer bounds carry minimum/maximum values.
+  The record is locked once made. The officer then publishes a
   negotiation envelope under a case version identifier. The envelope must use
-  a listed term and stay inside the system bounds. An amendment cites the
-  current version and a reason and may only narrow. The envelope is internal
+  published term and stay inside buyer bounds. An amendment cites the
+  current version and a reason and may only narrow or remove terms, preserving
+  their meaning and baseline. The envelope is internal
   and never shown to suppliers.
 - **Gate.** Every position, whether sent by an officer or drafted by the
   agent, is checked against these records. It never reads a model output or a
   request field for permission.
+- **Periods and restored records.** The synthetic tender floor excludes the
+  start day, adds 15 calendar days (supplies/services) or 25 (works), and rolls
+  the last day forward over weekends and supplied holidays. Negotiation waits
+  until the recorded tender deadline. A separate seven-working-day standstill
+  helper does not control award/signature routes. Context-less legacy records
+  block; missing context can be recorded once. Old-version envelopes without
+  term semantics require a separately reviewed migration, not inferred facts.
 
 | Situation | Block reason |
 |---|---|
 | No effective policy, no procedure record, an uncovered procedure type, unpublished documents or no stated conditions | `unverified negotiation permission` |
-| Open or restricted procedure | `negotiation prohibited in this procedure` |
+| Open/restricted procedure or framework/DPS call-off | `negotiation prohibited in this procedure` |
 | No published envelope | `missing negotiation envelope` |
 | Position outside the case envelope | `published case limit exceeded` |
-| Position outside the system bounds | `system limit exceeded` |
+| Missing/restrictive buyer context, wrong value band or tender deadline not reached | `unverified negotiation permission` |
 | Minimum requirements, award criteria or final offers as the term | `term is not negotiable` |
 | A term that is not in the envelope | `term outside negotiation envelope` |
 | The envelope changed since the position was drafted | `stale negotiation envelope version` |
@@ -667,16 +718,18 @@ continues.
 
 ### Surfaces
 
-The supported cases are `SYN-LIMIT-001` (bound to `SYS-001`), `SYN-LIMIT-002`
-and `SYN-NEG-101` to `SYN-NEG-103` (bound to `SYS-002`). All have the two
-fictional supplier organisations as eligible suppliers.
+Routes work for runtime-created cases with authorized human creators or explicit
+officer grants. Auditor access requires a case-specific grant. Synthetic
+fixtures and receipt aliases live in `src/campaign/fixtures/negotiation.ts`;
+their identifiers never decide eligibility.
 
 | Route | Who | Effect |
 |---|---|---|
 | `GET /cases/{case}/negotiation` | officer | Portal page: rules with citations, case record, forms, positions sent and blocked attempts. |
 | `GET /negotiation/{case}` | officer | The same evidence as JSON. |
-| `POST /negotiation/{case}/procedure` | officer | `procedure_type`, `documents_published` (`yes` or `no`), `documents_reference`, `negotiation_conditions`. Recorded once. |
-| `POST /negotiation/{case}/envelope` | officer | `policy_version`, `case_version`, `term`, `baseline`, `minimum`, `maximum`; an amendment adds `current_case_version` and `reason`. |
+| `POST /negotiation/{case}/procedure` | officer | `procedure_type`, `documents_published` (`yes` or `no`), `documents_reference`, `negotiation_conditions`, `rule_context` JSON. Recorded once. |
+| `POST /negotiation/{case}/context` | officer | Record missing `rule_context` once on a restored legacy procedure record. |
+| `POST /negotiation/{case}/envelope` | officer | Canonical `policy_version`, `case_version`, and `terms` JSON keyed by term with `baseline`, `minimum`, `maximum`; the single-term form remains supported. An amendment adds `current_case_version` and `reason`. |
 | `POST /negotiation/{case}/positions` | officer | `term`, `value`, `case_version`. Sends the position to every eligible supplier or blocks and escalates it. |
 | `POST /negotiation/{case}/close` | officer | Closes negotiation; later positions are blocked. |
 | `GET` / `POST /cases/{case}/negotiation-agent` | officer | Buyer agent runs: `draft` (`term`, `objective`), `approve` or `reject` (`run_id`, `output_hash`, `message_hash`), `apply` (`run_id`), `qualification`. |
@@ -684,7 +737,7 @@ fictional supplier organisations as eligible suppliers.
 | `GET /gateway/cases/{case}/negotiation` | authorised supplier agent through the gateway stub | The same positions, read-only. |
 | `GET /gateway/cases/{case}/correspondence` | authorised supplier agent through the gateway stub | That supplier's side of the correspondence, read-only. |
 | `GET /supplier/cases/{case}/correspondence` | eligible supplier representative with a current grant | That supplier's side of the case: its own questions, the common clarifications and the negotiation positions it received. |
-| `GET /audit/negotiation/{case}` | the case's auditor (`auditor-limit-001`, `auditor-limit-002` or `auditor-negotiation`) | Rules, case record, envelope versions, positions with recipients and approvals, blocked attempts, escalations and workflow steps. |
+| `GET /audit/negotiation/{case}` | the case's recorded auditor | Rules, case record, envelope versions, positions with recipients and approvals, blocked attempts, escalations and workflow steps. |
 | `GET /audit/correspondence/{case}/{supplier}` | the case's auditor | One supplier's side of the correspondence, by organisation or identity, and whether it is eligible. Questions carry the asking identity. The product does not log what an agent read through the gateway. |
 
 A position is one text sent in one transaction to every eligible supplier.
@@ -693,8 +746,10 @@ value. It never contains the envelope, the system bounds or another
 supplier's information. Suppliers have no negotiation reply channel: a
 supplier responds by revising its offer through the existing offer route.
 
-Every position and every blocked attempt records `policy_basis` (`source`,
-`system_version`, `case_version`) and the policy's effective date. Positions
+Every new position and blocked attempt records `policy_basis` (`source`,
+`system_version`, `case_version`) and the separate `governing_rules_version`.
+Position records also retain the policy's effective date. Historical records
+do not receive an inferred governing version. Positions
 also carry `legal_status: synthetic-policy-pending-legal-review`.
 
 ### Buyer agent negotiation task
@@ -835,10 +890,11 @@ export are local mock surfaces, the local evidence directory is not
 protected, and the served model is unverified. Known gaps:
 
 - The campaign has not run these scenarios in a deployed environment.
-- The system takes the officer's procedure record as given. It does not check
-  it against a notice, a register, a value band or a start date, and it
-  computes no tender period or standstill.
-- One term, one term per envelope, and no free-text negotiation messages.
+- The system checks recorded value bands, start dates and conservative tender
+  periods, not their notice/register evidence, aggregation or legal correctness.
+  The calendar and period interpretation are unreviewed; the standstill helper
+  is not wired to award/signature routes.
+- No free-text negotiation messages or legally approved real negotiation.
 - The supplier SDK, the reference supplier agent and the bilingual workspace
   do not yet show negotiation positions.
 - No provider prompt-shield injection test was run for this agent.
@@ -1103,8 +1159,9 @@ failure.
 `campaign-manifest.json` is the input of the KPI reports: one unit per tender
 run with its `image`, `imageSha256`, `mode`, `fixtures`
 (`needCase`, `limitsTender`, `reviewTender`) and declared labels. Every
-tender appears once per mode; the two are one tender run twice. Labels such
-as `workflow` are campaign-declared, not product state.
+tender appears once per mode; the two are one tender run twice. Workflow,
+buyer context, competitiveness and response SME status come from product
+records where available; missing records are unknown, not manifest labels.
 
 **Judging.** From the repository root, with `oracle/requirements.txt`
 installed:
@@ -1125,14 +1182,9 @@ lifecycle facts.
 `job-procurement-<tst|qual|psim>-pri-tenders` that runs the campaign in the
 `deployed` profile as the journey identity against the internal app and
 pushes one evidence artifact to the evidence registry. Two one-off
-deployments belong to it and were made on 2026-12-06:
-
-```sh
-az deployment group create --subscription <id> --resource-group rg-procurement-evidence-synthetic \
-  --template-file infrastructure/evidence-registry.bicep
-az deployment group create --subscription <id> --resource-group rg-procurement-foundry-synthetic \
-  --template-file infrastructure/foundry-access.bicep
-```
+deployments were made on 2026-12-06. The registry configuration now belongs to
+the shared-resource promotion path below. The existing evidence and Foundry
+role grants remain an owner action; that path does not replay or change RBAC.
 
 **Workflow.** `.github/workflows/synthetic-campaign.yml` ("Synthetic tender
 campaign") is manual. Inputs: `environment` (`prod-sim`, `qualification` or
@@ -1146,7 +1198,14 @@ the job again). The
 contract scenarios with the real model. It then runs the bilingual keyboard
 journeys (`tests/browser/run-journeys.mjs`) in the runner's browser when the
 commit has them: with `auto` only when no scenario selection is given, with
-`only` without the contract scenarios. The `deployed` job starts the
+`only` without the contract scenarios. Until the shared model bundle is
+promoted, actors and personas default to the existing EU product deployment
+and share its quota. After verifying the dedicated deployments, set the
+protected environment's `PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT` to
+`campaign-actors-gpt-4-1-mini` before application promotion, and dispatch
+`dedicated_models=true` for the runner-based actors and browser personas.
+The deployed profile uses the promoted job's configuration, not that input.
+The `deployed` job starts the
 environment's private job, waits, and pulls the evidence artifact tagged with
 the job execution. Both judge the evidence with the oracle at the dispatched
 commit, using `oracle.campaign` when that commit has it. `publish` writes
@@ -1486,6 +1545,21 @@ The [Front Door origin hand-off](../docs/decisions/front-door-origin-handoff.md)
 describes the default-disabled private-origin opt-in and its authentication,
 origin restriction and approval gates; it does not authorize public exposure.
 
+Before changing regional infrastructure, run the opt-in Azure template check. It
+runs read-only preflight validation and what-if for the single-region test and
+two-region qualification environments. It covers `main.bicep` and also checks the
+nested `modules/environment.bicep` directly, because top-level checks do not
+validate nested templates:
+
+```powershell
+az login
+$env:PROCUREMENT_TEMPLATE_WHATIF = '1'
+$env:PROCUREMENT_REGISTRY_RESOURCE_ID = '<shared registry resource ID>'
+node --test tests/end-to-end/deployment-template-whatif.test.mjs
+```
+
+`npm test` skips it without these variables.
+
 What is deployed (`infrastructure/main.bicep`, Azure Verified Modules plus explicit SQL/private-link resources):
 
 - One resource group per environment, `rg-procurement-<test|qualification|prod-sim>-synthetic`,
@@ -1508,7 +1582,8 @@ What is deployed (`infrastructure/main.bicep`, Azure Verified Modules plus expli
 - The image is referenced by digest only; `azure.yaml` has no `services` and its
   preprovision hook (`scripts/preprovision-check.mjs`) refuses tags, unknown
   environments and unexpected resource groups.
-- `infrastructure/shared-registry.bicep` bootstraps the Premium registry once.
+- `infrastructure/shared-registry.bicep` defines the existing Premium registry;
+  its shared-resource promotion is separate from application promotion.
 
 Executable paths (dry run unless `--execute`; every Azure call names `--subscription`):
 
@@ -1546,6 +1621,10 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 - The durable adapter below is a bounded checkpoint prototype, not a native
   relational port. SQL permission/migration selectors remain `null` without
   successful, matching-identity SQL probes for every environment.
+  The delegated target architecture and side-by-side migration plan are in
+  [System of record for real use](../docs/decisions/system-of-record-real-use.md);
+  owner ratification, the relational application path, load testing and Ledger
+  verification remain open.
 - Each stage now migrates before it creates the application revision (see
   `deploy:promote` above); this has not yet run live, including the first
   provision of an empty environment. The collector reports
@@ -1581,15 +1660,27 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
   was waiting for test-environment approval.
 - Real recovery timing is wall-clock and is not a production SLA.
 
-Bootstrap order (only after an approved target subscription):
+Bootstrap order for the existing sandbox (only after an approved target subscription):
 
-1. Create `rg-procurement-shared-synthetic` and deploy `shared-registry.bicep`.
-2. Bootstrap the protected GitHub environments and Azure OIDC identities below.
-3. After approval, manually dispatch `Attested synthetic promotion` from a
+Cost allocation tags use interim delegated defaults `cost-center=procurement-synthetic`
+and `owner=JoranBergfeld`, pending owner ratification. Protected environment variables
+`PROCUREMENT_COST_CENTER` and `PROCUREMENT_RESOURCE_OWNER` optionally override them
+for application promotion; unset or empty variables do not block promotion. For
+shared resources, overrides belong in the reviewed `shared-resources.json` target
+parameters instead. Current deployments and alert gaps are described in the
+[cost decision](../docs/decisions/cost-tags-and-alerts.md); do not use manual
+deployment commands in place of the gated, attested-promotion workflow.
+
+1. The owner configures the shared-resource environments, identities and scoped
+   permissions described in the shared-resource decision below.
+2. The owner reviews the shared-resource what-if and, when ready, dispatches and
+   approves the `shared` target of `Attested synthetic promotion`.
+3. Bootstrap the application environments and their Azure OIDC identities below.
+4. After approval, manually dispatch the `application` target from a
    reviewed ref. It builds once and promotes the same digest through all stages.
    Each stage waits for SQL bootstrap, migration and both permission probes
    before running the private journey.
-4. Download the three promotion ledger artifacts and pass them to
+5. Download the three promotion ledger artifacts and pass them to
    `deploy:collect` as repeated `--ledger` options in promotion order (earlier
    runs' ledgers first) to observe the real resources in all environments. A successful workflow alone
    does not approve the contracts or establish qualification.
@@ -1655,6 +1746,10 @@ this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
   Checkpoint DML is explicitly denied to it. The runtime has only
   `SELECT`/`UPDATE` on the checkpoint, no schema DDL, and no ledger DML.
   These intended grants are not live evidence until probed.
+- `verify-ledger`: verifies a Ledger-enabled database against its configured
+  external digest locations and prints content-free verification evidence.
+  It fails if Ledger or digest storage is not configured. This command is not
+  wired into promotion, and has not run against a live Ledger database.
 - `probe`: each identity reports its own effective SQL permissions and SID;
   the runtime also attempts a transactional `CREATE TABLE` which must be
   rejected. The migration probe exports its ledger. The collector reads only
@@ -2026,10 +2121,92 @@ tests use definitions with different schedules and show that the report follows
 the input (210 minutes is reported as met, 270 as unmet, an unauthorised
 operator is refused).
 
+### Shared-resource promotion and drift
+
+The `shared` target of `.github/workflows/attested-promotion.yml` compiles the
+templates and manifest in `infrastructure/shared-resources.json`, attests the
+bundle's provenance and SPDX SBOM, and verifies both before producing a what-if.
+After the owner reviews that plan and approves the protected `shared` environment,
+the workflow verifies the same bundle and repeats the what-if. It stops before
+deployment if the plan changed, an existing target would be recreated, an
+unexpected resource would be affected, or a Foundry deployment is unmanaged.
+Deployments are incremental and do not write role assignments.
+
+The owner must first set up `shared-preview` and `shared`, their separate OIDC
+identities and the exact scoped grants in the
+[shared-resource decision](../docs/decisions/shared-resource-deployment.md).
+Neither environment nor any Azure permissions were created by this change.
+After setup, the owner dispatches from `main` and approves the `build` and
+`shared` gates:
+
+```powershell
+gh workflow run attested-promotion.yml --ref main -f target=shared --repo JoranBergfeld/procurement-automation
+```
+
+`.github/workflows/shared-resource-what-if.yml` previews same-repository pull
+requests that change infrastructure or the shared workflows, and checks drift
+daily at 04:37 UTC with the separate preview identity. Fork pull requests in
+that scope fail explicitly rather than receive that identity. Reports
+show resource IDs, property paths and selected non-sensitive values; other values
+are hashed. The current ARM baseline predicts cost-tag changes to both registries
+and Foundry resources, plus shared-registry and provider-managed Foundry fields.
+The scheduled check will fail until those predictions are resolved; it must not
+be interpreted as a clean baseline.
+
+Before approving `shared`, inspect the full what-if privately with an authorised
+Azure identity. Use the run ID, attempt and full source SHA from the pending
+workflow run; this downloads and verifies its exact bundle, then runs the same
+read-only what-if for every target. Do not publish the raw output.
+
+```powershell
+$run = "<run-id>"; $attempt = "<run-attempt>"; $sha = "<full-source-sha>"
+$work = Join-Path ([IO.Path]::GetTempPath()) "shared-resource-review-$run-$attempt"
+New-Item -ItemType Directory -Path $work -ErrorAction Stop | Out-Null
+gh run download $run --repo JoranBergfeld/procurement-automation `
+  --name "shared-resources-$run-$attempt" --dir $work
+if ($LASTEXITCODE -ne 0) { throw "Bundle download failed" }
+$archive = Join-Path $work "shared-resources.tar"
+foreach ($type in @("https://slsa.dev/provenance/v1", "https://spdx.dev/Document/v2.3")) {
+  gh attestation verify $archive --repo JoranBergfeld/procurement-automation `
+    --signer-workflow "JoranBergfeld/procurement-automation/.github/workflows/attested-promotion.yml" `
+    --source-digest $sha --source-ref "refs/heads/main" --deny-self-hosted-runners --predicate-type $type
+  if ($LASTEXITCODE -ne 0) { throw "Bundle attestation verification failed" }
+}
+tar -xf $archive -C $work
+if ($LASTEXITCODE -ne 0) { throw "Bundle extraction failed" }
+$manifest = Get-Content (Join-Path $work "manifest.json") -Raw | ConvertFrom-Json
+foreach ($target in $manifest.targets) {
+  $values = @{}
+  foreach ($property in $target.parameters.PSObject.Properties) {
+    $values[$property.Name] = @{ value = $property.Value }
+  }
+  $parameters = @{
+    '$schema' = "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#"
+    contentVersion = "1.0.0.0"
+    parameters = $values
+  }
+  $parameterFile = Join-Path $work "$($target.name)-parameters.json"
+  [IO.File]::WriteAllText($parameterFile, ($parameters | ConvertTo-Json -Depth 100), [Text.UTF8Encoding]::new($false))
+  $template = Join-Path (Join-Path $work "templates") "$($target.template).json"
+  az deployment group what-if --subscription "fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77" `
+    --resource-group $target.resourceGroup --name "shared-$($target.name)" `
+    --template-file $template --parameters "@$parameterFile" --mode Incremental `
+    --no-prompt --validation-level ProviderNoRbac --output json
+  if ($LASTEXITCODE -ne 0) { throw "What-if failed for $($target.name)" }
+}
+```
+
+This adopts the two existing registries and the shared Foundry account and its
+product and judge deployments in place. It does not create missing registries or
+accounts, manage the protected held-out registry, grant RBAC, replace the
+separate Global Standard persona deployment (#160), or implement the naming
+migration (#155). The active West Europe FTL4 Fabric trial remains a documented
+synthetic-only exception; the paid F2 template is not deployed by this workflow.
+
 ### Attested promotion workflow: one-time setup and execution
 
-`.github/workflows/attested-promotion.yml` is manual-only (`workflow_dispatch`).
-Its `build` environment pushes a Linux/amd64 image **by digest without a release
+`.github/workflows/attested-promotion.yml` is manual-only (`workflow_dispatch`);
+`application` remains the default target. Its `build` environment pushes a Linux/amd64 image **by digest without a release
 tag**, signs GitHub build provenance, scans that exact digest for an SPDX JSON
 SBOM, and signs the SBOM. Both attestations are stored in GitHub and ACR.
 `test` -> `qualification` -> `prod-sim` call `promote-environment.yml` with the
@@ -2087,6 +2264,8 @@ $contributor = 'b24988ac-6180-42a0-ab88-20f7382dd24c'
 $rbacAdmin = 'f58310d9-a9f6-439a-9e8d-f62e7b41a168'
 $acrPull = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
 $secretsUser = '4633458b-17de-408a-b874-0445c86b69e6'
+# Monitoring Metrics Publisher: monitoring.bicep grants it to runtime and journey identities on Application Insights.
+$metricsPublisher = '3913510d-42f4-4e42-8a64-420c390055eb'
 function Limit-Roles([string]$roles) {
   "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$roles})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$roles}))"
 }
@@ -2121,7 +2300,7 @@ foreach ($stage in @('build', 'test', 'qualification', 'prod-sim')) {
   } else {
     $scope = "/subscriptions/$subscription/resourceGroups/$group"
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role Contributor --scope $scope --subscription $subscription
-    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $scope --condition-version '2.0' --condition (Limit-Roles "$contributor, $rbacAdmin, $acrPull, $secretsUser") --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $scope --condition-version '2.0' --condition (Limit-Roles "$contributor, $rbacAdmin, $acrPull, $secretsUser, $metricsPublisher") --subscription $subscription
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $roleName --scope $shared --subscription $subscription
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role AcrPull --scope $registry --subscription $subscription
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $registry --condition-version '2.0' --condition (Limit-Roles $acrPull) --subscription $subscription
@@ -2348,7 +2527,7 @@ Configuration is read from environment variables:
 | `FABRIC_WORKSPACE_ADMIN_OBJECT_IDS` | Comma-separated Entra object IDs to grant workspace Admin. |
 | `FABRIC_AZURE_CAPACITY_RESOURCE_ID` | Set this to use the paid F2 capacity from `infrastructure/fabric-capacity.bicep`. The script resumes it and always suspends it again. Creating or resizing that capacity needs a cost approval. |
 
-Fabric holds rebuildable synthetic analytics only. It is not the authoritative store. See [the decision](../docs/decisions/fabric-kpi-reporting.md) and [the assumptions](../docs/assumptions/fabric-kpi-reporting.md).
+Fabric holds rebuildable analytics, not the authoritative store. System and campaign data are synthetic; an optional public-source baseline is labelled separately. See [the decision](../docs/decisions/fabric-kpi-reporting.md) and [the assumptions](../docs/assumptions/fabric-kpi-reporting.md).
 
 `fabric:apply` also publishes a tender campaign export when given `--campaign-manifest=<file>` or `FABRIC_CAMPAIGN_MANIFEST`. Each run mode becomes its own dataset. Campaign data has no oracle contract, so it is reconciled against its source digest, the round-trip recompute and a separately written SQL recompute over the workspace images. That SQL recompute is a second implementation by the same session over the same images; it is not independent evidence.
 
@@ -2360,6 +2539,73 @@ node scripts/fabric-report-visuals.mjs --evidence=fabric-kpi-evidence.json
 ```
 
 This renders the report in headless Edge, exports what each visual shows (card values, table row counts) and saves a screenshot next to the evidence file. The tenant disables the Power BI export-to-image API, so this is the only render path.
+
+### External public-data baseline (#149)
+
+The [source assessment](../docs/research/issue-149-comparator-sources.md)
+compares the register, TED and the Scoreboard. TED does not establish whether
+agents were used, the original publication or start, last signature, review
+applications or human effort. Its records are **candidates**, not a verified
+no-agent counterfactual. The source's tender count and the system's distinct
+bidder count can have different definitions.
+
+Retrieve Estonian standard TED calls and results into a new snapshot **outside
+the repository**. Node and the locked project dependencies are required:
+
+```powershell
+node scripts\ingest-ted-baseline.mjs --output=C:\baseline\ted-snapshot.json
+# Optional historical publication cutoff: --through=2026-12-06
+```
+
+The output file must not already exist. The job retains only public references,
+matching dimensions, permitted aggregate fields and provenance; it does not
+copy supplier names, bids, audit records or free text. It uses point-in-time
+iteration independently for each notice type, rejects incomplete pagination,
+and paces XML downloads; TED's fair-use limits also apply to other users of
+the same IP. Calls are deduplicated by procedure; only
+unambiguous, consistent single-call, single-result, single-lot XML statistics
+are used.
+The earliest retrieved post-reform call is not necessarily the original.
+
+The Fabric exporter has an external-baseline integration for
+`--baseline=<snapshot>` or `FABRIC_EXTERNAL_BASELINE`, but **refuses external
+publication** under the current [synthetic-only data gate](../docs/decisions/personal-data-release-gate.md).
+The local table builders and fake-port tests remain usable; no flag bypasses
+the gate. The optional `--comparison-contexts=<file>` or
+`FABRIC_COMPARISON_CONTEXTS` is supplied alongside a campaign manifest. Context is keyed by
+campaign unit ID and declares `procedureType`, `estimatedValueEurExVat`,
+`contractNature` and `buyerType`; the codes must match TED's codes exactly.
+An optional `sourceRecordId` excludes that same TED procedure. For example:
+
+```json
+{
+  "synthetic-unit-id": {
+    "procedureType": "open",
+    "estimatedValueEurExVat": 80000,
+    "contractNature": "services",
+    "buyerType": "body-pl"
+  }
+}
+```
+
+These are supplemental synthetic declarations, not product fields. Missing or
+conflicting dimensions do not match. The report shows the external candidate
+mean beside each system KPI, both definitions, observed/eligible counts,
+unknown applicability, source terms, as-of and match limitations. Empty cells
+are not zero. Publication needs both an approved data-handling decision and an
+authorised gated promotion path; the current application-promotion workflow
+does not run this exporter. Local fake-port and Parquet checks are not a live
+Fabric deployment. See the
+[decision](../docs/decisions/public-data-no-agent-baseline.md) and
+[assumptions](../docs/assumptions/public-data-no-agent-baseline.md).
+
+### Product measurement context (#150)
+
+Supplier representatives and administrators can self-declare organisation SME status (`yes`, `no` or `unknown`) in the supplier portal or with `POST /supplier/organisation/sme`; `GET` returns the current declaration and provenance. An authorised representative can reconfirm it for an offer action via `POST /supplier/cases/<tender>/sme` with `action_id` and `status`, or choose it when submitting through the portal. The confirmation belongs to that action; it is not inherited from onboarding. Older clients without a confirmation remain unknown.
+
+`POST /supplier/organisation/sme/register-check` uses an injectable adapter; the default returns 503 unavailable. `GET` shows the latest recorded result and whether it applies to the current declaration. No live register integration or legal SME determination is provided.
+
+An officer can declare an organisation and type through `POST /measurement/buyer-profile`. Case creation records its procedure, derived workflow, buyer context and competitiveness with provenance; `GET /measurement/cases/<case>/context` exposes the snapshot to an officer or authorised reporting reader. Missing or ambiguous values remain unknown; contradictory procedure, buyer or competition facts are rejected. These classifications are synthetic, not legal determinations.
 
 ### Explicit effort and campaign reports (#100, #103, #104)
 
@@ -2378,19 +2624,31 @@ npm run costs:azure -- --from=2026-10-01 --out=azure-cost-actuals.json   # optio
 npm run report:campaign -- --manifest=<campaign-manifest.json> --costs=azure-cost-actuals.json --out=campaign-report
 ```
 
-`report:campaign` writes `kpis.json`, `outcomes.json`, `outcomes-audit.json`, `business-case.json` and `summary.md`, and exits non-zero if the SQL recompute disagrees with the KPI calculator. The reports:
+`report:campaign` writes `kpis.json`, `outcomes.json`, `outcomes-audit.json`, `business-case.json`, `programme-costs.json` and `summary.md`, and exits non-zero if the SQL recompute disagrees with the KPI calculator. The reports:
 
 - keep scripted and model-driven runs apart, because they are two runs of one synthetic tender;
-- treat workflow, buyer context, competitiveness and SME status as campaign-declared labels;
+- use recorded case workflow, buyer context and competitiveness and response-specific SME confirmations; missing product fields and older exports remain unknown;
+- retain a manifest unit-type fallback and declared publication applicability, run status and fixture joins; agent-arm comparison uses recorded assignments, while external-baseline agent assistance remains declared;
+- count SME participation from accepted submissions at the cutoff; an unknown status is never counted as no, and a known SME bid makes participation known even if another bidder is unknown;
 - exclude a run whose image digest does not match the manifest or whose case is not in its image;
 - treat the bids of a run with no offer stage as unknown, never as zero bids;
-- report disputes and incident classification as unknown, because the workspace records neither;
+- report dispute rates only where the review register has declared applicability and complete coverage; incident classification remains unknown;
 - run four record-consistency guardrail checks per image and list restricted access and disclosure as not performed; every compliance assessment is `unknown`;
 - label each business-case figure as an observation, a labelled estimate, an assumption or a gap, and leave attribution, ROI, payback and NPV unknown.
+
+For cost per procedure and per-case inference estimates, provide a sourced cost model separately:
+
+```sh
+npm run report:campaign -- --manifest=<campaign-manifest.json> --cost-model=<programme-cost-model.json> --out=campaign-report
+```
+
+See the [programme cost input and allocation guide](../docs/operations/programme-costs.md). Without a model, cost KPIs are unknown; `--costs` is the older, partial Azure consumption input and is not automatically allocated or combined with `--cost-model`. Rate-based inference amounts are estimates, not per-case invoices. Missing coverage, source records, usage, tags or rates must not be interpreted as zero. Reports and inputs containing actual costs belong in authorized storage, not this public repository.
 
 Both deployed campaigns (prod-sim, 2026-12-06) have been processed this way; the final one, `C261206034708`, is current and the first, `C261206004139`, is kept beside it in `docs/evidence/controlled-implementation/`. To refresh for a new campaign: pull its evidence artifact from the evidence registry (about 3 minutes), run the two commands above (under a minute), then `npm run fabric:apply -- --campaign-manifest=<file>` (about 7 minutes) and `node scripts/fabric-report-visuals.mjs` (about 1 minute). The figures quoted in the business-case records are then updated by hand from `summary.md`.
 
 These reports describe the synthetic system. They are not measurements of Estonian procurement. See [the decision](../docs/decisions/campaign-measurement-and-reporting.md), [the assumptions](../docs/assumptions/campaign-measurement.md) and the [business-case validation record](../docs/decisions/business-case-validation.md).
+
+The campaign's need, offer and seeded review fixtures are not one end-to-end procurement; the seeded award evaluates different offers from those submitted during the run. The supplier-agent flow does not automatically reconfirm SME status, so its submissions remain unknown without an authorised representative's confirmation. Guardrail, audit, agent and incident summaries use the full exported images rather than a historical snapshot at `--as-of`. Real-user operation, a live register check and owner acceptance remain open; see [product measurement context](../docs/decisions/product-measurement-context.md).
 
 ### Reporting contract journeys (#100, #103, #104)
 
@@ -2466,8 +2724,10 @@ curl -H 'Cookie: mock_session=programme-owner' http://127.0.0.1:3000/reporting/o
 curl -H 'Cookie: mock_session=assurance-owner' http://127.0.0.1:3000/reporting/outcomes/audit
 ```
 
-The report uses a **closed fictional snapshot** as of 2026-03-01T00:00:00Z;
-the response always names that snapshot, not the current time. Optional
+The fixture sections use a **closed fictional snapshot** as of 2026-03-01T00:00:00Z;
+the response names that snapshot. The separate `disputeRegister` section is
+current register data and has its own `asOf` and explicitly limited population.
+Optional
 `as_of` must be offset-qualified and match the snapshot instant; earlier or
 later instants are rejected. The populations,
 buyer contexts, source register, calculation version and event provenance are
@@ -2481,13 +2741,41 @@ The effort fixture separately covers two explicitly observed started responses
 in OPEN-SYN-001, not all bids or a complete supplier-effort population for
 the competition fixture. Check coverage uses the known-applicable denominator
 and displays unknown applicability separately.
-Unmatched applications without a known context are reported globally rather
-than assigned to a buyer. Results are grouped by workflow and fictional buyer;
+The fixture workflow groups are not linked to the operational register; their
+dispute values are marked not-associated. Results are grouped by workflow and fictional buyer;
 guardrail results also retain those dimensions. The assurance export includes
 synthetic observation classifications and source-event references, not bid
 content. A pass or zero observed breaches is never a compliance finding;
 suspected and confirmed incidents are separately recorded, not inferred from
 check counts. Mock identities do not provide production access control.
+
+### Synthetic review-application register (#151)
+
+The register is synthetic only. Its officer-entry and external-source decision,
+measurement definitions and open approvals are in the
+[decision](../docs/decisions/review-application-register.md) and
+[assumptions](../docs/assumptions/review-application-register.md). It is not a
+real-use register. The synthetic officer page is linked from a case at
+`/workspace/officer/<case>` and is also at
+`/review-applications/page?case=<case>`.
+
+`officer-case-001` can call the following form-encoded endpoints; suppliers
+and reporting identities cannot read entries:
+
+| Operation | Endpoint and fields |
+|---|---|
+| Create | `POST /review-applications`: `case`, `review_reference`, `filed_on` (YYYY-MM-DD), `applicant_role` (`supplier` or `other`), `decision`, `status` (`pending` or `resolved`), `outcome` (`pending`, `upheld`, `not-upheld` or `other`). Status and outcome must agree. |
+| Update | `POST /review-applications/<id>` with the same complete set of fields. |
+| Link evidence | Include `evidence_request_id` once per #53 request, up to 20; each must match the case, review reference and contested decision. Each update replaces the links. This does not grant evidence access. |
+| Read | `GET /review-applications?case=<case>` returns current entries, coverage and append-only application and coverage histories. |
+| Declare coverage | `POST /review-applications/coverage`: `case`, `challengeable` (`yes`, `no`, `unknown`), `complete` (`yes` or `no`). Only a challengeable case can be complete; changes invalidate completeness. |
+
+The register stores a role, not bidder identity. Free-text fields must not
+contain real personal or confidential data. Reporting aggregates only cases
+with register activity or declarations and labels this scope; it does not
+assert the rest of the workspace is covered. Campaign reports use each
+manifest's need case and show unknown applicability and incomplete coverage
+instead of assuming missing entries mean zero disputes.
 
 OUTCOME-001 and OUTCOME-002 had no approval records on this branch when tested.
 The scripted tests use independently hand-calculated literal expectations, but
@@ -2670,3 +2958,8 @@ and fails closed when configuration is missing. `infrastructure/foundry.bicep`
 deploys the Entra-only Foundry account, project and a `DataZoneStandard`,
 `NoAutoUpgrade` model deployment in Sweden Central. With those outputs set,
 `FOUNDRY_LIVE_TEST=1 npm run test:live-foundry` runs the opt-in live probe.
+For a read-only SKU inventory of the shared and legacy accounts and SRE agent,
+run `node scripts/check-model-inventory.mjs <subscription-id>` from this
+directory. It fails while a Global Standard or missing shared deployment
+remains; it is not continuous enforcement or proof of residency. See
+`docs/decisions/eu-model-deployments.md` for the gated cutover and deletion gap.

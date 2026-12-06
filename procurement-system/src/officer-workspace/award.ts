@@ -7,6 +7,7 @@ import { REVIEW_TENDERS, reviewTenderGroup, tenderRoute, type ReviewTender } fro
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { evaluationComparisonAgent, type ComparisonInput, type ComparisonRationale } from "../agent-runtime/evaluation.ts";
 import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun } from "../agent-runtime/runtime.ts";
+import { effortPrompt, effortSubmissionScript, observedEffortTracking } from "./effort.ts";
 
 type Row = Record<string, any>;
 
@@ -103,8 +104,17 @@ function portal(db: DatabaseSync, tender: ReviewTender, review: Row): string {
   const awards = (db.prepare("SELECT * FROM award_decisions WHERE tender_id = ? ORDER BY id").all(caseId) as Row[]).map((a) =>
     `<p>Award ${escape(a.award_id)} — ${escape(a.supplier_org)} — ${escape(a.reason)}</p>
     <form method="post" action="${prefix}/sign"><input type="hidden" name="award_id" value="${escape(a.award_id)}"><button>Simulate-sign this exact version</button></form>`).join("");
+  const signed = db.prepare(`SELECT d.award_id FROM award_decisions d JOIN award_signatures s ON s.award_id = d.award_id
+    WHERE d.tender_id = ? ORDER BY d.id DESC LIMIT 1`).get(caseId);
+  const complete = db.prepare("SELECT 1 FROM effort_completeness WHERE case_reference = ? AND subject = 'buyer'").get(caseId);
+  const effortSurvey = signed && !complete ? effortPrompt(caseId, "buyer", "case-close", {
+    title: "Buyer effort self-report", question: "How much time did you spend on this case?",
+    hours: "Hours", submit: "Save self-report", saved: "Thank you. The self-report was saved.",
+    failed: "The self-report was not saved.",
+  }) : "";
   return `${header}<p>Published criteria: ${escape(inputs.published_criteria)}</p><p>Published award rubric: ${escape(inputs.rubric?.rubric_text ?? "unavailable")}</p>${offers}
-    ${button(`${prefix}/comparison`, "Generate comparison")}${comparison}${evaluationPanels(db, caseId, prefix)}<h2>Decision history</h2>${awards}`;
+    ${button(`${prefix}/comparison`, "Generate comparison")}${comparison}${evaluationPanels(db, caseId, prefix)}
+    <h2>Decision history</h2>${awards}${effortSurvey}`;
 }
 
 export function initAward(db: DatabaseSync): void {
@@ -272,7 +282,10 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
   let review = reviewState(db, caseId);
   if (req.method === "GET" && !audit && url.pathname === `${prefix}/portal`) {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-    res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Synthetic award</title></head><body>${portal(db, tender, review)}</body></html>`); return true;
+    const content = portal(db, tender, review);
+    const surveyScript = content.includes("data-effort-prompt") ? effortSubmissionScript : "";
+    res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Synthetic award</title></head><body>
+      ${content}${observedEffortTracking(caseId, "award-review")}${surveyScript}</body></html>`); return true;
   }
   if (audit && req.method === "GET") { json(res, 200, awardState(db, tender)); return true; }
   if (!review.opening_authorized) { json(res, 409, { status: "sealed" }); return true; }
