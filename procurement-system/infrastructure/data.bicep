@@ -52,9 +52,9 @@ param frontDoorId string = ''
 param evidenceRegistryLoginServer string = ''
 
 param foundryOpenAiEndpoint string = ''
-param foundryModelDeployment string = 'gpt-4.1-mini'
-param foundryModelName string = 'gpt-4.1-mini'
-param foundryModelVersion string = '2025-04-14'
+param foundryModelDeployment string = 'gpt-5.4-mini'
+param foundryModelName string = 'gpt-5.4-mini'
+param foundryModelVersion string = '2026-03-17'
 
 @description('datastore provisions SQL, the identities and the storage jobs so the release can migrate the schema before any revision of it exists; application then deploys the officer workspace.')
 @allowed(['datastore', 'application'])

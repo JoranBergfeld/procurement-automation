@@ -89,15 +89,22 @@ const attempt = async (base, actionId) => (await audit(base)).submissions.find((
 const offerExchanges = async (base) => (await (await request(base, "/gateway/message-log/agent-amber-pine-01", "gateway-log-auditor")).json())
   .exchanges.filter((exchange) => exchange.method === "POST");
 const currentOffer = async (base) => (await audit(base)).offers.find((o) => o.supplier_organisation === "org-amber-pine" && o.current)?.offer_version;
+// Waits until a held action's own commit is recorded, however long the request takes to reach the product under load.
+async function committedPending(base, actionId) {
+  for (const started = Date.now(); Date.now() - started < 60_000; await sleep(50)) {
+    const found = await attempt(base, actionId);
+    if (found) return found;
+  }
+  assert.fail(`${actionId} was never recorded`);
+}
 
 test("a revision is acknowledged only after the geo-secondary holds its committed checkpoint", async () => {
   await environment(async ({ base, datastore }) => {
     datastore.holdReplication();
     let released = false;
     const pending = submit(base, "GEO-A1").then((response) => { released = true; return response; });
-    await sleep(150);
+    const waiting = await committedPending(base, "GEO-A1");
     assert.equal(released, false, "no response is released while the secondary lacks the commit");
-    const waiting = await attempt(base, "GEO-A1");
     assert.equal(waiting.status, "pending-confirmation");
     assert.equal(waiting.accepted, false);
     assert.equal(waiting.acknowledged, false);
@@ -118,7 +125,8 @@ test("a revision is acknowledged only after the geo-secondary holds its committe
     assert.ok(recorded.confirmation.secondary_version >= recorded.confirmation.checkpoint_version,
       "the receipt names the committed checkpoint version the secondary held");
     assert.equal(recorded.protected_evidence.integrity, "verified");
-  });
+    // The production timeout: replication is resumed by the test, never by the clock, however slow the host is.
+  }, { timeoutMs: 30_000 });
 });
 
 test("a confirmation timeout fails the action for good, and only a separately identified retry can be accepted", async () => {
@@ -176,11 +184,14 @@ test("the deadline snapshot waits for a pre-deadline action whose confirmation a
   await environment(async ({ base, datastore, store }) => {
     const snapshot = async () => (await request(base, `/officer/cases/${caseId}/deadline-snapshot`, "officer-case-001")).json();
     assert.equal((await snapshot()).reason, "deadline-not-reached");
-    const deadline = new Date(Date.now() + 1500).toISOString();
-    await store.run((db) => { db.prepare("UPDATE offer_tenders SET deadline_at = ? WHERE tender_id = ?").run(deadline, caseId); });
     datastore.holdReplication();
     const pending = submit(base, "GEO-A1");
-    await sleep(1700);
+    // The deadline falls between the action's primary commit and its confirmation. It is placed once the commit is
+    // observed, so a slow host cannot push the commit itself past a deadline fixed in advance.
+    assert.equal((await committedPending(base, "GEO-A1")).status, "pending-confirmation");
+    const deadline = new Date(Date.now() + 100).toISOString();
+    await store.run((db) => { db.prepare("UPDATE offer_tenders SET deadline_at = ? WHERE tender_id = ?").run(deadline, caseId); });
+    while (new Date().toISOString() <= deadline) await sleep(50);
 
     const atDeadline = await snapshot();
     assert.equal(atDeadline.snapshot_final, false);
@@ -202,7 +213,7 @@ test("the deadline snapshot waits for a pre-deadline action whose confirmation a
 
     const late = await submit(base, "GEO-A2");
     assert.equal((await late.json()).status, "blocked", "a new action after the deadline is not accepted");
-  }, { timeoutMs: 10_000 });
+  }, { timeoutMs: 30_000 });
 });
 
 test("neither a simulation header nor a datastore without a secondary receipt can produce an acknowledgement", async () => {

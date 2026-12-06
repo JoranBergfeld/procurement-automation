@@ -41,9 +41,9 @@ param frontDoorOriginMode string = 'disabled'
 param frontDoorId string = ''
 
 param foundryOpenAiEndpoint string = ''
-param foundryModelDeployment string = 'gpt-4.1-mini'
-param foundryModelName string = 'gpt-4.1-mini'
-param foundryModelVersion string = '2025-04-14'
+param foundryModelDeployment string = 'gpt-5.4-mini'
+param foundryModelName string = 'gpt-5.4-mini'
+param foundryModelVersion string = '2026-03-17'
 param campaignModelDeployment string = foundryModelDeployment
 param campaignModelName string = foundryModelName
 param campaignModelVersion string = foundryModelVersion
