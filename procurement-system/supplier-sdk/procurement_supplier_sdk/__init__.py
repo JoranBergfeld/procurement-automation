@@ -8,6 +8,8 @@ from urllib.parse import urlencode
 
 __version__ = "0.1.0"
 SUPPORTED_INTERFACE_VERSIONS = ("v1",)
+# What the client tells the gateway about itself. It is a self-declaration: the gateway records it and cannot verify it.
+CLIENT_NAME = "synthetic-procurement-supplier-sdk"
 
 
 class GatewayError(Exception):
@@ -18,7 +20,7 @@ class GatewayError(Exception):
 
 class SupplierClient:
     def __init__(self, base_url: str, agent_token: str, member_token: str,
-                 *, interface_version: str = "v1", timeout: float = 5):
+                 *, interface_version: str = "v1", timeout: float = 5, workspace: str | None = None):
         if interface_version not in SUPPORTED_INTERFACE_VERSIONS:
             raise ValueError("Unsupported supplier interface version")
         url = urlsplit(base_url)
@@ -34,18 +36,30 @@ class SupplierClient:
         self._port = url.port or 80
         self._agent_token = agent_token
         self._member_token = member_token
+        if workspace is not None and not re.fullmatch(r"TENDER-[A-Z0-9]+(?:-[A-Z0-9]+){0,8}-SYNTHETIC", workspace):
+            raise ValueError("Invalid synthetic tender workspace")
         self._version = interface_version
         self._timeout = timeout
+        self._workspace = workspace
+
+    def _headers(self, extra: dict | None = None) -> dict:
+        headers = {
+            "Authorization": f"Bearer {self._agent_token}",
+            "X-Mock-Xroad-Token": self._member_token,
+            "X-Supplier-Sdk": f"{CLIENT_NAME}/{__version__}",
+            "X-Supplier-Interface": self._version,
+        }
+        if self._workspace:
+            headers["X-Synthetic-Tender-Workspace"] = self._workspace
+        headers.update(extra or {})
+        return headers
 
     def read_tender(self, tender_id: str) -> str:
         if not re.fullmatch(r"[A-Za-z0-9-]+", tender_id):
             raise ValueError("Invalid tender identifier")
         conn = http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
         try:
-            conn.request("GET", f"/gateway/{self._version}/cases/{tender_id}", headers={
-                "Authorization": f"Bearer {self._agent_token}",
-                "X-Mock-Xroad-Token": self._member_token,
-            })
+            conn.request("GET", f"/gateway/{self._version}/cases/{tender_id}", headers=self._headers())
             response = conn.getresponse()
             body = response.read()
             if response.status != 200:
@@ -60,10 +74,7 @@ class SupplierClient:
             raise ValueError("Invalid tender identifier")
         conn = http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
         try:
-            conn.request("GET", f"/gateway/{self._version}/cases/{tender_id}/record", headers={
-                "Authorization": f"Bearer {self._agent_token}",
-                "X-Mock-Xroad-Token": self._member_token,
-            })
+            conn.request("GET", f"/gateway/{self._version}/cases/{tender_id}/record", headers=self._headers())
             response = conn.getresponse()
             body = response.read()
             if response.status != 200:
@@ -139,12 +150,7 @@ class SupplierClient:
 
     def _json(self, method: str, path: str, values: dict | None = None) -> dict:
         conn = http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
-        headers = {
-            "Authorization": f"Bearer {self._agent_token}",
-            "X-Mock-Xroad-Token": self._member_token,
-        }
-        if values is not None:
-            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        headers = self._headers({"Content-Type": "application/x-www-form-urlencoded"} if values is not None else None)
         try:
             conn.request(method, f"/gateway/{self._version}{path}",
                          body=urlencode(values) if values is not None else None, headers=headers)
@@ -158,11 +164,7 @@ class SupplierClient:
 
     def _offer_action(self, tender_id: str, values: dict, simulated_confirmation: str | None) -> dict:
         conn = http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
-        headers = {
-            "Authorization": f"Bearer {self._agent_token}",
-            "X-Mock-Xroad-Token": self._member_token,
-            "Content-Type": "application/x-www-form-urlencoded",
-        }
+        headers = self._headers({"Content-Type": "application/x-www-form-urlencoded"})
         if simulated_confirmation is not None:
             headers["X-Synthetic-Secondary-Confirmation"] = simulated_confirmation
         body = urlencode(values)
