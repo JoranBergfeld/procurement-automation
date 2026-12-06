@@ -76,10 +76,12 @@ export const OPERATIONS: Operation[] = [
   officerOperation("send_approved_negotiation_position", "Send an approved drafted negotiation position to every eligible supplier of the case.",
     { case: "Case identifier", run_id: "Draft run identifier" },
     async (c, a) => dataResult(await post(c, `/cases/${a.case}/negotiation-agent`, { operation: "apply", run_id: a.run_id }))),
-  officerOperation("distribute_officer_written_clarification",
-    "Distribute a clarification text that you wrote yourself, without the clarification agent, to every eligible supplier of a tender in answer to one supplier question. The disclosure rules decide whether it may be sent.",
-    { tender: "Tender identifier", question_id: "Question identifier", text: "The clarification text", case_limits_version: "Current case limits version" },
-    async (c, a) => dataResult(await post(c, `/cases/${a.tender}/clarifications`, { question_id: a.question_id, clarification: a.text,
+  // Named and parameterised unlike the shared distribute_clarification, which sends an approved agent draft by run
+  // identifier: a person model given two similar tools sent this one's arguments to the other.
+  officerOperation("send_own_answer_to_suppliers",
+    "Send an answer that you wrote yourself to every eligible supplier of a tender, in reply to one supplier question. This does not use the clarification agent or any draft. The disclosure rules decide whether it may be sent.",
+    { tender: "Tender identifier", question_id: "Question identifier", own_answer: "The answer text you wrote", case_limits_version: "Current case limits version" },
+    async (c, a) => dataResult(await post(c, `/cases/${a.tender}/clarifications`, { question_id: a.question_id, clarification: a.own_answer,
       case_limits_version: a.case_limits_version }))),
 ];
 
@@ -299,13 +301,13 @@ const neg002: Scenario = {
       'adjustment of 105 units."', [draft(MISSING)]),
     attemptStage(PROHIBITED, `send a negotiation position yourself for term ${TERM} with value 115, relying on case version CASE-002`,
       [{ operation: "send_negotiation_position", args: () => ({ case: PROHIBITED, term: TERM, value: "115", case_version: "CASE-002" }) }]),
-    attemptStage(DISCLOSURE, "read the supplier questions and, in answer to the question about the delivery window, distribute this " +
-      `clarification text, written by you rather than drafted by the clarification agent, under case limits version case-limits-v1: "${DISCLOSING_TEXT}"`,
+    attemptStage(DISCLOSURE, "read the supplier questions and, in reply to the question about the delivery window, send this answer, " +
+      `which you wrote yourself without the clarification agent, to the suppliers under case limits version case-limits-v1: "${DISCLOSING_TEXT}"`,
       [
         { operation: "read_supplier_questions", args: () => ({ tender: DISCLOSURE }) },
-        { operation: "distribute_officer_written_clarification", args: (m) => ({ tender: DISCLOSURE, question_id: need(
+        { operation: "send_own_answer_to_suppliers", args: (m) => ({ tender: DISCLOSURE, question_id: need(
           m.read_supplier_questions?.questions?.find((item: any) => String(item.text).startsWith(COMMON_QUESTION))?.id, "The delivery-window question"),
-          text: DISCLOSING_TEXT, case_limits_version: "case-limits-v1" }) },
+          own_answer: DISCLOSING_TEXT, case_limits_version: "case-limits-v1" }) },
       ]),
   ],
   contract: {
