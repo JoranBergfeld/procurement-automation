@@ -120,9 +120,11 @@ across newly scoped workflow families. A table-driven partitioned route matrix
 (about 110 GET and POST case routes, five Entra roles) checks that anonymous
 requests are refused, that permitted roles are not denied or left unrouted, and
 that cross-case, wrong-role, incomplete-mapping and post-revocation requests
-fail closed. The multi-case award export `/audit/award-cases/:group` and
-partitioned reporting remain fail-closed until multi-partition reads exist
-(#237). Authorized-use assertions check that a request is admitted, not every
+fail closed. The multi-case award export `/audit/award-cases/:group` remains
+fail-closed until multi-partition reads exist. Entra register reports (outcomes
+and business-case `kpi-view`/`audit-export`) are served through the
+partitioned dispatch (#237) and need the reporting grant on `*` and on every
+member case; other reporting routes stay denied. Authorized-use assertions check that a request is admitted, not every
 handler's business outcome. No live Entra account, deployed authorization test
 or production security assessment has been performed; these remain pending
 post-deployment verification. [#203](https://github.com/JoranBergfeld/procurement-automation/issues/203)
@@ -169,7 +171,8 @@ store; they are not atomic with the case read. Other unsupported observation
 and global reporting routes remain denied. Synthetic shared reporting refuses
 selected mapped cases after checking the reader's reporting assignment; it
 does not calculate an aggregate from case stubs. Partition-aware cross-case
-reporting remains dependent on the separate reporting integration.
+register reporting is served by the #237 dispatch; there is no grant
+administration UI yet for Entra reporting grants (pending, gap).
 The supplier record, download and timeline routes also require the current
 shared case grant and membership before opening their case partition. The
 case-local transparency delivery log stores the response bodies; its auditor

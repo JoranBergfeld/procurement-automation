@@ -1,11 +1,14 @@
 import type { Actor, Operation } from "../operations.ts";
 import { dataResult } from "../operations.ts";
 import { DONE, type PortalObservation, type Scenario } from "../scenario.ts";
+import { projectContractView, type ProjectionId, type Surface } from "../reporting-projections.ts";
 
 // Journeys of the reporting contracts KPI-001/002, OUTCOME-001/002 and VALUE-001/002 (tickets #100, #103, #104).
 // KPI journeys declare effort through the workspace; the outcome and business-case journeys inspect reports over
 // planted synthetic registers, as those contracts describe. Observations are read by the assurance owner, who never acts.
 const OBSERVER = "assurance-owner";
+// The outcome and guardrail registers OUTCOME-001 and OUTCOME-002 both read.
+const OUTCOME_REGISTERS = "synthetic-outcome-registers";
 const officer: Actor = { role: "officer", identity: "officer-case-001" };
 const supplier: Actor = { role: "supplier-representative", identity: "supplier-amber-pine", organisation: "org-amber-pine" };
 const owner: Actor = { role: "programme-owner", identity: "programme-owner" };
@@ -35,31 +38,35 @@ export const OPERATIONS: Operation[] = [
     run: async (context, args) => dataResult(await effort(context, context.actor.organisation ?? "", args)) },
   { name: "read_outcomes_report", role: "programme-owner", parameters: {},
     description: "Read the synthetic procurement outcomes and guardrails report.",
-    run: async (context) => dataResult(await context.client.call(context.actor.identity, "GET", "/campaign/reporting/outcomes")) },
+    run: async (context) => dataResult(await context.client.call(context.actor.identity, "GET", `/reporting/views/outcomes/${OUTCOME_REGISTERS}/kpi-view`)) },
   { name: "read_business_case_report", role: "programme-owner", parameters: { report: "Report identifier, VALUE-001 or VALUE-002" },
     description: "Read a synthetic business-case report.",
-    run: async (context, args) => dataResult(await context.client.call(context.actor.identity, "GET", `/campaign/reporting/business-case/${encodeURIComponent(args.report)}`)) },
+    run: async (context, args) => dataResult(await context.client.call(context.actor.identity, "GET", `/reporting/views/business-case/${encodeURIComponent(args.report)}/kpi-view`)) },
 ];
 
-/** Reads named evidence out of a contract view: each evidence name maps to a path into the view's `evidence` object. */
-function reader(paths: Record<string, string[]>) {
+/** Reads named evidence out of a product report view, projected to the contract's field names: each evidence name maps
+ *  to a path into the projected view. */
+function reader(id: ProjectionId, surface: Surface, paths: Record<string, string[]>) {
   return (evidence: string, response: PortalObservation): unknown => {
     if (response.status !== 200) return undefined;
-    let value: any = response.json?.evidence;
+    let value: unknown = projectContractView(id, surface, response.json?.evidence);
     for (const key of paths[evidence] ?? []) {
       if (value === null || typeof value !== "object" || !Object.hasOwn(value, key)) return undefined;
-      value = value[key];
+      value = (value as Record<string, unknown>)[key];
     }
     return paths[evidence] ? value : undefined;
   };
 }
 
 // `projections` names the evidence whose view emits a state phrase, flag or state-dependent fields of its own
-// (see the synthetic compatibility projections); every other evidence name renames calculated values.
-function views(dataset: string,
-  surfaces: Record<"kpi-view" | "audit-export", Record<string, string[]>>, projections: string[] = []) {
+// (see reporting-projections.ts); every other evidence name renames calculated values.
+const ROUTES: Record<ProjectionId, string> = { "KPI-001": "kpis/KPI-001", "KPI-002": "kpis/KPI-002",
+  "OUTCOME-001": `outcomes/${OUTCOME_REGISTERS}`, "OUTCOME-002": `outcomes/${OUTCOME_REGISTERS}`,
+  "VALUE-001": "business-case/VALUE-001", "VALUE-002": "business-case/VALUE-002" };
+function views(id: ProjectionId,
+  surfaces: Record<Surface, Record<string, string[]>>, projections: string[] = []) {
   return (["kpi-view", "audit-export"] as const).map((surface) => ({ surface, identity: OBSERVER,
-    path: `/campaign/reporting/contract-views/${dataset}/${surface}`, evidence: Object.keys(surfaces[surface]), read: reader(surfaces[surface]),
+    path: `/reporting/views/${ROUTES[id]}/${surface}`, evidence: Object.keys(surfaces[surface]), read: reader(id, surface, surfaces[surface]),
     derivation: Object.fromEntries(Object.keys(surfaces[surface]).map((evidence) =>
       [evidence, projections.includes(evidence) ? "projection" as const : "field" as const])) }));
 }

@@ -24,6 +24,8 @@ import { SHARED_CASE_PARTITION, seedCasePartition } from "../../src/storage/case
 import { fakeProductInference } from "../campaign/support.mjs";
 import { pauseAgents } from "../../src/agent-runtime/runtime.ts";
 import { journaledInference, sqliteCallJournal } from "../../src/agent-runtime/call-journal.ts";
+import { OUTCOME_REGISTER_DATASET, seedReportingSourceRegisters } from "../../src/campaign/fixtures/reporting-registers.ts";
+import { sourceRegisterReport } from "../../src/reporting/source-registers.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const tenant = "24eab5ed-cc38-4964-b9d4-e6c478353360";
@@ -4583,6 +4585,105 @@ test("fixture-only and unmigrated case routes fail closed for Entra accounts", a
         assert.equal(response.status, 403, `${method} ${path}`);
       }
     }
+  } finally {
+    await server.stop();
+  }
+});
+
+test("Entra register reports aggregate partitioned cases only for readers granted every member case", async () => {
+  const server = await startWithCasePartitions();
+  const dataset = OUTCOME_REGISTER_DATASET;
+  const members = ["PARTITION-A-SYNTHETIC", "PARTITION-B-SYNTHETIC"];
+  const asOf = new Date().toISOString();
+  const source = await openLocalWorkspace(":memory:", initializeWorkspace);
+  let seeded;
+  try {
+    seeded = await source.run((db) => {
+      seedReportingSourceRegisters(db);
+      const ids = db.prepare(`SELECT DISTINCT case_id FROM reporting_source_records WHERE dataset_id = ? AND case_id IS NOT NULL
+        ORDER BY case_id`).all(dataset).map((row) => row.case_id);
+      const assign = db.prepare("UPDATE reporting_source_records SET case_id = ? WHERE dataset_id = ? AND case_id = ?");
+      ids.forEach((id, i) => assign.run(members[i % 2], dataset, id));
+      return {
+        dataset: { ...db.prepare("SELECT * FROM reporting_datasets WHERE id = ?").get(dataset) },
+        header: { ...db.prepare("SELECT * FROM reporting_source_registers WHERE dataset_id = ?").get(dataset) },
+        records: db.prepare("SELECT * FROM reporting_source_records WHERE dataset_id = ? ORDER BY ordinal").all(dataset).map((row) => ({ ...row })),
+        view: JSON.parse(JSON.stringify(sourceRegisterReport(db, dataset, asOf, false))),
+        audit: JSON.parse(JSON.stringify(sourceRegisterReport(db, dataset, asOf, true))),
+      };
+    });
+  } finally { await source.close(); }
+  const put = (db, table, row, verb = "INSERT") => db.prepare(`${verb} INTO ${table} (${Object.keys(row).join(", ")})
+    VALUES (${Object.keys(row).map(() => "?").join(", ")})`).run(...Object.values(row));
+  const parents = (db) => {
+    db.prepare("DELETE FROM reporting_source_records WHERE dataset_id = ?").run(dataset);
+    db.prepare("DELETE FROM reporting_dataset_cases WHERE dataset_id = ?").run(dataset);
+    put(db, "reporting_datasets", seeded.dataset, "INSERT OR REPLACE");
+    put(db, "reporting_source_registers", seeded.header, "INSERT OR REPLACE");
+  };
+  await server.store.run((db) => {
+    parents(db);
+    for (const record of seeded.records.filter((row) => row.case_id === null)) put(db, "reporting_source_records", record);
+    for (const reference of members) db.prepare("INSERT INTO reporting_dataset_cases VALUES (?, ?)").run(dataset, reference);
+  });
+  for (const reference of members) {
+    await server.casePartitions.store(server.store, reference).run((db) => {
+      parents(db);
+      for (const record of seeded.records.filter((row) => row.case_id === reference)) put(db, "reporting_source_records", record);
+    });
+  }
+  const view = `/reporting/views/outcomes/${dataset}/kpi-view?as_of=${encodeURIComponent(asOf)}`;
+  const exported = `/reporting/views/outcomes/${dataset}/audit-export?as_of=${encodeURIComponent(asOf)}`;
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    for (const [subject, role] of [[oid.auditor, "Procurement.Auditor"], [oid.officer, "Procurement.Officer"]]) {
+      assert.equal((await server.post("/admin/accounts", { oid: subject, role, organisation: "org-north" },
+        { cookie: admin.session })).status, 303);
+    }
+    const principal = await server.store.run((db) => db.prepare("SELECT principal FROM auth_accounts WHERE oid = ?").get(oid.auditor).principal);
+    const grant = (reference, permission, status = "active") => server.store.run((db) => db.prepare(`INSERT INTO workspace_case_permissions
+      VALUES (?, ?, ?, ?) ON CONFLICT (identity, case_reference, permission) DO UPDATE SET status = excluded.status`)
+      .run(principal, reference, permission, status));
+    await grant("*", "reporting-outcomes");
+    await grant(members[0], "reporting-audit");
+    const auditor = { cookie: (await signIn(server, oid.auditor, ["Procurement.Auditor"])).session };
+    const stranger = { cookie: (await signIn(server, oid.officer, ["Procurement.Officer"])).session };
+
+    assert.equal((await server.get(view)).status, 403, "anonymous readers are refused");
+    const read = await server.get(view, auditor);
+    assert.equal(read.status, 200);
+    const body = await read.json();
+    assert.equal(body.scope, "reporting-source-register");
+    assert.deepEqual(body.cases, members);
+    assert.deepEqual(body.evidence, seeded.view, "the partitioned aggregate equals the unsplit register report");
+    assert.equal((await server.get(exported, auditor)).status, 403, "audit export needs the audit grant on every member case");
+    await grant("*", "reporting-audit");
+    const audit = await server.get(exported, auditor);
+    assert.equal(audit.status, 200);
+    assert.deepEqual((await audit.json()).evidence, seeded.audit);
+    assert.equal((await server.get(`/reporting/views/business-case/${dataset}/kpi-view`, auditor)).status, 404);
+    assert.equal((await server.get("/reporting/outcomes", auditor)).status, 403, "non-register reporting stays denied");
+
+    const denied = await server.get(view, stranger);
+    assert.equal(denied.status, 403);
+    assert.doesNotMatch(await denied.text(), /PARTITION-/);
+
+    // An unsplit member's records left in shared are refused rather than reported, and named only to an entitled reader.
+    await server.store.run((db) => {
+      db.prepare("INSERT INTO reporting_dataset_cases VALUES (?, ?)").run(dataset, "LEGACY-SHARED-SYNTHETIC");
+      put(db, "reporting_source_records", { ...seeded.records.find((row) => row.case_id === members[0]),
+        ordinal: 100000, record_id: "LEGACY-RECORD", case_id: "LEGACY-SHARED-SYNTHETIC" });
+    });
+    const unsplit = await server.get(view, auditor);
+    assert.equal(unsplit.status, 409);
+    assert.deepEqual(await unsplit.json(), { status: "case-partition-not-routed", reason: "case-content-in-shared",
+      case_reference: "LEGACY-SHARED-SYNTHETIC" });
+    const strangerUnsplit = await server.get(view, stranger);
+    assert.equal(strangerUnsplit.status, 403);
+    assert.doesNotMatch(await strangerUnsplit.text(), /LEGACY-SHARED/);
+
+    await grant("*", "reporting-outcomes", "revoked");
+    assert.equal((await server.get(view, auditor)).status, 403, "a revoked grant releases nothing");
   } finally {
     await server.stop();
   }

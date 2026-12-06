@@ -364,13 +364,24 @@ export function workspaceReportingEvidence(db: DatabaseSync, references: string[
       .all(reference).filter((r) => before(r.recorded_at)) as Application[];
     const coverageRows = db.prepare("SELECT * FROM review_application_coverage_events WHERE case_reference = ? ORDER BY seq")
       .all(reference).filter((r) => before(r.recorded_at)) as Coverage[];
+    const fact = (table: string) => {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)) return null;
+      const found = db.prepare(`SELECT * FROM ${table} WHERE case_reference = ?`).get(reference);
+      return found && before(found.recorded_at) ? found : null;
+    };
+    const initiationUnobserved = fact("case_initiation_unobserved");
+    const applicability = fact("case_publication_applicability");
+    const population = fact("case_response_population");
     units.push({
       kpi: {
         id: reference, workflow: context?.workflow ?? "unknown-workflow", unit: context?.unitType ?? "unknown",
         createdAt: String(row.created_at), buyerEffortCompleteAt: complete.get("buyer") ?? null,
-        signatureCompleteAt: signedAt, publicationApplicable: publications.length ? true : null,
-        initiation: [{ instant: String(row.created_at), recordedAt: String(row.created_at), source: sources.initiation }],
+        signatureCompleteAt: signedAt,
+        publicationApplicable: applicability ? applicability.applicable === 1 : publications.length ? true : null,
+        initiation: initiationUnobserved ? []
+          : [{ instant: String(row.created_at), recordedAt: String(row.created_at), source: sources.initiation }],
         publications, signatures, responses: [...responses.values()],
+        responsePopulationCompleteAt: population && before(population.complete_at) ? String(population.complete_at) : null,
         effort: effortRows.map((r) => ({ id: String(r.id), subject: String(r.subject), hours: Number(r.hours),
           kind: r.kind as "measured" | "stubbed-estimate",
           source: `${r.source}; activity: ${r.activity}; declared by ${r.actor}`, recordedAt: String(r.recorded_at),

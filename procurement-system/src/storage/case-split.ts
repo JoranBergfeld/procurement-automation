@@ -7,6 +7,7 @@ import { CASE_PARTITION_STUB, casePartitionId, registerCasePartition } from "./c
 export const SHARED_AUTHORIZATION_TABLES = new Set([
   "auth_case_owners", "auth_case_assignments", "access_assignments", "access_case_resources", "access_events",
   "negotiation_case_access", "offer_supplier_memberships", "case_agent_assignments", "case_workflow_links", "workspace_case_permissions",
+  "reporting_dataset_cases",
 ]);
 
 /** Shared-authoritative tables that case partitions refuse to write (`case-authorization-shared-only`). */
@@ -36,6 +37,11 @@ export type CaseSplit = {
   /** Row ids per table that belong to the case: keyed rows plus their foreign-key descendants. */
   rows: Record<string, number[]>;
   moved: Record<string, number>;
+  /**
+   * Row ids per table of case-free foreign-key ancestors of moved rows (for example a reporting dataset and its
+   * register definition). The partition gets a snapshot copy; they stay in shared and are never treated as moved.
+   */
+  copied: Record<string, number[]>;
 };
 
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
@@ -124,8 +130,44 @@ export function planCaseSplit(db: DatabaseSync, reference: string): CaseSplit {
       }
     }
   }
-  const rows = Object.fromEntries([...selected].sort(([a], [b]) => a.localeCompare(b)).map(([table, set]) => [table, [...set].sort((a, b) => a - b)]));
-  return { case_reference: reference, rows, moved: Object.fromEntries(Object.entries(rows).map(([table, list]) => [table, list.length])) };
+  const sorted = (map: Map<string, Set<number>>) => Object.fromEntries([...map].sort(([a], [b]) => a.localeCompare(b))
+    .map(([table, set]) => [table, [...set].sort((a, b) => a - b)]));
+  const rows = sorted(selected);
+  return { case_reference: reference, rows, copied: sorted(copiedAncestors(db, reference, selected, present)),
+    moved: Object.fromEntries(Object.entries(rows).map(([table, list]) => [table, list.length])) };
+}
+
+/**
+ * Parents of moved (or already copied) rows that are not moved themselves. They must hold no case content: an
+ * ancestor that is another case, an authorisation row, or keyed to any case stops the split instead of being copied.
+ */
+function copiedAncestors(db: DatabaseSync, reference: string, selected: Map<string, Set<number>>, present: Set<string>) {
+  const copied = new Map<string, Set<number>>();
+  const pending: [string, number[]][] = [...selected].map(([table, set]) => [table, [...set]]);
+  while (pending.length) {
+    const [table, rowIds] = pending.pop()!;
+    for (const fk of relationships(db, table, present)) {
+      if (CASE_REFERENCE_DATA_TABLES.includes(fk.parent)) continue;
+      const parents = ids(db.prepare(`SELECT rowid AS id FROM ${quote(fk.parent)} WHERE (${fk.to.map(quote).join(", ")}) IN
+        (SELECT ${fk.from.map(quote).join(", ")} FROM ${quote(table)} WHERE rowid IN (SELECT value FROM json_each(?)))`)
+        .all(JSON.stringify(rowIds)));
+      const added = parents.filter((id) => !selected.get(fk.parent)?.has(id) && !copied.get(fk.parent)?.has(id));
+      if (!added.length) continue;
+      if (fk.parent === "cases" || SHARED_AUTHORIZATION_TABLES.has(fk.parent) || NEVER_MOVED.has(fk.parent)) {
+        throw new Error(`Case ${reference} references ${fk.parent} rows outside the case; migration stopped`);
+      }
+      const keys = columns(db, fk.parent).map((column) => column.name).filter((name) => KEY_COLUMNS.includes(name));
+      if (keys.length && db.prepare(`SELECT 1 FROM ${quote(fk.parent)} WHERE rowid IN (SELECT value FROM json_each(?))
+        AND (${keys.map((key) => `${quote(key)} IS NOT NULL`).join(" OR ")}) LIMIT 1`).get(JSON.stringify(added))) {
+        throw new Error(`Case ${reference} references case-keyed ${fk.parent} rows of another case; migration stopped`);
+      }
+      const set = copied.get(fk.parent) ?? new Set<number>();
+      for (const id of added) set.add(id);
+      copied.set(fk.parent, set);
+      pending.push([fk.parent, added]);
+    }
+  }
+  return copied;
 }
 
 function assertForeignKeys(db: DatabaseSync, where: string): void {
@@ -171,6 +213,14 @@ function historyTriggers(db: DatabaseSync, tables: string[]): { name: string; sq
 /** Copies a planned case into `partition` (already minimally initialised) from the attached schema `source`. */
 export function copyCaseSplit(partition: DatabaseSync, split: CaseSplit, source = "source"): void {
   partition.exec("PRAGMA foreign_keys = OFF");
+  // Copied ancestors first: they are parents of moved rows, including undeclared ones.
+  for (const [table, rows] of Object.entries(split.copied ?? {})) {
+    const target = new Set(columns(partition, table).map((column) => column.name));
+    if (!target.size) throw new Error(`Case partition schema lacks table ${table}; migration stopped`);
+    const shared = columns(partition, table, source).map((column) => column.name).filter((name) => target.has(name)).map(quote).join(", ");
+    partition.prepare(`INSERT OR IGNORE INTO main.${quote(table)} (${shared}) SELECT ${shared} FROM ${source}.${quote(table)}
+      WHERE rowid IN (SELECT value FROM json_each(?))`).run(JSON.stringify(rows));
+  }
   // Undeclared parents go first: their guard triggers stay active while foreign keys are off.
   const parents = new Set(Object.values(UNDECLARED_FOREIGN_KEYS).flat().map((fk) => fk.parent));
   const ordered = Object.entries(split.rows).sort(([a], [b]) => Number(parents.has(b)) - Number(parents.has(a)));

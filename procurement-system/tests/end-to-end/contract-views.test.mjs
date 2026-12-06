@@ -3,9 +3,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { syntheticKpiEvidence } from "../../src/campaign/fixtures/reporting.ts";
-import { calculateOutcomes as calculateLegacyOutcomes, syntheticOutcomes } from "../../src/campaign/fixtures/legacy-outcomes.ts";
-import { calculateBusinessCase as calculateLegacyBusinessCase, syntheticBusinessCase } from "../../src/campaign/fixtures/legacy-business-case.ts";
-import { outcomeContractViews, valueContractViews } from "../../src/campaign/fixtures/legacy-contract-views.ts";
+import { DatabaseSync } from "node:sqlite";
+import { initializeWorkspace } from "../../src/storage/initialize.ts";
+import { recordSourceRegister, sourceRegisterReport } from "../../src/reporting/source-registers.ts";
+import { projectContractView } from "../../src/campaign/reporting-projections.ts";
 import { calculateOutcomes } from "../../src/officer-workspace/outcomes.ts";
 import { calculateBusinessCase } from "../../src/officer-workspace/business-case.ts";
 import { kpiReportingViews, outcomeReportingViews, businessCaseReportingViews } from "../../src/reporting/views.ts";
@@ -101,16 +102,45 @@ test("outcome views expose recorded observations without asserting unknown compl
   } finally { db.close(); }
 });
 
-test("legacy synthetic projections change when their source evidence changes", () => {
-  const outcomes = syntheticOutcomes();
-  const view = (data) => outcomeContractViews("OUTCOME-001", calculateLegacyOutcomes(data))["kpi-view"];
-  assert.equal(view(outcomes)["call-off-unknown-sme-status"], "unknown");
-  for (const bid of outcomes.bids) if (bid.caseId === "CALL-SYN-001") bid.sme = "no";
-  assert.equal(view(outcomes)["call-off-unknown-sme-status"], undefined);
+test("register reports and their contract projections change when the recorded source records change", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeWorkspace(db, "empty");
+    const at = "2026-02-01T00:00:00Z";
+    const rec = (kind, id, caseId, attributes = {}, recordedAt = at) => ({ id, kind, caseId, source: "test register", version: "1",
+      occurredAt: recordedAt, recordedAt, actorRole: "observer", evidenceRef: null, attributes });
+    const register = (datasetId, kind, records, settings = {}) => {
+      db.prepare("INSERT INTO reporting_datasets VALUES (?, 'synthetic', 'test', ?)").run(datasetId, at);
+      assert.equal(recordSourceRegister(db, { datasetId, kind, scope: "test", description: "test", settings, records }, at), true);
+    };
+    const callOff = (sme) => [rec("case", "C1", "CALL-1", { population: "outcome", workflow: "competitive-call-off", buyer: "b",
+      competitive: true, challengeable: true }), rec("bid", "B1", "CALL-1", { bidder: "x" }),
+      ...(sme === "unknown" ? [] : [rec("sme-observation", "S1", "CALL-1", { bid: "B1", sme })])];
+    register("calls-unknown", "outcomes", callOff("unknown"));
+    register("calls-known", "outcomes", callOff("no"));
+    const status = (id) => projectContractView("OUTCOME-001", "kpi-view", sourceRegisterReport(db, id, at, false))["call-off-unknown-sme-status"];
+    assert.equal(status("calls-unknown"), "unknown");
+    assert.equal(status("calls-known"), undefined);
 
-  const business = syntheticBusinessCase("VALUE-001");
-  const attribution = (data) => valueContractViews("VALUE-001", calculateLegacyBusinessCase(data))["kpi-view"].comparison.attribution;
-  assert.equal(attribution(business), "not established");
-  business.comparator = null;
-  assert.equal(attribution(business), "unknown");
+    const settings = { workflow: "w", buyerContext: "b", valueBand: "v", period: "p", reform: "post-reform" };
+    const effort = (kind, id, caseId, hours, link, recordedAt) => rec(kind, id, caseId, { hours, includes: [], ...link }, recordedAt);
+    const comparator = { workflow: "w", buyerContext: "b", valueBand: "v", period: "p", reform: "post-reform", agentUse: "none", agentCaseId: "A" };
+    register("value", "business-case", [rec("case", "A", "A"), effort("buyer-effort", "E1", "A", 10, { case: "A" }),
+      effort("comparator-effort", "E2", "N", 14, comparator, "2026-02-10T00:00:00Z")], settings);
+    const comparison = (asOf) => projectContractView("VALUE-001", "kpi-view", sourceRegisterReport(db, "value", asOf, false)).comparison;
+    assert.deepEqual([comparison("2026-02-10T00:00:00Z").attribution, comparison("2026-02-10T00:00:00Z").difference_hours], ["not established", 4]);
+    assert.equal(comparison(at).attribution, "unknown", "a comparator recorded after as_of is not used");
+    assert.equal(sourceRegisterReport(db, "value", at, false).provenance, undefined, "the ordinary report omits provenance");
+  } finally { db.close(); }
+});
+test("contract-view projections surface a malformed report instead of treating it as missing evidence", async () => {
+  const { ProjectionInputInvalid } = await import("../../src/campaign/reporting-projections.ts");
+  const invalid = (fn, path) => assert.throws(fn, (error) => error instanceof ProjectionInputInvalid && error.path === path);
+  invalid(() => projectContractView("OUTCOME-002", "kpi-view", null), "");
+  invalid(() => projectContractView("OUTCOME-002", "kpi-view", { outcomes: {}, population: {}, effort: { buyer: {}, supplier: {} },
+    guardrails: { checks: { R1: "pass" }, audit: {}, incidents: {} } }), "guardrails.checks.R1");
+  invalid(() => projectContractView("VALUE-001", "audit-export", { buyerEffort: {}, supplierEffort: {}, comparison: {}, finance: {},
+    priceAnalysis: {}, planning: null, provenance: { records: "none", missing: {} } }), "provenance.records");
+  invalid(() => projectContractView("KPI-001", "kpi-view", { "workflow-rollups": { open: { full_flow_hours: {} } } }),
+    "workflow-rollups.open.buyer_effort_hours_per_procedure");
 });

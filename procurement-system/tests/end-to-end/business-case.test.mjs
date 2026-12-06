@@ -79,7 +79,7 @@ test("business-case HTTP routes enforce separate audit access and do not invent 
     assert.equal(audit.status, 200);
     assert.ok((await audit.json()).provenance.records.some((record) => record.caseId === "KPI002-OPEN-A"));
     assert.equal((await get("/reporting/business-case/VALUE-001", "programme-owner")).status, 404);
-    assert.equal((await get("/reporting/views/business-case/VALUE-001/kpi-view", "programme-owner")).status, 404);
+    assert.equal((await get("/reporting/views/business-case/VALUE-999/kpi-view", "programme-owner")).status, 404);
     assert.equal((await get(path + "&as_of=bad", "programme-owner")).status, 400);
     assert.equal((await get(path + "&as_of=2999-01-01T00:00:00Z", "programme-owner")).status, 400);
   } finally {

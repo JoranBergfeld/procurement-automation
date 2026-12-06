@@ -34,7 +34,9 @@ import { initEvidenceDelivery } from "../officer-workspace/evidence-delivery.ts"
 import { seedEvidenceDelivery } from "../campaign/fixtures/evidence-delivery.ts";
 import { initReviewApplications } from "../officer-workspace/review-applications.ts";
 import { initEffort } from "../officer-workspace/effort.ts";
-import { seedCampaignNeedCaseEffortAccess, seedReporting, seedReportingUnavailableItems } from "../campaign/fixtures/reporting.ts";
+import { seedCampaignNeedCaseEffortAccess, seedReporting, seedReportingMeasurementFacts, seedReportingUnavailableItems } from "../campaign/fixtures/reporting.ts";
+import { seedReportingSourceRegisters } from "../campaign/fixtures/reporting-registers.ts";
+import { initSourceRegisters } from "../reporting/source-registers.ts";
 import { initTenderWorkspaces } from "./tender-workspaces.ts";
 import { initRecoverySimulation } from "../officer-workspace/recovery-simulation.ts";
 import { initRecoveryProbe } from "../officer-workspace/recovery-probe.ts";
@@ -181,6 +183,7 @@ export function initializeWorkspace(
   initEvidenceDelivery(db);
   initReviewApplications(db);
   initEffort(db);
+  initSourceRegisters(db);
   initTenderWorkspaces(db);
   initRecoverySimulation(db);
   initRecoveryProbe(db);
@@ -217,4 +220,6 @@ export function initializeWorkspace(
   seedOnce(db, "reporting-v1", seedReporting);
   seedOnce(db, "reporting-unavailable-v1", seedReportingUnavailableItems);
   seedOnce(db, "campaign-need-case-effort-access-v1", seedCampaignNeedCaseEffortAccess);
+  seedOnce(db, "reporting-measurement-facts-v1", seedReportingMeasurementFacts);
+  seedOnce(db, "reporting-source-registers-v1", seedReportingSourceRegisters);
 }

@@ -37,18 +37,32 @@ templates select the synthetic profile.
    preserve existing observations. A caller can span multiple cases, so those
    grants are not case-level isolation and must not be treated as suitable
    authorization for real data.
-5. **Historical synthetic reporting snapshots are an acceptable temporary
-   compatibility route for the campaign.** The local checks demonstrate
-   parity with the existing synthetic contracts, not independent evidence
-   that generic product reports meet them. If this premise is rejected, the
-   campaign needs sufficient product-record evidence and generic projections
-   before the fixture-backed adapter can be removed or used for acceptance.
+5. **Synthetic source registers and declared measurement facts are fair
+   stand-ins for operational records.** The seeded registers and facts are
+   ported from the former fictional snapshots. Product code calculates the
+   reports from them, but the records themselves are synthetic. Their
+   applicability and completeness facts are declarations, not observations.
+   If real registers record cases, comparators or effort differently, the
+   generic calculators and projections need revalidation against those
+   records before any operational use.
+6. **The membership index is authoritative for partitioned registers.**
+   A [partitioned report](../decisions/reporting-registers-across-partitions.md)
+   reads only the partitions of cases listed in `reporting_dataset_cases`.
+   Writes through the register input routes keep that index current. If
+   records reach a partition by some other path without the case becoming a
+   member, the report silently leaves them out. Detecting this would mean
+   scanning every partition.
+7. **The server's clock is an acceptable recording time.** The input routes
+   set `recordedAt` from the server clock so that no record can be backdated
+   into an earlier report. Clock skew between instances could misplace a
+   record near a cutoff. If records come from source systems with their own
+   trusted recording times, this choice needs revisiting.
 
 ## Validation
 
 **Owner:** Project owner for ratification; the responsible migration and
 record-custody owners are unknown. The project owner must also decide whether
-the temporary reporting compatibility is acceptable.
+the synthetic source registers and declared facts are adequate campaign inputs.
 
 **Trigger:** Before migrating an existing workspace or promoting the changed
 image; before any non-synthetic use; and when the award evidence or seed
