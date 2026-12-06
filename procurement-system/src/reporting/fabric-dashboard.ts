@@ -50,7 +50,8 @@ function tmdlType(sqlType: string) {
 const counts = new Set(["seq", "eligible", "observed", "missing", "partial", "with_estimates", "submitted", "unsubmitted", "missing_initiation",
   "missing_publication", "missing_signature", "not_applicable", "unknown_applicability", "invalid_order", "source_observation_count",
   "records", "matching_dimensions_complete", "matched_records", "system_eligible", "system_observed", "baseline_eligible",
-  "baseline_observed", "baseline_unknown_applicability", "no_agent_sourced", "no_agent_unknown"]);
+  "baseline_observed", "baseline_unknown_applicability", "candidate_eligible", "candidate_observed", "candidate_unknown_applicability",
+  "verified_comparators", "no_agent_sourced", "no_agent_unknown"]);
 // Synthetic runs last seconds, so elapsed means and medians need four decimals of an hour to be told apart.
 const elapsedHours = new Set(["mean_hours", "median_hours"]);
 const quote = (name: string) => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : `'${name}'`);
@@ -92,7 +93,10 @@ export function semanticModelDefinition(lakehouse: Lakehouse, observed: Observed
 }
 
 type Field = { table: string; field: string; measure?: boolean };
-export const reportCaution = "System data is synthetic; public records are external candidates, not verified no-agent comparators. " +
+export const baselineVisualTitles = { coverage: "External source candidates: observed mean and coverage by KPI",
+  comparison: "System KPIs beside reviewed baseline and all matched public candidates" } as const;
+export const reportCaution = "System data is synthetic. Baseline columns use only comparators reviewed under an agreed method; " +
+  "candidate columns cover every matched public record, reviewed or not, and are not a no-agent baseline. " +
   "Do not add scripted and model-driven datasets together. A blank cell means missing or not applicable, never zero.";
 const visuals: { type: string; title: string; x: number; y: number; w: number; h: number; fields: Field[] }[] = [
   { type: "card", title: "Datasets published", x: 0, y: 50, w: 305, h: 110, fields: [{ table: "kpi_manifest", field: "Datasets", measure: true }] },
@@ -107,16 +111,17 @@ const visuals: { type: string; title: string; x: number; y: number; w: number; h
     "calculation_version", "scope", "source_digest"].map((field) => ({ table: "kpi_manifest", field })) },
   { type: "tableEx", title: "Reconciliation checks by dataset", x: 630, y: 450, w: 620, h: 265,
     fields: ["dataset", "check_id", "passed", "kind", "contract"].map((field) => ({ table: "kpi_reconciliation", field })) },
-  { type: "tableEx", title: "External source: observed mean and coverage by KPI", x: 0, y: 725, w: 1250, h: 245,
+  { type: "tableEx", title: baselineVisualTitles.coverage, x: 0, y: 725, w: 1250, h: 245,
     fields: ["metric", "value", "eligible", "observed", "unknown_applicability", "coverage", "records",
-      "matching_dimensions_complete", "no_agent_sourced", "no_agent_unknown", "definition", "as_of", "source",
+      "matching_dimensions_complete", "verified_comparators", "no_agent_sourced", "no_agent_unknown", "definition", "as_of", "source",
       "source_licence", "source_licence_url", "source_query", "source_version", "publication_date_basis", "status"]
       .map((field) => ({ table: "external_baseline_coverage", field })) },
-  { type: "tableEx", title: "External candidates alongside system KPIs", x: 0, y: 980, w: 1250, h: 275,
-    fields: ["dataset", "case_id", "metric", "system_value", "baseline_value", "system_observed", "system_eligible", "system_coverage",
-      "baseline_observed", "baseline_eligible", "baseline_unknown_applicability", "baseline_coverage",
-      "matched_records", "no_agent_sourced", "no_agent_unknown", "match_status", "system_definition", "baseline_definition",
-      "definition_status", "procedure_type",
+  { type: "tableEx", title: baselineVisualTitles.comparison, x: 0, y: 980, w: 1250, h: 275,
+    fields: ["dataset", "case_id", "metric", "system_value", "baseline_value", "candidate_value", "system_observed", "system_eligible",
+      "system_coverage", "baseline_observed", "baseline_eligible", "baseline_unknown_applicability", "baseline_coverage",
+      "candidate_observed", "candidate_eligible", "candidate_unknown_applicability", "candidate_coverage",
+      "matched_records", "verified_comparators", "no_agent_sourced", "no_agent_unknown", "match_status", "system_definition",
+      "baseline_definition", "definition_status", "candidate_definition", "candidate_definition_status", "procedure_type",
       "value_band", "contract_nature", "buyer_type", "period", "context_source", "system_publication_date",
       "system_initiation_date", "system_source_record_id", "system_agent_assisted", "system_as_of", "as_of"]
       .map((field) => ({ table: "external_baseline_comparisons", field })) },
