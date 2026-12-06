@@ -12,6 +12,10 @@ import { createMemoryCaseLedger, openCaseLedgerWorkspace } from "../../src/stora
 import {
   SHARED_CASE_PARTITION, casePartitionedTenders, migrateWorkspaceToCaseLedger, seedCasePartition, syntheticPartitionRetention,
 } from "../../src/storage/case-workspaces.ts";
+import {
+  CASE_PARTITION_STUB, IncompleteCasePartition, UnknownCasePartition, casePartitionId, casePartitionOf, casePartitionedCases,
+  listCasePartitions,
+} from "../../src/storage/case-partitions.ts";
 
 const HEADER = "x-synthetic-tender-workspace";
 const A = "TENDER-ALPHA-SCRIPTED-SYNTHETIC";
@@ -168,6 +172,147 @@ test("image-mode servers refuse a migrated registry marker instead of treating i
       assert.equal((await call(`/campaign/tender-workspaces/${A}/export`, { identity: "campaign-evidence-collector" })).status, 404);
     });
   } finally { await store.close(); }
+});
+
+const caseKeyed = (db) => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()
+  .map((row) => row.name)
+  .filter((table) => db.prepare(`PRAGMA table_info("${table}")`).all()
+    .some((column) => ["case_reference", "case_id", "tender_id"].includes(column.name)));
+
+test("the minimal seed creates the schema without any synthetic case, tender or offer fixtures", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeWorkspace(db, { fixtures: false });
+    assert.equal(db.prepare("SELECT count(*) AS n FROM cases").get().n, 0);
+    for (const table of [...caseKeyed(db), "access_people", "access_mock_members"]) {
+      assert.equal(db.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n, 0, table);
+    }
+    // The fixture versions are recorded, so a later full initialisation never back-fills unrelated cases.
+    initializeWorkspace(db);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM cases").get().n, 0);
+  } finally { db.close(); }
+});
+
+const SPLIT = "NEED-SPLIT-SYNTHETIC";
+const KEPT = "NEED-KEPT-SYNTHETIC";
+
+async function legacyImageWithCases() {
+  const directory = await mkdtemp(join(tmpdir(), "case-split-"));
+  try {
+    const path = join(directory, "legacy.sqlite");
+    const legacy = await openLocalWorkspace(path, initializeWorkspace);
+    try {
+      await serve(legacy, {}, async (call) => {
+        assert.equal((await createCase(call, undefined, SPLIT, "SPLIT-CASE-ONLY-NEED")).status, 303);
+        assert.equal((await createCase(call, undefined, KEPT, "KEPT-CASE-NEED")).status, 303);
+      });
+    } finally { await legacy.close(); }
+    return await readFile(path);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+async function restored(ledger, id, inspect) {
+  const store = await openCaseLedgerWorkspace(ledger.forCase(id), () => {});
+  try { return await store.run(inspect); } finally { await store.close(); }
+}
+
+test("legacy cases migrate one partition per case with a shared stub, an authoritative map and fail-closed routing", async () => {
+  const image = await legacyImageWithCases();
+  const ledger = createMemoryCaseLedger();
+  const partitions = partitionsOf(ledger);
+  const split = await migrateWorkspaceToCaseLedger(image, partitions, "synthetic-legacy", { cases: [SPLIT, "SYN-LIMIT-001", "SYN-ESC-001"] });
+  assert.equal(split.shared, "seeded");
+  const byReference = Object.fromEntries(split.cases.map((item) => [item.case_reference, item]));
+  assert.equal(byReference[SPLIT].partition_id, casePartitionId(SPLIT));
+  assert.equal(byReference[SPLIT].status, "seeded");
+  assert.deepEqual(byReference[SPLIT].unassigned_tables, []);
+  assert.equal(byReference[SPLIT].moved.cases, 1);
+  assert.equal(byReference[SPLIT].moved.versions, 1);
+  // A seeded case keeps its authorisation rows in shared and lists them, rather than silently dropping them.
+  assert.ok(byReference["SYN-LIMIT-001"].authorization_tables.includes("access_assignments"));
+  assert.ok(byReference["SYN-LIMIT-001"].moved.case_limit_configuration >= 1);
+
+  // The case partition holds that case only; the shared partition keeps a content-free stub row.
+  await restored(ledger, casePartitionId(SPLIT), (db) => {
+    assert.deepEqual(db.prepare("SELECT reference, need FROM cases").all().map((row) => ({ ...row })),
+      [{ reference: SPLIT, need: "SPLIT-CASE-ONLY-NEED" }]);
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+  });
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+    assert.equal(db.prepare("SELECT need FROM cases WHERE reference = ?").get(SPLIT).need, CASE_PARTITION_STUB);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM versions WHERE case_reference = ?").get(SPLIT).n, 0);
+    assert.equal(db.prepare("SELECT need FROM cases WHERE reference = ?").get(KEPT).need, "KEPT-CASE-NEED");
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+    assert.equal(casePartitionOf(db, SPLIT).routable, true);
+    assert.equal(casePartitionOf(db, KEPT), undefined);
+  });
+  assert.equal((await ledger.forCase(SHARED_CASE_PARTITION).read(0)).rows.some((row) => row.data.includes("SPLIT-CASE-ONLY-NEED")), false);
+  assert.equal(await plaintextIn(ledger, casePartitionId(SPLIT), "SPLIT-CASE-ONLY-NEED"), false);
+
+  // Re-running is idempotent; asking to split another case once shared exists is refused, not half-done.
+  const again = await migrateWorkspaceToCaseLedger(image, partitions, "synthetic-legacy", { cases: [SPLIT, "SYN-LIMIT-001", "SYN-ESC-001"] });
+  assert.equal(again.shared, "exists");
+  assert.deepEqual(again.cases.map((item) => item.status), ["exists", "exists", "exists"]);
+  await assert.rejects(migrateWorkspaceToCaseLedger(image, partitions, "synthetic-legacy", { cases: [KEPT] }), /already seeded/);
+  await assert.rejects(migrateWorkspaceToCaseLedger(image, partitionsOf(createMemoryCaseLedger()), "s", { cases: ["case-cedar-41"] }),
+    /case reference/);
+  await assert.rejects(migrateWorkspaceToCaseLedger(image, partitionsOf(createMemoryCaseLedger()), "s", { cases: ["NEED-ABSENT-SYNTHETIC"] }),
+    /not in the source workspace/);
+
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  try {
+    // Reopening shared re-runs initialisation; it must not back-fill a moved seeded case.
+    assert.equal(await shared.run((db) => db.prepare("SELECT count(*) AS n FROM versions WHERE case_reference = ?").get("SYN-ESC-001").n), 0);
+    const cases = casePartitionedCases(partitions);
+    assert.equal((await cases.partitionOf(shared, SPLIT)).partition_id, casePartitionId(SPLIT));
+    const routed = cases.store(shared, SPLIT);
+    assert.equal(await routed.run((db) => db.prepare("SELECT need FROM cases").get().need), "SPLIT-CASE-ONLY-NEED");
+    await routed.run((db) => { db.prepare("UPDATE cases SET need = ? WHERE reference = ?").run("SPLIT-CASE-EDITED", SPLIT); });
+    await restored(ledger, casePartitionId(SPLIT), (db) => assert.equal(db.prepare("SELECT need FROM cases").get().need, "SPLIT-CASE-EDITED"));
+    await assert.rejects(cases.store(shared, KEPT).run(() => 1), UnknownCasePartition);
+    if (byReference["SYN-LIMIT-001"].unassigned_tables.length) {
+      await assert.rejects(cases.store(shared, "SYN-LIMIT-001").run(() => 1), IncompleteCasePartition);
+    }
+
+    // The shared server refuses a partitioned case until a route is integrated, instead of serving its stub.
+    await serve(shared, { tenderWorkspaces: casePartitionedTenders(partitions, initializeWorkspace) }, async (call) => {
+      const refused = await call(`/cases/${SPLIT}`);
+      assert.equal(refused.status, 409);
+      assert.equal((await refused.json()).status, "case-partition-not-routed");
+      assert.equal((await call(`/cases/${KEPT}`)).status, 200);
+    });
+
+    // Release unroutes at once; retention then shreds the case partition's keys while its chain still verifies.
+    assert.equal(await shared.run((root) => cases.release(root, SPLIT)), true);
+    await assert.rejects(routed.run(() => 1), UnknownCasePartition);
+    assert.ok(await ledger.retain(EXPIRY) > 0);
+    assert.equal((await ledger.forCase(casePartitionId(SPLIT)).read(0)).rows.length, 0);
+    assert.equal((await ledger.evidence(casePartitionId(SPLIT))).chain.verified, true);
+  } finally { await shared.close(); }
+});
+
+test("a new case partition starts minimal and an existing unsplit case cannot be given an empty partition", async () => {
+  const ledger = createMemoryCaseLedger();
+  const partitions = partitionsOf(ledger);
+  await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace, "synthetic-test");
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  try {
+    const cases = casePartitionedCases(partitions);
+    const create = (reference) => shared.run((root) => cases.create(root, reference, "officer-case-001"));
+    assert.equal(await create("NEED-NEW-SYNTHETIC"), "created");
+    assert.equal(await create("NEED-NEW-SYNTHETIC"), "exists");
+    assert.equal(await create("SYN-LIMIT-001"), "unsplit-case");
+    assert.equal(await create("lower-case"), "invalid");
+    await restored(ledger, casePartitionId("NEED-NEW-SYNTHETIC"), (db) => {
+      assert.equal(db.prepare("SELECT count(*) AS n FROM cases").get().n, 0);
+      for (const table of caseKeyed(db)) assert.equal(db.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n, 0, table);
+    });
+    await shared.run((root) => {
+      assert.equal(root.prepare("SELECT need FROM cases WHERE reference = ?").get("NEED-NEW-SYNTHETIC").need, CASE_PARTITION_STUB);
+      assert.deepEqual(listCasePartitions(root).map((item) => [item.case_reference, item.status, item.routable]),
+        [["NEED-NEW-SYNTHETIC", "active", true]]);
+    });
+  } finally { await shared.close(); }
 });
 
 test("synthetic partition retention is an explicit opt-in and never applies to the shared partition", () => {

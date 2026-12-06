@@ -12,6 +12,9 @@ import {
   type TenderWorkspaceProvider,
 } from "./tender-workspaces.ts";
 import type { WorkspaceStore } from "./workspace.ts";
+import { initializeWorkspace } from "./initialize.ts";
+import { casePartitionId, casePartitionOf } from "./case-partition-map.ts";
+import { copyCaseSplit, planCaseSplit, removeCaseSplit } from "./case-split.ts";
 
 // The partition holding everything that is not a registered tender: officer cases outside campaign runs and the
 // tender registry itself. It never carries a synthetic retention schedule.
@@ -29,6 +32,16 @@ async function withTempDatabase<T>(image: Buffer | undefined, work: (db: Databas
     if (image) await writeFile(path, image);
     const db = new DatabaseSync(path);
     try { return await work(db, path); } finally { db.close(); }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+async function buildImage(populate: (db: DatabaseSync) => void): Promise<Buffer> {
+  const directory = await mkdtemp(join(tmpdir(), "procurement-case-image-"));
+  try {
+    const path = join(directory, "workspace.sqlite");
+    const db = new DatabaseSync(path);
+    try { populate(db); } finally { db.close(); }
+    return await readFile(path);
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
@@ -109,13 +122,43 @@ export function casePartitionedTenders(
 
 export const LEGACY_PLAINTEXT = "retained-in-append-only-legacy-tables-synthetic-only";
 
+async function partitionHasHead(partitions: CasePartitions, id: string): Promise<boolean> {
+  const repository = partitions.repository(id);
+  try { return Boolean((await repository.read(0)).head); } finally { await repository.close(); }
+}
+
+/** Reads a partition's current workspace into a temporary database. */
+export async function inspectPartition<T>(partitions: CasePartitions, id: string, work: (db: DatabaseSync) => T): Promise<T> {
+  const repository = partitions.repository(id);
+  const directory = await mkdtemp(join(tmpdir(), "procurement-case-inspect-"));
+  try {
+    const db = restoreDatabase(join(directory, "workspace.sqlite"), await repository.read(0));
+    try { return work(db); } finally { db.close(); }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await repository.close();
+  }
+}
+
+export type MigratedCase = {
+  case_reference: string; partition_id: string; status: "seeded" | "exists";
+  moved: Record<string, number>; authorization_tables: string[]; unassigned_tables: string[];
+};
+
 /**
  * Moves a whole-workspace image (checkpoint or legacy ledger) into case partitions: each image tender is seeded into
- * its own partition, then the shared partition is seeded with those tenders replaced by registry markers. Re-running
- * it changes nothing. The source image and the legacy ledger tables it came from are append-only and still hold the
- * plaintext, which cannot be shredded; this is acceptable only because every workspace is synthetic.
+ * its own partition, each explicitly listed case into its own `case_<reference>` partition, and then the shared
+ * partition is seeded with those tenders replaced by registry markers and those cases by content-free stubs plus an
+ * authoritative map entry. Re-running it changes nothing. Cases can only be split before the shared partition exists,
+ * because its history would otherwise keep their plaintext. The source image and the legacy ledger tables it came
+ * from are append-only and still hold the plaintext, which cannot be shredded; this is acceptable only because every
+ * workspace is synthetic.
  */
-export async function migrateWorkspaceToCaseLedger(image: Buffer, partitions: CasePartitions, source: string) {
+export async function migrateWorkspaceToCaseLedger(
+  image: Buffer, partitions: CasePartitions, source: string, options: { cases?: string[] } = {},
+) {
+  const requested = [...new Set(options.cases ?? [])];
+  for (const reference of requested) casePartitionId(reference);
   const hasRegistry = (db: DatabaseSync) =>
     Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tender_workspaces'").get());
   const legacy = await withTempDatabase(image, (db) => hasRegistry(db)
@@ -133,14 +176,56 @@ export async function migrateWorkspaceToCaseLedger(image: Buffer, partitions: Ca
     );
     tenders.push({ workspace_id: tender.workspace_id, status });
   }
-  // Tender partitions are seeded first, so a run that stops part-way never leaves a marker without its partition.
+
+  if (requested.length && await partitionHasHead(partitions, SHARED_CASE_PARTITION)) {
+    const mapped = await inspectPartition(partitions, SHARED_CASE_PARTITION,
+      (db) => requested.map((reference) => casePartitionOf(db, reference)));
+    if (mapped.some((entry) => !entry)) {
+      throw new Error("The shared case-ledger partition is already seeded; splitting more cases now would leave their plaintext in its history");
+    }
+    const cases: MigratedCase[] = mapped.map((entry) => ({
+      case_reference: entry!.case_reference, partition_id: entry!.partition_id, status: "exists", moved: {},
+      authorization_tables: entry!.authorization_tables, unassigned_tables: entry!.unassigned_tables,
+    }));
+    return { shared: "exists" as const, tenders, cases, legacy_plaintext: LEGACY_PLAINTEXT };
+  }
+
+  // Case partitions are built from the source before the shared partition is seeded, like tenders, so a run that
+  // stops part-way never leaves a map entry without its partition.
+  const cases: MigratedCase[] = [];
+  const splits = await withTempDatabase(image, async (db, path) => {
+    initializeWorkspace(db);
+    const planned = requested.map((reference) => planCaseSplit(db, reference));
+    const images: Buffer[] = [];
+    for (const split of planned) {
+      images.push(await buildImage((partition) => {
+        initializeWorkspace(partition, { fixtures: false });
+        partition.prepare("ATTACH DATABASE ? AS source").run(path);
+        copyCaseSplit(partition, split);
+        partition.exec("DETACH DATABASE source");
+      }));
+    }
+    return planned.map((split, index) => ({ split, image: images[index] }));
+  });
+  for (const { split, image: caseImage } of splits) {
+    const partition_id = casePartitionId(split.case_reference);
+    const status = await seedCasePartition(partitions.repository(partition_id), () => {}, `${source}:${partition_id}`, caseImage);
+    cases.push({ case_reference: split.case_reference, partition_id, status, moved: split.moved,
+      authorization_tables: [], unassigned_tables: [] });
+  }
+
   const shared = await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), (db) => {
     if (hasRegistry(db)) {
       db.prepare("UPDATE tender_workspaces SET image = ?, image_sha256 = ?, image_bytes = 0 WHERE image_sha256 <> ?")
         .run(new Uint8Array(0), CASE_PARTITION_MARKER, CASE_PARTITION_MARKER);
     }
+    if (!cases.length) return;
+    initializeWorkspace(db);
+    for (const migrated of cases) {
+      Object.assign(migrated, removeCaseSplit(db, planCaseSplit(db, migrated.case_reference), source));
+    }
   }, source, image);
-  return { shared, tenders, legacy_plaintext: LEGACY_PLAINTEXT };
+  return { shared, tenders, cases, legacy_plaintext: LEGACY_PLAINTEXT };
 }
 
 /**

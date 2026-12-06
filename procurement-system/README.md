@@ -1865,7 +1865,7 @@ refused. Before first start, migrate a synthetic workspace with
 `STORAGE_COMMAND=migrate-to-case-ledger` and `ALLOW_CASE_LEDGER_MIGRATION=true`
 (see below); the server refuses an empty shared partition. Image-mode servers
 refuse a migrated tender instead of reading it as empty.
-`CASE_LEDGER_SYNTHETIC_RETENTION_DAYS` optionally expires tender partitions
+`CASE_LEDGER_SYNTHETIC_RETENTION_DAYS` optionally expires tender and case partitions
 for exercises; it never applies to the shared partition.
 
 Known gaps: the legacy checkpoint, v2 ledger and migration source image stay
@@ -1881,9 +1881,20 @@ Partition contents: a new tender partition is seeded by the same
 deterministic synthetic baseline (many synthetic cases and offers) plus that
 tender's own writes. Isolation means a partition receives no writes from the
 shared partition or other tenders. It does not mean a partition holds a single
-case. Migration splits only registered tender workspaces. Officer cases in the
-shared workspace stay together in `shared-synthetic`, and per-case partitioning
-of them is not implemented.
+case. Case partitions differ: see below.
+
+Case partitions (`src/storage/case-partitions.ts`, pending ratification): a
+case can have its own `case_<reference>` partition. References must match
+`^[A-Z0-9-]{1,80}$`. The shared `case_partition_map` is the authoritative
+case-to-partition map, and a content-free stub `cases` row stays in shared so
+account grants and foreign keys still resolve. `CASE_LEDGER_SPLIT_CASES`
+(comma-separated) splits named legacy cases during migration, before shared
+is first seeded. Authorization tables stay shared; a case with other leftover
+mentions is recorded as unassigned and is not routable. New case partitions
+use the minimal seed `initializeWorkspace(db, { fixtures: false })`. Routing
+fails closed: unknown, released or incomplete cases throw, and the shared
+server answers `409 case-partition-not-routed` for a partitioned case until
+#203 integrates a route. Unnamed cases stay in `shared-synthetic`.
 
 Each record generation has its own AES-256-GCM key, scoped to its partition,
 record type and row identity. Primary-key values are encrypted with the
@@ -1961,7 +1972,8 @@ until #146's case-scoped Entra roles and the remaining release gates are met.
 - `migrate-to-case-ledger`: with `ALLOW_CASE_LEDGER_MIGRATION=true` and synthetic
   mode only, copies the authoritative legacy workspace (ledger or checkpoint)
   into case partitions using the tender registry. It verifies each tender image
-  digest and is idempotent. The legacy source is left in place as plaintext.
+  digest and is idempotent. `CASE_LEDGER_SPLIT_CASES` optionally names cases to
+  split into their own partitions. The legacy source is left in place as plaintext.
 - `verify-case-ledger`: verifies the v3 case ledger tables using the same
   native Ledger verification path; a generated digest remains non-independent.
 - `verify-ledger`: runs `sp_verify_database_ledger_from_digest_storage` when

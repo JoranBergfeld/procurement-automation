@@ -16,7 +16,9 @@ For synthetic crypto-shredding exercises only, a covered AI-log fixture may expi
 
 Independently expiring keys are scoped to one case, record type and record generation. No decrypted payload or key is assumed safe to retain in a replica cache after expiry. SQL backups and geo-secondary lag can preserve historical keys; live deletion cannot establish backup erasure. Any eventual real-use key custody and recovery procedure must separately address that risk.
 
-The retention report assumes the declared point-in-time restore window (`SQL_BACKUP_RETENTION_DAYS`) matches the deployed database. The infrastructure does not declare it, so an undeclared window is reported as `unknown`. It also assumes long-term backup retention is disabled; this is unverified. A deleted key may remain restorable from backups until that window passes. Synthetic tender-partition expiry (`CASE_LEDGER_SYNTHETIC_RETENTION_DAYS`) is an exercise setting only, not a records period.
+The retention report assumes the declared point-in-time restore window (`SQL_BACKUP_RETENTION_DAYS`) matches the deployed database. The infrastructure does not declare it, so an undeclared window is reported as `unknown`. It also assumes long-term backup retention is disabled; this is unverified. A deleted key may remain restorable from backups until that window passes. Synthetic tender- and case-partition expiry (`CASE_LEDGER_SYNTHETIC_RETENTION_DAYS`) is an exercise setting only, not a records period.
+
+Shredding a case partition is assumed to erase that case's content, but its authorization rows (owners, assignments, memberships and `access_case_resources.private_content`) and its stub/map row stay in the shared partition. They are not covered by the case's keys. This is inferred from the current split design, not validated against a records schedule.
 
 ## Impact and validation
 

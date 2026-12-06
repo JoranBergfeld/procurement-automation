@@ -90,6 +90,10 @@ export function initTransparency(db: DatabaseSync): void {
   if (!columns.some(column => column.name === "requested_policy")) {
     db.exec("ALTER TABLE transparency_escalations ADD COLUMN requested_policy TEXT");
   }
+}
+
+/** Seeds this slice's synthetic memberships, staff and review request once, so a minimal partition stays empty. */
+export function seedTransparencyFixtures(db: DatabaseSync): void {
   const member = db.prepare("INSERT OR IGNORE INTO offer_supplier_memberships VALUES (?, ?)");
   member.run("case-a", amber);
   member.run("case-t", amber);

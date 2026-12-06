@@ -49,6 +49,7 @@ import { inferenceCallPreservation } from "../agent-runtime/runtime.ts";
 import {
   TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, imageTenderWorkspaces, type TenderWorkspaceProvider,
 } from "../storage/tender-workspaces.ts";
+import { partitionedCaseIn } from "../storage/case-partition-map.ts";
 import { createHash } from "node:crypto";
 import { handleGatewayClients, recordGatewayCall } from "./gateway-clients.ts";
 import { resolveAuthConfig, type AuthConfig } from "../identity/config.ts";
@@ -321,6 +322,9 @@ async function handle(
   const mayView = session
     ? (identity: string, reference: string) => identity === session.principal && !!permissions?.view && hasCaseAssignment(db, session, reference)
     : mockMayView;
+  // A case moved into its own partition leaves only a stub here; refuse it until a route is integrated with its partition.
+  const partitioned = partitionedCaseIn(db, url);
+  if (partitioned) return sendJson(res, 409, { status: "case-partition-not-routed", case_reference: partitioned });
   if (await handleTenderWorkspaces(db, req, res, url, user, inTender, tenders)) return;
   if (handleGatewayClients(db, req, res, url, user)) return;
   if (user) recordGatewayCall(db, req, url, user);
