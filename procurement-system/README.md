@@ -2080,6 +2080,8 @@ $contributor = 'b24988ac-6180-42a0-ab88-20f7382dd24c'
 $rbacAdmin = 'f58310d9-a9f6-439a-9e8d-f62e7b41a168'
 $acrPull = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
 $secretsUser = '4633458b-17de-408a-b874-0445c86b69e6'
+# Monitoring Metrics Publisher: monitoring.bicep grants it to runtime and journey identities on Application Insights.
+$metricsPublisher = '3913510d-42f4-4e42-8a64-420c390055eb'
 function Limit-Roles([string]$roles) {
   "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$roles})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$roles}))"
 }
@@ -2114,7 +2116,7 @@ foreach ($stage in @('build', 'test', 'qualification', 'prod-sim')) {
   } else {
     $scope = "/subscriptions/$subscription/resourceGroups/$group"
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role Contributor --scope $scope --subscription $subscription
-    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $scope --condition-version '2.0' --condition (Limit-Roles "$contributor, $rbacAdmin, $acrPull, $secretsUser") --subscription $subscription
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $scope --condition-version '2.0' --condition (Limit-Roles "$contributor, $rbacAdmin, $acrPull, $secretsUser, $metricsPublisher") --subscription $subscription
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $roleName --scope $shared --subscription $subscription
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role AcrPull --scope $registry --subscription $subscription
     az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role $rbacAdmin --scope $registry --condition-version '2.0' --condition (Limit-Roles $acrPull) --subscription $subscription

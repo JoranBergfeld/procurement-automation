@@ -15,7 +15,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 ## Current records
 
 - [Entra sign-in](entra-sign-in.md)
-- [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; first promotion exposed missing publisher-assignment permission and unresolved routing propagation.
+- [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; Sandbox Entra ingestion validated in all three environments, thresholds and noise await owner acceptance.
 - [Front Door origin](front-door-origin.md)
 - [AI Act classification and logging](ai-act-classification.md)
 - [Business case and counterfactual](business-case-and-counterfactual.md)
