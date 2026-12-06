@@ -2410,7 +2410,8 @@ copy supplier names, bids, audit records or free text. It uses point-in-time
 iteration independently for each notice type, rejects incomplete pagination,
 and paces XML downloads; TED's fair-use limits also apply to other users of
 the same IP. Calls are deduplicated by procedure; only
-unambiguous single-call, single-result, single-lot XML statistics are used.
+unambiguous, consistent single-call, single-result, single-lot XML statistics
+are used.
 The earliest retrieved post-reform call is not necessarily the original.
 
 The Fabric exporter has an external-baseline integration for

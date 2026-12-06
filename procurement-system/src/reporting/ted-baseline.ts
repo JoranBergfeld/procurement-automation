@@ -189,7 +189,8 @@ export async function ingestTedBaseline(options: Options = {}): Promise<Baseline
   const diagnostics: Record<string, number> = {
     callNotices: calls.length, awardNotices: awards.length, callsWithoutProcedure: calls.filter((item) => !item.procedure).length,
     awardsWithoutProcedure: awards.filter((item) => !item.procedure).length, procedures: callGroups.size,
-    proceduresWithAward: 0, singleLotResults: 0, bidsObserved: 0, smeBidsObserved: 0, withheldAmbiguousLinks: 0,
+    proceduresWithAward: 0, singleLotResults: 0, bidsObserved: 0, smeBidsObserved: 0,
+    withheldAmbiguousLinks: 0, withheldInconsistentStatistics: 0,
   };
   const records: ExternalRecord[] = [];
   let processor: XmlProcessor | undefined;
@@ -212,15 +213,19 @@ export async function ingestTedBaseline(options: Options = {}): Promise<Baseline
         if (!result) diagnostics.withheldAmbiguousLinks++;
         else {
           diagnostics.singleLotResults++;
-          if (result.bids !== null) {
-            diagnostics.bidsObserved++;
-            record.metrics.bids = { value: result.bids, eligibility: "eligible", definition: "published-tenders-received-single-lot" };
-          }
-          if (result.sme !== null) {
-            diagnostics.smeBidsObserved++;
-            record.metrics["sme-bids"] = { value: result.sme, eligibility: "eligible", definition: "published-sme-tenders-single-lot" };
-            record.metrics["sme-participation"] = { value: result.sme > 0 ? 1 : 0, eligibility: "eligible",
-              definition: "procedure-with-published-sme-tender-single-lot" };
+          if (result.bids !== null && result.sme !== null && result.sme > result.bids)
+            diagnostics.withheldInconsistentStatistics++;
+          else {
+            if (result.bids !== null) {
+              diagnostics.bidsObserved++;
+              record.metrics.bids = { value: result.bids, eligibility: "eligible", definition: "published-tenders-received-single-lot" };
+            }
+            if (result.sme !== null) {
+              diagnostics.smeBidsObserved++;
+              record.metrics["sme-bids"] = { value: result.sme, eligibility: "eligible", definition: "published-sme-tenders-single-lot" };
+              record.metrics["sme-participation"] = { value: result.sme > 0 ? 1 : 0, eligibility: "eligible",
+                definition: "procedure-with-published-sme-tender-single-lot" };
+            }
           }
         }
       }

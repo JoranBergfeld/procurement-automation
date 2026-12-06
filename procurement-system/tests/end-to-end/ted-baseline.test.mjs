@@ -96,6 +96,12 @@ test("ambiguous multi-lot links and unpaired or repeated statistics remain unkno
   const unrecognised = await ingestTedBaseline({ fetcher: wrongNamespace.fetcher, clock, pace: noPace });
   assert.equal(unrecognised.records[0].metrics.bids, undefined);
 
+  const inconsistent = fakeTed({ awardDocument: awardXml(statistics("tenders", 1) + statistics("t-sme", 2)) });
+  const withheld = await ingestTedBaseline({ fetcher: inconsistent.fetcher, clock, pace: noPace });
+  assert.equal(withheld.records[0].metrics.bids, undefined);
+  assert.equal(withheld.records[0].metrics["sme-bids"], undefined);
+  assert.equal(withheld.diagnostics.withheldInconsistentStatistics, 1);
+
   const conflicting = fakeTed({ calls: [call(), call({ "publication-number": "3-2026", "buyer-legal-type": ["different"] })] });
   const changed = await ingestTedBaseline({ fetcher: conflicting.fetcher, clock, pace: noPace });
   assert.equal(changed.records.length, 1);

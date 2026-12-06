@@ -20,9 +20,10 @@ procedure identifier and uses the earliest **retrieved post-reform** call date,
 not a verified original publication or initiation. Bid and SME-bid counts are
 retained only when a single call and single later result link to the same
 procedure and the XML confirms one matching lot and unambiguous statistics.
-Other notice types, multiple-lot or ambiguous links, and missing fields remain
-outside or unknown; they are not zero. Each search has its own point-in-time
-iteration, so the two searches do not form one atomic source snapshot.
+Inconsistent totals, other notice types, multiple-lot or ambiguous links, and
+missing fields remain outside or unknown; they are not zero. Each search has
+its own point-in-time iteration, so the two searches do not form one atomic
+source snapshot.
 
 Match a system case only to public records with the same known procedure type,
 estimated-value band, supplies/services/works, buyer legal type and calendar
