@@ -37,3 +37,10 @@ test("callers get only inference rights on the account, not management or key ac
   }
   assert.ok(template.outputs.openAiEndpoint && template.outputs.modelDeployment && template.outputs.modelVersion);
 });
+
+test("the SRE agent explicitly selects OpenAI rather than a global provider", () => {
+  const sre = JSON.parse(execFileSync(az, ["bicep", "build", "--file", resolve(root, "infrastructure", "modules", "sre-agent.bicep"), "--stdout"],
+    { encoding: "utf8", shell: process.platform === "win32", maxBuffer: 64 * 1024 * 1024 }));
+  const agent = Object.values(sre.resources).find((resource) => resource.type === "Microsoft.App/agents");
+  assert.equal(agent.properties.defaultModel.provider, "OpenAI");
+});

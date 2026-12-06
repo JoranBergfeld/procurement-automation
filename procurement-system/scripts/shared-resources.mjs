@@ -63,7 +63,7 @@ export function validateManifest(manifest) {
           !validName(target.parameters.deploymentName) ||
           !validName(target.parameters.modelName) || !validName(target.parameters.modelVersion) ||
           !Number.isInteger(target.parameters.capacity) || target.parameters.capacity < 1 ||
-          (target.parameters.deploymentSku !== undefined && target.parameters.deploymentSku !== "DataZoneStandard")) {
+          target.parameters.deploymentSku !== "DataZoneStandard") {
         fail(`${target.name}: invalid Foundry deployment parameters`);
       }
     }

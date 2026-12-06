@@ -20,7 +20,7 @@ param deploymentPrincipalId string
 param journeyIdentityId string
 param journeyPrincipalId string
 param journeyClientId string
-param foundry { endpoint: string, deployment: string, modelName: string, modelVersion: string }
+param foundry { endpoint: string, deployment: string, modelName: string, modelVersion: string, campaignDeployment: string, campaignModelName: string, campaignModelVersion: string }
 param evidenceRegistryLoginServer string
 @secure()
 param monitoringOwnerEmail string

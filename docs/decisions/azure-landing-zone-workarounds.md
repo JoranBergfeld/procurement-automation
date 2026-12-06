@@ -57,7 +57,7 @@ listed because each one changed what was built or what the evidence can show.
 | Power BI export to image | Disabled at tenant level, so a report page cannot be exported through the API. | The report is rendered in a headless browser from the embedded report, and the screenshot is inspected. It is kept outside the repository. |
 | Container Apps job logs | Console logs reach Log Analytics several minutes after an execution ends. | Evidence collectors poll for the expected log statement instead of reading once. |
 | GitHub sign-in assertion lifetime | The OIDC assertion a runner uses to sign in is valid for minutes. A token for a resource the CLI had not cached could not be obtained 22 minutes into a job. | The campaign workflow signs in again immediately before it retrieves evidence. |
-| Persona model deployment | The pre-existing deployment used for personas is a global standard deployment, not an EU data-zone one. | Used for synthetic personas only. The second-model judge uses a separate EU data-zone deployment. |
+| Persona model deployment | The pre-existing deployment used for personas was a global standard deployment, not an EU data-zone one. | The owner has excluded Global Standard even for synthetic data. A gated migration is in code but not deployed; the old deployment still exists. See [EU model deployments](eu-model-deployments.md). |
 | Two regions, one subscription | The Sandbox offers one subscription, so the two regions are peered inside it. | Same-subscription peering. Cross-subscription peering is denied and was not attempted. |
 
 ## Consequences
@@ -107,8 +107,6 @@ implementation to run.
    filter on is the safer choice and costs one inconclusive run.
 7. Power BI export to image enabled for the reporting workspace, if a
    machine-produced report image is wanted as evidence.
-8. An EU data-zone deployment for the persona model, replacing the global
-   standard one, before any non-synthetic text is used.
 
 ## Sources
 

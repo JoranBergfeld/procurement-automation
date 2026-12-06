@@ -51,6 +51,10 @@ param foundryOpenAiEndpoint string = 'https://aif-procurement-syn-sgr7pk.openai.
 param foundryModelDeployment string = 'gpt-4.1-mini'
 param foundryModelName string = 'gpt-4.1-mini'
 param foundryModelVersion string = '2025-04-14'
+@description('Separate deployment for synthetic campaign actors. Promote shared resources before running campaigns.')
+param campaignModelDeployment string = 'campaign-actors-gpt-4-1-mini'
+param campaignModelName string = 'gpt-4.1-mini'
+param campaignModelVersion string = '2025-04-14'
 
 @description('Login server of the protected campaign evidence registry (evidence-registry.bicep). Without it the campaign job refuses to run: a campaign without preserved evidence is not run.')
 param evidenceRegistryLoginServer string = 'crprocevidysek22kr.azurecr.io'
@@ -163,6 +167,9 @@ module environment 'modules/environment.bicep' = {
       deployment: foundryModelDeployment
       modelName: foundryModelName
       modelVersion: foundryModelVersion
+      campaignDeployment: campaignModelDeployment != foundryModelDeployment ? campaignModelDeployment : fail('campaignModelDeployment must differ from foundryModelDeployment')
+      campaignModelName: campaignModelName
+      campaignModelVersion: campaignModelVersion
     }
     evidenceRegistryLoginServer: evidenceRegistryLoginServer
     monitoringOwnerEmail: monitoringOwnerEmail

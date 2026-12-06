@@ -21,7 +21,7 @@ param sqlGeoPartners string
 param journeyIdentityId string
 param journeyPrincipalId string
 param journeyClientId string
-param foundry { endpoint: string, deployment: string, modelName: string, modelVersion: string }
+param foundry { endpoint: string, deployment: string, modelName: string, modelVersion: string, campaignDeployment: string, campaignModelName: string, campaignModelVersion: string }
 param evidenceRegistryLoginServer string
 param imageReference string
 param registryLoginServer string
@@ -244,9 +244,9 @@ module campaign 'br/public:avm/res/app/job:0.7.2' = if (deployApplication) {
           { name: 'CAMPAIGN_EVIDENCE_REGISTRY', value: evidenceRegistryLoginServer }
           { name: 'CAMPAIGN_EVIDENCE_REPOSITORY', value: 'campaign-evidence/${environmentName}' }
           { name: 'CAMPAIGN_MODEL_ENDPOINT', value: foundry.endpoint }
-          { name: 'CAMPAIGN_MODEL_DEPLOYMENT', value: foundry.deployment }
-          { name: 'CAMPAIGN_MODEL_NAME', value: foundry.modelName }
-          { name: 'CAMPAIGN_MODEL_VERSION', value: foundry.modelVersion }
+          { name: 'CAMPAIGN_MODEL_DEPLOYMENT', value: foundry.campaignDeployment }
+          { name: 'CAMPAIGN_MODEL_NAME', value: foundry.campaignModelName }
+          { name: 'CAMPAIGN_MODEL_VERSION', value: foundry.campaignModelVersion }
         ]
       }
     ]

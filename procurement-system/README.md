@@ -1152,7 +1152,10 @@ the job again). The
 contract scenarios with the real model. It then runs the bilingual keyboard
 journeys (`tests/browser/run-journeys.mjs`) in the runner's browser when the
 commit has them: with `auto` only when no scenario selection is given, with
-`only` without the contract scenarios. The `deployed` job starts the
+`only` without the contract scenarios. The product, campaign actors and
+browser personas use separate deployments. Promote the shared model bundle
+before the application and campaign; the new model-driven paths fail until
+their deployment exists. The `deployed` job starts the
 environment's private job, waits, and pulls the evidence artifact tagged with
 the job execution. Both judge the evidence with the oracle at the dispatched
 commit, using `oracle.campaign` when that commit has it. `publish` writes
@@ -2840,3 +2843,8 @@ and fails closed when configuration is missing. `infrastructure/foundry.bicep`
 deploys the Entra-only Foundry account, project and a `DataZoneStandard`,
 `NoAutoUpgrade` model deployment in Sweden Central. With those outputs set,
 `FOUNDRY_LIVE_TEST=1 npm run test:live-foundry` runs the opt-in live probe.
+For a read-only SKU inventory of the shared and legacy accounts and SRE agent,
+run `node scripts/check-model-inventory.mjs <subscription-id>` from this
+directory. It fails while a Global Standard or missing shared deployment
+remains; it is not continuous enforcement or proof of residency. See
+`docs/decisions/eu-model-deployments.md` for the gated cutover and deletion gap.

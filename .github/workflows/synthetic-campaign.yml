@@ -48,6 +48,10 @@ env:
   FOUNDRY_MODEL_DEPLOYMENT: gpt-4.1-mini
   FOUNDRY_MODEL_NAME: gpt-4.1-mini
   FOUNDRY_MODEL_VERSION: "2025-04-14"
+  CAMPAIGN_MODEL_ENDPOINT: https://aif-procurement-syn-sgr7pk.openai.azure.com/
+  CAMPAIGN_MODEL_DEPLOYMENT: campaign-actors-gpt-4-1-mini
+  CAMPAIGN_MODEL_NAME: gpt-4.1-mini
+  CAMPAIGN_MODEL_VERSION: "2025-04-14"
 
 jobs:
   ci-local:
@@ -114,10 +118,10 @@ jobs:
           FOUNDRY_AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           CAMPAIGN_PROFILE: ci-local
           CAMPAIGN_ENVIRONMENT: ci-local-loopback
-          CAMPAIGN_MODEL_ENDPOINT: ${{ env.FOUNDRY_OPENAI_ENDPOINT }}
-          CAMPAIGN_MODEL_DEPLOYMENT: ${{ env.FOUNDRY_MODEL_DEPLOYMENT }}
-          CAMPAIGN_MODEL_NAME: ${{ env.FOUNDRY_MODEL_NAME }}
-          CAMPAIGN_MODEL_VERSION: ${{ env.FOUNDRY_MODEL_VERSION }}
+          CAMPAIGN_MODEL_ENDPOINT: ${{ env.CAMPAIGN_MODEL_ENDPOINT }}
+          CAMPAIGN_MODEL_DEPLOYMENT: journey-persona-gpt-4-1-mini
+          CAMPAIGN_MODEL_NAME: gpt-4.1-mini
+          CAMPAIGN_MODEL_VERSION: "2025-04-14"
           REQUIRE_BROWSER: "1"
         run: |
           if [ -f tests/browser/run-journeys.mjs ]; then
