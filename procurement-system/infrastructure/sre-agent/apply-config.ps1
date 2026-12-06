@@ -56,8 +56,8 @@ function Get-Token([string] $resource) {
 $armHeaders = @{ Authorization = "Bearer $(Get-Token 'https://management.azure.com/')" }
 $planeHeaders = @{ Authorization = "Bearer $(Get-Token 'https://azuresre.dev')" }
 
-function Invoke-Arm([string] $method, [string] $path, $body) {
-    $uri = "https://management.azure.com$path`?api-version=$armPreview"
+function Invoke-Arm([string] $method, [string] $path, $body, [string] $apiVersion = $armPreview) {
+    $uri = "https://management.azure.com$path`?api-version=$apiVersion"
     $json = if ($null -ne $body) { $body | ConvertTo-Json -Depth 20 } else { $null }
     Invoke-RestMethod -Method $method -Uri $uri -Headers $armHeaders -ContentType 'application/json' -Body $json
 }
@@ -65,6 +65,17 @@ function Invoke-Arm([string] $method, [string] $path, $body) {
 $agent = Invoke-Arm GET $agentId $null
 $endpoint = $agent.properties.agentEndpoint.TrimEnd('/')
 if (-not $endpoint) { throw "Agent $AgentName has no endpoint yet." }
+
+# ARM rejects child writes while the agent is still applying a previous PATCH.
+function Wait-AgentReady {
+    for ($i = 0; $i -lt 40; $i++) {
+        $state = (Invoke-Arm GET $agentId $null).properties.provisioningState
+        if ($state -eq 'Succeeded') { return }
+        if ($state -eq 'Failed') { throw "Agent $AgentName provisioning failed." }
+        Start-Sleep -Seconds 15
+    }
+    throw "Agent $AgentName did not reach Succeeded."
+}
 
 function Invoke-Plane([string] $method, [string] $path, $body, [hashtable] $extraHeaders = @{}, [int] $retries = 1) {
     $headers = $planeHeaders + $extraHeaders
@@ -141,10 +152,11 @@ if ($ConnectGitHub) {
 $filter = $config.incidentResponse.filter
 if ($EnableIncidentResponse) {
     $sources = @($ApplicationInsightsResourceIds | ForEach-Object {
-        $component = Invoke-Arm GET $_ $null
+        $component = Invoke-Arm GET $_ $null '2020-02-02'
         @{ name = "appi-$($component.name)"; type = 'AppInsights'; id = $_; appId = $component.properties.AppId }
     }) + @{ name = 'law-procurement'; type = 'LogAnalytics'; id = $LogAnalyticsWorkspaceResourceId; appId = $null }
     foreach ($source in $sources) {
+        Wait-AgentReady
         $extended = @{ armResourceId = $source.id; resource = @{ name = ($source.id -split '/')[-1] } }
         if ($source.appId) { $extended.appId = $source.appId }
         Invoke-Arm PUT "$agentId/connectors/$($source.name)" @{ properties = @{
@@ -152,11 +164,19 @@ if ($EnableIncidentResponse) {
         } } | Out-Null
         Write-Host "Connected $($source.type) $($source.id)"
     }
+    Wait-AgentReady
     Invoke-Arm PATCH $agentId @{ properties = @{ incidentManagementConfiguration = @{
         type = 'AzMonitor'; connectionName = $config.incidentResponse.connectionName
     } } } | Out-Null
     Write-Host 'Incident platform: Azure Monitor. Waiting for it to initialise.'
-    Start-Sleep -Seconds 30
+    Wait-AgentReady
+    for ($i = 0; $i -lt 30; $i++) {
+        $platform = (Invoke-Plane GET '/api/v1/incidentplayground/incidentPlatformType' $null).incidentPlatformType
+        if ($platform -eq 'AzMonitor') { break }
+        Start-Sleep -Seconds 10
+    }
+    if ($platform -ne 'AzMonitor') { throw "The agent runtime still reports incident platform '$platform'. Re-run later." }
+    # ARM incidentFilters are restricted to internal tenants; the data plane accepts them.
     Set-Extended 'incidentFilters' $filter.name 'IncidentFilter' $filter.properties
 }
 

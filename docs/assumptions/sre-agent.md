@@ -1,6 +1,6 @@
 # SRE Agent
 
-**Status:** Conditional assumptions, 2026-12-06. Some were tested against the deployed agent; the rest wait for #131's alerts and the owner's GitHub token.
+**Status:** Conditional assumptions, 2026-12-06. Some were tested against the deployed agent and the first alert drill; the rest wait for the owner's GitHub token.
 
 These assumptions support the [SRE Agent decision](../decisions/sre-agent-incident-reporting.md) for [#133](https://github.com/JoranBergfeld/procurement-automation/issues/133).
 
@@ -15,7 +15,7 @@ These assumptions support the [SRE Agent decision](../decisions/sre-agent-incide
 | 5 | The agent's built-in issue tools work with a fine-grained token (not only OAuth or a GitHub App). | The SRE Agent's Code Access settings offer a token option. Not yet tried. | Issue reporting needs OAuth or a GitHub App instead; the decision on the single-repository boundary must be revisited. |
 | 6 | Tool names in the hook match what the agent calls. | The Azure write tools were observed in a live thread. GitHub tool names come from Microsoft's published templates (`CreateGithubIssue`, `CreateGithubIssueComment`); no GitHub write has run yet. | A renamed tool slips past the hook's name patterns. The token scope (4) still limits damage. |
 | 7 | The 2025-05-01-preview API keeps accepting `monthlyAgentUnitLimit`. | **Verified:** the PATCH returned 1,000 on read-back. The stable 2026-07-01 API does not expose the property. | The active-flow cap silently stays at the 10,000 default after a change. Check the agent's billing settings after each redeploy. |
-| 8 | The agent's sandbox can reach GitHub but cannot use Azure credentials from its terminal. | Egress is Limited with only GitHub allowed. A live thread ran Python in the sandbox terminal and read the cloned repository; no Azure call was made that way. Not tested further. | Terminal code could bypass the tool-level approval. Deny the terminal tools if this proves possible. |
+| 8 | The agent's sandbox can reach GitHub but cannot use Azure credentials from its terminal, and the hook stops terminal GitHub writes. | Egress is Limited with only GitHub allowed. No Azure call was made from the terminal. **Observed 2026-12-06:** an incident thread read the checkout's `.git/git-credentials` from terminal Python to call `gh api`; it failed (401) because no token is connected. The hook now denies credential reads and GitHub writes from terminal and code tools (unit-tested), but pattern matching on free-form code can be evaded. | Once a token is connected, terminal code could bypass the issue tools' checks, for example to close issues. The token scope still limits it to issues and contents read in this repository. Deny the terminal tools if this is seen again. |
 | 9 | Incidents caused by the landing zone can be handled by a note in this repository's issue, not an issue in the landing-zone repository. | The owner asked for reporting to this repository only. | Platform owners miss incidents unless someone forwards them. |
 
 ## Validation

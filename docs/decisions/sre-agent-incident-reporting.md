@@ -1,6 +1,6 @@
 # SRE Agent for incident investigation and issue reporting
 
-**Status:** Interim decision, 2026-12-06, for [#133](https://github.com/JoranBergfeld/procurement-automation/issues/133). Partly implemented: the agent and its governance are deployed in the Sandbox subscription. Alert intake waits for the monitoring of [#131](https://github.com/JoranBergfeld/procurement-automation/issues/131), and issue writing waits for the owner to connect a GitHub token. Made by the implementing agent under the owner's delegation. The owner has not yet approved the items in [what the owner must approve](#what-the-owner-must-approve).
+**Status:** Interim decision, 2026-12-06, for [#133](https://github.com/JoranBergfeld/procurement-automation/issues/133). Partly implemented: the agent and its governance are deployed in the Sandbox subscription, and alert intake is on for the test environment. Issue writing waits for the owner to connect a GitHub token. Made by the implementing agent under the owner's delegation. The owner has not yet approved the items in [what the owner must approve](#what-the-owner-must-approve).
 
 ## Context
 
@@ -27,7 +27,8 @@ The [landing-zone review in #132](https://github.com/JoranBergfeld/procurement-a
 
 ## Consequences and gaps
 
-- Alert intake is off until #131's alert rules exist and `apply-config.ps1 -EnableIncidentResponse` is run. Until then, nothing reaches the agent automatically.
+- Alert intake is on for the test environment since 2026-12-06 (see the [runbook evidence](../sre-agent-incident-response.md#evidence-so-far)). The filter covers all severities and every procurement group the agent reads, so qualification and prod-sim alerts also start investigations.
+- The agent's terminal can read files in its repository checkout, including a stored credential. The hook and safety prompt forbid credential reads and terminal GitHub writes; this is pattern-based and is a residual risk once a token is connected.
 - Issue writing needs the owner to create the repository-scoped token and connect it (see the [runbook](../sre-agent-incident-response.md#connect-github)).
 - The agent's own telemetry (`log-sre-procurement-syn`, `appi-sre-procurement-syn`) is its audit trail. It is separate from the application monitoring of #131.
 - The hook relies on tool names and argument shapes observed in templates. A new GitHub tool with an unexpected name could pass the hook. The token scope still limits it to issues in this repository.

@@ -4,6 +4,7 @@
 # secret and data-plane writes are denied outright. GitHub writes are limited to
 # issues in JoranBergfeld/procurement-automation; pull requests, merges,
 # workflow dispatches, file changes and other repositories are denied.
+# Terminal and code tools may not read stored credentials or write to GitHub.
 import json
 import re
 import sys
@@ -26,6 +27,24 @@ def decide(decision, reason):
 
 
 serialized = json.dumps(tool_input).lower()
+
+# Terminal and code tools bypass the typed GitHub tools, so they may not read
+# credentials or write to GitHub. Read-only GitHub calls stay available.
+if re.search(r"terminal|shell|bash|python|code|script", tool_name, re.IGNORECASE) and not re.match(r"(Read|Fetch|Find|Search|Get)", tool_name):
+    if re.search(r"git-credentials|credential\.helper|git\s+credential|\.git-credentials|hosts\.yml|gh\s+auth\s+(token|status\s+-t|status\s+--show-token)", serialized):
+        decide("deny", "The procurement SRE Agent may not read stored credentials.")
+    mentions_github = re.search(r"\bgh\s|api\.github\.com|github\.com/", serialized)
+    github_write = re.search(
+        r"\bgh\s+(issue|pr|workflow|run|release|repo|label|secret|variable|gist|ruleset|cache)\s+"
+        r"(create|comment|close|reopen|edit|delete|merge|run|lock|unlock|transfer|pin|unpin|set|enable|disable|cancel|rerun|develop|upload|fork|rename|archive|sync)\b"
+        r"|(--method|-x)\s*['\"]?(post|patch|put|delete)\b"
+        r"|method\s*=\s*['\"](post|patch|put|delete)"
+        r"|requests\.(post|patch|put|delete)\b"
+        r"|\bgh\s+api\b(?![^\n]*--method\s+get)[^\n]*\s(-f|-F|--field|--raw-field|--input)\s",
+        serialized,
+    )
+    if mentions_github and github_write:
+        decide("deny", "GitHub writes must use the issue tools, which the guard checks. Terminal and code GitHub writes are not allowed.")
 
 if tool_name in {"RunAzCliWriteCommands", "RunKubectlWriteCommand"}:
     command = tool_input.get("command")

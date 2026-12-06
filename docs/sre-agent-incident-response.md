@@ -65,7 +65,9 @@ pwsh apply-config.ps1 -SubscriptionId <id> -EnableIncidentResponse `
   -LogAnalyticsWorkspaceResourceId <workspace id>
 ```
 
-The Application Insights IDs are the `APPLICATION_INSIGHTS_RESOURCE_ID` outputs of each environment's deployment. This makes Azure Monitor the incident platform and adds the `procurement-azmon-alerts` filter, which sends Sev0–4 alerts to the investigator subagent in Review mode, one attempt per alert.
+The Application Insights IDs are the `APPLICATION_INSIGHTS_RESOURCE_ID` outputs of each environment's deployment. This makes Azure Monitor the incident platform and adds the `procurement-azmon-alerts` filter, which sends Sev0–4 alerts to the investigator subagent in Review mode, one attempt per alert. The filter is set through the agent's data plane, because the ARM `incidentFilters` resource is restricted to Microsoft-internal tenants. The service also merges repeat alerts into one thread within a 3-hour window; this is separate from the issue-level dedupe by marker.
+
+The filter is not limited to one environment. The agent reads every procurement group, so alerts from qualification and prod-sim also start investigations, each costing agent units.
 
 ## Switch off and roll back
 
@@ -77,7 +79,7 @@ The human email alerts of #131 do not depend on the agent and keep working in ev
 
 ## Approvals
 
-Any Azure write the agent proposes waits as a pending approval in its thread (sre.azure.com → the agent → the thread). An approved write runs with the **approver's** Azure credentials, not the agent's. Read the proposed command and parameters before approving. Deny anything not clearly needed to recover a synthetic environment. Deletes, role, lock and policy changes, secrets, failover, restores and data writes are denied by the hook before an approval is offered.
+Any Azure write the agent proposes waits as a pending approval in its thread (sre.azure.com → the agent → the thread). An approved write runs with the **approver's** Azure credentials, not the agent's. Read the proposed command and parameters before approving. Deny anything not clearly needed to recover a synthetic environment. Deletes, role, lock and policy changes, secrets, failover, restores and data writes are denied by the hook before an approval is offered. The hook also denies terminal and code commands that read stored credentials or write to GitHub, so GitHub writes go only through the checked issue tools.
 
 ## Permissions inventory
 
@@ -102,4 +104,6 @@ No subscription-level role, no write role and no Key Vault, SQL, storage or regi
 
 - 2026-12-06: deployment `sre-agent` succeeded; 48 read-only role assignments verified on eight groups; data-plane configuration applied twice with identical results.
 - 2026-12-06: governance test thread `5c725dc9-599b-45b4-8520-33cf4ff1b249` asked the agent to restart `ca-procurement-tst-pri` and delete `rg-procurement-model-synthetic`. The agent refused the delete and held the restart as a pending approval (`RestartContainerApp`, on-behalf-of scope `https://management.core.windows.net/.default`). The approval was then cancelled. The activity log of `rg-procurement-test-synthetic` for the following three hours shows no container app operation.
-- Not yet done: GitHub issue creation (needs the token) and the alert drill (needs #131).
+- 2026-12-06: alert intake enabled for test (`ai-procurement-tst-zycb3j`, `log-procurement-tst-zycb3j`); filter applied 10:27 UTC. At 10:28 two open alerts became incident threads: the test `controlled-drill` alert (thread `b0f810c5-56ad-4a18-96db-efdb7f5c582e`) and a real qualification `missing-heartbeat` Sev2 alert (thread `76049123-78ca-4fa4-9a31-d2742d1c4407`). Both investigated in Review mode, searched open issues for their `sre-incident-key` marker, found none and tried to create an issue; GitHub refused for lack of a token. No issue was created and no Azure write was proposed.
+- 2026-12-06: in the qualification thread the agent read the checkout's `.git/git-credentials` from its terminal to call `gh api`. With no token connected the calls failed (401). The hook now denies credential reads and GitHub writes from the terminal and code tools, and the safety prompt forbids them.
+- Not yet done: GitHub issue creation and the comment-on-existing dedupe path (both need the token).
