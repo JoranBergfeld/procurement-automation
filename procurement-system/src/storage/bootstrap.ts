@@ -70,7 +70,9 @@ export async function bootstrapDatabase(pool: sql.ConnectionPool, runtimeClient:
     -- runtime grants deletes, and SQL Ledger rejects updates to the append-only change log.
     GRANT SELECT, INSERT, UPDATE ON SCHEMA::procurement TO procurement_runtime;
     DENY INSERT, DELETE ON OBJECT::procurement.[checkpoint] TO procurement_runtime;
-    GRANT VIEW LEDGER CONTENT, GENERATE LEDGER DIGEST TO procurement_runtime;
+    -- Verification needs only VIEW LEDGER CONTENT; any user may generate a digest. SQL Server 2022 has no separate
+    -- GENERATE LEDGER DIGEST permission, and an unknown permission would fail this whole batch.
+    GRANT VIEW LEDGER CONTENT TO procurement_runtime;
     DENY ALTER, TAKE OWNERSHIP ON SCHEMA::procurement TO procurement_runtime;
     DENY CREATE TABLE, ALTER ANY SCHEMA, ALTER ANY USER, ALTER ANY ROLE TO procurement_runtime;
     DENY SELECT, INSERT, UPDATE, DELETE ON OBJECT::procurement.schema_migrations TO procurement_runtime;

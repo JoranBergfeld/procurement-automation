@@ -17,6 +17,11 @@ export type SqlProbe = {
     mode?: string; confirmed?: boolean | null; method?: string; secondary_server?: string | null; checkpoint_version?: number | null;
     secondary_version?: number | null; elapsed_ms?: number; timeout_ms?: number; failure?: string | null;
   } | null;
+  // The runtime identity's SQL Ledger verification; absent from probes of releases before it was added.
+  sql_ledger?: {
+    status?: string; check?: string; database_ledger?: boolean; ledger_tables?: { name: string; ledger_type: string }[];
+    independent_digest?: boolean; last_verified_block_id?: string | null; observed_at?: string; failure?: string;
+  } | null;
 };
 export type MigrationRun = {
   execution: string; image: string; started_at: string; ended_at: string;
@@ -254,6 +259,21 @@ export function deriveDeploymentEvidence(snapshot: DeploymentSnapshot) {
             checkpoint_version: fence.checkpoint_version ?? null, secondary_version: fence.secondary_version ?? null,
             elapsed_ms: fence.elapsed_ms ?? null, timeout_ms: fence.timeout_ms ?? null, failure: fence.failure ?? null,
           } : null,
+        };
+      }),
+      // Only a successful verification counts; a missing, failed or unprovisioned probe is reported as such.
+      sql_ledger: environments.map(([name, env]) => {
+        const probe = env.datastore!.runtime!.sql_ledger;
+        const status = probe?.status === "verified" || probe?.status === "not-provisioned" || probe?.status === "failed"
+          ? probe.status : "not-observed";
+        return {
+          environment: name, status,
+          check: status === "verified" ? probe!.check ?? null : null,
+          independent_digest: status === "verified" ? probe!.independent_digest === true : null,
+          ledger_tables: status === "verified" ? probe!.ledger_tables ?? [] : [],
+          last_verified_block_id: status === "verified" ? probe!.last_verified_block_id ?? null : null,
+          observed_at: probe?.observed_at ?? null,
+          failure: status === "failed" ? probe!.failure ?? null : null,
         };
       }),
     } : null,
