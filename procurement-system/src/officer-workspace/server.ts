@@ -29,6 +29,7 @@ import { handleAward } from "./award.ts";
 import { handleTransparency } from "./transparency.ts";
 import { handleAuditAgent } from "./audit-agent.ts";
 import { evidenceDeliveryIdentities, handleEvidenceDelivery } from "./evidence-delivery.ts";
+import { handleReviewApplications, workspaceDisputes } from "./review-applications.ts";
 import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
 import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
 import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase } from "./business-case.ts";
@@ -329,9 +330,20 @@ async function handle(
     if (asOf !== null && (!isKpiTimestamp(asOf) || Date.parse(asOf) !== Date.parse(outcomeSnapshotAsOf))) {
       return send(res, 400, page("Invalid request", "as_of must be offset-qualified and match the synthetic snapshot instant."));
     }
-    const { provenance, ...report } = calculateOutcomes(syntheticOutcomes());
+    const data = syntheticOutcomes();
+    data.reviews = [];
+    const { provenance, unmatchedApplications: _unmatchedApplications, ...report } = calculateOutcomes(data);
+    for (const buyers of Object.values(report.outcomes)) {
+      for (const group of Object.values(buyers)) {
+        if (group && typeof group === "object") (group as Record<string, unknown>).disputes = {
+          register: "not-associated", note: "The fixture population is not linked to the operational register.",
+        };
+      }
+    }
+    const disputeRegister = workspaceDisputes(db, new Date().toISOString());
+    const outcomeReport = { ...report, unmatchedApplications: "not-associated", disputeRegister };
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify(url.pathname.endsWith("/audit") ? { ...report, provenance } : report));
+    res.end(JSON.stringify(url.pathname.endsWith("/audit") ? { ...outcomeReport, provenance } : outcomeReport));
     return;
   }
   const kpiRoute = /^\/reporting\/kpis\/(KPI-001|KPI-002)$/.exec(url.pathname);
@@ -392,6 +404,7 @@ async function handle(
   }
   if (await handleWorkspace(db, req, res, url, user ?? "", user ? identities[user] : undefined, mayView)) return;
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
+  if (await handleReviewApplications(db, req, res, url, user)) return;
   if (handleA2AXRoadAudit(db, req, res, url, (caseId) => identities[user]?.audit === caseId)) return;
   if (await handleEvidenceDelivery(db, req, res, url, user)) return;
   if (await handleAuditAgent(db, req, res, url, user, (identity, reference) => ({
