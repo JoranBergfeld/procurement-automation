@@ -1,6 +1,6 @@
 # Limits, clarification, negotiation and escalation
 
-Synthetic-only: versioned limits, reviewed common answers, gated negotiation positions and human escalation are implemented; legal validation, owner ratification and production authority remain unresolved.
+Synthetic mode only; [real mode](../../README.md#operating-modes) is under construction and refused at startup. Versioned limits, reviewed common answers, gated negotiation positions and human escalation are implemented; legal validation, owner ratification and production authority remain unresolved.
 
 ## Why this domain
 

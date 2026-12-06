@@ -36,32 +36,28 @@ function nestedDeployments(template) {
   return found;
 }
 
-const template = compile("main.bicep");
+// The release scope the split deploys; the default single-stage shape is main's template, frozen in single-stage/.
+const template = compile("release.bicep");
+// The data scope: SQL, the SQL-capable identities, the storage jobs and the officer-workspace app.
+const data = compile("data.bicep");
 
-test("a datastore-phase provision creates everything the migration needs but no application revision, journey or campaign job", async () => {
-  assert.deepEqual(template.parameters.deploymentPhase.allowedValues, ["datastore", "application"]);
-  assert.equal(template.parameters.deploymentPhase.defaultValue, "application", "a manual azd provision still deploys the application");
-  const parameters = JSON.parse(await readFile(resolve(root, "infrastructure", "main.parameters.json"), "utf8")).parameters;
-  assert.equal(parameters.deploymentPhase.value, "${PROCUREMENT_DEPLOYMENT_PHASE=application}");
-  const deployments = nestedDeployments(template);
-  const find = (label, match) => {
-    const matches = deployments.filter(match);
+test("a datastore-phase provision creates everything the migration needs but no application revision", async () => {
+  assert.equal(template.parameters.deploymentPhase, undefined, "the release scope has no SQL phase");
+  assert.deepEqual(data.parameters.deploymentPhase.allowedValues, ["datastore", "application"]);
+  assert.equal(data.parameters.deploymentPhase.defaultValue, "application");
+  const parameters = await readFile(resolve(root, "infrastructure", "data.bicepparam"), "utf8");
+  assert.match(parameters, /param deploymentPhase = readEnvironmentVariable\('PROCUREMENT_DEPLOYMENT_PHASE', 'application'\)/);
+  const deployments = nestedDeployments(data);
+  const find = (label, key) => {
+    const matches = deployments.filter((deployment) => deployment.key === key);
     assert.equal(matches.length, 1, label);
     return matches[0].deployment;
   };
-  const named = (name) => ({ name: candidate }) => candidate === name;
-  const environment = find("environment", named("[format('procurement-{0}', parameters('environmentName'))]"));
-  assert.match(JSON.stringify(environment.properties.parameters.deployApplication), /equals\(parameters\('deploymentPhase'\), 'application'\)/);
-  const regions = find("regions", ({ key }) => key === "regions");
-  assert.equal(regions.properties.parameters.deployApplication.value, "[parameters('deployApplication')]");
-  for (const gated of ["ca", "job", "campaign", "health-probe"]) assert.equal(find(gated, named(`[format('${gated}-{0}', parameters('location'))]`)).condition, "[parameters('deployApplication')]", gated);
-  for (const [label, match] of [
-    ["vault", named("[format('kv-{0}', parameters('location'))]")], ["container environment", named("[format('cae-{0}', parameters('location'))]")],
-    ["storage jobs", ({ key }) => key === "storageJobs"], ["datastore", ({ key }) => key === "datastore"], ["regions", ({ key }) => key === "regions"],
-    ["identities", named("[format('procurement-{0}-identities', parameters('environmentName'))]")],
-  ]) assert.equal(find(label, match).condition, undefined, `${label} must deploy in both phases`);
+  assert.equal(find("apps", "apps").condition, "[equals(parameters('deploymentPhase'), 'application')]");
+  for (const key of ["identities", "registryAccess", "datastore", "runtimeGrants", "storageJobs"]) {
+    assert.equal(find(key, key).condition, undefined, `${key} must deploy in both phases`);
+  }
 });
-
 test("the environment template requires a digest image and synthetic environment name", () => {
   assert.deepEqual(template.parameters.environmentName.allowedValues, ["test", "qualification", "prod-sim"]);
   assert.equal(template.parameters.imageReference.defaultValue, undefined);
@@ -77,18 +73,20 @@ test("the single-region test environment scales to zero while standby environmen
 });
 
 test("Front Door origin ingress is opt-in and environments and vaults stay private", async () => {
-  assert.deepEqual(template.parameters.frontDoorOriginMode.allowedValues, ["disabled", "enabled"]);
-  assert.equal(template.parameters.frontDoorOriginMode.defaultValue, "disabled");
+  for (const scope of [template, data]) {
+    assert.deepEqual(scope.parameters.frontDoorOriginMode.allowedValues, ["disabled", "enabled"]);
+    assert.equal(scope.parameters.frontDoorOriginMode.defaultValue, "disabled");
+  }
   const parameters = JSON.parse(await readFile(resolve(root, "infrastructure", "main.parameters.json"), "utf8")).parameters;
   assert.equal(parameters.frontDoorOriginMode.value, "${PROCUREMENT_FRONT_DOOR_ORIGIN_MODE=disabled}");
-  assert.deepEqual(moduleParameterValues(template, "frontDoorOriginMode"), [
-    "[parameters('frontDoorOriginMode')]",
-    "[parameters('frontDoorOriginMode')]",
-  ]);
-  assert.deepEqual(moduleParameterValues(template, "ingressExternal"), ["[equals(parameters('frontDoorOriginMode'), 'enabled')]"]);
-  assert.equal(template.parameters.frontDoorId.defaultValue, "");
-  assert.equal(parameters.frontDoorId.value, "${PROCUREMENT_FRONT_DOOR_ID=}");
-  const compiled = JSON.stringify(template);
+  const dataParameters = await readFile(resolve(root, "infrastructure", "data.bicepparam"), "utf8");
+  assert.match(dataParameters, /param frontDoorOriginMode = readEnvironmentVariable\('PROCUREMENT_FRONT_DOOR_ORIGIN_MODE', 'disabled'\)/);
+  assert.match(dataParameters, /param frontDoorId = readEnvironmentVariable\('PROCUREMENT_FRONT_DOOR_ID', ''\)/);
+  assert.deepEqual(moduleParameterValues(data, "frontDoorOriginMode"), ["[parameters('frontDoorOriginMode')]"]);
+  assert.deepEqual(moduleParameterValues(data, "ingressExternal"), ["[equals(parameters('frontDoorOriginMode'), 'enabled')]"]);
+  assert.deepEqual(moduleParameterValues(template, "ingressExternal"), [], "the release scope exposes no app");
+  assert.equal(data.parameters.frontDoorId.defaultValue, "");
+  const compiled = JSON.stringify(data);
   assert.match(compiled, /"frontDoorId":"\[if\(and\(equals\(parameters\('frontDoorOriginMode'\), 'enabled'\), empty\(parameters\('frontDoorId'\)\)\), createObject\('value', fail\(/);
   // The origin restriction reaches the app only with the opt-in, so a disabled deployment keeps the revision unchanged.
   assert.match(compiled, /"frontDoorOriginEnv":"\[if\(equals\(parameters\('frontDoorOriginMode'\), 'enabled'\), createArray\(createObject\('name', 'FRONT_DOOR_ORIGIN_MODE', 'value', 'enabled'\), createObject\('name', 'FRONT_DOOR_ID', 'value', parameters\('frontDoorId'\)\)\), createArray\(\)\)\]"/);
@@ -97,22 +95,23 @@ test("Front Door origin ingress is opt-in and environments and vaults stay priva
   assert.deepEqual(moduleParameterValues(template, "publicNetworkAccess"), ["Disabled", "Disabled"]);
   assert.deepEqual(moduleParameterValues(template, "enableRbacAuthorization"), [true]);
 });
-
 test("Entra sign-in is opt-in, secretless, and keeps the fixture-identity harness port inside the environment", async () => {
-  assert.deepEqual(template.parameters.authMode.allowedValues, ["mock", "entra"]);
-  assert.equal(template.parameters.authMode.defaultValue, "mock");
-  assert.deepEqual(template.parameters.entraPrivilegedMfa.allowedValues, ["require-amr", "tenant-policy"]);
+  for (const scope of [template, data]) {
+    assert.deepEqual(scope.parameters.authMode.allowedValues, ["mock", "entra"]);
+    assert.equal(scope.parameters.authMode.defaultValue, "mock");
+  }
+  assert.deepEqual(data.parameters.entraPrivilegedMfa.allowedValues, ["require-amr", "tenant-policy"]);
   const parameters = JSON.parse(await readFile(resolve(root, "infrastructure", "main.parameters.json"), "utf8")).parameters;
   assert.equal(parameters.authMode.value, "${PROCUREMENT_AUTH_MODE=mock}");
-  const compiled = JSON.stringify(template);
-  const mappings = compiled.match(/"additionalPortMappings":"(\[if\(variables\('entraSignIn'\)[^"]*)"/)?.[1] ?? "";
+  assert.match(await readFile(resolve(root, "infrastructure", "data.bicepparam"), "utf8"), /param authMode = readEnvironmentVariable\('PROCUREMENT_AUTH_MODE', 'mock'\)/);
+  const app = JSON.stringify(data);
+  const mappings = app.match(/"additionalPortMappings":"(\[if\(variables\('entraSignIn'\)[^"]*)"/)?.[1] ?? "";
   assert.match(mappings, /createObject\('external', false\(\), 'targetPort', variables\('harnessPort'\)/, "the harness port is never external");
   assert.doesNotMatch(mappings, /'external', true\(\)/);
-  assert.match(compiled, /ENTRA_CLIENT_ASSERTION_MI_CLIENT_ID/, "the runtime identity signs the client assertion");
-  assert.doesNotMatch(compiled, /ENTRA_CLIENT_SECRET/, "no client secret is ever deployed");
-  assert.match(compiled, /'http:\/\/\{0\}:\{1\}', parameters\('resourceNames'\)\.app, variables\('harnessPort'\)/, "jobs reach the named app through the private harness port in entra mode");
+  assert.match(app, /ENTRA_CLIENT_ASSERTION_MI_CLIENT_ID/, "the runtime identity signs the client assertion");
+  for (const compiled of [app, JSON.stringify(template)]) assert.doesNotMatch(compiled, /ENTRA_CLIENT_SECRET/, "no client secret is ever deployed");
+  assert.match(JSON.stringify(template), /'http:\/\/\{0\}:\{1\}', parameters\('resourceNames'\)\.app, variables\('harnessPort'\)/, "jobs reach the named app through the private harness port in entra mode");
 });
-
 test("registry pull grants exist before any app or job pulls the image, without a dependency cycle", () => {
   const deployments = Object.values(template.resources).filter((resource) => resource.type === "Microsoft.Resources/deployments");
   const named = (fragment) => deployments.filter((deployment) => JSON.stringify(deployment.name).includes(fragment));
@@ -130,21 +129,55 @@ test("registry pull grants exist before any app or job pulls the image, without 
   assert.ok(!dependsOn(identities, registryAccess) && !dependsOn(identities, environment));
 });
 
-test("the deployment identity trusts only its own GitHub environment", () => {
-  const [credentials] = moduleParameterValues(template, "federatedIdentityCredentials");
-  assert.equal(credentials.length, 1);
-  assert.equal(credentials[0].issuer, "https://token.actions.githubusercontent.com");
-  assert.equal(credentials[0].subject, "[variables('oidcSubject')]");
-  const subjects = [];
-  (function walk(node) {
-    if (!node || typeof node !== "object") return;
-    if (node.variables?.oidcSubject) subjects.push(node.variables.oidcSubject);
-    Object.values(node).forEach(walk);
-  })(template);
-  assert.deepEqual(subjects, ["[format('repo:{0}:environment:{1}', parameters('githubRepository'), parameters('environmentName'))]"]);
-  assert.deepEqual(credentials[0].audiences, ["api://AzureADTokenExchange"]);
+test("no deployed identity carries a federated credential, so no workflow can sign in as a workload identity", () => {
+  // The legacy id-procurement-<abbr>-deployment identity was created here with a GitHub credential and is retired: the
+  // release and data custodian identities are bootstrapped by the owner outside these templates (README bootstrap).
+  for (const scope of [template, data]) {
+    assert.deepEqual(moduleParameterValues(scope, "federatedIdentityCredentials"), []);
+    assert.doesNotMatch(JSON.stringify(scope), /oidcSubject|token\.actions\.githubusercontent\.com|githubRepository/);
+  }
 });
-
+test("compiled SQL and job identities stay in the data scope and grant no deployment identity database or registry access", async () => {
+  const find = (scope, name) => {
+    const matches = nestedDeployments(scope).filter((deployment) => deployment.name === name);
+    assert.equal(matches.length, 1, name);
+    return matches[0].deployment;
+  };
+  for (const [scope, name] of [[template, "[format('procurement-{0}-identities', parameters('environmentName'))]"], [data, "[format('procurement-{0}-sql-identities', parameters('environmentName'))]"]]) {
+    assert.ok(!Object.values(find(scope, name).properties.template.resources).some((resource) =>
+      resource.type === "Microsoft.Authorization/roleAssignments"), "no Contributor or RBAC Administrator assignment");
+  }
+  const pulls = (scope, name) => {
+    const value = find(scope, name).properties.parameters.pullPrincipalIds.value;
+    return (Array.isArray(value) ? value : [value]).flatMap((entry) => [...entry.matchAll(/outputs\.(\w+)\.value/g)].map((match) => match[1]));
+  };
+  assert.deepEqual(pulls(template, "[format('procurement-{0}-registry-access', parameters('environmentName'))]"), ["journeyPrincipalId", "costPrincipalId"]);
+  assert.deepEqual(pulls(data, "[format('procurement-{0}-data-registry-access', parameters('environmentName'))]"),
+    ["runtimePrincipalId", "bootstrapPrincipalId", "migrationPrincipalId"]);
+  const datastore = find(data, "sql-datastore");
+  assert.equal(datastore.properties.parameters.administratorPrincipalId.value, "[parameters('sqlAdminGroupId')]");
+  const server = Object.values(datastore.properties.template.resources).find((resource) => resource.type === "Microsoft.Sql/servers");
+  assert.equal(server.properties.administrators.principalType, "Group");
+  assert.equal(server.properties.administrators.sid, "[parameters('administratorPrincipalId')]");
+  const jobs = find(data, "sql-jobs").properties.template.variables.configurations;
+  assert.equal(jobs.find((job) => job.command === "bootstrap").identity, "[parameters('bootstrapIdentityId')]");
+  assert.equal(jobs.find((job) => job.command === "migrate").identity, "[parameters('migrationIdentityId')]");
+  assert.ok(jobs.every((job) => !/deployment|journey/i.test(job.identity)));
+  const parameters = await readFile(resolve(root, "infrastructure", "data.bicepparam"), "utf8");
+  assert.match(parameters, /param sqlAdminGroupId = readEnvironmentVariable\('PROCUREMENT_SQL_ADMIN_GROUP_ID'\)/);
+  assert.match(parameters, /param sqlAdminGroupName = readEnvironmentVariable\('PROCUREMENT_SQL_ADMIN_GROUP_NAME'\)/);
+  const releaseParameters = JSON.parse(await readFile(resolve(root, "infrastructure", "main.parameters.json"), "utf8")).parameters;
+  assert.equal(releaseParameters.sqlAdminGroupId, undefined);
+});
+test("the release role is an explicit allowlist for the synthetic release scopes and carries no RBAC or data grants", async () => {
+  const role = JSON.parse(await readFile(resolve(root, "infrastructure", "release-role.json"), "utf8"));
+  assert.deepEqual(role.DataActions, []);
+  assert.deepEqual(role.NotActions, []);
+  assert.deepEqual(role.NotDataActions, []);
+  assert.deepEqual(role.Actions.filter((action) => action.includes("*")), ["*/read", "Microsoft.Resources/deployments/*"]);
+  assert.deepEqual(role.AssignableScopes.map((scope) => scope.split("/").at(-1)),
+    ["rg-procurement-test-synthetic", "rg-procurement-qualification-synthetic", "rg-procurement-prod-sim-synthetic"]);
+});
 test("regional monitoring keeps ingestion controls and local alerts independent of remote workspaces", () => {
   const deployments = nestedDeployments(template);
   const regionalMonitoring = deployments.find(({ key }) => key === "monitoring").deployment;
@@ -207,8 +240,7 @@ test("regional monitoring keeps ingestion controls and local alerts independent 
   assert.match(workbook.name, /primary/);
   assert.match(JSON.stringify(workbook.properties.serializedData), /crossDependencies/);
   const drill = deployments.find(({ name }) => String(name).includes("monitoring-drill-")).deployment;
-  assert.match(drill.condition, /deployApplication/);
-  assert.match(drill.condition, /equals\(parameters\('environmentName'\), 'test'\)/);
+  assert.equal(drill.condition, "[equals(parameters('environmentName'), 'test')]");
   assert.equal(template.parameters.monitoringOwnerEmail.type, "securestring");
   for (const output of ["APPLICATION_INSIGHTS_RESOURCE_ID", "APPLICATION_INSIGHTS_RESOURCE_IDS", "MONITORING_WORKSPACE_RESOURCE_IDS", "MONITORING_ALERT_RESOURCE_IDS", "MONITORING_WORKBOOK_RESOURCE_IDS", "MONITORING_DRILL_JOB_NAMES"]) {
     assert.ok(template.outputs[output], output);
@@ -234,11 +266,13 @@ test("health alerts use the local model and human action group; workbooks includ
 });
 
 test("every application region runs a scheduled health probe that feeds the health model without waking a scale-to-zero app", async () => {
-  const probe = nestedDeployments(template).find(({ name }) => name === "[format('health-probe-{0}', parameters('location'))]").deployment;
+  // The probe carries the runtime (SQL) identity, so it lives in the owner-gated data scope with the app (#158).
+  assert.ok(!nestedDeployments(template).some(({ name }) => /health-probe/.test(name)), "no health probe in the release scope");
+  const probe = nestedDeployments(data).find(({ name }) => name === "[format('health-probe-{0}', parameters('location'))]").deployment;
   const parameters = probe.properties.parameters;
   assert.equal(parameters.triggerType.value, "Schedule");
   assert.equal(parameters.scheduleTriggerConfig.value.cronExpression, "*/5 * * * *");
-  assert.equal(parameters.name.value, "[parameters('resourceNames').healthJob]");
+  assert.equal(parameters.name.value, "[parameters('healthJobName')]");
   assert.deepEqual(parameters.managedIdentities.value.userAssignedResourceIds, ["[parameters('runtimeIdentityId')]", "[parameters('journeyIdentityId')]"]);
   const [container] = parameters.containers.value;
   assert.deepEqual(container.command, ["node", "src/monitoring/probe.ts"]);
@@ -251,7 +285,8 @@ test("every application region runs a scheduled health probe that feeds the heal
   for (const required of ["PROBE_TARGET_URL", "AZURE_SQL_SERVER", "AZURE_SQL_GEO_PARTNERS", "PROBE_VAULT_URI", "PROBE_REGISTRY", "APPLICATIONINSIGHTS_CONNECTION_STRING"]) assert.ok(env[required], required);
   const names = await readFile(resolve(root, "infrastructure/modules/resource-names.bicep"), "utf8");
   assert.match(names, /healthJob: .*'job-h'/, "fresh job names stay within the 32-character limit like job-c and job-m");
-  assert.ok(template.outputs.HEALTH_PROBE_JOB_NAMES);
+  assert.ok(data.outputs.HEALTH_PROBE_JOB_NAMES);
+  assert.equal(template.outputs.HEALTH_PROBE_JOB_NAMES, undefined);
   const kql = await readFile(resolve(root, "infrastructure/modules/health-model.kql"), "utf8");
   assert.match(kql, /"component\.probe", "flow\.probe"/);
   assert.match(kql, /"not-deployed"/);
@@ -369,8 +404,8 @@ test("the private journey and storage jobs pass container cpu as the string the 
     if (node.type === "Microsoft.Resources/deployments" && node.properties?.parameters?.containers &&
       JSON.stringify(node.properties.template ?? {}).includes('"Microsoft.App/jobs"')) jobs.push(node.properties.parameters.containers.value);
     Object.values(node).forEach(walk);
-  })(template);
-  assert.equal(jobs.length, 6, "expected journey, campaign, health probe, test monitoring drill, looped storage and gated cost collector job deployments");
+  })([template, data]);
+  assert.equal(jobs.length, 6, "expected journey, campaign, test monitoring drill and gated cost collector (release) plus health probe and looped storage (data) job deployments");
   // A json() expression compiles to "[json('0.25')]" and reaches ARM as a Float, which the job module rejects.
   for (const containers of jobs) for (const container of containers) assert.match(container.resources.cpu, /^\d+(\.\d+)?$/);
 });
@@ -382,7 +417,7 @@ test("storage jobs use the environment's resolved resource names", () => {
     if (!node || typeof node !== "object") return;
     if (node.type === "Microsoft.Resources/deployments") deployments.push(node);
     Object.values(node).forEach(walk);
-  })(template);
+  })(data);
   const storageJobs = deployments.find((d) => d.properties.template?.variables?.configurations);
   assert.equal(storageJobs.properties.parameters.resourceNames.value, "[variables('names').storageJobs]");
   const jobModule = storageJobs.properties.template.resources.jobs ?? Object.values(storageJobs.properties.template.resources).find((r) => r.copy);
@@ -413,7 +448,7 @@ test("the durable store uses private Entra-only Basic SQL with a manual geo fail
     if (!node || typeof node !== "object") return;
     if (typeof node.type === "string") resources.push(node);
     Object.values(node).forEach(walk);
-  })(template);
+  })(data);
   const servers = resources.filter((resource) => resource.type === "Microsoft.Sql/servers");
   const databases = resources.filter((resource) => resource.type === "Microsoft.Sql/servers/databases");
   assert.equal(servers.length, 1, "a loop declares the regional servers");

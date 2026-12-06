@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { initializeWorkspace } from "../../src/storage/initialize.ts";
 import { runAgent, pauseAgents, agentPin, repinAgentAtCheckpoint, decideProposal, applyProposal, qualificationAttemptFromRun } from "../../src/agent-runtime/runtime.ts";
 import { InferenceUnavailable } from "../../src/agent-runtime/inference.ts";
+import { linkWorkflow } from "../../src/officer-workspace/agent-assignment.ts";
 
 const binding = {
   provider: "azure-ai-foundry", deployment: "gpt-4.1-mini", modelName: "gpt-4.1-mini",
@@ -103,6 +104,66 @@ test("an exception after inference preserves the usage and still propagates the 
   assert.deepEqual(JSON.parse(row.usage_json), { inputTokens: 12, outputTokens: 7 });
 });
 
+test("every provider call is recorded against its case as soon as it returns or fails", async () => {
+  const db = setup();
+  const answered = await runAgent(draftAgent, { need: "laptops" }, context(db, fakeInference({ quantity: 2, rationale: "x" })));
+  const usage = { inputTokens: 50, outputTokens: 0 };
+  const failed = await runAgent(draftAgent, { need: "laptops" },
+    context(db, fakeInference(new InferenceUnavailable("Foundry returned HTTP 500", { usage, servedModel: "observed" }))));
+  const agent = { ...draftAgent, proposeActions: () => { throw new Error("proposal failed"); } };
+  await assert.rejects(runAgent(agent, { need: "laptops" }, context(db, fakeInference({ quantity: 3, rationale: "x" }))), /proposal failed/);
+  await runAgent(draftAgent, { need: "laptops" }, context(db, fakeInference({}), { requesterAuthorised: false }));
+  const calls = db.prepare("SELECT run_id, case_reference, agent_id, outcome, usage_json, served_model, model_json, recovered_at FROM inference_calls ORDER BY started_at, rowid").all();
+  assert.equal(calls.length, 3, "a blocked run makes no call and records none");
+  assert.ok(calls.every((call) => call.case_reference === "AGENT-RT-SYNTHETIC" && call.agent_id === "test-drafter" && call.recovered_at === null));
+  assert.deepEqual(calls.map((call) => call.outcome), ["answered", "failed", "answered"]);
+  assert.equal(calls[0].run_id, answered.runId);
+  assert.equal(calls[1].run_id, failed.runId);
+  assert.deepEqual(JSON.parse(calls[1].usage_json), usage);
+  assert.equal(calls[1].served_model, "observed");
+  assert.deepEqual(JSON.parse(calls[0].model_json), binding);
+});
+
+test("a model call is journaled before it is made, and is never made if it cannot be journaled", async () => {
+  const { recoverJournaledCall } = await import("../../src/agent-runtime/runtime.ts");
+  const events = [];
+  const journal = (failure = {}) => ({
+    instance: "test", open: async () => [], reconciled: async () => {}, close: async () => {},
+    async begin(start) { if (failure.begin) throw new Error("journal down"); events.push(["started", start.caseReference, start.callId]); },
+    async settle(callId, outcome) { if (failure.settle) throw new Error("journal down"); events.push([outcome.outcome, callId, outcome.usage]); },
+  });
+  const db = setup();
+  const model = fakeInference({ quantity: 2, rationale: "x" });
+  const result = await runAgent(draftAgent, { need: "laptops" }, context(db, { ...model, callJournal: journal() }));
+  assert.equal(result.status, "proposed");
+  const call = db.prepare("SELECT call_id FROM inference_calls").get();
+  assert.deepEqual(events, [["started", "AGENT-RT-SYNTHETIC", call.call_id], ["answered", call.call_id, { inputTokens: 12, outputTokens: 7 }]]);
+
+  const errors = console.error;
+  console.error = () => {};
+  try {
+    const refused = fakeInference({ quantity: 2, rationale: "x" });
+    const closed = await runAgent(draftAgent, { need: "laptops" }, context(db, { ...refused, callJournal: journal({ begin: true }) }));
+    assert.equal(closed.status, "failed");
+    assert.equal(closed.reason, "model-unavailable");
+    assert.equal(refused.calls.length, 0, "the model is not called without a durable journal entry");
+    const settled = await runAgent(draftAgent, { need: "laptops" }, context(db, { ...model, callJournal: journal({ settle: true }) }));
+    assert.equal(settled.status, "proposed", "a call already made is still used and recorded when its outcome cannot be journaled");
+  } finally { console.error = errors; }
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM inference_calls").get().n, 2);
+
+  const interrupted = { callId: "00000000-0000-4000-8000-000000000001", runId: "r", caseReference: "AGENT-RT-SYNTHETIC",
+    agentId: "test-drafter", agentVersion: "1", model: binding, startedAt: "2026-12-01T08:00:00.000Z", instance: "gone", outcome: null };
+  assert.equal(recoverJournaledCall(db, interrupted), true);
+  assert.equal(recoverJournaledCall(db, interrupted), false, "recovery is idempotent");
+  assert.equal(recoverJournaledCall(db, { ...interrupted, outcome: { outcome: "answered", servedModel: "s", usage: { inputTokens: 5, outputTokens: 1 },
+    completedAt: "2026-12-01T08:00:01.000Z" } }), true, "a later-known outcome replaces an interrupted record");
+  assert.equal(recoverJournaledCall(db, interrupted), false, "a known outcome is never downgraded");
+  assert.equal(recoverJournaledCall(db, { ...interrupted, callId: call.call_id }), false, "an operation's own record is never replaced");
+  const row = db.prepare("SELECT outcome, usage_json, recovery_reason FROM inference_calls WHERE call_id = ?").get(interrupted.callId);
+  assert.deepEqual({ ...row }, { outcome: "answered", usage_json: JSON.stringify({ inputTokens: 5, outputTokens: 1 }), recovery_reason: "process-interrupted" });
+});
+
 test("output that is not JSON, breaks the schema, or fails domain validation fails closed", async () => {
   for (const [reply, problem] of [
     ["not json at all", /JSON/],
@@ -148,6 +209,49 @@ test("the shared runtime refuses every agent on an agents-off case before model 
   assert.equal(result.reason, "agents-off");
   assert.equal(inference.calls.length, 0);
   assert.equal(agentPin(db, "AGENT-RT-SYNTHETIC", "test-drafter"), null);
+});
+
+test("an agent working on a tender linked to an agents-off case is refused before model access", async () => {
+  const db = setup();
+  db.prepare("INSERT INTO case_agent_assignments VALUES (?, 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)")
+    .run("AGENT-RT-SYNTHETIC", new Date().toISOString());
+  assert.equal(linkWorkflow(db, "AGENT-RT-SYNTHETIC", "SYN-LIMIT-001", "Tender for this need", "officer-case-001"), "linked");
+  const inference = fakeInference({ quantity: 1, rationale: "x" });
+  const result = await runAgent(draftAgent, { need: "x" }, context(db, inference, { caseReference: "SYN-LIMIT-001" }));
+  assert.equal(result.reason, "agents-off");
+  assert.equal(inference.calls.length, 0);
+});
+
+test("while an agents-off case exists, an agent cannot act on a tender no case has claimed until it is linked to an assisted case", async () => {
+  const db = setup();
+  const tender = { caseReference: "SYN-LIMIT-001" };
+  const inference = fakeInference({ quantity: 1, rationale: "x" });
+  assert.equal((await runAgent(draftAgent, { need: "x" }, context(db, inference, tender))).status, "proposed",
+    "without an agents-off case no tender can belong to one");
+  db.prepare("INSERT INTO case_agent_assignments VALUES (?, 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)")
+    .run("AGENT-RT-SYNTHETIC", new Date().toISOString());
+  const unlinked = await runAgent(draftAgent, { need: "x" }, context(db, inference, tender));
+  assert.equal(unlinked.reason, "unlinked-workflow");
+  assert.equal(inference.calls.length, 1);
+
+  db.prepare("INSERT INTO cases VALUES (?, 'synthetic chairs', 'officer-case-001', 1, ?)").run("AGENT-RT-ASSISTED-SYNTHETIC", new Date().toISOString());
+  db.prepare("INSERT INTO case_agent_assignments VALUES (?, 'assisted', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)")
+    .run("AGENT-RT-ASSISTED-SYNTHETIC", new Date().toISOString());
+  assert.equal(linkWorkflow(db, "AGENT-RT-ASSISTED-SYNTHETIC", "SYN-LIMIT-001", "Tender for this need", "officer-case-001"), "linked");
+  assert.equal((await runAgent(draftAgent, { need: "x" }, context(db, inference, tender))).status, "proposed");
+});
+
+test("an unlinked tender cannot apply an approved proposal once an agents-off case exists", async () => {
+  const db = setup();
+  const inference = fakeInference({ quantity: 1, rationale: "x" });
+  const run = await runAgent(draftAgent, { need: "x" }, context(db, inference, { caseReference: "SYN-LIMIT-001" }));
+  decideProposal(db, { runId: run.runId, decidedBy: "officer-case-001", authorised: true, decision: "approved", outputHash: run.record.outputHash });
+  db.prepare("INSERT INTO case_agent_assignments VALUES (?, 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)")
+    .run("AGENT-RT-SYNTHETIC", new Date().toISOString());
+  let applied = false;
+  const outcome = await applyProposal(db, { runId: run.runId, appliedBy: "officer-case-001", apply: () => { applied = true; } });
+  assert.equal(outcome.reason, "unlinked-workflow");
+  assert.equal(applied, false);
 });
 
 test("a paused agent, case or runtime blocks runs before inference", async () => {

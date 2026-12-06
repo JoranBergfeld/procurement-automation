@@ -3,6 +3,11 @@ targetScope = 'resourceGroup'
 param location string = 'swedencentral'
 param secondaryLocation string = 'westeurope'
 param deploySecondary bool = true
+@minLength(36)
+@maxLength(36)
+param sqlAdminGroupId string
+@minLength(1)
+param sqlAdminGroupName string
 @minLength(1)
 param costCenter string = 'procurement-synthetic'
 @minLength(1)
@@ -15,7 +20,7 @@ var adoption = adoptionInventory.validation[?adoptionKey] ?? {}
 var suffix = take(uniqueString(subscription().id, resourceGroup().id), 4)
 var tags = { 'cost-center': costCenter, owner: owner, 'data-classification': 'synthetic-only', 'not-production': 'true', purpose: 'datastore-validation' }
 
-resource identities 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = [for role in ['runtime', 'migration', 'deployment']: {
+resource identities 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = [for role in ['runtime', 'migration', 'bootstrap']: {
   name: 'id-procurement-datastore-${role}${empty(adoption) ? '-${suffix}' : ''}'
   location: location
   tags: tags
@@ -60,7 +65,8 @@ module datastore 'modules/datastore.bicep' = {
     failoverGroupNameOverride: empty(adoption) ? '' : adoption.failoverGroupName
     privateEndpointSubnetIds: [for (region, i) in locations: '${vnets[i].id}/subnets/private-endpoints']
     virtualNetworkIds: [for (region, i) in locations: vnets[i].id]
-    administratorPrincipalId: identities[2].properties.principalId
+    administratorPrincipalId: sqlAdminGroupId
+    administratorLogin: sqlAdminGroupName
     tags: tags
   }
 }
@@ -70,7 +76,7 @@ output secondaryServer string = datastore.outputs.secondaryServer
 output server string = datastore.outputs.server
 output database string = datastore.outputs.database
 output geoPartners string = datastore.outputs.geoPartners
-output identityIds array = [for (region, i) in ['runtime', 'migration', 'deployment']: {
+output identityIds array = [for (region, i) in ['runtime', 'migration', 'bootstrap']: {
   role: region
   id: identities[i].id
   principal: identities[i].properties.principalId

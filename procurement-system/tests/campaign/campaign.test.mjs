@@ -7,7 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import { runCampaign } from "../../src/campaign/runner.ts";
 import { ProductClient } from "../../src/campaign/client.ts";
 import { createTenderWorkspace } from "../../src/storage/tender-workspaces.ts";
-import { TENDER_SCENARIOS as SCENARIOS, scenarioById } from "../../src/campaign/registry.ts";
+import { AGENTS_OFF_TENDER_SCENARIOS, TENDER_SCENARIOS as SCENARIOS, scenarioById } from "../../src/campaign/registry.ts";
+import { campaignKpis, loadCampaign } from "../../src/reporting/campaign.ts";
 import { DirectoryEvidenceStore } from "../../src/campaign/evidence.ts";
 import { ModelRefused, ModelUnavailable, runModelStage } from "../../src/campaign/actors.ts";
 import { StepUnavailable } from "../../src/campaign/scenario.ts";
@@ -108,7 +109,8 @@ test("a scripted tender runs from need to simulated signature and its evidence i
       assert.deepEqual(unit.effort, { buyer: "reported-as-stubbed-estimate", "org-amber-pine": "reported-as-stubbed-estimate" });
       assert.deepEqual(image.prepare("SELECT subject, kind FROM effort_reports WHERE case_reference = ? ORDER BY subject").all(unit.case).map((row) => [row.subject, row.kind]),
         [["buyer", "stubbed-estimate"], ["org-amber-pine", "stubbed-estimate"]]);
-      assert.equal(image.prepare("SELECT COUNT(*) AS n FROM award_signatures").get().n, 1);
+      assert.equal(image.prepare(`SELECT COUNT(*) AS n FROM award_signatures s
+        JOIN award_decisions d ON d.award_id = s.award_id WHERE d.tender_id = ?`).get(unit.fixtures.reviewTender).n, 1);
       assert.equal(image.prepare("SELECT COUNT(*) AS n FROM cases WHERE reference = ?").get(unit.case).n, 1);
     } finally { image.close(); }
     assert.equal(unit.imageSha256, run.evidence.workspace_image.sha256);
@@ -516,4 +518,31 @@ test("a contract observation can be read through the supplier gateway by a read-
     const requests = await read("tenders/gateway-observation/scripted/requests.json");
     assert.equal(requests.find((request) => request.identity === "agent-silver-birch-01" && request.path === path).surface, "gateway");
   }, { scenarios: [scenario] });
+});
+
+test("the comparison campaign runs each award tender in both arms, and the agents-off arm reaches signature with no agent acting", async () => {
+  const pairs = ["open-two-suppliers", "revision-withdrawal", "late-offer-human-exclusion"];
+  const scenarios = pairs.flatMap((id) => [scenarioById(id), scenarioById(`${id}-agents-off`)]);
+  assert.deepEqual(AGENTS_OFF_TENDER_SCENARIOS.map((scenario) => scenario.id), pairs.map((id) => `${id}-agents-off`));
+  assert.equal(SCENARIOS.some((scenario) => scenario.id.endsWith("-agents-off")), false, "the default tender campaign is unchanged");
+  await campaign(async ({ summary, read, directory }) => {
+    for (const run of summary.runs) assert.equal(run.status, "completed", `${run.scenario_id}: ${run.reason}`);
+    for (const id of pairs) {
+      const [assisted, off] = [runOf(summary, id, "scripted"), runOf(summary, `${id}-agents-off`, "scripted")];
+      assert.equal(off.lifecycle_facts.ending, assisted.lifecycle_facts.ending, id);
+      assert.equal(off.lifecycle_facts.requirement_agent_runs, 0, id);
+      assert.equal(off.lifecycle_facts.agent_reviews, 0, id);
+      assert.deepEqual(off.lifecycle_facts.offer_attempts, assisted.lifecycle_facts.offer_attempts, id);
+      const record = await read(`tenders/${id}-agents-off/scripted/run-record.json`);
+      assert.equal(record.stages.some((stage) => stage.actor.role === "supplier-agent"), false, `${id}: no supplier agent acts`);
+    }
+    const manifest = await read("campaign-manifest.json");
+    assert.deepEqual(manifest.units.map((unit) => [unit.scenario, unit.agentAssisted]),
+      scenarios.map((scenario) => [scenario.id, !scenario.id.endsWith("-agents-off")]));
+    // The arm is read from what each workspace recorded, not from the manifest's flag.
+    const report = campaignKpis(loadCampaign(join(directory, "campaign-manifest.json")));
+    assert.deepEqual(report.agentArmUnclassified, []);
+    const units = (arm) => Object.values(report.agentArms.scripted[arm].workflows).reduce((sum, workflow) => sum + workflow.units, 0);
+    assert.deepEqual([units("off"), units("assisted")], [3, 3]);
+  }, { scenarios });
 });

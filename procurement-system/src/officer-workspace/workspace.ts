@@ -181,7 +181,7 @@ export function initWorkspace(db: DatabaseSync): void {
 
 export async function handleWorkspace(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string,
-  permissions: Permissions | undefined, mayView: (user: string, reference: string) => boolean,
+  permissions: Permissions | undefined, mayView: (user: string, reference: string) => boolean, fixtureRoutesAvailable: boolean,
 ): Promise<boolean> {
   const t = words[locale(req)];
   if (req.method === "POST" && url.pathname === "/workspace/language") {
@@ -233,8 +233,8 @@ export async function handleWorkspace(
       <p role="status"${focusOutcome(req, "saved", "approved")}>${t.status}: ${approved ? t.approved : t.draft}</p>
       ${permissions.edit ? `<form method="post" action="/cases/${reference}/edit">${hidden}<label>${t.correct} <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label><button>${t.save}</button></form>` : ""}
       ${permissions.approve && !approved ? `<form method="post" action="/cases/${reference}/approve">${hidden}<button>${t.approve}</button></form>` : ""}</section>
-      ${permissions.edit ? `<p><a href="/review-applications/page?case=${encodeURIComponent(reference)}">${t.reviews}</a></p>` : ""}`,
-    "officer", undefined, { caseReference: reference, activity: "case-review" }); return true;
+      ${fixtureRoutesAvailable && permissions.edit ? `<p><a href="/review-applications/page?case=${encodeURIComponent(reference)}">${t.reviews}</a></p>` : ""}`,
+    "officer", undefined, fixtureRoutesAvailable ? { caseReference: reference, activity: "case-review" } : undefined); return true;
   }
   const supplier = /^\/workspace\/supplier(?:\/([A-Za-z0-9-]+)\/([A-Za-z0-9-]+)(\/sign|\/submit)?)?$/.exec(url.pathname);
   if (supplier) {
@@ -244,15 +244,16 @@ export async function handleWorkspace(
     const sign = step === "/sign";
     if (!caseId && req.method === "GET") {
       const rows = db.prepare("SELECT tender_id, offer_version FROM offer_versions WHERE supplier_org = ? AND status = 'draft' ORDER BY tender_id, offer_version").all(person.organisation) as Row[];
-      const links = rows.filter((row) => authorization(db, user, row.tender_id, "view-case") === "allowed")
+      const links = rows.filter((row) => /^[A-Za-z0-9-]+$/.test(String(row.tender_id)) &&
+        /^[A-Za-z0-9-]+$/.test(String(row.offer_version)) && authorization(db, user, row.tender_id, "view-case") === "allowed")
         .map((row) => `<li><a href="/workspace/supplier/${escape(row.tender_id)}/${escape(row.offer_version)}">${escape(row.tender_id)} — ${escape(row.offer_version)}</a></li>`).join("");
       const currentSme = supplierSme(db, person.organisation).status;
       const smeLabel = currentSme === "yes" ? t.smeYes : currentSme === "no" ? t.smeNo : t.smeUnknown;
       page(req, res, 200, t.supplier, `<section class="card"><h2>${t.smeTitle}</h2><p>${t.smeNote}</p>
-        <p>${t.status}: ${smeLabel}</p><form method="post" action="/supplier/organisation/sme">
+        <p>${t.status}: ${smeLabel}</p>${fixtureRoutesAvailable ? `<form method="post" action="/supplier/organisation/sme">
         <input type="hidden" name="return_to" value="supplier-workspace"><label>${t.smeTitle}
         <select name="status" required><option value="">${t.smeChoose}</option><option value="yes">${t.smeYes}</option>
-        <option value="no">${t.smeNo}</option><option value="unknown">${t.smeUnknown}</option></select></label><button>${t.smeSave}</button></form></section>
+        <option value="no">${t.smeNo}</option><option value="unknown">${t.smeUnknown}</option></select></label><button>${t.smeSave}</button></form>` : ""}</section>
         <section class="card"><h2>${t.offers}</h2>${links ? `<ul>${links}</ul>` : `<p>${t.empty}</p>`}</section>`, "supplier"); return true;
     }
     if (!caseId || authorization(db, user, caseId, "view-case") !== "allowed") { page(req, res, 403, t.denied, "", "supplier"); return true; }
@@ -318,7 +319,7 @@ export async function handleWorkspace(
         <button>${t.submit}</button></form>` : "";
       const effortComplete = db.prepare("SELECT 1 FROM effort_completeness WHERE case_reference = ? AND subject = ?")
         .get(caseId, person.organisation);
-      const effortSurvey = shown?.status === "accepted" && !effortComplete
+      const effortSurvey = fixtureRoutesAvailable && shown?.status === "accepted" && !effortComplete
         ? effortPrompt(caseId, person.organisation, "response-submission", {
           title: t.effortTitle, question: t.effortQuestion, hours: t.effortHours, submit: t.effortSubmit,
           saved: t.effortSaved, failed: t.effortFailed,
@@ -332,7 +333,7 @@ export async function handleWorkspace(
         ${attempts.length > 1 ? `<ul>${attempts.filter((a) => a !== shown).map((a) => `<li>${outcome(a)} — ${escape(a.action_id)}</li>`).join("")}</ul>` : ""}
         ${offer.status === "draft" && !signed && mayAct ? `<form method="post" action="${path}/sign"><input type="hidden" name="version" value="${escape(version)}"><input type="hidden" name="content_hash" value="${hash(offer)}"><button>${t.sign}</button></form>` : ""}
         ${submitForm}</section>${effortSurvey}`, "supplier", path,
-      { caseReference: caseId, activity: "response-preparation", responseReference: version }); return true;
+      fixtureRoutesAvailable ? { caseReference: caseId, activity: "response-preparation", responseReference: version } : undefined); return true;
     }
   }
   page(req, res, 404, t.missing, "", "officer"); return true;

@@ -6,7 +6,7 @@ import { DURABLE_SQL_STORAGE, openLocalWorkspace, type WorkspaceStore } from "..
 import { openCheckpointWorkspace } from "../storage/checkpoint.ts";
 import { initializeWorkspace } from "../storage/initialize.ts";
 import { serveStoredRequest } from "../storage/http.ts";
-import { randomBytes } from "node:crypto";
+import crypto, { randomBytes } from "node:crypto";
 import { activeAssignment, handleAccess, knownAccessIdentity } from "./access.ts";
 import { handleAccessAudit } from "./access-audit.ts";
 import {
@@ -44,22 +44,23 @@ import { requirementDraftAuthor, requirementVersionId } from "./requirement-vers
 import { applyObservedEffortRetention, handleEffort, reportingPermission, type ReportingPermission } from "./effort.ts";
 import { caseProcedureTypes, caseProductContext, handleProductData, saveCaseProductContext,
   type BusinessRegisterAdapter } from "./product-data.ts";
-import { agentAssignment, agentsOff } from "./agent-assignment.ts";
+import { agentAssignment, agentRestriction, agentsOff, linkWorkflow, workflowLinks } from "./agent-assignment.ts";
 import { reportingViews, type ReportingViewKind } from "../reporting/views.ts";
 import { workspaceReportingEvidence } from "../reporting/campaign.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
+import { inferenceCallPreservation } from "../agent-runtime/runtime.ts";
+import { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } from "../agent-runtime/call-journal.ts";
 import {
-  TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, createTenderWorkspace, exportTenderWorkspace,
-  hasTenderWorkspacePermission, listTenderWorkspaces, releaseTenderWorkspace, tenderWorkspaceStore,
+  TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, hasTenderWorkspacePermission, imageTenderWorkspaces, type TenderWorkspaceProvider,
 } from "../storage/tender-workspaces.ts";
+import { partitionedCaseIn } from "../storage/case-partition-map.ts";
 import { createHash } from "node:crypto";
 import { handleGatewayClients, recordGatewayCall } from "./gateway-clients.ts";
-import { supplierIdentity } from "./access.ts";
-import { resolveAuthConfig, type AuthConfig, type EntraRole } from "../identity/config.ts";
+import { resolveAuthConfig, type AuthConfig } from "../identity/config.ts";
 import { EntraOidc, safeReturnTo } from "../identity/oidc.ts";
 import {
-  completeSignIn, handleAccountAdministration, PLATFORM_ADMINS, resolveSession, sameOriginWrite, signInPage, signOut,
-  SignInThrottle, type PrincipalDirectory,
+  completeSignIn, handleAccountAdministration, handleInstitutionAdministration, hasCaseAssignment,
+  principalDirectory, recordCaseOwner, resolveSession, sameOriginWrite, signInPage, signOut, SignInThrottle, type Session,
 } from "../identity/accounts.ts";
 import { applyPrivacyRetention, beginPrivacyAccess, finishPrivacyAccess, resolvePrivacyAuditPolicy } from "../identity/privacy-audit.ts";
 import { initializeTelemetry, observeRequest, startHeartbeat, shutdownTelemetry } from "../monitoring/telemetry.ts";
@@ -73,28 +74,6 @@ if (privacyAudit && authConfig.kind !== "entra") throw new Error("Privacy access
 const frontDoorOrigin = resolveFrontDoorOrigin(process.env);
 
 const mockTokens = new Map<string, string>();
-
-function requiredRole(db: DatabaseSync, principal: string, accessKind: string | undefined): EntraRole | undefined {
-  if ((PLATFORM_ADMINS as readonly string[]).includes(principal)) return "Platform.Administrator";
-  const configured = workspacePrincipal(db, principal)?.role;
-  if (configured) return configured;
-  if (accessKind === "administrator") return "Institution.Administrator";
-  if (accessKind === "representative") return "Supplier.Representative";
-  if (accessKind === "officer") return "Procurement.Officer";
-  if (accessKind === "auditor") return "Procurement.Auditor";
-  return undefined;
-}
-
-const principalDirectory: PrincipalDirectory = (db, principal) => {
-  const person = supplierIdentity(db, principal);
-  const configured = workspacePrincipal(db, principal);
-  const role = requiredRole(db, principal, person?.kind);
-  if (!role) return undefined;
-  const landing = role === "Platform.Administrator" ? "/admin/accounts"
-    : configured?.landing ?? (person ? "/access"
-    : role === "Procurement.Officer" || role === "Procurement.Staff" ? "/cases" : "/workspace");
-  return { role, landing };
-};
 
 function actor(db: DatabaseSync, req: IncomingMessage): string | undefined {
   const token = req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7) : req.headers.cookie?.split(";").map((part) => part.trim())
@@ -137,6 +116,46 @@ function current(db: DatabaseSync, reference: string) {
 
 function isApproved(db: DatabaseSync, id: unknown): boolean {
   return !!db.prepare("SELECT 1 FROM approvals WHERE version_id = ?").get(String(id));
+}
+
+function humanPermissions(session: Session) {
+  const officer = session.role === "Procurement.Officer";
+  return {
+    create: officer, edit: officer, approve: officer,
+    view: officer || session.role === "Procurement.Staff" || session.role === "Procurement.Reviewer",
+    role: session.role,
+  };
+}
+
+function humanRouteAllowed(db: DatabaseSync, req: IncomingMessage, url: URL, session: Session): boolean {
+  const permissions = humanPermissions(session);
+  if (req.method === "GET" && ["/cases", "/workspace/officer"].includes(url.pathname)) return permissions.view;
+  if (req.method === "GET" && url.pathname === "/audit/cases") return session.role === "Procurement.Auditor";
+  if (req.method === "POST" && url.pathname === "/cases") return permissions.create;
+  if (req.method === "POST" && url.pathname === "/workspace/language") return true;
+  if (req.method === "GET" && url.pathname === "/workspace/supplier") return session.role === "Supplier.Representative";
+  const supplier = /^\/workspace\/supplier\/([A-Z0-9-]+)\/[A-Za-z0-9-]+(?:\/(sign|submit))?$/.exec(url.pathname);
+  if (supplier && ((req.method === "GET" && !supplier[2]) || (req.method === "POST" && !!supplier[2]))) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, supplier[1]);
+  }
+  const offers = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
+  if (offers && ["GET", "POST"].includes(req.method ?? "")) {
+    return session.role === "Supplier.Representative" && hasCaseAssignment(db, session, offers[1]);
+  }
+  const detail = /^\/(?:cases|workspace\/officer)\/([A-Z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && detail) return permissions.view && hasCaseAssignment(db, session, detail[1]);
+  const audit = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
+  if (req.method === "GET" && audit) return session.role === "Procurement.Auditor" && hasCaseAssignment(db, session, audit[1]);
+  const requirements = /^\/cases\/([A-Z0-9-]+)\/requirements-agent(?:\/(propose|approve|reject|apply))?$/.exec(url.pathname);
+  if (requirements && ((req.method === "GET" && !requirements[2] && permissions.view) ||
+    (req.method === "POST" && !!requirements[2] && permissions.edit))) {
+    return hasCaseAssignment(db, session, requirements[1]);
+  }
+  const notice = /^\/cases\/([A-Z0-9-]+)\/notice\/(edit|validate|publish)$/.exec(url.pathname);
+  if (req.method === "POST" && notice) return permissions.edit && hasCaseAssignment(db, session, notice[1]);
+  const action = /^\/cases\/([A-Z0-9-]+)\/(edit|approve)$/.exec(url.pathname);
+  if (req.method === "POST" && action) return permissions.edit && hasCaseAssignment(db, session, action[1]);
+  return false;
 }
 
 function noticeEvent(db: DatabaseSync, reference: string, version: number, type: string, user: string, details: object): void {
@@ -195,6 +214,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 // Tender workspaces are provisioned and exported from the shared workspace only.
 async function handleTenderWorkspaces(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, url: URL, user: string | undefined, inTender: boolean,
+  tenders: TenderWorkspaceProvider,
 ): Promise<boolean> {
   const route = /^\/campaign\/tender-workspaces(?:\/([A-Z0-9-]+)\/(export|release))?$/.exec(url.pathname);
   if (!route) return false;
@@ -204,13 +224,13 @@ async function handleTenderWorkspaces(
   if (route[2] === "release") {
     // Short-lived scenario workspaces are released after their image is exported, so the shared checkpoint stays small.
     if (req.method !== "POST" || !operator) { sendJson(res, 403, { status: "denied" }); return true; }
-    const released = releaseTenderWorkspace(db, route[1]);
+    const released = tenders.release(db, route[1]);
     sendJson(res, released ? 200 : 404, { status: released ? "released" : "unknown-tender-workspace", workspace_id: route[1] });
     return true;
   }
   if (route[1]) {
     if (req.method !== "GET" || !collector) { sendJson(res, 403, { status: "denied" }); return true; }
-    const image = exportTenderWorkspace(db, route[1]);
+    const image = await tenders.export(db, route[1]);
     if (!image) { sendJson(res, 404, { status: "unknown-tender-workspace" }); return true; }
     res.writeHead(200, {
       "content-type": "application/vnd.sqlite3", "cache-control": "no-store",
@@ -221,12 +241,12 @@ async function handleTenderWorkspaces(
   }
   if (req.method === "GET") {
     if (!operator && !collector) sendJson(res, 403, { status: "denied" });
-    else sendJson(res, 200, { synthetic_only: true, workspaces: listTenderWorkspaces(db) });
+    else sendJson(res, 200, { synthetic_only: true, workspaces: tenders.list(db) });
     return true;
   }
   if (req.method !== "POST" || !operator) { sendJson(res, 403, { status: "denied" }); return true; }
   const id = (await form(req)).get("workspace_id") ?? "";
-  const status = await createTenderWorkspace(db, id, user!, initializeWorkspace);
+  const status = await tenders.create(db, id, user!);
   sendJson(res, status === "created" ? 201 : status === "invalid" ? 400 : 409, { status, workspace_id: id });
   return true;
 }
@@ -260,10 +280,18 @@ function reportingSelection(
 
 async function handle(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient, inTender: boolean, user: string | undefined,
-  businessRegister?: BusinessRegisterAdapter,
+  businessRegister?: BusinessRegisterAdapter, session?: Session,
+  tenders: TenderWorkspaceProvider = imageTenderWorkspaces(initializeWorkspace),
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
-  if (await handleTenderWorkspaces(db, req, res, url, user, inTender)) return;
+  const permissions = session ? humanPermissions(session) : user ? workspacePrincipal(db, user) : undefined;
+  const mayView = session
+    ? (identity: string, reference: string) => identity === session.principal && !!permissions?.view && hasCaseAssignment(db, session, reference)
+    : (identity: string, reference: string) => mayViewWorkspaceCase(db, identity, reference);
+  // A case moved into its own partition leaves only a stub here; refuse it until a route is integrated with its partition.
+  const partitioned = partitionedCaseIn(db, url);
+  if (partitioned) return sendJson(res, 409, { status: "case-partition-not-routed", case_reference: partitioned });
+  if (await handleTenderWorkspaces(db, req, res, url, user, inTender, tenders)) return;
   if (handleGatewayClients(db, req, res, url, user)) return;
   if (user) recordGatewayCall(db, req, url, user);
   if (await handleQualification(db, req, res, user, url.pathname)) return;
@@ -348,9 +376,7 @@ async function handle(
     res.end();
     return;
   }
-  const permissions = user ? workspacePrincipal(db, user) : undefined;
-  const mayView = (identity: string, reference: string) => mayViewWorkspaceCase(db, identity, reference);
-  if (await handleWorkspace(db, req, res, url, user ?? "", permissions, mayView)) return;
+  if (await handleWorkspace(db, req, res, url, user ?? "", permissions, mayView, !session)) return;
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
   if (await handleReviewApplications(db, req, res, url, user,
     (reference) => (!!permissions?.edit && mayView(user, reference)) ||
@@ -387,6 +413,12 @@ async function handle(
   if (await handleNegotiation(db, req, res, url, user)) return;
   if (await handleEscalations(db, req, res, url, user)) return;
   if (!permissions) return send(res, 403, page("Denied", "No officer workspace access."));
+  if (session?.role === "Procurement.Auditor" && req.method === "GET" && url.pathname === "/audit/cases") {
+    const cases = db.prepare(`SELECT case_reference FROM auth_case_assignments
+      WHERE principal = ? AND role = ? AND status = 'active' ORDER BY case_reference`).all(session.principal, session.role);
+    return send(res, 200, page("Assigned case evidence", `<ul>${cases.map((item) =>
+      `<li><a href="/audit/cases/${encodeURIComponent(String(item.case_reference))}">${escape(item.case_reference)}</a></li>`).join("")}</ul>`));
+  }
   if (req.method === "GET" && url.pathname === "/supplier/notices") {
     const grants = db.prepare(`SELECT case_reference, permission FROM workspace_case_permissions
       WHERE identity = ? AND permission IN ('notice', 'limits') AND status = 'active' ORDER BY case_reference`).all(user);
@@ -401,7 +433,8 @@ async function handle(
   const auditMatch = /^\/audit\/cases\/([A-Z0-9-]+)$/.exec(url.pathname);
   if (req.method === "GET" && auditMatch) {
     const reference = auditMatch[1];
-    if (!workspaceCasePermission(db, user, reference, "audit")) return send(res, 403, page("Denied", "No audit assignment for this case."));
+    if (session ? session.role !== "Procurement.Auditor" || !hasCaseAssignment(db, session, reference)
+      : !workspaceCasePermission(db, user, reference, "audit")) return send(res, 403, page("Denied", "No audit assignment for this case."));
     const item = db.prepare("SELECT * FROM cases WHERE reference = ?").get(reference);
     const version = current(db, reference);
     if (!item) return send(res, 404, page("Not found", "Case not found."));
@@ -412,7 +445,7 @@ async function handle(
     const attempt = db.prepare("SELECT * FROM approval_attempts WHERE case_reference = ? ORDER BY id DESC LIMIT 1").get(reference);
     const evidence = {
       case: { creation: { reference, actor_id: item.creator, authorized_at_action: !!item.authorized_at_action, created_at: item.created_at, need: item.need },
-        agent_assignment: agentAssignment(db, reference) ?? null },
+        agent_assignment: agentAssignment(db, reference) ?? null, workflow_links: workflowLinks(db, reference) },
       requirements: {
         draft: { status: versions.length ? "draft" : "not-prepared", author_id: versions[0]?.author ?? null },
         version: Object.fromEntries(versions.map((v) => [v.id, { quantity: v.quantity, author_id: v.author, supersedes: v.supersedes }])),
@@ -449,6 +482,7 @@ async function handle(
     const limitCases = db.prepare("SELECT case_reference FROM case_limit_configuration ORDER BY case_reference").all()
       .filter((item) => activeAssignment(db, user, String(item.case_reference), "manage-limits"));
     return send(res, 200, page("Cases", `<p>Signed in as ${escape(user)}</p>
+      ${session && url.searchParams.get("assignment") === "pending" ? "<p>Case created. A platform administrator must assign a case role before it can be opened.</p>" : ""}
       <p><a href="/workspace/officer">Hangete ülevaatekeskus / Procurement review centre</a></p>
       <ul>${cases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.reference))}">${escape(item.reference)}</a></li>`).join("")}</ul>
       ${permissions.edit ? `<h2>Case limits</h2><ul>${limitCases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.case_reference))}/limits">${escape(item.case_reference)}</a></li>`).join("")}</ul>
@@ -457,9 +491,10 @@ async function handle(
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>
       <input type="hidden" name="draft_mode" value="model">
-      <label>Agent mode <select name="agent_mode"><option value="assisted">Agent-assisted</option><option value="off">Agents off</option></select></label>
+      <label>Agent mode <select name="agent_mode"><option value="assisted">Agent-assisted</option><option value="off">Agents off</option>
+      <option value="randomised">Randomised 50/50</option></select></label>
       <label>Assignment reason <input name="assignment_reason" maxlength="500" required></label>
-      <label>Quantity for agents-off manual draft <input name="quantity" type="number" min="1"></label>
+      <label>Quantity for agents-off or randomised assignment <input name="quantity" type="number" min="1"></label>
       <label>Validation context <select name="context">${contextOptions(db, "missing")}</select></label>
       <label>Procedure <select name="procedure_type"><option value="">Derive from validation context, if known</option>
       ${caseProcedureTypes.map((type) => `<option value="${escape(type)}">${escape(type)}</option>`).join("")}</select></label>
@@ -476,29 +511,34 @@ async function handle(
     const need = values.get("need")?.trim() ?? "";
     const quantity = Number(values.get("quantity"));
     const requestedMode = values.get("agent_mode");
-    const agentMode = requestedMode ?? "assisted";
+    const randomised = requestedMode === "randomised";
     const assignmentReason = values.get("assignment_reason")?.trim() ?? "";
-    const modelDriven = values.get("draft_mode") === "model" && agentMode !== "off";
+    const modelRequested = values.get("draft_mode") === "model";
     const validationContext = values.get("context") ?? "missing";
     if (!/^[A-Z0-9][A-Z0-9-]{0,79}$/.test(reference) || !need ||
-      !["off", "assisted"].includes(agentMode) ||
-      (agentMode === "off" && need.length > 4000) ||
+      !["off", "assisted", "randomised"].includes(requestedMode ?? "assisted") ||
+      ((requestedMode === "off" || randomised) && need.length > 4000) ||
       (requestedMode !== null && (!assignmentReason || assignmentReason.length > 500)) ||
-      (!modelDriven && (!Number.isSafeInteger(quantity) || quantity < 1)) ||
+      (randomised && !modelRequested) ||
+      ((!modelRequested || requestedMode === "off" || randomised) && (!Number.isSafeInteger(quantity) || quantity < 1)) ||
       (validationContext !== "missing" && !noticeContext(db, validationContext))) {
-      return send(res, 400, page("Invalid input", "Use a valid case reference, need and positive integer quantity."));
+      return send(res, 400, page("Invalid input", "Check the reference, need, assignment reason, quantity and validation context."));
     }
     if (db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) return send(res, 409, page("Conflict", "Case already exists."));
     const createdAt = new Date().toISOString();
     const productContext = caseProductContext(db, reference, user, values, noticeContext(db, validationContext), createdAt);
     if (!productContext) return send(res, 400, page("Invalid input", "Procedure, competition or buyer context conflicts with the selected facts."));
+    let modelDriven = false;
     db.exec("BEGIN IMMEDIATE");
     try {
       db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(permissions.create), createdAt);
-      db.prepare("INSERT INTO escalation_role_assignments VALUES (?, ?, 'procurement-officer', 'active')").run(user, reference);
+      if (session) recordCaseOwner(db, session, reference, createdAt);
+      else db.prepare("INSERT INTO escalation_role_assignments VALUES (?, ?, 'procurement-officer', 'active')").run(user, reference);
       saveCaseProductContext(db, productContext);
+      const agentMode = randomised ? (crypto.randomInt(2) === 0 ? "off" : "assisted") : requestedMode ?? "assisted";
+      modelDriven = modelRequested && agentMode !== "off";
       db.prepare("INSERT INTO case_agent_assignments VALUES (?, ?, ?, ?, ?, ?)").run(reference, agentMode,
-        requestedMode === null ? "legacy-default" : "manual-non-randomised",
+        requestedMode === null ? "legacy-default" : randomised ? "randomised-50-50" : "manual-non-randomised",
         requestedMode === null ? "Existing case creation interface" : assignmentReason, user, createdAt);
       if (!modelDriven) db.prepare("INSERT INTO versions VALUES (?, ?, 1, ?, ?, NULL, ?)").run(
         requirementVersionId(db, reference, 1), reference, quantity, agentMode === "off" ? user :
@@ -513,7 +553,28 @@ async function handle(
     if (modelDriven) await proposeRequirements({
       db, caseReference: reference, requestedBy: user, requesterAuthorised: permissions.create, inference,
     }, validationContext);
-    res.writeHead(303, { location: `/cases/${encodeURIComponent(reference)}${modelDriven ? "/requirements-agent" : ""}` });
+    res.writeHead(303, { location: session ? "/cases?assignment=pending"
+      : `/cases/${encodeURIComponent(reference)}${modelDriven ? "/requirements-agent" : ""}` });
+    res.end();
+    return;
+  }
+  const workflowLink = /^\/cases\/([A-Z0-9-]+)\/workflow-links$/.exec(url.pathname);
+  if (req.method === "POST" && workflowLink) {
+    const reference = workflowLink[1];
+    if (!permissions.edit || !mayView(user, reference)) return send(res, 403, page("Denied", "No permission to link work to this case."));
+    const values = await form(req);
+    const workflow = values.get("workflow_reference")?.trim() ?? "";
+    const reason = values.get("reason")?.trim() ?? "";
+    if (!/^[A-Za-z0-9-]{1,100}$/.test(workflow) || !reason || reason.length > 500) {
+      return send(res, 400, page("Invalid input", "Give a workflow reference and the reason it belongs to this case."));
+    }
+    db.exec("BEGIN IMMEDIATE");
+    let outcome: ReturnType<typeof linkWorkflow>;
+    try { outcome = linkWorkflow(db, reference, workflow, reason, user); db.exec("COMMIT"); }
+    catch (error) { db.exec("ROLLBACK"); throw error; }
+    if (outcome === "unknown-case") return send(res, 404, page("Not found", "Case not found."));
+    if (outcome !== "linked" && outcome !== "already-linked") return send(res, 409, page("Conflict", `The reference cannot be linked: ${outcome}.`));
+    res.writeHead(303, { location: `/cases/${encodeURIComponent(reference)}` });
     res.end();
     return;
   }
@@ -521,7 +582,7 @@ async function handle(
   if (requirementAgent) {
     const [, reference, operation = ""] = requirementAgent;
     if (!mayView(user, reference)) return send(res, 403, page("Denied", "No assignment for this case."));
-    if (agentsOff(db, reference)) return send(res, 409, page("Agents off", "Agent actions are unavailable for this case."));
+    if (agentRestriction(db, reference)) return send(res, 409, page("Agents off", "Agent actions are unavailable for this case."));
     return handleRequirementAgent(db, req, res, {
       caseReference: reference, user, canEdit: permissions.edit, canApprove: permissions.approve, inference,
     }, operation);
@@ -696,6 +757,8 @@ async function handle(
 
 export type OfficerServerOptions = {
   auth?: AuthConfig; keyRequired?: boolean; businessRegister?: BusinessRegisterAdapter; syntheticHarness?: boolean;
+  // Where tender workspaces live; defaults to images inside the shared workspace.
+  tenderWorkspaces?: TenderWorkspaceProvider;
 };
 
 function refuseProductGateway(req: IncomingMessage, res: ServerResponse, syntheticHarness = false): boolean {
@@ -747,6 +810,7 @@ export function createOfficerServer(
   store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv(), options: OfficerServerOptions = {},
 ) {
   const auth = options.auth ?? authConfig;
+  const tenders = options.tenderWorkspaces ?? imageTenderWorkspaces(initializeWorkspace);
   if (options.syntheticHarness) {
     resolveRuntimeMode(process.env);
     if (auth.kind !== "mock" || process.env.NODE_ENV === "production" ||
@@ -759,11 +823,11 @@ export function createOfficerServer(
     if (refuseProductGateway(req, res, options.syntheticHarness)) return;
     if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res, options.keyRequired ?? true)) return;
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
-    const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
+    const target = tender === undefined ? store : tenders.store(store, String(tender));
     let user: string | undefined;
     serveStoredRequest(target, req, res, (database, response) => {
       user = actor(database, req);
-      return handle(database, req, response, inference, tender !== undefined, user, options.businessRegister);
+      return handle(database, req, response, inference, tender !== undefined, user, options.businessRegister, undefined, tenders);
     }, gatewayExchangeRecorder(req, () => user)).catch((error: unknown) => {
       if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
       failed(res, error);
@@ -824,14 +888,20 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
           return signOut(database, response, session);
         }
         if (url.pathname === "/auth/callback") return send(response, 405, page("Method not allowed", "Sign in again."));
-        if (req.method === "GET" && url.pathname === "/") return signInPage(response, session, session && principalDirectory(database, session.principal)?.landing);
+        if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/workspace")) {
+          return signInPage(response, session, session && principalDirectory(database, session.principal)?.landing);
+        }
         if (await handleAccountAdministration(database, req, response, url, session, principalDirectory)) return;
+        if (await handleInstitutionAdministration(database, req, response, url, session, principalDirectory)) return;
         if (!session && req.method === "GET" && !url.pathname.startsWith("/reporting/")) {
           response.writeHead(303, { location: `/auth/login?returnTo=${encodeURIComponent(safeReturnTo(url.pathname + url.search))}`, "cache-control": "no-store" });
           response.end();
           return;
         }
-        return handle(database, req, response, inference, false, user, businessRegister);
+        if (!session || !humanRouteAllowed(database, req, url, session)) {
+          return send(response, 403, page("Denied", "No assignment for this route or case."));
+        }
+        return handle(database, req, response, inference, false, user, businessRegister, session);
       }, recordAnswer);
     })().catch((error: unknown) => failed(res, error));
   })));
@@ -853,11 +923,17 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const storageMode = process.env.WORKSPACE_STORAGE ?? "sqlite";
   if (!["sqlite", ...DURABLE_SQL_STORAGE].includes(storageMode)) throw new Error("Unknown WORKSPACE_STORAGE");
   const harness = harnessPort();
-  const store = storageMode === "azure-sql-checkpoint"
-    ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env), initializeWorkspace)
+  // Case-ledger mode keeps each registered tender in its own encrypted partition (synthetic-only).
+  const caseLedger = storageMode === "azure-sql-case-ledger"
+    ? await (await import("../storage/azure-sql-case-ledger.ts")).connectCaseLedgerWorkspaces(process.env, initializeWorkspace)
+    : undefined;
+  const store = caseLedger ? caseLedger.store : storageMode === "azure-sql-checkpoint"
+    ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env), initializeWorkspace,
+      { preserveOnDiscard: inferenceCallPreservation })
     : storageMode === "azure-sql-ledger"
       ? await (await import("../storage/ledger-store.ts")).openLedgerWorkspace(
-        await (await import("../storage/azure-sql-ledger.ts")).connectLedgerRepository(process.env), initializeWorkspace)
+        await (await import("../storage/azure-sql-ledger.ts")).connectLedgerRepository(process.env), initializeWorkspace,
+        { preserveOnDiscard: inferenceCallPreservation })
       : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
   if (privacyAudit) await store.run((database) => applyPrivacyRetention(database, privacyAudit));
   const privacyRetention = privacyAudit ? setInterval(() => {
@@ -870,8 +946,16 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     void store.run((database) => { applyObservedEffortRetention(database); })
       .catch(() => console.error(JSON.stringify({ event: "observed-effort.retention.failed" })));
   }, 60 * 60 * 1000).unref();
-  const inference = createInferenceClientFromEnv();
-  const server = createOfficerServer(store, inference);
+  const inferenceCallJournal = storageMode !== "sqlite"
+    ? (await import("../storage/azure-sql-call-journal.ts")).sqlCallJournal(await (await import("../storage/azure-sql.ts")).connectSql(process.env))
+    : sqliteCallJournal(process.env.CASE_DB === ":memory:" ? ":memory:" : `${process.env.CASE_DB ?? "cases.sqlite"}.calls.sqlite`);
+  const reconcileCalls = () => reconcileInferenceCallJournal(store, inferenceCallJournal)
+    .catch(() => console.error(JSON.stringify({ event: "inference.journal.reconcile_failed" })));
+  await reconcileCalls();
+  const callReconciliation = setInterval(() => { void reconcileCalls(); }, 5 * 60 * 1000);
+  callReconciliation.unref();
+  const inference = journaledInference(createInferenceClientFromEnv(), inferenceCallJournal);
+  const server = createOfficerServer(store, inference, { tenderWorkspaces: caseLedger?.tenderWorkspaces });
   const xroadConfigPath = process.env.XROAD_ADAPTER_CONFIG;
   const xroadServer = xroadConfigPath
     ? createXRoadAdapterServer(store, loadXRoadAdapterConfig(xroadConfigPath, runtimeMode.kind === "loopback")) : undefined;
@@ -883,7 +967,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   // The synthetic journeys and campaign keep their mock and agent identities on a second, internal-only listener.
   const harnessServer = harness === undefined ? undefined
-    : createOfficerServer(store, inference, { auth: { kind: "mock" }, keyRequired: true, syntheticHarness: true });
+    : createOfficerServer(store, inference, {
+      auth: { kind: "mock" }, keyRequired: true, syntheticHarness: true, tenderWorkspaces: caseLedger?.tenderWorkspaces,
+    });
   const listening = (target: ReturnType<typeof createServer>) => {
     const address = target.address();
     if (!address || typeof address === "string") throw new Error("Server did not bind a TCP port");
@@ -904,8 +990,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   });
   process.once("SIGTERM", () => {
     if (privacyRetention) clearInterval(privacyRetention);
+    clearInterval(callReconciliation);
     const listeners = [server, ...(harnessServer ? [harnessServer] : []), ...(xroadServer ? [xroadServer] : [])];
-    void closeWorkspaceServers(store, listeners).then(shutdownTelemetry).catch(() => {
+    void closeWorkspaceServers(store, listeners).then(() => inferenceCallJournal.close()).then(shutdownTelemetry).catch(() => {
       console.error(JSON.stringify({ event: "application.shutdown.failed" }));
       process.exitCode = 1;
     });

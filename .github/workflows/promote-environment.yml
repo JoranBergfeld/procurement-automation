@@ -23,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     timeout-minutes: 90
+    outputs:
+      sql-identity-split: ${{ steps.initialize.outputs.sql-identity-split }}
     defaults:
       run:
         shell: bash
@@ -45,6 +47,9 @@ jobs:
       PROCUREMENT_COST_DAILY_THRESHOLD: ${{ vars.PROCUREMENT_COST_DAILY_THRESHOLD }}
       PROCUREMENT_COST_ANOMALY_PERCENT: ${{ vars.PROCUREMENT_COST_ANOMALY_PERCENT }}
       PROCUREMENT_COST_ANOMALY_FLOOR: ${{ vars.PROCUREMENT_COST_ANOMALY_FLOOR }}
+      # Off by default: disabled keeps the single-stage promotion; enabled deploys only the release scope here and hands
+      # the data scope to the owner-gated data job. Enable an environment only after its owner cut-over (#192).
+      PROCUREMENT_SQL_IDENTITY_SPLIT: ${{ vars.PROCUREMENT_SQL_IDENTITY_SPLIT || 'disabled' }}
       GH_TOKEN: ${{ github.token }}
       AZURE_CORE_COLLECT_TELEMETRY: "false"
       AZD_COLLECT_TELEMETRY: "no"
@@ -76,6 +81,7 @@ jobs:
       - name: Authenticate azd with OIDC
         run: azd auth login --client-id "$AZURE_CLIENT_ID" --tenant-id "$AZURE_TENANT_ID" --federated-credential-provider github
       - name: Initialize isolated azd environment
+        id: initialize
         env:
           MONITORING_OWNER_EMAIL: ${{ secrets.MONITORING_OWNER_EMAIL }}
         run: |
@@ -83,6 +89,11 @@ jobs:
             test|qualification|prod-sim) ;;
             *) echo "::error::Not a synthetic promotion environment"; exit 1 ;;
           esac
+          case "$PROCUREMENT_SQL_IDENTITY_SPLIT" in
+            disabled|enabled) ;;
+            *) echo "::error::PROCUREMENT_SQL_IDENTITY_SPLIT must be disabled or enabled"; exit 1 ;;
+          esac
+          echo "sql-identity-split=$PROCUREMENT_SQL_IDENTITY_SPLIT" >> "$GITHUB_OUTPUT"
           node --input-type=module -e '
             if (!process.env.MONITORING_OWNER_EMAIL?.trim() && !process.env.MONITORING_ACTION_GROUP_ID?.trim()) {
               console.error("::error::Configure MONITORING_OWNER_EMAIL or MONITORING_ACTION_GROUP_ID in the protected environment");
@@ -105,12 +116,17 @@ jobs:
           azd env set PROCUREMENT_COST_DAILY_THRESHOLD "$PROCUREMENT_COST_DAILY_THRESHOLD" -e "$TARGET_ENVIRONMENT"
           azd env set PROCUREMENT_COST_ANOMALY_PERCENT "$PROCUREMENT_COST_ANOMALY_PERCENT" -e "$TARGET_ENVIRONMENT"
           azd env set PROCUREMENT_COST_ANOMALY_FLOOR "$PROCUREMENT_COST_ANOMALY_FLOOR" -e "$TARGET_ENVIRONMENT"
+          azd env set PROCUREMENT_SQL_IDENTITY_SPLIT "$PROCUREMENT_SQL_IDENTITY_SPLIT" -e "$TARGET_ENVIRONMENT"
       - name: Verify and promote the attested digest
         run: |
+          stages=()
+          if [ "$PROCUREMENT_SQL_IDENTITY_SPLIT" = enabled ]; then stages=(--stages release); fi
           npm run deploy:promote -- \
             --image "$IMAGE_REFERENCE" \
             --agent-version "$AGENT_VERSION" \
             --environments "$TARGET_ENVIRONMENT" \
+            --sql-identity-split "$PROCUREMENT_SQL_IDENTITY_SPLIT" \
+            "${stages[@]}" \
             --execute --subscription "$AZURE_SUBSCRIPTION_ID" \
             --ledger promotion-ledger.jsonl
       - name: Preserve the verification and promotion ledger, including failure
@@ -118,6 +134,93 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: promotion-ledger-${{ inputs.environment }}-${{ github.run_attempt }}
+          path: procurement-system/promotion-ledger.jsonl
+          if-no-files-found: error
+          retention-days: 30
+
+  # The data scope (Azure SQL, the SQL-capable identities, officer workspaces and storage jobs) is deployed only by the
+  # owner-gated data custodian. Its protected environment <env>-data has required reviewers, and its AZURE_CLIENT_ID is
+  # id-procurement-<env>-data, whose federated credential trusts only that environment. The release identity above
+  # holds no rights in the data scope, so it cannot reach SQL directly or through any SQL-capable workload.
+  # It runs only when the environment's SQL identity split is enabled; single-stage promotion finishes in the job above.
+  data:
+    needs: promote
+    if: needs.promote.outputs.sql-identity-split == 'enabled'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}-data
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: procurement-system
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_LOCATION: swedencentral
+      TARGET_ENVIRONMENT: ${{ inputs.environment }}
+      IMAGE_REFERENCE: ${{ inputs.image }}
+      AGENT_VERSION: ${{ inputs.agent-version }}
+      PROCUREMENT_SQL_ADMIN_GROUP_ID: ${{ vars.PROCUREMENT_SQL_ADMIN_GROUP_ID }}
+      PROCUREMENT_SQL_ADMIN_GROUP_NAME: ${{ vars.PROCUREMENT_SQL_ADMIN_GROUP_NAME }}
+      PROCUREMENT_COST_CENTER: ${{ vars.PROCUREMENT_COST_CENTER || 'procurement-synthetic' }}
+      PROCUREMENT_RESOURCE_OWNER: ${{ vars.PROCUREMENT_RESOURCE_OWNER || 'JoranBergfeld' }}
+      GH_TOKEN: ${{ github.token }}
+      AZURE_CORE_COLLECT_TELEMETRY: "false"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Resolve shared resource configuration
+        env:
+          PROCUREMENT_IMAGE_REGISTRY_NAME: ${{ vars.PROCUREMENT_IMAGE_REGISTRY_NAME }}
+          PROCUREMENT_IMAGE_REGISTRY_RESOURCE_GROUP: ${{ vars.PROCUREMENT_IMAGE_REGISTRY_RESOURCE_GROUP }}
+          PROCUREMENT_EVIDENCE_REGISTRY_NAME: ${{ vars.PROCUREMENT_EVIDENCE_REGISTRY_NAME }}
+          PROCUREMENT_FOUNDRY_ACCOUNT_NAME: ${{ vars.PROCUREMENT_FOUNDRY_ACCOUNT_NAME }}
+          PROCUREMENT_RESOURCE_GROUP: ${{ vars.PROCUREMENT_RESOURCE_GROUP }}
+        run: node scripts/shared-resource-config.mjs
+      - name: Check the data custodian configuration
+        run: |
+          case "$TARGET_ENVIRONMENT" in
+            test|qualification|prod-sim) ;;
+            *) echo "::error::Not a synthetic promotion environment"; exit 1 ;;
+          esac
+          node --input-type=module -e '
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(process.env.PROCUREMENT_SQL_ADMIN_GROUP_ID ?? "") || !process.env.PROCUREMENT_SQL_ADMIN_GROUP_NAME?.trim()) {
+              console.error("::error::Configure the SQL administrator group ID and name in the protected data environment");
+              process.exit(1);
+            }
+          '
+          {
+            echo "PROCUREMENT_REGISTRY_RESOURCE_ID=/subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/${IMAGE_REGISTRY_RESOURCE_GROUP}/providers/Microsoft.ContainerRegistry/registries/${IMAGE_REGISTRY_NAME}"
+            echo "PROCUREMENT_FOUNDRY_OPENAI_ENDPOINT=${FOUNDRY_OPENAI_ENDPOINT}"
+          } >> "$GITHUB_ENV"
+      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Authenticate to the attestation registry
+        run: az acr login --name "$IMAGE_REGISTRY_NAME" --subscription "$AZURE_SUBSCRIPTION_ID"
+      - name: Verify and promote the attested digest to the data scope
+        run: |
+          npm run deploy:promote -- \
+            --image "$IMAGE_REFERENCE" \
+            --agent-version "$AGENT_VERSION" \
+            --environments "$TARGET_ENVIRONMENT" \
+            --sql-identity-split enabled \
+            --stages data \
+            --release-resource-group "$TARGET_RESOURCE_GROUP" \
+            --execute --subscription "$AZURE_SUBSCRIPTION_ID" \
+            --ledger promotion-ledger.jsonl
+      - name: Preserve the data-scope verification and promotion ledger, including failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: promotion-ledger-${{ inputs.environment }}-data-${{ github.run_attempt }}
           path: procurement-system/promotion-ledger.jsonl
           if-no-files-found: error
           retention-days: 30

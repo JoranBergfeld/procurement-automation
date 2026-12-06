@@ -12,7 +12,7 @@ test("the boundary scans product sources and excludes campaign and test seeds", 
     await writeFile(join(root, "officer-workspace", "example.ts"),
       'const first = "SYN-LIMIT-001"; const second = "officer-case-001"; const third = "CASE-001-SYNTHETIC";\n' +
       'const reporting = "KPI001-OPEN-A"; const evidence = "TRANS002-B-PRIVATE-c602";\n' +
-      'const principal = "ops-admin-001"; const protectedCase = "case-t";\n' +
+      'const principal = "ops-admin-001"; const platformAdmin = "platform-admin-001"; const protectedCase = "case-t";\n' +
       'const contract = "AWARD-002"; const negotiation = "NEG-001"; const report = "OUTCOME-001";\n' +
       'const controller = "offer-exercise-controller"; const supplier = "Amber Pine"; const gatewayAuditor = "gateway-log-auditor";\n' +
       'const control = process.env.SYNTHETIC_ONLY ?? process.env.SYNTHETIC_ACCESS_KEY;\n');
@@ -22,7 +22,7 @@ test("the boundary scans product sources and excludes campaign and test seeds", 
     assert.deepEqual(actual, { "officer-workspace/example.ts": {
       "AWARD-002": 1, "Amber Pine": 1, "CASE-001-SYNTHETIC": 1, "KPI001-OPEN-A": 1, "NEG-001": 1, "OUTCOME-001": 1, "SYN-LIMIT-001": 1,
       "TRANS002-B-PRIVATE-c602": 1, "case-t": 1, "gateway-log-auditor": 1, "offer-exercise-controller": 1,
-      "officer-case-001": 1, "ops-admin-001": 1,
+      "officer-case-001": 1, "ops-admin-001": 1, "platform-admin-001": 1,
     } });
     assert.throws(() => assertFixtureBoundary(root), /SYN-LIMIT-001/);
     await writeFile(join(root, "officer-workspace", "example.ts"), 'const mode = process.env.SYNTHETIC_ONLY;\n');

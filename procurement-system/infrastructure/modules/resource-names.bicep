@@ -14,8 +14,8 @@ func environmentResourceNames(environmentName string, locations string[], suffix
   identities: {
     runtime: empty(adoption) ? freshResourceName('id', environmentName, 'runtime', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-runtime'
     migration: empty(adoption) ? freshResourceName('id', environmentName, 'migration', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-migration'
+    bootstrap: empty(adoption) ? freshResourceName('id', environmentName, 'bootstrap', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-bootstrap'
     journey: empty(adoption) ? freshResourceName('id', environmentName, 'journey', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-journey'
-    deployment: empty(adoption) ? freshResourceName('id', environmentName, 'deployment', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-deployment'
     cost: empty(adoption) ? freshResourceName('id', environmentName, 'cost', suffix) : 'id-procurement-${environmentAbbreviation(environmentName)}-cost'
   }
   regions: map(range(0, length(locations)), i => {

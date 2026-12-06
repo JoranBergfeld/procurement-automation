@@ -155,8 +155,11 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
     });
   const signedGatewayActivity = all("a2a_signed_messages", `SELECT case_id FROM a2a_signed_messages
     WHERE direction = 'out' AND http_status >= 200 AND http_status < 300 AND case_id IN (${inCases})`, ...cases).length > 0;
-  const assignments = all("case_agent_assignments", `SELECT case_reference, mode FROM case_agent_assignments
-    WHERE case_reference IN (${inCases})`, ...cases);
+  const assignmentRows = all("case_agent_assignments", `SELECT case_reference, mode FROM case_agent_assignments`);
+  const links = new Map(all("case_workflow_links", "SELECT workflow_reference, case_reference FROM case_workflow_links")
+    .map((r) => [String(r.workflow_reference), String(r.case_reference)]));
+  const assignments = cases.map((reference) => assignmentRows.find((a) => a.case_reference === (links.get(reference) ?? reference)))
+    .filter((a): a is Row => !!a);
   let recordedAgentMode: UnitEvidence["recordedAgentMode"] = null;
   let assignmentIssue: string | null = null;
   if (assignments.length !== cases.length || assignments.some((a) => !["off", "assisted"].includes(a.mode))) {

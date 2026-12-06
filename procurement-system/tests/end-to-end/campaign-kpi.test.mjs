@@ -120,6 +120,28 @@ test("a run with an unassigned linked fixture or successful agent activity is no
   assert.match(report.agentArmUnclassified.find((unit) => unit.id === "agent").reason, /agent activity/i);
 });
 
+test("a tender linked to an agents-off case takes that case's arm, and agent activity on the tender still disqualifies it", () => {
+  const directory = mkdtempSync(join(tmpdir(), "comparison-links-"));
+  const reference = "ARM-LINK-SYNTHETIC";
+  const images = ["clean", "agent"].map((kind) => workspaceImage(directory, `${kind}.sqlite`, (w) => {
+    w.needCase(reference, "2026-12-01T08:00:00.000Z");
+    w.sql("INSERT INTO case_agent_assignments VALUES (?, 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)",
+      reference, "2026-12-01T08:00:00.000Z");
+    w.sql("INSERT INTO case_workflow_links VALUES ('SYN-LIMIT-001', ?, 'Tender for this need', 'officer-case-001', ?)",
+      reference, "2026-12-01T08:05:00.000Z");
+    if (kind === "agent") w.sql(`INSERT INTO gateway_exchanges (caller, member, method, path, status, authorization, response, occurred_at)
+      VALUES ('agent-amber-pine-01', 'org-amber-pine', 'GET', '/gateway/v1/cases/SYN-LIMIT-001', 200, 'allowed', '', ?)`,
+      "2026-12-01T09:00:00.000Z");
+  }));
+  const manifestPath = join(directory, "manifest.json");
+  writeFileSync(manifestPath, JSON.stringify({ campaign: "TEST", synthetic: true, exportedAt: "2026-12-04T00:00:00Z",
+    units: images.map((image, index) => ({ case: reference, workspace: index ? "agent" : "clean", mode: "scripted",
+      fixtures: { needCase: reference, limitsTender: "SYN-LIMIT-001", reviewTender: "SYN-LIMIT-001" }, ...image })) }));
+  const report = campaignKpis(loadCampaign(manifestPath));
+  assert.deepEqual(report.agentArms.scripted.off.units.map((unit) => unit.id), ["clean"]);
+  assert.match(report.agentArmUnclassified.find((unit) => unit.id === "agent").reason, /agent activity/i);
+});
+
 test("campaign KPIs come from the exported workspace images, separately for scripted and model-driven runs", () => {
   const { manifestPath } = syntheticCampaign();
   const report = campaignKpis(loadCampaign(manifestPath));

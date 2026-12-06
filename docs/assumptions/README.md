@@ -18,12 +18,14 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Product measurement context and SME declarations](product-measurement-context.md) - conditional self-declaration, case mapping and register-source assumptions require validation.
 - [Resource naming migration](resource-naming-migration.md) - conditional; fresh-name availability, adopted topology and shared Foundry endpoint derivation require owner validation before a new scope or cutover.
 - [Review-application register](review-application-register.md) - conditional coverage, evidence matching, outcome denominator and campaign case-mapping assumptions.
-- [Agents-off comparison](agents-off-comparison.md) - conditional case binding, contamination controls and matching remain unverified.
+- [Agents-off comparison](agents-off-comparison.md) - randomisation lawfulness and feasibility assumed without legal review; workflow links as an interim case binding, contamination controls and comparability remain unverified.
 - [Regional health model](regional-health-model.md) - conditional thresholds, flow dependencies, probe thresholds, read-only flow probes, undeployed components and interim human routing require validation.
-- [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture, billing tags and complete cohorts require validation.
+- [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture and call attribution, call-journal reconciliation and migration ordering, billing tags and complete cohorts require validation.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - conditional and unverified; billing allocation, subscription-wide anomaly email, resource-group cost-query scope, cost latency and collector deployment need validation.
 - [Personal-data release](personal-data-release.md) - conditional assumptions in lieu of legal/DPIA review, not approval; partial synthetic audit controls and real-data technical gaps.
+- [Case-scoped authorization](case-scoped-authorization.md) - conditional organisation, supplier authority, approval-duty and deprovisioning assumptions require validation.
 - [Entra sign-in](entra-sign-in.md)
+- [CI and SQL identity separation](ci-sql-identity-separation.md) - conditional; cross-group placement, role sufficiency, the data-environment approval and the rollout flag's conditional deployment await live validation.
 - [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; Sandbox Entra ingestion validated in all three environments; post-deployment heartbeat grace and drill representativeness added; thresholds and noise await owner acceptance.
 - [Regional monitoring](regional-monitoring.md) - conditional; standby failover, shared routing and per-region costs await validation.
 - [Front Door origin](front-door-origin.md)
@@ -46,7 +48,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Regional recovery exercise](regional-recovery-exercise.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)
 - [Qualification report: protected oracle results](qualification-protected-results.md)
-- [Procurement records and retention](records-and-retention.md) - conditional #202 synthetic expiry interpretation pending ratification; authority schedule, holds, key custody and backup erasure remain unapproved.
+- [Procurement records and retention](records-and-retention.md) - conditional #202 synthetic expiry interpretation pending ratification; declared backup window and disabled long-term retention assumed; authority schedule, holds, key custody and backup erasure remain unapproved.
 - [X-Road service scope and registration](xroad-service.md)
 - [X-Road A2A transport](xroad-a2a-transport.md) - conditional Security Server, intermediary failure, hosting, supplier trust and evidence assumptions; local stand-in only, unsigned fixtures isolated.
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)

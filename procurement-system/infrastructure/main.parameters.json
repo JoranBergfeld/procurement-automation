@@ -3,6 +3,7 @@
   "contentVersion": "1.0.0.0",
   "parameters": {
     "environmentName": { "value": "${AZURE_ENV_NAME}" },
+    "sqlIdentitySplit": { "value": "${PROCUREMENT_SQL_IDENTITY_SPLIT=disabled}" },
     "costCenter": { "value": "${PROCUREMENT_COST_CENTER=procurement-synthetic}" },
     "owner": { "value": "${PROCUREMENT_RESOURCE_OWNER=JoranBergfeld}" },
     "campaignModelDeployment": { "value": "${PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT=gpt-4.1-mini}" },

@@ -9,6 +9,7 @@ param failoverGroupNameOverride string = ''
 param privateEndpointSubnetIds string[]
 param virtualNetworkIds string[]
 param administratorPrincipalId string
+param administratorLogin string
 param tags object
 
 // The standby name is region-scoped so moving the standby region never collides with a server name held elsewhere.
@@ -30,8 +31,8 @@ resource servers 'Microsoft.Sql/servers@2023-08-01' = [for (location, i) in loca
     publicNetworkAccess: 'Disabled'
     administrators: {
       administratorType: 'ActiveDirectory'
-      principalType: 'Application'
-      login: 'procurement-deployment-bootstrap'
+      principalType: 'Group'
+      login: administratorLogin
       sid: administratorPrincipalId
       tenantId: tenant().tenantId
       azureADOnlyAuthentication: true
@@ -104,6 +105,10 @@ resource endpoints 'Microsoft.Network/privateEndpoints@2024-05-01' = [for (locat
 resource zoneGroups 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2024-05-01' = [for (location, i) in locations: {
   name: '${endpoints[i].name}/default'
   properties: { privateDnsZoneConfigs: [{ name: 'sql', properties: { privateDnsZoneId: dns.id } }] }
+}]
+module endpointInterfaceTags 'network-interface-tags.bicep' = [for (location, i) in locations: {
+  name: 'nic-tags-sql-${location}'
+  params: { networkInterfaceId: endpoints[i].properties.networkInterfaces[0].id, tags: tags }
 }]
 
 output server string = length(locations) > 1 ? '${failoverGroupName}${environment().suffixes.sqlServerHostname}' : '${serverNames[0]}${environment().suffixes.sqlServerHostname}'

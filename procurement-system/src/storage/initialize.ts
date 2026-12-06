@@ -46,6 +46,12 @@ import { initA2AXRoad } from "../officer-workspace/a2a-xroad.ts";
 import { initProductData } from "../officer-workspace/product-data.ts";
 import { initAgentAssignments } from "../officer-workspace/agent-assignment.ts";
 import { seedNegotiationCases } from "../campaign/fixtures/negotiation.ts";
+import { initCasePartitionMap } from "./case-partition-map.ts";
+
+export type WorkspaceInitialization = {
+  /** False permanently suppresses synthetic seeds in a schema-only case partition. */
+  fixtures?: boolean;
+};
 
 function seedOnce(db: DatabaseSync, version: string, seed: (database: DatabaseSync) => void): void {
   if (db.prepare("SELECT 1 FROM synthetic_seed_migrations WHERE version = ?").get(version)) return;
@@ -97,13 +103,23 @@ function recordWorkspaceProfile(db: DatabaseSync, profile: WorkspaceProfile): vo
     ON CONFLICT(id) DO UPDATE SET profile = excluded.profile`).run(profile === "empty" ? "empty" : "synthetic");
 }
 
-export function initializeWorkspace(db: DatabaseSync, profile: WorkspaceProfile = workspaceProfile()): void {
-  if (profile !== "empty" && profile !== "synthetic" && profile !== "test") {
+export function initializeWorkspace(
+  db: DatabaseSync, selection: WorkspaceProfile | WorkspaceInitialization = workspaceProfile(),
+): void {
+  const requested = typeof selection === "string" ? selection : workspaceProfile();
+  if (requested !== "empty" && requested !== "synthetic" && requested !== "test") {
     throw new Error("Unknown workspace profile");
   }
+  const suppressed = typeof selection !== "string" && selection.fixtures === false ||
+    !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_seed_policy'").get() &&
+      !!db.prepare("SELECT 1 FROM workspace_seed_policy WHERE id = 1 AND fixtures = 'disabled'").get();
+  const profile = suppressed ? "empty" : requested;
   recordWorkspaceProfile(db, profile);
   db.exec(`
     PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS workspace_seed_policy (
+      id INTEGER PRIMARY KEY CHECK (id = 1), fixtures TEXT NOT NULL CHECK (fixtures = 'disabled')
+    );
     CREATE TABLE IF NOT EXISTS synthetic_seed_migrations (
       version TEXT PRIMARY KEY, applied_at TEXT NOT NULL
     );
@@ -137,6 +153,7 @@ export function initializeWorkspace(db: DatabaseSync, profile: WorkspaceProfile 
       details TEXT NOT NULL, created_at TEXT NOT NULL
     );
   `);
+  if (suppressed) db.prepare("INSERT OR IGNORE INTO workspace_seed_policy VALUES (1, 'disabled')").run();
   initAgentAssignments(db);
   initAccess(db);
   initEscalations(db);
@@ -167,6 +184,7 @@ export function initializeWorkspace(db: DatabaseSync, profile: WorkspaceProfile 
   initPrivacyAudit(db);
   initA2AXRoad(db);
   initProductData(db);
+  initCasePartitionMap(db);
   if (profile === "empty") return;
   seedOnce(db, "access-v1", seedAccess);
   seedOnce(db, "workspace-principals-v1", seedWorkspacePrincipals);

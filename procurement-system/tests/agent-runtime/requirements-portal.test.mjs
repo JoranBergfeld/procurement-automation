@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import crypto, { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
@@ -15,6 +15,57 @@ const reply = {
   notice: { title: "Synthetic notebooks" },
   uncertainties: ["Confirm quantity."],
 };
+
+test("randomised assignment is recorded once and enforces the selected case mode", async (t) => {
+  for (const [draw, expected] of [[0, "off"], [1, "assisted"]]) {
+    const random = t.mock.method(crypto, "randomInt", () => draw);
+    await workspace(async ({ post, get, calls }) => {
+      const path = "/cases/CASE-001-SYNTHETIC";
+      const data = { reference: "CASE-001-SYNTHETIC", need: "Synthetic notebooks", quantity: "10",
+        agent_mode: "randomised", assignment_reason: "Synthetic comparison", draft_mode: "model", context: "fixture" };
+      assert.match(await (await get("/cases")).text(), /Randomised 50\/50/);
+      assert.equal((await post("/cases", { ...data, quantity: "" })).status, 400);
+      assert.equal((await post("/cases", { ...data, context: "invalid" })).status, 400);
+      assert.equal((await post("/cases", { ...data, draft_mode: "" })).status, 400);
+      assert.equal((await post("/cases", { ...data, need: "x".repeat(4001) })).status, 400);
+      assert.equal((await post("/cases", { ...data, procedure_type: "invalid" })).status, 400);
+      assert.equal((await post("/cases", data, "staff-case-002")).status, 403);
+      assert.equal(random.mock.callCount(), 0);
+      assert.equal((await post("/cases", data)).status, 303);
+      assert.equal(random.mock.callCount(), 1);
+      assert.deepEqual(random.mock.calls[0].arguments, [2]);
+      const audit = await (await get("/audit/cases/CASE-001-SYNTHETIC", "auditor-case-001")).json();
+      assert.equal(audit.case.agent_assignment.mode, expected);
+      assert.equal(audit.case.agent_assignment.method, "randomised-50-50");
+      assert.equal(audit.case.agent_assignment.reason, "Synthetic comparison");
+      assert.equal(audit.case.agent_assignment.assigned_by, "officer-case-001");
+      assert.ok(audit.case.agent_assignment.assigned_at);
+      if (expected === "off") {
+        assert.equal(calls.length, 0);
+        assert.equal(audit.requirements.version["CASE-001-REQ-V1"].author_id, "officer-case-001");
+        assert.equal((await post(`${path}/requirements-agent/propose`, { context: "fixture" })).status, 409);
+      } else {
+        assert.equal(calls.length, 1);
+        assert.equal(audit.requirements.agent_runs[0].status, "proposed");
+      }
+      assert.equal((await post("/cases", data)).status, 409);
+      assert.equal(random.mock.callCount(), 1);
+    });
+    random.mock.restore();
+  }
+});
+
+test("a failed random draw rolls back case creation", async (t) => {
+  const random = t.mock.method(crypto, "randomInt", () => { throw new Error("random source unavailable"); });
+  await workspace(async ({ post, get }) => {
+    const data = { reference: "CASE-001-SYNTHETIC", need: "Synthetic notebooks", quantity: "10",
+      agent_mode: "randomised", assignment_reason: "Synthetic comparison", draft_mode: "model", context: "fixture" };
+    assert.equal((await post("/cases", data)).status, 500);
+    assert.equal((await get("/measurement/cases/CASE-001-SYNTHETIC/context")).status, 404);
+    random.mock.restore();
+    assert.equal((await post("/cases", data)).status, 303);
+  });
+});
 
 test("an agents-off case records its assignment and cannot request a requirements agent", async () => {
   await workspace(async ({ post, get, calls }) => {
@@ -81,6 +132,51 @@ test("the supplier gateway denies agents on an agents-off case despite an active
     await store.run((db) => db.prepare("INSERT INTO case_agent_assignments VALUES ('SYN-LIMIT-001', 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)").run(new Date().toISOString()));
     assert.equal((await gateway()).status, 403);
     assert.equal((await fetch(`${base}/supplier/cases/SYN-LIMIT-001/offers`, { headers: { cookie: await cookie("supplier-amber-pine") } })).status, 200);
+  });
+});
+
+test("a tender linked to an agents-off case inherits its assignment and refuses supplier agents", async () => {
+  await workspace(async ({ base, store, post, get }) => {
+    await store.run((db) => {
+      for (const tender of ["SYN-LIMIT-001", "SYN-LIMIT-002"]) {
+        db.prepare("INSERT INTO access_assignments VALUES ('supplier-amber-pine', 'org-amber-pine', ?, 'view-case', 'active', 'admin-amber-pine')").run(tender);
+      }
+    });
+    const create = async (reference, mode) => assert.equal((await post("/cases", { reference, need: "Synthetic notebooks", quantity: "10",
+      agent_mode: mode, assignment_reason: "Synthetic comparison" })).status, 303);
+    const link = (reference, workflow, identity) => post(`/cases/${reference}/workflow-links`,
+      { workflow_reference: workflow, reason: "Tender for this need" }, identity);
+    const cookie = async (identity) => (await fetch(`${base}/login?identity=${identity}`, { redirect: "manual" })).headers.get("set-cookie").split(";")[0];
+    const agent = await cookie("agent-amber-pine-01");
+    const token = await (await fetch(`${base}/mock/xroad-token?member=org-amber-pine`, { headers: { cookie: agent } })).json();
+    const gateway = (tender = "SYN-LIMIT-001") => fetch(`${base}/gateway/v1/cases/${tender}`, { headers: { cookie: agent, "x-mock-xroad-token": token.token } });
+
+    await create("CASE-002-SYNTHETIC", "assisted");
+    // With no agents-off case in the workspace, no tender can belong to one, so an agent may act before any link.
+    assert.equal((await gateway()).status, 200);
+    await create("CASE-001-SYNTHETIC", "off");
+    // Once an agents-off case exists, an unlinked tender may be its tender: agents are refused until it is linked.
+    assert.equal((await gateway("SYN-LIMIT-002")).status, 403);
+    assert.equal((await gateway()).status, 403);
+
+    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-001", "staff-case-002")).status, 403);
+    assert.equal((await link("CASE-001-SYNTHETIC", "bad reference")).status, 400);
+    assert.equal((await link("CASE-404-SYNTHETIC", "SYN-LIMIT-001")).status, 404);
+    assert.equal((await link("CASE-001-SYNTHETIC", "CASE-002-SYNTHETIC")).status, 409);
+    // Agent activity recorded before the agents-off case existed cannot be reclassified as agents-off afterwards.
+    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-001")).status, 409);
+    // A refused agent attempt is not agent activity, so the tender can still be claimed by the agents-off case.
+    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-002")).status, 303);
+    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-002")).status, 303);
+    assert.equal((await gateway("SYN-LIMIT-002")).status, 403);
+    assert.equal((await link("CASE-002-SYNTHETIC", "SYN-REVIEW-001")).status, 303);
+    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-REVIEW-001")).status, 409);
+    assert.equal((await link("CASE-002-SYNTHETIC", "SYN-LIMIT-001")).status, 303);
+    assert.equal((await gateway()).status, 200);
+
+    const audit = await (await get("/audit/cases/CASE-001-SYNTHETIC", "auditor-case-001")).json();
+    assert.deepEqual(audit.case.workflow_links.map((l) => [l.workflow_reference, l.linked_by, l.reason]).sort(),
+      [["SYN-LIMIT-002", "officer-case-001", "Tender for this need"]]);
   });
 });
 

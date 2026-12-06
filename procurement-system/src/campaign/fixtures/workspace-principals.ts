@@ -1,5 +1,4 @@
 import type { DatabaseSync } from "node:sqlite";
-import { PLATFORM_ADMINS } from "../../identity/accounts.ts";
 
 export function seedWorkspacePrincipals(db: DatabaseSync): void {
   const insert = db.prepare(`INSERT OR IGNORE INTO workspace_mock_principals
@@ -39,7 +38,8 @@ export function seedWorkspacePrincipals(db: DatabaseSync): void {
     "campaign-operator", "campaign-evidence-collector",
     "review-evidence-officer", "review-release-approver", "review-evidence-auditor",
   ]) principal(identity);
-  for (const identity of PLATFORM_ADMINS) principal(identity, { role: "Platform.Administrator", landing: "/admin/accounts" });
+  for (const identity of ["platform-admin-001", "platform-admin-002"])
+    principal(identity, { role: "Platform.Administrator", landing: "/admin/accounts" });
   principal("reviewer-cedar", { rawMockToken: false, role: "Procurement.Reviewer", landing: "/access" });
   principal("supplier-amber-pine", { rawMockToken: false, role: "Supplier.Representative", landing: "/workspace/supplier" });
 

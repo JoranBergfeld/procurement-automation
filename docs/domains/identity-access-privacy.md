@@ -1,6 +1,6 @@
 # Identity, access and privacy
 
-Synthetic-only: Entra sign-in is implemented but off by default; case authority is partial, real-data startup is refused, and the DPIA remains a draft.
+Synthetic mode only today. [Real mode](../../README.md#operating-modes), for real Entra users and real cases, is the target but is under construction: Entra sign-in is implemented but off by default, case authority is partial, real-data startup is refused and the DPIA remains a draft.
 
 ## Why this domain
 
@@ -31,8 +31,8 @@ There are three connected boundaries:
 - **Authentication:** opt-in Microsoft Entra ID sign-in identifies a tenant
   account; mock mode selects fictional principals and is not authentication of
   real people.
-- **Authority:** an account binding maps that identity to a workspace principal.
-  Application checks then determine organisation, case and action scope.
+- **Authority:** account provisioning gives that identity a generated workspace
+  principal. Application checks then determine organisation, case and action scope.
 - **Privacy controls:** startup refuses unsupported data modes, while optional
   access auditing and live-record cleanup constrain specific synthetic paths.
 
@@ -106,15 +106,16 @@ guaranteed to roll back with that failure.
 |---|---|
 | Authentication configuration | [`config.ts`](../../procurement-system/src/identity/config.ts) selects mock or Entra, validates tenant/client IDs and origins, and rejects unsafe credential combinations. |
 | OIDC client | [`oidc.ts`](../../procurement-system/src/identity/oidc.ts) performs discovery, PKCE exchange, ID-token verification and encrypted sign-in transactions. |
-| Accounts and sessions | [`accounts.ts`](../../procurement-system/src/identity/accounts.ts) manages bindings, session hashes, sign-out, privileged MFA checks and `/admin/accounts`. |
-| Case authority | [`access.ts`](../../procurement-system/src/officer-workspace/access.ts) stores people, case resources, action assignments, grants, revocations and queued edits. |
+| Accounts and sessions | [`accounts.ts`](../../procurement-system/src/identity/accounts.ts) manages generated principals, legacy migration, session hashes, privileged MFA checks and account and case-assignment administration. |
+| Case authority | [`accounts.ts`](../../procurement-system/src/identity/accounts.ts) stores Entra case roles and case owners; [`access.ts`](../../procurement-system/src/officer-workspace/access.ts) handles synthetic action assignments and checks Entra supplier membership. |
 | Access observation | [`access-audit.ts`](../../procurement-system/src/officer-workspace/access-audit.ts) exposes read-only organisation-scoped events, assignments and queue outcomes to fixed synthetic auditors. |
-| Request boundary | [`server.ts`](../../procurement-system/src/officer-workspace/server.ts) maps principals to roles, separates listeners, strips harness headers and connects auditing to buffered responses. [`runtime-guard.ts`](../../procurement-system/src/officer-workspace/runtime-guard.ts) enforces synthetic configuration and the deployment access key. |
+| Request boundary | [`server.ts`](../../procurement-system/src/officer-workspace/server.ts) separates listeners, applies the Entra route allowlist and current assignments, strips harness headers and connects auditing to buffered responses. [`runtime-guard.ts`](../../procurement-system/src/officer-workspace/runtime-guard.ts) enforces synthetic configuration and the deployment access key. |
 | Privacy and activity retention | [`privacy-audit.ts`](../../procurement-system/src/identity/privacy-audit.ts) minimises access events and cleans up specific rows. [`effort.ts`](../../procurement-system/src/officer-workspace/effort.ts) separately expires observed activity. |
 
 The tables share the workspace's SQLite view, initialized by
 [`initialize.ts`](../../procurement-system/src/storage/initialize.ts):
-`auth_accounts`, `auth_sessions`, `auth_events`, `access_people`,
+`auth_principals`, `auth_accounts`, `auth_legacy_bindings`,
+`auth_case_assignments`, `auth_case_owners`, `auth_sessions`, `auth_events`, `access_people`,
 `access_case_resources`, `access_assignments`, `access_events`,
 `queued_case_edits`, `privacy_access_events` and `observed_effort`.
 These are not independent security or audit stores.
@@ -145,8 +146,8 @@ It creates no client secret.
 [`entra-provision-user.mjs`](../../procurement-system/scripts/entra-provision-user.mjs)
 plans or creates a member account and assigns an app role; a newly created
 account must change its temporary password at first sign-in. Operators must
-not capture that password in CI, logs or this repository. Account binding in
-the workspace is a separate step.
+not capture that password in CI, logs or this repository. Workspace account
+provisioning and case assignments are separate steps.
 
 The [Entra assumptions](../assumptions/entra-sign-in.md) identify unverified
 MFA claims, consent, directory permissions, public routing and internal harness
@@ -181,20 +182,35 @@ status, binding, session expiry/revocation and principal role.
 Application disablement or revocation therefore affects the next request;
 directory-side changes are not continuously polled.
 
-The first platform administrator may bootstrap from a configured object ID
-only while no platform-administrator account exists. Account administration
-cannot rebind, disable or revoke the administrator's own account.
-It grants bindings, not case approval authority.
+The configured platform administrator may bootstrap, or recover its disabled
+legacy binding, only while no recognized platform-administrator account is
+registered. Account administration cannot disable, revoke or assign the
+administrator's own account. It grants accounts and case roles, not case
+approval authority.
 
 ### 2. Current assignments constrain actions, not just navigation
 
-[`authorization`](../../procurement-system/src/officer-workspace/access.ts)
-requires a known subject, an allowed organisation relationship, and an active
-assignment for the exact case and action. Supplier membership extends that
-relationship only for `view-case`, `view-timeline` and `submit-offer`.
-An agent is also denied when the case's agents-off setting applies.
+The partial [case-scoped Entra decision](../decisions/case-scoped-authorization.md)
+provisions a non-fixture principal for each account and disables legacy fixture
+bindings until explicit reprovisioning. Platform administrators assign case
+roles; institution administrators may assign only within their organisation
+and eligible cases or supplier memberships. Entra officer, staff, reviewer,
+auditor and supplier routes that are implemented check current assignments.
+Unsupported route families are denied rather than migrated. Disabling an
+account revokes sessions but preserves unrevoked case assignments, which return
+on re-enablement. These checks do not complete
+[#203](https://github.com/JoranBergfeld/procurement-automation/issues/203)
+or provide database isolation.
 
-Organisation administrators grant only within their own organisation.
+[`authorization`](../../procurement-system/src/officer-workspace/access.ts)
+requires a known synthetic subject, an allowed organisation relationship, and an
+active assignment for the exact case and action. Supplier membership extends that
+relationship only for `view-case`, `view-timeline` and `submit-offer`.
+An agent is also denied when the case's agents-off setting applies. Entra
+supplier representatives instead need an active case role and membership;
+one role currently permits all three actions.
+
+Synthetic organisation administrators grant only within their own organisation.
 Agents and supplier representatives are restricted to the three supplier
 actions. Reviewer and award-approver assignments conflict within a case,
 including pending assignments. Self-grants of approval, signing or award
@@ -208,10 +224,9 @@ Completed edits remain recorded. The read-only audit endpoints expose these
 outcomes without granting mutation rights, but their fixed mock auditor
 identities are impersonable, not independent assurance.
 
-This model coexists with older hard-coded principals and route-specific checks
-in [`server.ts`](../../procurement-system/src/officer-workspace/server.ts).
-It is not a complete migration to case-scoped Entra authority or a universal
-database isolation boundary. Workspace navigation belongs to
+The synthetic model coexists with older hard-coded principals and route-specific
+checks in [`server.ts`](../../procurement-system/src/officer-workspace/server.ts).
+Workspace navigation belongs to
 [Workspace and portals](workspace-and-portals.md); broader disclosure and
 audit records belong to [Transparency and audit](transparency-and-audit.md).
 

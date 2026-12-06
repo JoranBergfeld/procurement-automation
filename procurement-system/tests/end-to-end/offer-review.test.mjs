@@ -120,6 +120,46 @@ test("a replacement invalidates pending and completed reviews without deleting h
     }
 });
 
+test("an agents-off tender is reviewed by the officer without any automated review", async () => {
+  await workspace(async (base) => {
+    assert.equal((await request(base, "/cases", officer, { reference: "CASE-001-SYNTHETIC", need: "Synthetic paper", quantity: "1",
+      agent_mode: "off", assignment_reason: "Synthetic comparison" })).status, 303);
+    assert.equal((await request(base, "/cases/CASE-001-SYNTHETIC/workflow-links", officer,
+      { workflow_reference: caseId, reason: "Tender for this need" })).status, 303);
+    assert.equal((await request(base, `${path}/open`, officer, {})).status, 201);
+    const offer = { supplier_organisation: "org-silver-birch", offer_version: "offer-B-v1" };
+    for (const route of ["start", "agent"]) {
+      const refused = await request(base, `${path}/${route}`, officer, offer);
+      assert.equal(refused.status, 409);
+      assert.equal((await refused.json()).reason, "agents-off");
+    }
+    assert.equal((await manual(base, "org-silver-birch", "offer-B-v1", "evidence-A-v2")).status, 409);
+    assert.equal((await manual(base, "org-silver-birch", "offer-B-v1")).status, 201);
+    const state = await (await request(base, path)).json();
+    assert.ok(state.reviews.every((r) => r.assessment_type === "manual" && r.reviewer_id === officer));
+  });
+});
+
+test("while an agents-off case exists, offer review agents are refused on a tender until it is linked to a case", async () => {
+  await workspace(async (base) => {
+    assert.equal((await request(base, "/cases", officer, { reference: "CASE-001-SYNTHETIC", need: "Synthetic paper", quantity: "1",
+      agent_mode: "off", assignment_reason: "Synthetic comparison" })).status, 303);
+    assert.equal((await request(base, `${path}/open`, officer, {})).status, 201);
+    const offer = { supplier_organisation: "org-silver-birch", offer_version: "offer-B-v1" };
+    for (const route of ["start", "agent"]) {
+      const refused = await request(base, `${path}/${route}`, officer, offer);
+      assert.equal(refused.status, 409);
+      assert.equal((await refused.json()).reason, "unlinked-workflow");
+    }
+    assert.equal((await manual(base, "org-silver-birch", "offer-B-v1")).status, 409, "an unlinked tender is not an agents-off tender");
+    assert.equal((await request(base, "/cases", officer, { reference: "CASE-002-SYNTHETIC", need: "Synthetic paper", quantity: "1",
+      agent_mode: "assisted", assignment_reason: "Synthetic comparison" })).status, 303);
+    assert.equal((await request(base, "/cases/CASE-002-SYNTHETIC/workflow-links", officer,
+      { workflow_reference: caseId, reason: "Tender for this need" })).status, 303);
+    assert.equal((await start(base, "org-silver-birch", "offer-B-v1")).status, 201);
+  });
+});
+
 test("failed or uncertain review alerts without exclusion; manual result survives delayed output and restart", async () => {
   const database = `review-restart-${process.pid}.sqlite`;
   try {

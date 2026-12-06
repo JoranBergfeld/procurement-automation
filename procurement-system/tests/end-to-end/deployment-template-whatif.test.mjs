@@ -56,21 +56,19 @@ const datastoreParameters = (environment, names) => {
 
 const mainParameters = (environment) => ({
   environmentName: environment.name, imageReference, agentVersion: "whatif", containerRegistryResourceId: registryId,
-  deploymentPhase: "datastore", monitoringOwnerEmail: "monitoring-example@example.invalid", syntheticAccessKey: placeholderKey,
+  monitoringOwnerEmail: "monitoring-example@example.invalid", syntheticAccessKey: placeholderKey,
 });
 
 const environmentParameters = (environment) => ({
   environmentName: environment.name, locations: environment.locations, imageReference, registryLoginServer: loginServer,
-  agentVersion: "whatif", minReplicas: environment.locations.length > 1 ? 1 : 0, frontDoorOriginMode: "disabled", frontDoorId: "",
-  deployApplication: false, runtimeIdentityId: identity, runtimePrincipalId: principal, runtimeClientId: principal,
-  migrationIdentityId: identity, migrationClientId: principal, deploymentIdentityId: identity, deploymentClientId: principal,
-  deploymentPrincipalId: principal, journeyIdentityId: identity, journeyPrincipalId: principal, journeyClientId: principal,
+  agentVersion: "whatif", minReplicas: environment.locations.length > 1 ? 1 : 0, frontDoorOriginMode: "disabled",
+  journeyIdentityId: identity, journeyPrincipalId: principal, journeyClientId: principal,
   foundry: { endpoint: "https://example.invalid/", deployment: "whatif", modelName: "whatif", modelVersion: "whatif",
     campaignDeployment: "whatif-actors", campaignModelName: "whatif", campaignModelVersion: "whatif" },
   evidenceRegistryLoginServer: loginServer, monitoringOwnerEmail: "monitoring-example@example.invalid", monitoringActionGroupId: "",
   syntheticAccessKey: placeholderKey,
   namingAdoption: environmentAdoption(environment.name, subscriptionId) ?? {},
-  auth: { mode: "mock", clientId: "", publicBaseUrl: "", bootstrapPlatformAdminOid: "", privilegedMfa: "require-amr" }, tags: {},
+  authMode: "mock", tags: {},
 });
 
 async function deploymentCheck(command, directory, environment, file, parameters) {

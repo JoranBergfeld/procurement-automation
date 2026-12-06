@@ -20,6 +20,16 @@ Decided by the coordinating session's delegation on 2026-12-07, **pending owner 
 
 The opt-in subscription anomaly template in the section above remains separate and owner-run. Nothing here is live-verified: alerts stay disabled until an approved promotion enables them.
 
+## Delegated revision: resources Azure creates for the environment
+
+Decided by the coordinating session's delegation on 2026-12-07, **pending owner ratification**. The 2026-12-06 live inventory of test, qualification and prod-sim found these untagged resources inside the environment resource groups.
+
+- **Private-endpoint network interfaces are tagged.** Azure creates one NIC per private endpoint (SQL and Key Vault), and the NIC does not inherit the endpoint's tags. A `network-interface-tags` module merges the deployment tags onto each NIC through `Microsoft.Resources/tags` (`default`), keeping existing tags. The release identity's resource-group Contributor grant covers the write.
+- **Application Insights Failure Anomalies rules are adopted.** Application Insights creates a `Failure Anomalies - <component>` smart-detector rule that notifies the subscription's shared *Application Insights Smart Detection* action group in the SRE resource group. The monitoring template now declares the rule with the same name, settings and detector, tags it, and **routes it to the environment monitoring action group** instead. This changes who receives Failure Anomalies notifications. The owner may revert by removing the declaration.
+- **SQL `master` databases are excluded.** They are system-managed and cannot be updated or tagged.
+- **Empty subnet network security groups are excluded.** They are not declared in our templates and have no subnets or rules attached. Their creator is unconfirmed; it is probably landing-zone automation. Tagging them by guessed name would fail on a fresh environment. The owner option is a "modify: inherit tag from resource group" policy assignment for `cost-center` and `owner`, now that the resource groups are tagged. The release identity cannot assign policy.
+- **Testable cost alerts need owner action, not code.** The gated alert logic is unit-tested (`tests/agent-runtime/cost.test.mjs`), and the 2026-12-07 what-if covers deployment shape. Live tests need the Cost Management Reader grant described above and ratified values in [#192](https://github.com/JoranBergfeld/procurement-automation/issues/192).
+
 ## Deployment and outstanding work
 
 The coordinating session directed this promotion-safe revision on 2026-12-06 because requiring new owner-set variables would block every parallel issue's deployment. It supersedes the initial mandatory-variable choice under the existing delegation; owner ratification remains pending. Override `PROCUREMENT_COST_CENTER` and `PROCUREMENT_RESOURCE_OWNER` in any protected environment when confirmed allocation and ownership values are available. Missing or empty variables use the documented defaults. Explicit whitespace-only values are invalid and remain rejected by the preprovision hook. Do not store sensitive or personal data in tags. Monetary threshold amounts remain **unknown**, pending the workload owner's selection.

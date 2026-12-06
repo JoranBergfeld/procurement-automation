@@ -4,12 +4,36 @@ A controlled, first-iteration implementation of agent-to-agent public
 procurement for Estonian public buyers and suppliers, specified in
 [#57](https://github.com/JoranBergfeld/procurement-automation/issues/57).
 
-> **Synthetic-only.** Use fictional data. Real-data mode is refused at startup.
-> Nothing here publishes notices, makes legal decisions, authenticates real
-> people, produces legally valid signatures or connects to RIA X-Road. Many
-> decisions and assumptions are still pending owner ratification; see
-> [decisions](docs/decisions/README.md) and
-> [assumptions](docs/assumptions/README.md).
+## Operating modes
+
+The system targets two modes:
+
+- **Synthetic mode**, for campaigns and testing with fictional data. This is
+  the only mode that runs today.
+- **Real mode**, for real Entra users working on real cases. Real mode is
+  under construction and is **refused at startup**
+  (`DATA_HANDLING_MODE=real-data`). It does not work today.
+
+Real mode is gated by:
+
+- [#203](https://github.com/JoranBergfeld/procurement-automation/issues/203):
+  case-scoped authorization for real Entra accounts
+- [#202](https://github.com/JoranBergfeld/procurement-automation/issues/202):
+  per-case encryption and erasure (crypto-shredding) and case isolation
+- [#154](https://github.com/JoranBergfeld/procurement-automation/issues/154):
+  privacy controls and the DPIA. The DPIA is a draft and no approval is
+  claimed.
+- [#146](https://github.com/JoranBergfeld/procurement-automation/issues/146):
+  no test fixtures in the product path
+- [#160](https://github.com/JoranBergfeld/procurement-automation/issues/160):
+  EU data-zone model residency
+- [#192](https://github.com/JoranBergfeld/procurement-automation/issues/192):
+  owner ratifications
+
+Nothing here publishes notices, makes legal decisions, produces legally valid
+signatures or connects to RIA X-Road. Many decisions and assumptions are still
+pending owner ratification; see [decisions](docs/decisions/README.md) and
+[assumptions](docs/assumptions/README.md).
 
 ## Domains
 

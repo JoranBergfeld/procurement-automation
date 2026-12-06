@@ -2,7 +2,7 @@
 
 **Status:** Delegated implementation decision for [#202](https://github.com/JoranBergfeld/procurement-automation/issues/202), pending owner ratification. Not legal approval or permission to process real data.
 
-The case-scoped synthetic API and additive migration v3 are implemented. The existing global checkpoint and v2 workspace ledger remain unchanged; their rows cannot safely be assigned cases by guessing from table names or fixture references. This is a partial implementation, not a production cutover.
+The case-scoped synthetic store, additive migration v3 and an opt-in `azure-sql-case-ledger` server storage mode are implemented. In that mode each registered tender workspace is its own encrypted case partition, and the remaining officer workspace is the `shared-synthetic` partition. The `migrate-to-case-ledger` command copies a synthetic legacy image into partitions using the existing tender registry as the ownership map; it does not guess cases from table names or fixture references. This is a synthetic-only cutover path, not a production cutover.
 
 ## Context and decision
 
@@ -12,7 +12,7 @@ Every replicated row must carry its case partition. SQL Row-Level Security must 
 
 Do not keep decrypted content or keys in process-wide replica caches. The scoped path uses an in-memory SQLite cache rebuilt from primary rows and keys before each operation and closed after every operation. Key buffers are zeroed after use. A changed key set rejects an in-flight result and is checked again atomically with a write. Primary-only key reads refuse a geo-secondary that may still have deleted keys; backup/failover qualification remains open.
 
-Use a separate `procurement_retention` role with key deletion and expiry-column read permissions, not general payload/key read permission. Runtime keys are inserted with the ciphertext in one transaction; runtime key updates/deletion are denied after administrative bootstrap. Bootstrap must be rerun after v3 to establish these intended grants. The migration identity needs function creation and database-level security-policy alteration in addition to its v2 grants; this change does not deploy or grant live access.
+Use a separate `procurement_retention` role with key deletion and expiry-column read permissions, not general payload/key read permission. Runtime keys are inserted with the ciphertext in one transaction; runtime key updates/deletion are denied after administrative bootstrap. Bootstrap must be rerun after v3 to establish these intended grants. The migration identity needs function creation and database-level security-policy alteration in addition to its v2 grants. Binding the schema-bound policy also needs `REFERENCES` on the new tables and `SELECT`/`REFERENCES` on the predicate functions. Bootstrap grants `REFERENCES` on the `procurement` schema, denied on the checkpoint and migration ledger. The predicate functions live in `procurement_security`, a schema bootstrap creates owned by the migration identity, so the migration needs no `SELECT` on case data. Bootstrap must therefore also run before v3; the first test promotion failed with SQL error 229 because it lacked `REFERENCES`. This change does not deploy or grant live access.
 
 Retention periods and their triggering events remain conditional assumptions in [records and retention](../assumptions/records-and-retention.md). Unknown schedules must not silently become a universal deletion period. Holds and unresolved triggers prevent expiry; legal review does not block synthetic implementation but remains a real-use prerequisite.
 
@@ -24,9 +24,42 @@ Keep real-data mode refused. Neither this decision nor synthetic tests satisfy c
 
 ## Observed evidence and remaining work
 
-TDD store/domain tests cover ciphertext recovery, expiry, independent same-type generations, stale resurrection denial and revocation of an in-flight read. A disposable SQL Server 2022 database exercised actual RLS filters/block predicates, ciphertext in current/history rows, a restricted retention login, key deletion and native Ledger verification after shredding. The generated digest is **not independent**; no live Azure SQL deployment, managed-identity grant probe, qualified external digest or deletion of backup/geo-secondary keys was observed.
+`case-workspaces.test.mjs` covers the server routing, cross-tender denial, idempotent legacy migration, image-mode refusal of migrated markers and opt-in synthetic expiry. `case-ledger.test.mjs` covers the secondary/backup erasure report. TDD store/domain tests also cover ciphertext recovery, expiry, independent same-type generations, stale resurrection denial and revocation of an in-flight read. A disposable SQL Server 2022 database exercised actual RLS filters/block predicates, ciphertext in current/history rows, a restricted retention login, key deletion and native Ledger verification after shredding. The generated digest is **not independent**; no live Azure SQL deployment, managed-identity grant probe, qualified external digest or deletion of backup/geo-secondary keys was observed.
 
-Native Ledger verification still passes after deleting non-ledger keys. This is internal integrity evidence, not certification or legal acceptance. Trusted Entra case routing, a validated ownership map and migration for existing global rows, case-scoped offer geo-confirmation, scheduled deployment of the job, authority retention/hold administration, backup/key custody and owner ratification remain open. The new API is opt-in and does not route production HTTP requests.
+Native Ledger verification still passes after deleting non-ledger keys. This is internal integrity evidence, not certification or legal acceptance.
+
+### Routing, migration and erasure reporting
+
+- **Trusted routing.** In `azure-sql-case-ledger` mode the server routes `/campaign/tenders/{id}/…` only to tenders registered by the campaign operator; the partition is chosen from that registry, not from a request field. Unregistered or cross-tender ids are refused. Image-mode servers refuse a migrated registry marker instead of reading it as an empty image.
+- **Migration.** Migration requires `ALLOW_CASE_LEDGER_MIGRATION=true` and the synthetic-only guard. It verifies each legacy tender image digest, seeds one partition per tender, then seeds the shared partition with tender rows replaced by markers. It is idempotent: a seeded partition is reported as existing. Released tender ids are not reused because their partitions keep a head.
+- **Erasure report.** The retention job reports expired keys remaining on the primary. It polls a configured geo-secondary (`AZURE_SQL_SECONDARY_SERVER`) until the expired keys are gone; with no secondary it reports `no-geo-secondary-configured` rather than a confirmation. It reports the declared point-in-time backup window (`SQL_BACKUP_RETENTION_DAYS`, 1–35, otherwise `unknown`). Long-term retention is reported as `must-be-disabled-unverified`. The job exits non-zero when erasure is unconfirmed or keys remain.
+- **Synthetic expiry.** `CASE_LEDGER_SYNTHETIC_RETENTION_DAYS` is an explicit opt-in for tender and case partitions. It never applies to the shared partition.
+
+### Case partitions (pending ratification)
+
+- **One partition per case.** A case can live in its own `case_<reference>` partition. References must match `^[A-Z0-9-]{1,80}$`, so seeded references such as `SYN-LIMIT-001` qualify and lowercase legacy references such as `case-cedar-41` are refused.
+- **Authoritative map.** The shared `case_partition_map` table records `case_reference → partition_id`, its status (`active` or `released`), and two lists: the shared authorization tables still holding the case, and any `unassigned_tables`. The shared `cases` row stays as a content-free stub (`need = case-ledger-partition`), so the organisation and account-grant lookups and foreign keys still resolve. `src/storage/case-partitions.ts` is the API that #203 calls (`partitionOf`, `create`, `store`, `release`, `listCasePartitions`).
+- **Legacy split.** `CASE_LEDGER_SPLIT_CASES` (comma-separated) splits named cases during `migrate-to-case-ledger`, and only before the shared partition is first seeded. A later request is refused rather than half-done. The split moves the `cases` row, every row keyed by that reference in a `case_reference`, `case_id` or `tender_id` column, and their foreign-key descendants (composite keys included) to a fixpoint. Both sides then pass `PRAGMA foreign_key_check`. Authorization tables (`auth_case_owners`, `auth_case_assignments`, `access_assignments`, `access_case_resources`, `access_events`, `negotiation_case_access`, `offer_supplier_memberships`) stay shared. Any other text column still mentioning the reference marks the case `unassigned`, so it is not routable.
+- **Minimal seed.** `initializeWorkspace(db, { fixtures: false })` persists seed suppression without marking fixtures as applied. New case partitions and split targets therefore hold no synthetic cases, tenders, offers, memberships or people, even if reopened with a synthetic profile. Already seeded workspaces cannot be reclassified as minimal. Previously created unclassified minimal partitions that marked skipped versions need explicit review before migration. Escalation and transparency fixtures seed once through versioned `seedOnce` entries, so reopening shared does not back-fill a moved case. See the [fixture boundary decision](fixture-seed-boundary.md).
+- **Fail closed.** `store` re-reads the map for every operation and throws `UnknownCasePartition` (unmapped or released) or `IncompleteCasePartition` (unassigned tables). `create` returns `unsplit-case` for a case that already has shared content, instead of creating an empty partition for it. The shared server answers `409 case-partition-not-routed` for any request naming a partitioned case, until a route is integrated with that partition.
+
+### Known gaps
+
+- The legacy checkpoint, the v2 workspace ledger and the migration source image remain append-only plaintext and cannot be shredded. This is tolerable only because the data is synthetic.
+- After migration the legacy store is not fenced against writes; operators must stop image-mode servers or switch their mode.
+- Releasing a tender deletes its registry marker, but a write that passed the marker check can still commit to the partition (a check-then-act race).
+- If the shared commit fails after a partition is seeded, the partition is orphaned and its id cannot be reused.
+- Superseded row versions keep live keys until their own expiry.
+- Case-ledger mode has no geo-secondary write fence, so offer submission fails closed rather than claiming geo-confirmation.
+- The Entra-authenticated server still uses only the shared partition; case-scoped Entra roles (#146) are not implemented. No officer, supplier or review route is integrated with case partitions yet (#203), so none is claimed isolated.
+- A tender partition is seeded with the full synthetic `initializeWorkspace` baseline (many unrelated synthetic cases and offers), as image-mode tenders were. Isolation means no writes from other partitions, not a partition holding only one case. Case partitions use the minimal seed instead.
+- Cases not named in `CASE_LEDGER_SPLIT_CASES` stay in the shared workspace. Splitting after shared is seeded is not supported yet.
+- Authorization tables stay shared plaintext, including `access_case_resources.private_content`; they are not shredded with the case partition. Releasing a case unroutes it at once, but access revocation is not atomic with an in-flight write.
+- Offer action identity moving to `(tender_id, action_id)` (#203) is compatible if the new tables carry `tender_id` or declare foreign keys; otherwise they surface as `unassigned_tables` and the case stays unroutable.
+- The case split has been exercised against the in-memory ledger only; the SQL backend stores `case_<reference>` partitions through the same `case_id` column but no SQL split run was observed.
+- Revoking access does not fence an in-flight write that already passed authorization, and does not shred keys.
+- Backup erasure is bounded by a declared window, not observed. Long-term retention being disabled is not verified.
+- Scheduled deployment of the job, authority retention/hold administration, backup/key custody, live Azure qualification and owner ratification remain open.
 
 ## Sources
 

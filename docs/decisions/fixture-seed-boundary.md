@@ -39,6 +39,9 @@ Offer submission, readiness, audit and deadline-snapshot routes select
 configured tender records rather than fixture IDs. Their officer and auditor
 views require active case-scoped assignments. The offer register also requires
 an assignment for the requested case; an older wildcard grant is not sufficient.
+The supplier workspace lists configured drafts that the representative may
+view, rather than limiting the list to two fixture tenders. Entra accounts
+also require their explicit case assignment and supplier membership.
 The synthetic confirmation-exercise controller can schedule only tenders
 explicitly listed for that exercise and assigned to that controller. A missing offer-procedure record is
 reported as unavailable and prevents submission rather than implying readiness.
@@ -73,6 +76,13 @@ application of a new migration cannot distinguish a never-provisioned grant
 from one intentionally removed before that migration; the
 [assumption record](../assumptions/fixture-seed-boundary.md) requires review
 of an existing workspace before migration.
+
+Case-ledger minimal partitions persist a seed-suppression policy. Reopening
+one with a synthetic profile does not backfill unrelated fixtures, and asking
+for minimal initialization of an already seeded workspace is refused.
+Previously created, unclassified minimal partitions that recorded fixture
+versions without applying them cannot be distinguished safely from seeded
+legacy workspaces; they require explicit review before migration.
 
 Notice validation contexts, recovery configuration, qualification,
 transparency, incident and workspace access assignments are stored records
@@ -110,10 +120,10 @@ CI checks known fixture-identifier patterns in product source and fails on
 every recognized occurrence, without a baseline. Synthetic campaign and
 test-seed directories are excluded. This is a strict check for its defined
 patterns, not proof that every possible fictional value or fixture-dependent
-behavior has been detected. In particular, the existing Entra platform-admin
-bootstrap still binds to synthetic principal names in `identity/accounts.ts`;
-the guard does not detect those names. Removing that binding belongs to #203,
-so #146's no-fixture-identifier acceptance criterion is not yet established.
+behavior has been detected. The #203 Entra account bootstrap creates distinct
+principals instead of binding accounts to synthetic identities; synthetic
+administrator names remain only in the campaign seed. The broader
+no-fixture-identifier acceptance criterion is not yet established.
 
 ## Consequences and remaining work
 

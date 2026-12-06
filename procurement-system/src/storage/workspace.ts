@@ -24,13 +24,26 @@ export type SecondaryConfirmation = {
   late_confirmation?: SecondaryConfirmation | null;
 };
 
-// Durable SQL storage modes: the whole-file checkpoint, and row changes committed to Azure SQL ledger tables.
-export const DURABLE_SQL_STORAGE = ["azure-sql-checkpoint", "azure-sql-ledger"] as const;
+// Durable SQL storage modes: the whole-file checkpoint, row changes committed to Azure SQL ledger tables, and those
+// row changes encrypted per record in case partitions (synthetic-only; it has no geo-secondary fence, so acknowledgements
+// that need one fail closed as unconfirmed).
+export const DURABLE_SQL_STORAGE = ["azure-sql-checkpoint", "azure-sql-ledger", "azure-sql-case-ledger"] as const;
 
 /** Whether the workspace runs on durable Azure SQL storage, where acknowledgements need real evidence. */
 export function durableSqlStorage(env: NodeJS.ProcessEnv = process.env): boolean {
   return (DURABLE_SQL_STORAGE as readonly (string | undefined)[]).includes(env.WORKSPACE_STORAGE);
 }
+
+// Lets an operation's audit records outlive the operation. `preserve` copies them from the discarded workspace into the
+// latest committed workspace and returns how many it copied; `lost` is told when that cannot be committed. A store may
+// skip preservation when the discarded operation changed none of `tables`.
+export type DiscardReason = "operation-failed" | "commit-failed";
+export type DiscardPreservation = {
+  tables?: string[];
+  preserve(discarded: DatabaseSync, target: DatabaseSync, reason: DiscardReason): number;
+  lost(error: unknown): void;
+};
+export const PRESERVE_ATTEMPTS = 3;
 
 export interface WorkspaceStore {
   run<T>(operation: (db: DatabaseSync) => T | Promise<T>): Promise<T>;

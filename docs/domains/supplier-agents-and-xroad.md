@@ -1,6 +1,6 @@
 # Supplier agents and X-Road exchange
 
-**Status:** Synthetic-only: an optional Python reference agent and isolated unsigned harness are implemented; a signed A2A-inspired adapter is local-only, never connected to RIA X-Road, and real-data mode is refused.
+**Status:** synthetic mode only; [real mode](../../README.md#operating-modes) is under construction and refused at startup. An optional Python reference agent and isolated unsigned harness are implemented; a signed A2A-inspired adapter is local-only, never connected to RIA X-Road.
 
 ## Why this domain
 

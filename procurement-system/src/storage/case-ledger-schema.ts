@@ -21,19 +21,23 @@ CREATE TABLE procurement.case_data_key (
 IF (SELECT ledger_type FROM sys.tables WHERE object_id = OBJECT_ID('procurement.case_data_key')) <> 0
   THROW 51020, 'Retention keys require a non-ledger table; a Ledger-only database is unsupported', 1;
 CREATE INDEX IX_case_data_key_expiry ON procurement.case_data_key (expires_at) WHERE expires_at IS NOT NULL;
-EXEC(N'CREATE FUNCTION procurement.case_access(@case_id nvarchar(128)) RETURNS TABLE WITH SCHEMABINDING AS
+-- Predicate functions live in a schema the migration identity owns: binding a security policy needs SELECT and
+-- REFERENCES on them, which it could not otherwise hold without SELECT on the whole data schema.
+IF SCHEMA_ID('procurement_security') IS NULL
+  THROW 51025, 'Rerun the administrator bootstrap to create the procurement_security schema', 1;
+EXEC(N'CREATE FUNCTION procurement_security.case_access(@case_id nvarchar(128)) RETURNS TABLE WITH SCHEMABINDING AS
   RETURN SELECT 1 AS allowed WHERE @case_id = CONVERT(nvarchar(128), SESSION_CONTEXT(N''case_id''));');
-EXEC(N'CREATE FUNCTION procurement.case_key_access(@case_id nvarchar(128)) RETURNS TABLE WITH SCHEMABINDING AS
+EXEC(N'CREATE FUNCTION procurement_security.case_key_access(@case_id nvarchar(128)) RETURNS TABLE WITH SCHEMABINDING AS
   RETURN SELECT 1 AS allowed WHERE @case_id = CONVERT(nvarchar(128), SESSION_CONTEXT(N''case_id''))
     OR IS_MEMBER(N''procurement_retention'') = 1;');
 EXEC(N'CREATE SECURITY POLICY procurement.case_isolation
-  ADD FILTER PREDICATE procurement.case_access(case_id) ON procurement.case_change,
-  ADD BLOCK PREDICATE procurement.case_access(case_id) ON procurement.case_change AFTER INSERT,
-  ADD FILTER PREDICATE procurement.case_access(case_id) ON procurement.case_row,
-  ADD BLOCK PREDICATE procurement.case_access(case_id) ON procurement.case_row AFTER INSERT,
-  ADD BLOCK PREDICATE procurement.case_access(case_id) ON procurement.case_row AFTER UPDATE,
-  ADD FILTER PREDICATE procurement.case_access(case_id) ON procurement.case_row_history,
-  ADD FILTER PREDICATE procurement.case_key_access(case_id) ON procurement.case_data_key,
-  ADD BLOCK PREDICATE procurement.case_access(case_id) ON procurement.case_data_key AFTER INSERT,
-  ADD BLOCK PREDICATE procurement.case_access(case_id) ON procurement.case_data_key AFTER UPDATE
+  ADD FILTER PREDICATE procurement_security.case_access(case_id) ON procurement.case_change,
+  ADD BLOCK PREDICATE procurement_security.case_access(case_id) ON procurement.case_change AFTER INSERT,
+  ADD FILTER PREDICATE procurement_security.case_access(case_id) ON procurement.case_row,
+  ADD BLOCK PREDICATE procurement_security.case_access(case_id) ON procurement.case_row AFTER INSERT,
+  ADD BLOCK PREDICATE procurement_security.case_access(case_id) ON procurement.case_row AFTER UPDATE,
+  ADD FILTER PREDICATE procurement_security.case_access(case_id) ON procurement.case_row_history,
+  ADD FILTER PREDICATE procurement_security.case_key_access(case_id) ON procurement.case_data_key,
+  ADD BLOCK PREDICATE procurement_security.case_access(case_id) ON procurement.case_data_key AFTER INSERT,
+  ADD BLOCK PREDICATE procurement_security.case_access(case_id) ON procurement.case_data_key AFTER UPDATE
   WITH (STATE = ON, SCHEMABINDING = ON);');`;

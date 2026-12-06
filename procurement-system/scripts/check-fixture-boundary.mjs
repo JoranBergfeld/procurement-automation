@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const fixturePattern = /\b(?:(?:SYN[-_]|SYNTH[-_]|SYNTHETIC-)[A-Za-z0-9][A-Za-z0-9_-]*|CASE-00[0-9][A-Za-z0-9_-]*|(?:supplier|officer)-case-00[0-9][A-Za-z0-9_-]*|SIM-NEG-[0-9][A-Za-z0-9_-]*|(?:AWARD|REVIEW|NEG|KPI|OUTCOME|VALUE|GEO|geo)-00[12]|(?:agent|officer|supplier|admin|auditor|reviewer|staff|org|case|tender)-(?:amber-pine|silver-birch|cedar|river|amber|silver)[A-Za-z0-9_-]*|(?:reviewer|auditor)-trans-[A-Za-z0-9_-]+|(?:gateway-(?:log|route)-auditor|offer-exercise-controller|auditor-geo-001|Amber Pine|Silver Birch)|ops-(?:admin|reviewer|auditor|trace-reader|kpi-reader)-00[0-9][A-Za-z0-9_-]*|(?:KPI00[12]|VALUE-00[12]|TRANS00[12])-[A-Za-z0-9][A-Za-z0-9_-]*|(?:OPEN|CALL|PROC)-SYN-[A-Za-z0-9_-]+|case-[act](?![A-Za-z0-9_-]))\b/g;
+const fixturePattern = /\b(?:(?:SYN[-_]|SYNTH[-_]|SYNTHETIC-)[A-Za-z0-9][A-Za-z0-9_-]*|CASE-00[0-9][A-Za-z0-9_-]*|(?:supplier|officer)-case-00[0-9][A-Za-z0-9_-]*|SIM-NEG-[0-9][A-Za-z0-9_-]*|(?:AWARD|REVIEW|NEG|KPI|OUTCOME|VALUE|GEO|geo)-00[12]|(?:agent|officer|supplier|admin|auditor|reviewer|staff|org|case|tender)-(?:amber-pine|silver-birch|cedar|river|amber|silver)[A-Za-z0-9_-]*|(?:reviewer|auditor)-trans-[A-Za-z0-9_-]+|(?:gateway-(?:log|route)-auditor|offer-exercise-controller|auditor-geo-001|Amber Pine|Silver Birch)|(?:platform-admin|ops-(?:admin|reviewer|auditor|trace-reader|kpi-reader))-00[0-9][A-Za-z0-9_-]*|(?:KPI00[12]|VALUE-00[12]|TRANS00[12])-[A-Za-z0-9][A-Za-z0-9_-]*|(?:OPEN|CALL|PROC)-SYN-[A-Za-z0-9_-]+|case-[act](?![A-Za-z0-9_-]))\b/g;
 
 export function fixtureReferences(sourceRoot) {
   const result = {};

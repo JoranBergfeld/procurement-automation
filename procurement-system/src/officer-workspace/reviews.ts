@@ -6,6 +6,7 @@ import { evaluationAgent, type EvaluationAssessment } from "../agent-runtime/eva
 import { runAgent, decideProposal, applyProposal, qualificationAttemptFromRun, qualificationScenario } from "../agent-runtime/runtime.ts";
 import { initReviewTenders, reviewPermission, tenderRoute } from "./review-tenders.ts";
 import { hasPendingOfferActions } from "./offers.ts";
+import { agentRestriction, agentsOff } from "./agent-assignment.ts";
 
 type Row = Record<string, any>;
 // A record reference an officer may assign instead of a generated identifier; it never changes what the record binds to.
@@ -220,6 +221,11 @@ export async function handleReviews(
   if (req.method !== "POST" || audit) { json(res, 405, { status: "method-not-allowed" }); return true; }
   const values = await form(req);
   const now = new Date().toISOString();
+  const agentsOffTender = agentsOff(db, caseId);
+  const restriction = agentRestriction(db, caseId);
+  if (restriction && (url.pathname === `${prefix}/agent` || url.pathname === `${prefix}/start`)) {
+    json(res, 409, { status: "blocked", reason: restriction }); return true;
+  }
   if (agentRoute?.[2] === "qualification") {
     const scenario = qualificationScenario(values, "case_id");
     if (!scenario) {
@@ -296,7 +302,8 @@ export async function handleReviews(
     const rationale = values.get("rationale_ref")?.trim() ?? "";
     const suppliedRefs = [...new Set((values.get("evidence_refs") ?? "").split(",").map((r) => r.trim()).filter(Boolean))].sort();
     const latest = previous.find((r) => !["pending", "rejected-stale"].includes(r.status));
-    if (manual && (!latest || !["failed", "uncertain"].includes(latest.status) ||
+    // On an agents-off tender no automated review exists to fail first; the officer's review is the only one.
+    if (manual && ((!agentsOffTender && (!latest || !["failed", "uncertain"].includes(latest.status))) ||
       !rationale || JSON.stringify(suppliedRefs) !== JSON.stringify(refs))) {
       json(res, 409, { status: "manual-assessment-not-permitted" }); return true;
     }

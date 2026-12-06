@@ -15,10 +15,38 @@ The [programme-cost decision](../decisions/programme-costs.md) describes the rep
 
 - **Status:** Conditional; unverified.
 - **Assumption:** An authorized operator can obtain complete, appropriately scoped period costs, the relevant cases, effective rates and evidence for inference capture and overlap with Azure charges.
-- **Evidence:** The workspace records some government-agent runs and reported usage; provider errors, retry attempts and checkpoint failures can leave gaps. Resource tags are not proof that billing records carry those tags; see [cost-tag assumptions](cost-tags-and-alerts.md). Synthetic actors and other Foundry callers are outside the workspace capture.
+- **Evidence:** The workspace records each government-agent provider call and its reported usage. The officer workspace server journals each call before making it and reconciles the journal into the workspace, including after discarded operations and process stops. Interrupted calls without usage, retry attempts without usage, callers outside the officer workspace server and runs recorded before the [call ledger](../decisions/inference-call-ledger.md) still leave usage gaps. Resource tags are not proof that billing records carry those tags; see [cost-tag assumptions](cost-tags-and-alerts.md). Synthetic actors and other Foundry callers are outside the workspace capture.
 - **Inference:** Reconciliation against authorized billing and provider records could establish the missing coverage; this has not been demonstrated.
 - **Impact if false:** The report must retain unknown costs and cannot establish measured per-case inference cost or complete programme cost.
 - **Validation owner:** workload and billing owners; provider-usage evidence owner unknown. **Trigger:** after an authorized closed-period export and billing/usage reconciliation.
+
+## A recorded call belongs to the case that made it
+
+- **Status:** Conditional; synthetic and test evidence only.
+- **Assumption:** The case reference passed to the agent runtime is the case on whose behalf the provider was called, and a recovered call row describes a call that was actually sent.
+- **Evidence:** The runtime writes the row from the run's own case reference after the provider returns or fails; tests cover answered, failed, post-inference exception, discarded and conflicting operations. No live call has been reconciled against provider usage.
+- **Inference:** Attribution follows the handler's case context; a handler that calls the runtime with the wrong case would misattribute cost.
+- **Impact if false:** Per-case inference estimates move to the wrong case or workflow.
+- **Validation owner:** workload owner; **trigger:** first reconciliation of ledger rows against provider usage for a closed period.
+
+## The call journal is reconciled safely and is available before agents run
+
+- **Status:** Conditional; delegated, pending owner ratification. Test evidence and a local SQL Server 2022 run only.
+- **Assumption:** Four conditions hold:
+  - Every journaled call runs inside an awaited operation of the same workspace store.
+  - No agent run outlives the 15-minute reconciliation lease.
+  - Migration 4 runs before an application revision that journals calls starts.
+  - The runtime identity's schema-wide `SELECT`, `INSERT` and `UPDATE` grants on `procurement` cover the append-only journal table.
+- **Evidence:**
+  - The checkpoint and ledger stores serialise operations through one promise chain, and the agent runtime awaits the model call within the operation.
+  - The agent execution bound is `3 × timeout + 40` seconds; no product handler overrides the 60-second default, giving 220 seconds.
+  - Migrations run in the attested promotion before the container revision changes.
+  - The append-only table needs only `INSERT` and `SELECT`. This was exercised against SQL Server 2022 locally, not against the deployed database or identity.
+- **Inference:** Same-instance reconciliation cannot race an in-flight call, and another instance's entry older than the lease belongs to a stopped or finished call.
+- **Impact if false:**
+  - A handler that calls the runtime outside a store operation, or a run longer than the lease, could be reconciled as `interrupted` while still in flight. Its later record would then upgrade the row, but its usage could be counted only after it settles.
+  - A missing migration or grant makes agent runs fail as `model-unavailable`.
+- **Validation owner:** workload owner. **Trigger:** first gated promotion that applies migration 4, and any change to agent timeouts or to how handlers invoke the runtime.
 
 ## Product workflow and campaign fixture joins describe the intended case
 

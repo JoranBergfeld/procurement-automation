@@ -35,31 +35,35 @@ export type CollectedEnvironment = ObservedEnvironment & { error?: string };
 
 const normalize = (location: string) => location.toLowerCase().replace(/\s+/g, "");
 
-// Read-only: every call is an az list/show, scoped to the environment's resource group and an explicit subscription.
+// Read-only: every call is an az list/show, scoped to the environment's release group or its -data group and an explicit subscription.
+// The release scope holds the networks, vaults, workspaces and release identity; the owner-gated data scope holds the
+// officer workspaces, the SQL-capable identities and the storage jobs.
 export async function collectEnvironment(input: { runner: CommandRunner; subscriptionId: string; environment: string; resourceGroup: string }): Promise<CollectedEnvironment> {
-  const scope = ["--resource-group", input.resourceGroup, "--subscription", input.subscriptionId, "--output", "json"];
-  const read = async <T>(args: string[]): Promise<T> => {
-    const result = await input.runner("az", [...args, ...scope]);
+  const releaseGroup = input.resourceGroup;
+  const groups = { release: releaseGroup, data: `${releaseGroup}-data` };
+  const read = async <T>(args: string[], group: keyof typeof groups = "release"): Promise<T> => {
+    const result = await input.runner("az", [...args, "--resource-group", groups[group], "--subscription", input.subscriptionId, "--output", "json"]);
     if (result.exitCode !== 0) throw new Error(`az ${args.join(" ")} failed: ${result.stderr.trim()}`);
     return JSON.parse(result.stdout || "null") as T;
   };
   try {
-    const apps = await read<ArmApp[]>(["containerapp", "list"]);
+    const apps = await read<ArmApp[]>(["containerapp", "list"], "data");
     const vaults = await read<{ id: string; location: string }[]>(["keyvault", "list"]);
-    const identities = await read<{ name: string; principalId: string; clientId: string }[]>(["identity", "list"]);
-    const byRole = (role: string) => identities.filter((i) => i.name.endsWith(`-${role}`));
+    const releaseIdentities = await read<{ name: string; principalId: string; clientId: string }[]>(["identity", "list"]);
+    const dataIdentities = await read<{ name: string; principalId: string; clientId: string }[]>(["identity", "list"], "data");
+    const byRole = (role: string) => dataIdentities.filter((i) => i.name.endsWith(`-${role}`));
     // The workflow logs in with the release identity, and GitHub presents this repository's immutable
     // subject (repo:owner@id/name@id:environment:<env>); other credentials on it are never exercised.
     const immutableSubject = new RegExp(`^repo:[^/@:]+@\\d+/[^/@:]+@\\d+:environment:${input.environment}$`);
     const federated_subjects: string[] = [];
-    for (const identity of identities.filter((i) => i.name === `id-procurement-${input.environment}-release`)) {
+    for (const identity of releaseIdentities.filter((i) => i.name === `id-procurement-${input.environment}-release`)) {
       const credentials = await read<{ subject: string }[]>(["identity", "federated-credential", "list", "--identity-name", identity.name]);
       federated_subjects.push(...credentials.map((c) => c.subject).filter((subject) => immutableSubject.test(subject)));
     }
     const regions: ObservedRegion[] = [];
     for (const app of apps.filter((a) => a.tags?.["procurement-region-role"])) {
       const location = normalize(app.location);
-      const revisions = await read<ArmRevision[]>(["containerapp", "revision", "list", "--name", app.name, "--all"]);
+      const revisions = await read<ArmRevision[]>(["containerapp", "revision", "list", "--name", app.name, "--all"], "data");
       const env = app.properties?.template?.containers?.[0]?.env ?? [];
       regions.push({
         location,
@@ -79,7 +83,7 @@ export async function collectEnvironment(input: { runner: CommandRunner; subscri
     if (regions.some((region) => durableSqlStorage(region.runtime_env))) {
       datastore = {};
       let jobList: Promise<StoreJob[]> | undefined;
-      const jobs = () => (jobList ??= read<StoreJob[]>(["containerapp", "job", "list"]));
+      const jobs = () => (jobList ??= read<StoreJob[]>(["containerapp", "job", "list"], "data"));
       // Completed executions have no live replica, so their console output is read from the environment's workspace.
       const consoleLogs = async (what: string, names: string[], query: string, timespan: string) => {
         const workspaces = await read<{ customerId: string }[]>(["monitor", "log-analytics", "workspace", "list"]);
@@ -118,7 +122,7 @@ export async function collectEnvironment(input: { runner: CommandRunner; subscri
                 region.revisions.filter((revision) => revision.active).every((revision) => revision.image === container.image))) {
             throw new Error(`SQL ${role} probe identity or release does not match the deployed environment`);
           }
-          const executions = await read<StoreJobExecution[]>(["containerapp", "job", "execution", "list", "--name", job.name]);
+          const executions = await read<StoreJobExecution[]>(["containerapp", "job", "execution", "list", "--name", job.name], "data");
           const execution = executions.filter((e) => e.properties?.status === "Succeeded")
             .sort((a, b) => (b.properties?.startTime ?? "").localeCompare(a.properties?.startTime ?? ""))[0];
           if (!execution) throw new Error(`No successful SQL ${role} probe execution`);
@@ -154,7 +158,7 @@ export async function collectEnvironment(input: { runner: CommandRunner; subscri
         if (candidates.length !== 1) throw new Error("Expected one SQL migrate job");
         const job = candidates[0], container = job.properties?.template?.containers?.[0];
         if (!assignedTo(job, "migration") || !container) throw new Error("SQL migrate job identity does not match the migration identity");
-        const executions = (await read<StoreJobExecution[]>(["containerapp", "job", "execution", "list", "--name", job.name]))
+        const executions = (await read<StoreJobExecution[]>(["containerapp", "job", "execution", "list", "--name", job.name], "data"))
           .filter((e) => e.properties?.status === "Succeeded")
           .sort((a, b) => (b.properties?.startTime ?? "").localeCompare(a.properties?.startTime ?? ""));
         const rows = await consoleLogs("SQL migrate", [job.name, container.name, ...executions.map((e) => e.name)],

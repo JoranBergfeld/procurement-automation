@@ -1,6 +1,6 @@
 # Offers, review and award
 
-Status: synthetic only.
+Status: synthetic mode only; [real mode](../../README.md#operating-modes) is under construction and refused at startup.
 
 - **Implemented and tested:** the offer lifecycle, sealed opening, supplier offer review, officer assessment, comparison, award decision and simulated signature.
 - **Partial:** the geo-secondary confirmation has been validated only against the sandbox datastore. The review-application register uses an interim source entered by the officer.
