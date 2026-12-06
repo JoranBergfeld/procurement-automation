@@ -658,7 +658,7 @@ test("a register report read across case partitions equals the unsplit report an
     const report = await partitionedSourceRegisterReport(shared, provider, OUTCOME_REGISTER_DATASET, asOf, true,
       (_db, references) => { seen.push(...references); return true; });
     assert.equal(report.status, "ok");
-    assert.deepEqual(seen, [SPLIT, KEPT].sort());
+    assert.deepEqual(seen, [...[SPLIT, KEPT].sort(), ...[SPLIT, KEPT].sort()], "authorized when planned and again at the fence");
     assert.deepEqual(report.evidence, expected);
     const denied = await partitionedSourceRegisterReport(shared, provider, OUTCOME_REGISTER_DATASET, asOf, true,
       (_db, references) => references.every((reference) => reference === SPLIT));
@@ -689,5 +689,35 @@ test("a register report fails closed when a member case is unsplit, and the shar
       assert.equal(response.status, 409);
       assert.deepEqual(await response.json(), { status: "case-partition-not-routed", case_reference: SPLIT });
     });
+  } finally { await shared.close(); }
+});
+
+test("a grant revoked or membership changed while partitions are read releases no case data", async () => {
+  const { asOf, shared, provider } = await registerSplitAcrossPartitions([SPLIT, KEPT]);
+  try {
+    // The grant lives in shared; the interleaving provider revokes it after the first partition has been read.
+    await shared.commit((db) => db.exec("CREATE TABLE probe_grants (case_reference TEXT PRIMARY KEY)"));
+    await shared.commit((db) => { for (const r of [SPLIT, KEPT]) db.prepare("INSERT INTO probe_grants VALUES (?)").run(r); });
+    const authorize = (db, references) => references.every((r) => db.prepare("SELECT 1 FROM probe_grants WHERE case_reference = ?").get(r));
+    const interleaved = (during) => ({ store: (s, reference) => {
+      const store = provider.store(s, reference);
+      return { run: async (read) => { const rows = await store.run(read); await during(reference); return rows; } };
+    } });
+    let reads = 0;
+    const revoke = interleaved(async (reference) => {
+      reads += 1;
+      await shared.commit((db) => db.prepare("DELETE FROM probe_grants WHERE case_reference = ?").run(reference));
+    });
+    assert.deepEqual(await partitionedSourceRegisterReport(shared, revoke, OUTCOME_REGISTER_DATASET, asOf, true, authorize),
+      { status: "denied" });
+    assert.equal(reads, 2, "the revocation happened after the partitions were planned and read");
+
+    await shared.commit((db) => { for (const r of [SPLIT, KEPT]) db.prepare("INSERT OR IGNORE INTO probe_grants VALUES (?)").run(r); });
+    const shrink = interleaved(async (reference) => {
+      if (reference === KEPT) await shared.commit((db) => db.prepare(
+        "DELETE FROM reporting_dataset_cases WHERE dataset_id = ? AND case_reference = ?").run(OUTCOME_REGISTER_DATASET, KEPT));
+    });
+    await assert.rejects(partitionedSourceRegisterReport(shared, shrink, OUTCOME_REGISTER_DATASET, asOf, true, authorize),
+      (error) => error instanceof PartitionedReportRefused && error.reason === "membership-changed");
   } finally { await shared.close(); }
 });
