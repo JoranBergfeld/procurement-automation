@@ -5,6 +5,7 @@ import { lookup } from "node:dns/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SYNTHETIC_HEALTH_FLOWS } from "../campaign/fixtures/health-probes.ts";
+import { READ_ONLY_PROBE_HEADER } from "../storage/http.ts";
 
 export type ProbeOutcome = "completed" | "failed" | "not-configured";
 export type ProbeResult = { kind: "component" | "flow"; name: string; outcome: ProbeOutcome; reason: string; fault: boolean; durationMs: number };
@@ -178,7 +179,9 @@ export async function runProbes(options: ProbeOptions): Promise<ProbeResult[]> {
         for (;;) {
           try {
             const response = await fetch(new URL(path, options.target), { redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
-              headers: { "x-synthetic-access-key": options.accessKey!, authorization: `Bearer ${flow.identity}` } });
+              headers: { "x-synthetic-access-key": options.accessKey!, authorization: `Bearer ${flow.identity}`,
+                // Served from a read-only snapshot: the probe commits no checkpoint and fails if the read would write.
+                [READ_ONLY_PROBE_HEADER]: "read-only" } });
             await response.arrayBuffer();
             // A scale-to-zero app answers 502-504 while its first replica starts.
             if (!warmed && [502, 503, 504].includes(response.status) && Date.now() < warmupDeadline) {

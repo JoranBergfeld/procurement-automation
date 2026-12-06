@@ -103,6 +103,22 @@ sample and flows stay unknown, which doesn't alert. A drill still raises the
 alert: two failures in the window decide unhealthy regardless of self-probe
 successes.
 
+Flow probes must not write. In checkpoint storage (`WORKSPACE_STORAGE=azure-sql-checkpoint`)
+every officer request, including a GET, commits a full checkpoint image with a
+compare-and-swap. Without a guard, one probe round would add seven checkpoint
+writes that contend with real work. This applies to self probes and to the
+scheduled job in always-on environments. Probe flow reads therefore send
+`x-health-probe: read-only`. With that header, the officer harness serves a GET
+from a read-only copy of the latest checkpoint and commits nothing
+(`serveReadOnlyRequest` in
+[`http.ts`](../../procurement-system/src/storage/http.ts)). The path fails
+closed: any write, including an authorization or audit write, throws on the
+read-only database. A deferred or gated handler is also refused. Either case
+returns 500, which the probe reports as a failed flow. A required write is
+never silently dropped; a route that needs one can't be probed this way. Stores
+without a read-only path, such as local SQLite and the ledger modes, fall back
+to the normal commit.
+
 Two further steps were considered and left for the owner:
 
 - **Scheduled flow probes on test.** Any external read wakes the app and resets

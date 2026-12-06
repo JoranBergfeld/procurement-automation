@@ -66,6 +66,35 @@ export function releaseAfterSecondaryConfirmation(res: ServerResponse, timeoutMs
 
 const RESOLUTION_ATTEMPTS = 3;
 
+/** A GET carrying this header (value `read-only`) is served from a read-only snapshot and commits nothing. */
+export const READ_ONLY_PROBE_HEADER = "x-health-probe";
+
+export function readOnlyProbe(req: IncomingMessage): boolean {
+  return req.method === "GET" && req.headers[READ_ONLY_PROBE_HEADER] === "read-only";
+}
+
+/**
+ * Serves a health-probe read without a checkpoint commit. It fails closed: a handler that writes (including any audit
+ * record) throws on the read-only database, and answers that need recording, deferral or a confirmation gate are
+ * refused, so the probe reports a failure rather than dropping a required write.
+ */
+export async function serveReadOnlyRequest(
+  store: WorkspaceStore, req: IncomingMessage, res: ServerResponse,
+  handle: (db: DatabaseSync, response: ServerResponse) => Promise<void>,
+  recordAnswer?: AnswerRecorder,
+): Promise<void> {
+  if (!store.read) return serveStoredRequest(store, req, res, handle, recordAnswer);
+  if (recordAnswer) throw new Error("A recorded exchange cannot be served read-only");
+  const buffered = new BufferedResponse(req);
+  await store.read(async (db) => {
+    await handle(db, buffered);
+    if (buffered.deferred || buffered.gate) throw new Error("A deferred or gated answer cannot be served read-only");
+    if (!buffered.ended) throw new Error("Handler did not complete its response");
+  });
+  res.writeHead(buffered.statusCode, buffered.getHeaders());
+  res.end(buffered.body);
+}
+
 /** Records the answer a request is about to be sent, in the last commit made before it is sent. */
 export type AnswerRecorder = (db: DatabaseSync, answer: { status: number; body: Buffer }) => void;
 

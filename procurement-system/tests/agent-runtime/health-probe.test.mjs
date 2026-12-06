@@ -120,3 +120,49 @@ test("an awake scale-to-zero replica reads only its own flows over loopback", as
     assert.equal(probeSignal(emitted[0])[1]["flow.name"], "create-approve");
   });
 });
+test("flow probes commit no checkpoint, and a read-only probe that would write fails instead of dropping the write", async () => {
+  const profile = process.env.WORKSPACE_PROFILE;
+  process.env.WORKSPACE_PROFILE = "synthetic";
+  const { openCheckpointWorkspace } = await import("../../src/storage/checkpoint.ts");
+  const { initializeWorkspace } = await import("../../src/storage/initialize.ts");
+  const { serveReadOnlyRequest } = await import("../../src/storage/http.ts");
+  const { createOfficerServer } = await import("../../src/officer-workspace/server.ts");
+  let image = { version: 0, bytes: Buffer.alloc(0) };
+  let commits = 0;
+  const store = await openCheckpointWorkspace({
+    async load() { return image; },
+    async compareExchange(version, bytes) {
+      if (version !== image.version) throw new Error("Checkpoint conflict");
+      commits++;
+      image = { version: version + 1, bytes };
+    },
+    async close() {},
+  }, initializeWorkspace);
+  const officer = createOfficerServer(store);
+  const writer = createServer((req, res) => serveReadOnlyRequest(store, req, res, async (db, response) => {
+    db.exec("CREATE TABLE IF NOT EXISTS probe_audit (at TEXT); INSERT INTO probe_audit VALUES ('now')");
+    response.writeHead(200).end("written");
+  }).catch(() => { res.writeHead(500).end(); }));
+  try {
+    await store.run(() => {});
+    const seeded = commits;
+    await new Promise((r) => officer.listen(0, "127.0.0.1", r));
+    const target = `http://127.0.0.1:${officer.address().port}`;
+    const results = await runProbes({ environment: "test", flows: true, components: false, target, accessKey: "synthetic" });
+    assert.deepEqual(results.map(({ name, outcome }) => [name, outcome]), Object.keys(FLOWS).map((name) => [name, "completed"]));
+    assert.equal(commits, seeded, "a probe round commits no checkpoint");
+    const ordinary = await fetch(`${target}/cases`, { headers: { "x-synthetic-access-key": "synthetic", authorization: "Bearer officer-case-001" } });
+    assert.equal(ordinary.status, 200);
+    assert.equal(commits, seeded + 1, "ordinary reads still commit");
+
+    await new Promise((r) => writer.listen(0, "127.0.0.1", r));
+    const write = await fetch(`http://127.0.0.1:${writer.address().port}/`, { headers: { "x-health-probe": "read-only" } });
+    assert.equal(write.status, 500, "a write on the probe path fails the probe");
+    assert.equal(commits, seeded + 1);
+    assert.equal(await store.run((db) => db.prepare("SELECT name FROM sqlite_master WHERE name = 'probe_audit'").get()), undefined);
+  } finally {
+    officer.close(); writer.close();
+    await store.close();
+    if (profile === undefined) delete process.env.WORKSPACE_PROFILE; else process.env.WORKSPACE_PROFILE = profile;
+  }
+});

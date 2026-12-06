@@ -25,6 +25,7 @@ export async function openCheckpointWorkspace(
   const directory = await mkdtemp(join(tmpdir(), "procurement-workspace-"));
   const path = join(directory, "workspace.sqlite");
   const recoveryPath = join(directory, "recovery.sqlite");
+  const readPath = join(directory, "read.sqlite");
   let pending: Promise<unknown> = Promise.resolve();
   let closed = false;
   async function preserve(reason: DiscardReason): Promise<void> {
@@ -101,9 +102,26 @@ export async function openCheckpointWorkspace(
     pending = result.then(() => undefined, () => undefined);
     return result;
   }
+  // Initialization is skipped: it upserts the profile, so even an unchanged workspace would no longer be read-only.
+  function read<T>(operation: (db: DatabaseSync) => T | Promise<T>) {
+    if (closed) return Promise.reject(new Error("Workspace is closed"));
+    const result = pending.then(async () => {
+      const checkpoint = await repository.load();
+      if (checkpoint.bytes.length > MAX_CHECKPOINT_BYTES) throw new Error("Checkpoint size limit exceeded");
+      await writeFile(readPath, checkpoint.bytes);
+      const db = new DatabaseSync(readPath, { readOnly: true });
+      try {
+        db.exec("PRAGMA foreign_keys = ON");
+        return await operation(db);
+      } finally { db.close(); }
+    });
+    pending = result.then(() => undefined, () => undefined);
+    return result;
+  }
   return {
     run: (operation) => commit(operation).then((result) => result.output),
     commit,
+    read,
     ...(repository.confirmOnSecondary
       ? { confirmOnSecondary: (target: CheckpointCommit, timeoutMs: number) => repository.confirmOnSecondary!(target, timeoutMs) }
       : {}),

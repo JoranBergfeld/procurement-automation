@@ -53,3 +53,10 @@ pending owner ratification.
    test stays warm and costs more. **Validation owner:** unknown (procurement
    operations owner proposed). **Trigger:** after the next promotion, confirm
    test replicas drop to zero when idle.
+9. A probe read may be slightly stale. **Evidence:** a read-only probe reads
+   the latest checkpoint without the compare-and-swap fence that a commit
+   provides. **Inference:** a few seconds of staleness doesn't change whether a
+   flow is reachable and answers. **Impact:** a flow could be reported healthy
+   from a checkpoint that was superseded moments earlier. **Validation owner:**
+   unknown (procurement operations owner proposed). **Trigger:** health needs
+   to reflect the freshest data, or the flows probed start writing.

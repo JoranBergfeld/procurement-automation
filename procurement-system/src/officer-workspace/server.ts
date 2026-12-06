@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { DURABLE_SQL_STORAGE, openLocalWorkspace, type WorkspaceStore } from "../storage/workspace.ts";
 import { openCheckpointWorkspace } from "../storage/checkpoint.ts";
 import { initializeWorkspace } from "../storage/initialize.ts";
-import { serveStoredRequest } from "../storage/http.ts";
+import { readOnlyProbe, serveReadOnlyRequest, serveStoredRequest } from "../storage/http.ts";
 import crypto, { randomBytes } from "node:crypto";
 import { activeAssignment, handleAccess, knownAccessIdentity } from "./access.ts";
 import { handleAccessAudit } from "./access-audit.ts";
@@ -840,7 +840,8 @@ export function createOfficerServer(
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
     const target = tender === undefined ? store : tenders.store(store, String(tender));
     let user: string | undefined;
-    serveStoredRequest(target, req, res, (database, response) => {
+    const serve = readOnlyProbe(req) ? serveReadOnlyRequest : serveStoredRequest;
+    serve(target, req, res, (database, response) => {
       user = actor(database, req);
       return handle(database, req, response, inference, tender !== undefined, user, options.businessRegister, undefined, tenders);
     }, gatewayExchangeRecorder(req, () => user)).catch((error: unknown) => {

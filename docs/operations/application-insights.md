@@ -237,7 +237,10 @@ schedule doesn't wake the app. Instead an awake replica reads its own flows
 over loopback every five minutes (`HEALTH_PROBE_SELF_FLOWS=true`); while it is
 asleep the flows stay unknown. To probe them once, start the job with
 `HEALTH_PROBE_FLOWS=true`. A self-probe failure that is not a flow result is
-logged as `health.self_probe.failed`. Write paths aren't probed; see the
+logged as `health.self_probe.failed`. Flow reads send
+`x-health-probe: read-only`. With checkpoint storage they read a snapshot and
+commit nothing. A route that would write fails the probe with 500 instead of
+dropping the write. Write paths aren't probed; see the
 [decision](../decisions/regional-health-model.md).
 
 #### Drills
