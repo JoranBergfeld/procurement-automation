@@ -9,8 +9,8 @@
 #>
 param(
     [Parameter(Mandatory)] [string] $SubscriptionId,
-    [string] $ResourceGroupName = 'rg-procurement-sre-synthetic',
-    [string] $AgentName = 'sre-procurement-syn',
+    [string] $ResourceGroupName = (Get-Content (Join-Path $PSScriptRoot '..\sre-agent.parameters.json') -Raw | ConvertFrom-Json).parameters.resourceGroupName.value,
+    [string] $AgentName = (Get-Content (Join-Path $PSScriptRoot '..\sre-agent.parameters.json') -Raw | ConvertFrom-Json).parameters.agentName.value,
     [string] $ParametersFile = (Join-Path $PSScriptRoot '..\sre-agent.parameters.json')
 )
 $ErrorActionPreference = 'Stop'

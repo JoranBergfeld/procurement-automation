@@ -145,7 +145,7 @@ test("the dry-run plan prints every stage with the migration before the applicat
     "--image", image, "--agent-version", "DEPLOY-001-AGENT-V1", "--environments", "test,qualification"], { encoding: "utf8" });
   const plan = output.split(/\r?\n/).filter((line) => line.startsWith("[dry-run] "));
   const steps = plan.flatMap((line) => {
-    const environment = /(?:-e |rg-procurement-)(test|qualification)\b/.exec(line)?.[1];
+    const environment = /(?:-e |<)(test|qualification)\b/.exec(line)?.[1];
     if (line.includes("PROCUREMENT_DEPLOYMENT_PHASE")) return [`${environment}:phase-${line.split(" ")[5]}`];
     if (line.includes("azd provision")) return [`${environment}:provision`];
     const job = /job start --name <(\w[\w-]*)>/.exec(line)?.[1];

@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { adoptedSubscription } from "./environment-resources.mjs";
 import sql from "mssql";
 import { syntheticKpiEvidence } from "../src/officer-workspace/kpis.ts";
 import { buildFabricKpiDataset, fabricSchemas, publishFabricKpis, readFabricTables, reconcileFabricKpis } from "../src/reporting/fabric-kpis.ts";
@@ -26,7 +27,7 @@ const config = {
   report: env("FABRIC_REPORT_NAME", "Procurement KPIs (synthetic)"),
   capacityId: process.argv.find((a) => a.startsWith("--capacity-id="))?.slice("--capacity-id=".length) || env("FABRIC_CAPACITY_ID"),
   azureCapacity: env("FABRIC_AZURE_CAPACITY_RESOURCE_ID"),
-  azureSubscription: env("FABRIC_AZURE_SUBSCRIPTION_ID", "fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77"),
+  azureSubscription: env("FABRIC_AZURE_SUBSCRIPTION_ID", adoptedSubscription()),
   admins: env("FABRIC_WORKSPACE_ADMIN_OBJECT_IDS", "").split(",").map((s) => s.trim()).filter(Boolean),
   asOf: env("FABRIC_KPI_AS_OF", "2026-03-01T00:00:00Z"),
   evidence: env("FABRIC_EVIDENCE_PATH", resolve(process.cwd(), "fabric-kpi-evidence.json")),

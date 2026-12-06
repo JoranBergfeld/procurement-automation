@@ -25,7 +25,7 @@ function collectReport(environments, failures = {}) {
       process.stdout = new EventEmitter();
       process.stderr = new EventEmitter();
       queueMicrotask(() => {
-        const environment = /rg-procurement-(.+?)-synthetic/.exec(call)?.[1];
+        const environment = /rg-procurement-(.+?)-ab12 /.exec(call + " ")?.[1];
         const failure = failures[environment];
         if (call.includes("account show")) {
           process.stdout.emit("data", ${JSON.stringify(SUB)});
@@ -51,6 +51,7 @@ function collectReport(environments, failures = {}) {
     fileURLToPath(new URL("../../scripts/collect-deployment-evidence.mjs", import.meta.url)),
     "--subscription", SUB, "--environments", environments,
     "--ledger", emptyLedger,
+    ...environments.split(",").flatMap((name) => ["--resource-group", `${name}=rg-procurement-${name}-ab12`]),
   ], { encoding: "utf8", timeout: 60000 });
   rmSync(directory, { recursive: true, force: true });
   assert.ifError(result.error);
@@ -124,7 +125,7 @@ function fakeAzure() {
 
 test("the collector reads ARM state read-only with an explicit subscription and builds an observer snapshot", async () => {
   const { calls, runner } = fakeAzure();
-  const observed = await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification" });
+  const observed = await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification", resourceGroup: "rg-procurement-qualification-synthetic" });
 
   for (const call of calls) {
     assert.equal(call[0], "az");
@@ -157,7 +158,7 @@ test("OIDC subjects come only from the release identity's immutable, environment
       }
       return fakeAzure().runner(command, args);
     };
-    return (await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification" })).federated_subjects;
+    return (await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification", resourceGroup: "rg-procurement-qualification-synthetic" })).federated_subjects;
   };
   assert.deepEqual(await subjectsFor([
     { subject: "repo:JoranBergfeld/procurement-automation:environment:qualification" },
@@ -171,7 +172,7 @@ test("OIDC subjects come only from the release identity's immutable, environment
 
 test("a failed read marks the environment incomplete instead of inventing absence", async () => {
   const runner = async () => ({ exitCode: 3, stdout: "", stderr: "ResourceGroupNotFound" });
-  const observed = await collectEnvironment({ runner, subscriptionId: SUB, environment: "test" });
+  const observed = await collectEnvironment({ runner, subscriptionId: SUB, environment: "test", resourceGroup: "rg-procurement-test-synthetic" });
   assert.equal(observed.complete, false);
   assert.match(observed.error, /ResourceGroupNotFound/);
 });
@@ -214,7 +215,7 @@ test("SQL permission evidence is collected only from successful probe jobs with 
     }
     return result;
   };
-  const observed = await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification" });
+  const observed = await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification", resourceGroup: "rg-procurement-qualification-synthetic" });
   assert.equal(observed.complete, true);
   assert.equal(observed.datastore.runtime.permissions.client_id, "c-runtime");
   assert.equal(observed.datastore.migration.permissions.client_id, "c-migration");
@@ -227,7 +228,7 @@ test("SQL permission evidence is collected only from successful probe jobs with 
     }
     return result;
   };
-  const rejected = await collectEnvironment({ runner: mismatchedIdentity, subscriptionId: SUB, environment: "qualification" });
+  const rejected = await collectEnvironment({ runner: mismatchedIdentity, subscriptionId: SUB, environment: "qualification", resourceGroup: "rg-procurement-qualification-synthetic" });
   assert.equal(rejected.complete, true, "ARM completeness does not hide a distinct SQL observation gap");
   assert.equal(rejected.datastore.runtime, undefined);
   assert.match(rejected.datastore.error, /identity or release does not match/);
@@ -238,13 +239,13 @@ test("SQL permission evidence is collected only from successful probe jobs with 
     }
     return result;
   };
-  const unknownFreshness = await collectEnvironment({ runner: missingExecutionTime, subscriptionId: SUB, environment: "qualification" });
+  const unknownFreshness = await collectEnvironment({ runner: missingExecutionTime, subscriptionId: SUB, environment: "qualification", resourceGroup: "rg-procurement-qualification-synthetic" });
   assert.equal(unknownFreshness.datastore.runtime, undefined);
   assert.match(unknownFreshness.datastore.error, /execution time/);
   // A gap says which of its causes was observed, so an operator can tell log lag from a probe that predates the release.
   const notIngested = async (command, args) => args[0] === "rest"
     ? { exitCode: 0, stdout: JSON.stringify({ tables: [{ rows: [["starting"]] }] }), stderr: "" } : runner(command, args);
-  assert.match((await collectEnvironment({ runner: notIngested, subscriptionId: SUB, environment: "qualification" })).datastore.error,
+  assert.match((await collectEnvironment({ runner: notIngested, subscriptionId: SUB, environment: "qualification", resourceGroup: "rg-procurement-qualification-synthetic" })).datastore.error,
     /Missing or stale SQL runtime probe result: execution probe-execution has no probe output in the workspace yet/);
   const beforeRelease = async (command, args) => {
     const result = await runner(command, args);
@@ -255,7 +256,7 @@ test("SQL permission evidence is collected only from successful probe jobs with 
     }
     return result;
   };
-  assert.match((await collectEnvironment({ runner: beforeRelease, subscriptionId: SUB, environment: "qualification" })).datastore.error,
+  assert.match((await collectEnvironment({ runner: beforeRelease, subscriptionId: SUB, environment: "qualification", resourceGroup: "rg-procurement-qualification-synthetic" })).datastore.error,
     /Missing or stale SQL runtime probe result: observed 2026-01-02T00:00:01Z, before the active revision created 2026-01-03T00:00:00Z/);
 });
 
@@ -319,7 +320,7 @@ test("migration runs pair the migrate job's successful executions with the state
     }
     return result;
   };
-  const observed = await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification" });
+  const observed = await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification", resourceGroup: "rg-procurement-qualification-synthetic" });
   assert.equal(observed.datastore.error, undefined);
   assert.equal(observed.datastore.migration_runs_error, undefined);
   assert.deepEqual(observed.datastore.migration_runs, [
@@ -329,7 +330,7 @@ test("migration runs pair the migrate job's successful executions with the state
   assert.equal(queries.filter((q) => q.includes("job-q-migrate")).length, 1);
 
   migrateIdentity = "unrelated-identity";
-  const rejected = await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification" });
+  const rejected = await collectEnvironment({ runner, subscriptionId: SUB, environment: "qualification", resourceGroup: "rg-procurement-qualification-synthetic" });
   assert.equal(rejected.datastore.migration_runs, undefined);
   assert.match(rejected.datastore.migration_runs_error, /migrate job identity/);
   assert.equal(rejected.datastore.runtime.permissions.client_id, "c-runtime", "a migration-run gap leaves the probes' evidence intact");
