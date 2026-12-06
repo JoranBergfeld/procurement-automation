@@ -22,7 +22,7 @@ The [inventory](../security-maintenance.md#1-what-is-enabled-on-this-repository)
 10. **A human-closed issue is final.** Triage skips any finding that already has an issue, open or closed, and never comments or reopens.
 11. **The setting that lets Actions create pull requests is left to the owner.** It is off today and also allows workflows to approve pull requests. Without it the remediation workflow pushes the branch and fails with a link for opening the pull request by hand.
 12. **Dependabot security updates and CodeQL are recommended but not enabled here.** They are repository settings with their own noise and cost; the owner decides.
-13. **Initially no `dependabot.yml` was added.** The later [container-base decision](container-base-and-registry.md) implements the owner's explicit request in #159 for Docker digest updates only; it does not enable npm version-update pull requests.
+13. **Initially no `dependabot.yml` was added.** The later [container-base decision](container-base-and-registry.md) implements #159 with Docker tag and digest updates; it does not enable npm version-update pull requests.
 
 ## Consequences and gaps
 
