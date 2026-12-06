@@ -55,6 +55,7 @@ import { requirementDraftAuthor, requirementVersionId } from "./requirement-vers
 import { reportingViews, type ReportingViewKind } from "../reporting/views.ts";
 import { workspaceReportingEvidence } from "../reporting/campaign.ts";
 import { sourceRegisterCases, sourceRegisterKind, sourceRegisterReport } from "../reporting/source-registers.ts";
+import { PartitionedReportRefused, partitionedSourceRegisterReport } from "../reporting/partitioned-registers.ts";
 import { handleRegisterInput } from "../reporting/register-input.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { effectiveAgentRestriction, inferenceCallPreservation, isAgentPaused, type AgentPartitionScope } from "../agent-runtime/runtime.ts";
@@ -693,8 +694,10 @@ async function handle(
     const permission: ReportingPermission = businessCaseRoute || reportView?.[1] === "business-case" ? "reporting-business-case"
       : outcomeRoute || reportView?.[1] === "outcomes" ? "reporting-outcomes" : "reporting-kpis";
     const datasetId = businessCaseRoute?.[1] ?? kpiRoute?.[1] ?? reportView?.[2] ?? null;
-    // Shared holds no content for a case moved to its own partition, so a report over it would silently undercount.
-    const moved = datasetId ? reportingMembersMoved(db, datasetId) : [];
+    const registerKind = datasetId ? sourceRegisterKind(db, datasetId) : null;
+    // Shared holds no register content for a case moved to its own partition, so a report over it would silently undercount.
+    // Non-register datasets are refused by the selection check below.
+    const moved = registerKind && datasetId ? reportingMembersMoved(db, datasetId) : [];
     if (moved.length) {
       // Only a caller entitled to a moved case learns its reference; anyone else gets the ordinary denial.
       const disclosed = moved.find((reference) => reportingPermission(db, user, permission, reference) &&
@@ -702,7 +705,6 @@ async function handle(
       if (!disclosed) return send(res, 403, page("Denied", "No reporting assignment for this scope."));
       return sendJson(res, 409, { status: "case-partition-not-routed", case_reference: disclosed });
     }
-    const registerKind = datasetId ? sourceRegisterKind(db, datasetId) : null;
     if (registerKind && (!reportView || reportView[1] === "kpis")) {
       return send(res, 404, page("Not found", "The reporting dataset is not configured."));
     }
@@ -1338,6 +1340,66 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
       recordGateway?.(database, answer);
       if (privacyAttempt !== undefined) finishPrivacyAccess(database, privacyAttempt, answer.status);
     } : recordGateway;
+    // Register reports over partitioned cases: the reader's grants on every member case are checked in shared, each
+    // partition is read outside shared, and shared is re-checked before anything is released.
+    const servePartitionedRegisterReport = async (kind: "outcomes" | "business-case", datasetId: string,
+      surface: "kpi-view" | "audit-export") => {
+      const audit = surface === "audit-export";
+      const permission: ReportingPermission = kind === "business-case" ? "reporting-business-case" : "reporting-outcomes";
+      const asOf = url.searchParams.get("as_of") ?? new Date().toISOString();
+      const reader = (database: DatabaseSync) => {
+        const session = resolveSession(database, req, config, principalDirectory);
+        return session && session.role !== "Supplier.Representative" ? session : undefined;
+      };
+      const answer = async (status: number, body: string | object) => {
+        const text = typeof body === "string" ? body : JSON.stringify(body);
+        if (recordAnswer) await store.run((database) => recordAnswer(database, { status, body: Buffer.from(text) }));
+        return typeof body === "string" ? send(res, status, text) : sendJson(res, status, body);
+      };
+      const denied = () => answer(403, page("Denied", "No reporting assignment for this scope."));
+      const start = await store.run((database) => {
+        const session = resolveSession(database, req, config, principalDirectory);
+        user = session?.principal;
+        if (privacyAudit) {
+          applyPrivacyRetention(database, privacyAudit);
+          privacyAttempt = beginPrivacyAccess(database, privacyAudit, req, session);
+        }
+        return { principal: reader(database)?.principal, registerKind: sourceRegisterKind(database, datasetId) };
+      });
+      const principal = start.principal;
+      if (!principal) return denied();
+      if (!isKpiTimestamp(asOf) || Date.parse(asOf) > Date.now()) {
+        return answer(400, page("Invalid request", "A non-future offset-qualified as_of timestamp is required."));
+      }
+      // Other reporting datasets have no partition-aware read, so they stay denied rather than undercounting.
+      if (!start.registerKind) return denied();
+      if (start.registerKind !== kind) return answer(404, page("Not found", "The reporting dataset is not configured."));
+      // Re-resolved at the fence too, so a signed-out or replaced session releases nothing.
+      const authorize = (database: DatabaseSync, references: string[]) => {
+        if (reader(database)?.principal !== principal) return false;
+        const allowed = (grant: ReportingPermission) => reportingPermission(database, principal, grant, "*") &&
+          references.every((reference) => reportingPermission(database, principal, grant, reference));
+        return allowed(permission) && (!audit || allowed("reporting-audit"));
+      };
+      try {
+        const report = await partitionedSourceRegisterReport(store, casePartitions!, datasetId, asOf, audit, authorize);
+        if (report.status === "denied") return denied();
+        if (report.status === "not-found" || report.header.kind !== kind) {
+          return answer(404, page("Not found", "The reporting dataset is not configured."));
+        }
+        return answer(200, { report: kind, surface, scope: "reporting-source-register", dataset: datasetId, asOf,
+          cases: report.cases, evidence: report.evidence });
+      } catch (error) {
+        if (error instanceof PartitionedReportRefused) {
+          return answer(409, { status: "case-partition-not-routed", reason: error.reason,
+            ...(error.caseReference ? { case_reference: error.caseReference } : {}) });
+        }
+        if (error instanceof UnknownCasePartition || error instanceof IncompleteCasePartition) {
+          return answer(409, { status: "case-partition-not-routed" });
+        }
+        throw error;
+      }
+    };
     (async () => {
       // The code exchange and token checks run before the store is entered, so no request waits on Entra.
       const outcome = url.pathname === "/auth/callback" && req.method === "GET" ? await oidc.completeSignIn(req, url) : undefined;
@@ -1610,6 +1672,12 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
           throw error;
         }
         return;
+      }
+      const registerReport = req.method === "GET"
+        ? /^\/reporting\/views\/(outcomes|business-case)\/([A-Za-z0-9._-]+)\/(kpi-view|audit-export)$/.exec(url.pathname) : null;
+      if (casePartitions && registerReport) {
+        return servePartitionedRegisterReport(registerReport[1] as "outcomes" | "business-case", registerReport[2],
+          registerReport[3] as "kpi-view" | "audit-export");
       }
       await serveStoredRequest(store, req, res, async (database, response) => {
         if (outcome) return completeSignIn(database, response, config, principalDirectory, outcome);

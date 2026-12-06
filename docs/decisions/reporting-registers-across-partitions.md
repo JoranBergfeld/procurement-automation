@@ -58,9 +58,12 @@ Review of #237 found the following:
    The route maps denied to 403, refused to 409 and not-found to 404. In the
    unpartitioned server, a register with a moved member returns 409
    `case-partition-not-routed`.
-4. **Owner of the Entra route.** #203 owns the wiring into
-   `createEntraServer` after #237 merges. Its callback re-resolves the session
-   on both passes and checks `hasCaseAssignment` for every member.
+4. **Entra route.** #237 wires register reports into `createEntraServer`,
+   after #241's partition routing. Its callback re-resolves the session on
+   both passes and requires the reporting grant (plus `reporting-audit` for
+   audit export) on `*` and on every member. Non-register reporting stays
+   denied in Entra mode. Grant administration for Entra reporting grants has
+   no UI yet (gap, pending owner ratification).
 5. **Time cutoffs.** A record counts only when both its `occurredAt` and its
    `recordedAt` are at or before `as_of`. An SME status or a recommendation
    outcome is known only once its linked `sme-observation` or
