@@ -10,6 +10,11 @@ on:
   schedule:
     - cron: "37 4 * * *"
   workflow_dispatch:
+    inputs:
+      shared-manifest:
+        description: Reviewed JSON filename in infrastructure
+        type: string
+        default: shared-resources.json
 
 permissions:
   contents: read
@@ -56,9 +61,12 @@ jobs:
         with:
           node-version: "24"
       - name: Compile before Azure sign-in
+        env:
+          SHARED_MANIFEST: ${{ inputs.shared-manifest || 'shared-resources.json' }}
         run: |
           node procurement-system/scripts/shared-resources.mjs bundle \
-            --source procurement-system --output "$RUNNER_TEMP/shared-bundle"
+            --source procurement-system --output "$RUNNER_TEMP/shared-bundle" \
+            --manifest "$SHARED_MANIFEST"
       - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
