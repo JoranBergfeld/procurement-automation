@@ -1,0 +1,5 @@
+{
+  "approver": "Copilot coordinator agent acting under @JoranBergfeld's delegation of 2026-12-05; not reviewed by the owner",
+  "basis": "Approved on a content-free summary (20 cases in four scenario groups, 209 checks, schema validation with 0 errors; the 7 cases of held-out-v1 unchanged and 13 new cases whose expected values were recomputed from varied journey inputs without reading product case-handling code). Observations are read through the public scenarios' own observers, written by scenario authors. The coordinator did not read the cases, to keep custody. The cases were authored by an AI session; there is no independent human assurance owner. Pending ratification or revocation by the owner.",
+  "case_set_sha256": "4713744e0640b9de630d33790f64b9dd4563832825039644049ea70c5a2e7f23"
+}
