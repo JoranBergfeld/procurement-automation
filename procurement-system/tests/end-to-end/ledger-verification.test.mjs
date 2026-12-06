@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { verifyDatabaseLedger } from "../../src/storage/ledger.ts";
+import { probeDatabaseLedger, verifyDatabaseLedger } from "../../src/storage/ledger.ts";
 
 const LEDGER_TABLES = [
   { name: "workspace_change", ledger_type: "APPEND_ONLY_LEDGER_TABLE" },
   { name: "workspace_row", ledger_type: "UPDATABLE_LEDGER_TABLE" },
 ];
 
-function fakePool({ isLedgerOn = 0, tables = LEDGER_TABLES, locations = "[]", verificationError } = {}) {
+function fakePool({ isLedgerOn = 0, snapshotIsolation = 1, tables = LEDGER_TABLES, locations = "[]", verificationError } = {}) {
   const queries = [];
   return {
     queries,
@@ -17,7 +17,9 @@ function fakePool({ isLedgerOn = 0, tables = LEDGER_TABLES, locations = "[]", ve
         input(name, _type, value) { inputs[name] = value; return this; },
         async query(statement) {
           queries.push({ statement, inputs: { ...inputs } });
-          if (statement.includes("sys.databases")) return { recordset: [{ database_name: "procurement", is_ledger_on: isLedgerOn }] };
+          if (statement.includes("sys.databases")) {
+            return { recordset: [{ database_name: "procurement", is_ledger_on: isLedgerOn, snapshot_isolation_state: snapshotIsolation }] };
+          }
           if (statement.includes("sys.tables")) return { recordset: tables };
           if (statement.includes("sys.database_ledger_digest_locations")) return { recordset: [{ digest_locations: locations }] };
           if (statement.includes("sp_generate_database_ledger_digest")) {
@@ -71,4 +73,18 @@ test("Configured digest locations are used and make the verification independent
 test("Ledger verification propagates SQL verification failures", async () => {
   const pool = fakePool({ verificationError: new Error("digest mismatch") });
   await assert.rejects(verifyDatabaseLedger(pool, "nvarchar-max"), /digest mismatch/);
+});
+
+test("The promotion probe reports unmigrated and failed ledgers as explicit outcomes instead of throwing", async () => {
+  const unmigrated = await probeDatabaseLedger(fakePool({ tables: [] }), "nvarchar-max");
+  assert.equal(unmigrated.status, "not-provisioned");
+  const failed = await probeDatabaseLedger(fakePool({ verificationError: new Error("digest mismatch") }), "nvarchar-max");
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.failure, "digest mismatch");
+  const noSnapshot = fakePool({ snapshotIsolation: 0 });
+  assert.match((await probeDatabaseLedger(noSnapshot, "nvarchar-max")).failure, /ALLOW_SNAPSHOT_ISOLATION ON/);
+  assert.ok(!noSnapshot.queries.some((q) => q.statement.includes("sp_verify_database_ledger")));
+  const verified = await probeDatabaseLedger(fakePool(), "nvarchar-max");
+  assert.equal(verified.status, "verified");
+  assert.equal(verified.last_verified_block_id, "4");
 });

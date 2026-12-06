@@ -37,6 +37,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [eForms notice validation](eforms-notice-validation.md)
 - [Foundry inference](foundry-inference.md) - conditional data boundary, served model and separate deployment quota assumptions.
 - [Shared synthetic resource deployment](shared-resource-deployment.md)
+- [Buyer clarification disclosure](buyer-clarification-disclosure.md) - conditional; human review, case authority and recipient eligibility need validation before non-synthetic use.
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)
 - [Negotiation policy](negotiation-policy.md) - legal interpretations assumed in lieu of legal review (not legal approval) that permit the live #142 rules, plus conditional assumptions on recorded context, periods, disclosure and legacy migration.

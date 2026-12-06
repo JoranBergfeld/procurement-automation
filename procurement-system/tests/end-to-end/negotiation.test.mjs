@@ -307,6 +307,8 @@ test("a supplier's correspondence view and the auditor's supplier-scoped trace s
     const ask = (supplier, text) => request(base, `/supplier/cases/${id}/questions`, supplier, { text });
     const { question_id } = await (await ask("supplier-amber-pine", "What is the delivery window? PRIVATE-A-1f0c")).json();
     assert.equal((await ask("supplier-silver-birch", "Is partial delivery acceptable? PRIVATE-B-77de")).status, 201);
+    assert.equal((await officer(base, `/cases/${id}/clarification-clearances`, { question_id, case_limits_version: "case-limits-v1",
+      clarification: "Question: What is the delivery window? Answer: Ten working days.", confirm_review: "yes" })).status, 201);
     assert.equal((await officer(base, `/cases/${id}/clarifications`, { question_id, case_limits_version: "case-limits-v1",
       clarification: "Question: What is the delivery window? Answer: Ten working days." })).status, 201);
     await recordSimpleProcedure(base, id);

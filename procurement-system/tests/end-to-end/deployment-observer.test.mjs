@@ -75,6 +75,35 @@ test("offer confirmation is reported per environment from the runtime identity's
   ]);
 });
 
+test("SQL Ledger evidence counts only a verified runtime probe and keeps other outcomes as explicit gaps", () => {
+  const observed = snapshot();
+  const tables = [{ name: "workspace_change", ledger_type: "APPEND_ONLY_LEDGER_TABLE" }, { name: "workspace_row", ledger_type: "UPDATABLE_LEDGER_TABLE" }];
+  const probes = {
+    test: { status: "verified", check: "sql-ledger-against-generated-digest", independent_digest: false, ledger_tables: tables,
+      last_verified_block_id: "7", observed_at: "2026-12-06T13:00:00Z" },
+    qualification: { status: "failed", failure: "digest mismatch", observed_at: "2026-12-06T13:10:00Z" },
+    "prod-sim": undefined,
+  };
+  for (const [name, env] of Object.entries(observed.environments)) {
+    const permissions = { client_id: `runtime-client-${name}`, database_user: "procurement_runtime", create_table: 0,
+      control_database: 0, alter_any_schema: 0, alter_schema: 0, read_checkpoint: 1, update_checkpoint: 1 };
+    const metadata = { source: "azure-sql", observed_at: "2026-12-06T13:00:00Z", database: "procurement", store: "whole-sqlite-checkpoint-in-one-azure-sql-row" };
+    env.datastore = {
+      runtime: { ...metadata, permissions, sql_ledger: probes[name] },
+      migration: { ...metadata, permissions: { ...permissions, client_id: `migration-client-${name}`, database_user: "procurement_migration",
+        create_table: 1, alter_schema: 1, read_checkpoint: 0, update_checkpoint: 0 }, migrations: [] },
+    };
+  }
+  assert.deepEqual(deriveDeploymentEvidence(observed)["deployment.datastore"].sql_ledger, [
+    { environment: "test", status: "verified", check: "sql-ledger-against-generated-digest", independent_digest: false,
+      ledger_tables: tables, last_verified_block_id: "7", observed_at: "2026-12-06T13:00:00Z", failure: null },
+    { environment: "qualification", status: "failed", check: null, independent_digest: null, ledger_tables: [],
+      last_verified_block_id: null, observed_at: "2026-12-06T13:10:00Z", failure: "digest mismatch" },
+    { environment: "prod-sim", status: "not-observed", check: null, independent_digest: null, ledger_tables: [],
+      last_verified_block_id: null, observed_at: null, failure: null },
+  ]);
+});
+
 const digest = "sha256:" + "a".repeat(64);
 const image = `crsynthetic.azurecr.io/procurement/officer-workspace@${digest}`;
 const subject = (env) => `repo:JoranBergfeld/procurement-automation:environment:${env}`;
