@@ -1539,6 +1539,10 @@ Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 - The durable adapter below is a bounded checkpoint prototype, not a native
   relational port. SQL permission/migration selectors remain `null` without
   successful, matching-identity SQL probes for every environment.
+  The delegated target architecture and side-by-side migration plan are in
+  [System of record for real use](../docs/decisions/system-of-record-real-use.md);
+  owner ratification, the relational application path, load testing and Ledger
+  verification remain open.
 - Each stage now migrates before it creates the application revision (see
   `deploy:promote` above); this has not yet run live, including the first
   provision of an empty environment. The collector reports
@@ -1648,6 +1652,10 @@ this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
   Checkpoint DML is explicitly denied to it. The runtime has only
   `SELECT`/`UPDATE` on the checkpoint, no schema DDL, and no ledger DML.
   These intended grants are not live evidence until probed.
+- `verify-ledger`: verifies a Ledger-enabled database against its configured
+  external digest locations and prints content-free verification evidence.
+  It fails if Ledger or digest storage is not configured. This command is not
+  wired into promotion, and has not run against a live Ledger database.
 - `probe`: each identity reports its own effective SQL permissions and SID;
   the runtime also attempts a transactional `CREATE TABLE` which must be
   rejected. The migration probe exports its ledger. The collector reads only
