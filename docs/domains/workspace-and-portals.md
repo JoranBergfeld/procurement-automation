@@ -21,7 +21,7 @@ There is no separate front-end application. [`server.ts`](../../procurement-syst
 | Surface | Routes | Language | State |
 |---|---|---|---|
 | Bilingual review centre, officer side | `/workspace`, `/workspace/officer`, `/workspace/officer/<case>` | ET (default) / EN | Implemented for requirement correction and approval |
-| Bilingual review centre, supplier side | `/workspace/supplier`, `/workspace/supplier/SYN-LIMIT-00[12]/<offer>` (`/sign`, `/submit`) | ET / EN | Implemented for draft offer review, simulated signing, submission and the SME (small or medium-sized enterprise) self-declaration |
+| Bilingual review centre, supplier side | `/workspace/supplier`, `/workspace/supplier/<case>/<offer>` (`/sign`, `/submit`) | ET / EN | Implemented for assigned draft offer review, simulated signing and submission; organisation-level SME self-declaration remains mock-only |
 | Older officer pages | `/`, `/cases`, `/cases/<ref>`, notice, requirements agent, limits, escalations, offers, reviews, award, transparency | Mostly English | Implemented; outside the review centre |
 | Older supplier pages | `/supplier/notices`, `/access` (organisation administration) | English | Implemented |
 | Reporting and audit APIs | `/reporting/...`, `/audit/...`, `/campaign/tender-workspaces` | JSON | Implemented for synthetic data |
@@ -30,7 +30,7 @@ The review centre follows variant B ("Ülevaatuskeskus", review centre) of the t
 
 Everything in this domain is synthetic:
 
-- **Identities:** fictional and fixed in the code. With mock sign-in, anyone with local access can impersonate them.
+- **Identities:** mock and harness identities are fictional and impersonable by anyone with access. Entra accounts receive generated principals, but the workspace remains synthetic-only.
 - **Signing:** simulated (`mode = 'simulated'` in `workspace_signatures`). It is not a qualified electronic signature.
 - **Branding:** pages carry a "Synthetic procurement workspace — local demonstration only" banner, and the review centre shows a local-demonstration notice in its header.
 
@@ -104,7 +104,7 @@ flowchart LR
 
 **Key files**
 
-- [`server.ts`](../../procurement-system/src/officer-workspace/server.ts): startup checks, the fixed mock identity table and its permission flags, `requiredRole` (which Entra app role a principal needs), `handle()`, `createOfficerServer` (mock), `createEntraServer` (Entra sign-in), and the listener wiring.
+- [`server.ts`](../../procurement-system/src/officer-workspace/server.ts): startup checks, the fixed mock identity table, the Entra route allowlist and case checks, `handle()`, `createOfficerServer`, `createEntraServer`, and listener wiring.
 - [`workspace.ts`](../../procurement-system/src/officer-workspace/workspace.ts): the bilingual review centre. It holds the `words` dictionary (`et`, `en`), `locale()`, the shared `page()` layout, `officerError()`, the officer and supplier handlers, and the `workspace_signatures` table.
 - [`runtime-guard.ts`](../../procurement-system/src/officer-workspace/runtime-guard.ts): data-handling mode refusals, loopback versus private deployment, `/healthz`, the synthetic access key and `/deployment/release`.
 - [`front-door-origin.ts`](../../procurement-system/src/officer-workspace/front-door-origin.ts): an optional `X-Azure-FDID` check ([Front Door hand-off decision](../decisions/front-door-origin-handoff.md), a conditional design that does not authorise exposure).

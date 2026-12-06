@@ -32,6 +32,9 @@ Offer submission, readiness, audit and deadline-snapshot routes select
 configured tender records rather than fixture IDs. Their officer and auditor
 views require active case-scoped assignments. The offer register also requires
 an assignment for the requested case; an older wildcard grant is not sufficient.
+The supplier workspace lists configured drafts that the representative may
+view, rather than limiting the list to two fixture tenders. Entra accounts
+also require their explicit case assignment and supplier membership.
 The synthetic confirmation-exercise controller can schedule only tenders
 explicitly listed for that exercise. A missing offer-procedure record is
 reported as unavailable and prevents submission rather than implying readiness.
@@ -66,7 +69,7 @@ cannot recognize every possible fictional name or fixture value.
 
 ## Consequences and remaining work
 
-- At this revision, the ratchet records 87 recognized references in 13
+- At this revision, the ratchet records 81 recognized references in 13
   product files. Other fixture values and branches may not match the patterns.
 - A test inserts a non-fixture case and its configuration directly into SQLite
   and exercises access, limits, a manually reviewed clarification, offer
