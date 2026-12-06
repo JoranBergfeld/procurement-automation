@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { recordOfferReplay } from "./supplier-observations.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
+import { authorization, gatewayMember, recordOfferView, supplierIdentity, xroadAuthorization } from "./access.ts";
 import { REVIEW_TENDERS, reviewTender } from "./review-tenders.ts";
 import { deferUntilSecondaryConfirmation, releaseAfterSecondaryConfirmation } from "../storage/http.ts";
 import type { SecondaryConfirmation } from "../storage/workspace.ts";
@@ -135,10 +135,14 @@ function attemptResponse(attempt: Row): Record<string, unknown> {
   };
 }
 
-function supplierEvidence(db: DatabaseSync, caseId: string, organisation: string): Record<string, unknown> {
-  const offers = db.prepare(`SELECT offer_version, content, amount_eur, status, current
+// `viewer` is the identity looking at the offers. Each view is recorded with the organisations whose offers were
+// returned, never their content, so the organisation's scoped access export shows what the tenant check let through.
+function supplierEvidence(db: DatabaseSync, caseId: string, organisation: string, viewer: string): Record<string, unknown> {
+  const offers = db.prepare(`SELECT supplier_org, offer_version, content, amount_eur, status, current
     FROM offer_versions WHERE tender_id = ? AND supplier_org = ? ORDER BY offer_version`)
     .all(caseId, organisation) as Row[];
+  recordOfferView(db, viewer, organisation, caseId, "allowed",
+    `offers-of:${[...new Set(offers.map((offer) => String(offer.supplier_org)))].sort().join(",") || "none"}`);
   const attempts = db.prepare(`SELECT action_id, offer_version, signed_version, status, accepted, signature_mode,
     secondary_confirmation, confirmation_within_timeout, acknowledged, case_limits_version, case_policy_version, created_at, action_kind
     FROM offer_submissions WHERE tender_id = ? AND supplier_org = ? ORDER BY created_at, action_id`)
@@ -147,7 +151,7 @@ function supplierEvidence(db: DatabaseSync, caseId: string, organisation: string
     case_id: caseId,
     supplier_organisation: organisation,
     readiness: caseId === "SYN-VARIANTS-001" ? "unsupported-offer-variants-stop-and-escalate-before-proceeding" : "ready",
-    offers: offers.map((offer) => ({ ...offer, current: !!offer.current })),
+    offers: offers.map(({ supplier_org: _owner, ...offer }) => ({ ...offer, current: !!offer.current })),
     submissions: attempts.map(attemptResponse),
   };
 }
@@ -291,7 +295,7 @@ export async function handleOffers(
     if (person?.kind !== "representative") { json(res, 403, { status: "denied" }); return true; }
     json(res, 200, { supplier_organisation: person.organisation, tenders: REVIEW_TENDERS
       .filter((tender) => authorization(db, user, tender.id, "view-case") === "allowed")
-      .map((tender) => supplierEvidence(db, tender.id, person.organisation)) });
+      .map((tender) => supplierEvidence(db, tender.id, person.organisation, user)) });
     return true;
   }
   const anySupplierPath = /^\/supplier\/cases\/([A-Za-z0-9-]+)\/offers$/.exec(url.pathname);
@@ -299,11 +303,13 @@ export async function handleOffers(
   if (req.method === "GET" && supplierPath) {
     const caseId = supplierPath[1];
     const person = supplierIdentity(db, user);
-    if (person?.kind !== "representative" || authorization(db, user, caseId, "view-case") !== "allowed") {
+    const allowed = authorization(db, user, caseId, "view-case");
+    if (person?.kind !== "representative" || allowed !== "allowed") {
+      if (person?.kind === "representative") recordOfferView(db, user, person.organisation, caseId, "denied", allowed);
       json(res, 403, { status: "denied" });
       return true;
     }
-    json(res, 200, supplierEvidence(db, caseId, person.organisation));
+    json(res, 200, supplierEvidence(db, caseId, person.organisation, user));
     return true;
   }
 
@@ -337,7 +343,7 @@ export async function handleOffers(
       json(res, 403, { status: "denied" });
       return true;
     }
-    json(res, 200, supplierEvidence(db, caseId, member));
+    json(res, 200, supplierEvidence(db, caseId, member, user));
     return true;
   }
   if (req.method !== "POST") {

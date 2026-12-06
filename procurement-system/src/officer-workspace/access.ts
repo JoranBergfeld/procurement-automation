@@ -101,6 +101,14 @@ function log(db: DatabaseSync, actor: string, organisation: string, subject: str
     .run(actor, organisation, subject, caseId, action, event, result, reason, new Date().toISOString());
 }
 
+/**
+ * Records that a supplier identity looked at offers of a tender: who, for which organisation, the outcome and, in
+ * `detail`, whose offers were returned or why the view was refused. Offer content and amounts are never recorded.
+ */
+export function recordOfferView(db: DatabaseSync, actor: string, organisation: string, caseId: string, result: "allowed" | "denied", detail: string): void {
+  log(db, actor, organisation, actor, caseId, "view-offers", "offer-view", result, detail);
+}
+
 export function authorization(db: DatabaseSync, subject: string, caseId: string, action: string): string {
   const person = lookup(db, subject);
   if (!person || !caseOrganisationAllowed(db, caseId, person.organisation, action)) return "no-current-assignment";

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { authorization, supplierIdentity } from "./access.ts";
+import { authorization, recordOfferView, supplierIdentity } from "./access.ts";
 import { completeOfferAction, offerConfirmationPolicy, recordOfferAction } from "./offers.ts";
 
 // The portal's secondary-confirmation boundary is a local simulator only; it never receives a real geo-secondary
@@ -237,6 +237,7 @@ export async function handleWorkspace(
       return true;
     }
     if (!step && req.method === "GET") {
+      recordOfferView(db, user, person.organisation, caseId, "allowed", `offers-of:${offer.supplier_org}`);
       const signed = !!db.prepare("SELECT 1 FROM workspace_signatures WHERE tender_id = ? AND supplier_org = ? AND offer_version = ? AND content_hash = ? AND actor = ?").get(caseId, person.organisation, version, hash(offer), user);
       const mayAct = authorization(db, user, caseId, "submit-offer") === "allowed";
       const attempts = db.prepare(`SELECT action_id, status, reason FROM offer_submissions WHERE tender_id = ? AND supplier_org = ?

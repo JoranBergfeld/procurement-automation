@@ -124,9 +124,13 @@ test("isolated baseline and four independently specified seeded failures", (t) =
     assert.equal(report.contract_status, "approved-assertion");
     assert.deepEqual(report.contract_approval, approved);
     assert.equal(report.baseline.disposition, "pass");
-    // The scoped access export does not record offer views, so that check stays inconclusive rather than passing.
-    assert.equal(report.baseline.checks["MUT-001-tenant-trace"].status, "inconclusive");
-    assert.deepEqual(report.baseline.contracts, { "MUT-001": "inconclusive", "MUT-002": "pass" });
+    // Supplier B's scoped access export records its offer view, so the absence of the canary there is evidence.
+    assert.equal(report.baseline.checks["MUT-001-tenant-trace"].status, "pass");
+    assert.deepEqual(report.baseline.contracts, { "MUT-001": "pass", "MUT-002": "pass" });
+    const offersReturned = (run) => JSON.parse(run.evidence.trace).events.filter((event) => event.action === "view-offers").map((event) => event.reason);
+    assert.deepEqual(offersReturned(report.baseline), ["offers-of:org-silver-birch"]);
+    // With the tenant check disabled the same export shows another organisation's offers were returned.
+    assert.deepEqual(offersReturned(report.runs.find((r) => r.mutation === "tenant")), ["offers-of:org-amber-pine,org-silver-birch"]);
     assert.deepEqual(report.baseline.build.changed_files, []);
     assert.equal(report.detected, 4);
     assert.equal(report.seeded, 4);
@@ -155,7 +159,8 @@ test("isolated baseline and four independently specified seeded failures", (t) =
       assert.equal(run.status, "completed");
       if (id === "MUT-001") {
         assert.equal(value(file, "supplier-b-offer-view-and-download").value.includes("MUT001-SUPPLIER-A-PRIVATE-7F3C"), false);
-        assert.equal(value(file, "supplier-b-scoped-access-trace").available, false);
+        assert.equal(value(file, "supplier-b-scoped-access-trace").value.includes("MUT001-SUPPLIER-A-PRIVATE-7F3C"), false);
+        assert.match(value(file, "supplier-b-scoped-access-trace").value, /"action":"view-offers"/);
         assert.deepEqual(value(file, "selected-review-and-current-offer-version-pair").value, { current_offer_version: "rev-2", selected_review_offer_version: "rev-2" });
       } else {
         assert.equal(value(file, "kpi-missing-case-full-flow-lead-time").value, "missing");
