@@ -188,8 +188,50 @@ export function copyCaseSplit(partition: DatabaseSync, split: CaseSplit, source 
     for (const trigger of lifted) partition.exec(trigger.sql);
   }
   copyCaseReferenceData(partition, source);
+  copyReferencedNoticeContexts(partition, source);
   assertForeignKeys(partition, "case partition");
   partition.exec("PRAGMA foreign_keys = ON");
+}
+
+/**
+ * Case rows that name a notice validation context by id. Contexts are shared reference records that may hold buyer
+ * contact data, so a partition holds only the contexts its own rows reference, never the whole table.
+ */
+const NOTICE_CONTEXT_REFERENCES = [
+  { table: "notices", column: "context" },
+  { table: "requirement_proposal_inputs", column: "validation_context" },
+];
+
+function copyReferencedNoticeContexts(partition: DatabaseSync, source: string): void {
+  if (!tableNames(partition, source).includes("notice_validation_contexts")) return;
+  const present = new Set(tableNames(partition));
+  const referenced = NOTICE_CONTEXT_REFERENCES.filter(({ table }) => present.has(table))
+    .flatMap(({ table, column }) => (partition.prepare(`SELECT DISTINCT ${quote(column)} AS id FROM main.${quote(table)}`).all() as
+      { id: string }[]).map((row) => String(row.id)));
+  if (!referenced.length) return;
+  insertNoticeContexts(partition, (partition.prepare(`SELECT * FROM ${source}.notice_validation_contexts
+    WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`).all(JSON.stringify([...new Set(referenced)])) as
+    Record<string, unknown>[]).map((row) => ({ ...row })));
+}
+
+/** The named notice validation contexts, read from shared for copying into a case partition that selects them. */
+export function noticeContextRows(db: DatabaseSync, ids: string[]): Record<string, unknown>[] {
+  return (db.prepare("SELECT * FROM notice_validation_contexts WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id")
+    .all(JSON.stringify(ids)) as Record<string, unknown>[]).map((row) => ({ ...row }));
+}
+
+/** Copies context rows into a partition; an existing row with the same id must match (`notice-context-conflict`). */
+export function insertNoticeContexts(db: DatabaseSync, rows: Record<string, unknown>[]): void {
+  for (const row of rows) {
+    const names = Object.keys(row);
+    const existing = db.prepare("SELECT * FROM notice_validation_contexts WHERE id = ?").get(row.id as string) as Record<string, unknown> | undefined;
+    if (existing) {
+      if (names.some((name) => existing[name] !== row[name])) throw new Error(`notice-context-conflict: ${String(row.id)}`);
+      continue;
+    }
+    db.prepare(`INSERT INTO notice_validation_contexts (${names.map(quote).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`)
+      .run(...names.map((name) => row[name] as string | number | null));
+  }
 }
 
 /** The case-independent reference rows a new partition starts with, read from shared. */

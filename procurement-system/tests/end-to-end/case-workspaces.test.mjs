@@ -17,7 +17,7 @@ import {
   adoptCaseAuthorization, casePartitionsRequired, listCasePartitions, requireCasePartitions, shredCaseAuthorization,
 } from "../../src/storage/case-partitions.ts";
 import { agentRestriction, linkWorkflow } from "../../src/officer-workspace/agent-assignment.ts";
-import { copyCaseSplit, planCaseSplit } from "../../src/storage/case-split.ts";
+import { copyCaseSplit, insertNoticeContexts, noticeContextRows, planCaseSplit } from "../../src/storage/case-split.ts";
 
 const HEADER = "x-synthetic-tender-workspace";
 const A = "TENDER-ALPHA-SCRIPTED-SYNTHETIC";
@@ -855,6 +855,36 @@ test("a case split while governance rows moved with it adopts them back into sha
     await shared.commit((db) => db.prepare("UPDATE case_agent_assignments SET mode = 'assisted' WHERE case_reference = ?").run(SPLIT));
     await assert.rejects(adoptCaseAuthorization(shared, partitions, SPLIT), /case-authorization-conflict/);
     await assert.rejects(adoptCaseAuthorization(shared, partitions, "NEED-UNMAPPED-SYNTHETIC"), UnknownCasePartition);
+  } finally { await shared.close(); }
+});
+test("a legacy split copies only the notice validation contexts its moved rows reference, and new partitions adopt selected ones", async () => {
+  const ledger = createMemoryCaseLedger();
+  const partitions = partitionsOf(ledger);
+  let contexts;
+  await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => {
+    contexts = db.prepare("SELECT * FROM notice_validation_contexts ORDER BY id").all().map((row) => ({ ...row }));
+    db.prepare(`INSERT OR REPLACE INTO notices (case_reference, version, title, context, requirements_version)
+      VALUES (?, 1, 'Synthetic notice', ?, 'v1')`).run(SPLIT, contexts[0].id);
+  }), partitions, "synthetic-legacy", { cases: [SPLIT] });
+  assert.ok(contexts.length > 1, "the fixture holds more than one context");
+  await restored(ledger, casePartitionId(SPLIT), (db) => assert.deepEqual(
+    db.prepare("SELECT * FROM notice_validation_contexts").all().map((row) => ({ ...row })), [contexts[0]]));
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => assert.deepEqual(
+    db.prepare("SELECT * FROM notice_validation_contexts ORDER BY id").all().map((row) => ({ ...row })), contexts));
+  // A new partition receives a context only when one is selected for it, copied from shared and verified.
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  try {
+    const cases = casePartitionedCases(partitions);
+    const selected = await shared.run((root) => noticeContextRows(root, [contexts[1].id]));
+    assert.deepEqual(selected, [contexts[1]]);
+    assert.equal(await shared.run((root) => cases.create(root, "NEED-CONTEXT-SYNTHETIC", "officer-case-001", {
+      content: (db) => insertNoticeContexts(db, selected),
+      verify: (db) => Boolean(db.prepare("SELECT 1 FROM notice_validation_contexts WHERE id = ?").get(contexts[1].id)),
+    })), "created");
+    await cases.store(shared, "NEED-CONTEXT-SYNTHETIC").run((db) => assert.deepEqual(
+      db.prepare("SELECT * FROM notice_validation_contexts").all().map((row) => ({ ...row })), [contexts[1]]));
+    await assert.rejects(cases.store(shared, "NEED-CONTEXT-SYNTHETIC").commit((db) =>
+      insertNoticeContexts(db, [{ ...contexts[1], context_json: "{}" }])), /notice-context-conflict/);
   } finally { await shared.close(); }
 });
 test("synthetic partition retention is an explicit opt-in and never applies to the shared partition", () => {
