@@ -1,0 +1,151 @@
+# Shared synthetic resource deployment
+
+**Status:** Implemented in code under delegation for [#157](https://github.com/JoranBergfeld/procurement-automation/issues/157), pending the owner's ratification. No Azure resource, RBAC, Entra or GitHub environment was changed by this work. The workflow has not yet been run with its intended identities or approvals.
+
+## Decision and rationale
+
+The existing synthetic image registry, campaign evidence registry, and shared
+Foundry account are adopted in place. `infrastructure/shared-resources.json`
+names the current targets and the two already-running model deployments. The
+model template is deployed once for the product deployment and once for the
+judge; [#160](https://github.com/JoranBergfeld/procurement-automation/issues/160)
+owns the separate persona account and any model changes. The manifest's current
+names are an adoption guard, not a new naming convention;
+[#155](https://github.com/JoranBergfeld/procurement-automation/issues/155)
+owns the naming and recreation plan.
+
+The owner dispatches the `shared` target of the existing attested-promotion
+workflow from `main`. The already-protected `build` environment approves a
+compiled bundle. GitHub provenance and an SPDX SBOM are attested for its exact
+archive; the preview and deployment jobs verify both attestations, the signer
+workflow, source commit, source ref and GitHub-hosted runner. A preview job
+publishes a content-minimised what-if before the owner approves `shared`. The
+deploy job recomputes the plan and requires it to match the reviewed plan,
+then deploys the same compiled templates incrementally.
+
+The planner refuses missing existing resources, unexpected affected resources,
+unresolved ARM results and unmanaged Foundry model deployments. It does not
+deploy role assignments: `pullDelegatePrincipalIds`, evidence `environments`
+and Foundry `inferencePrincipals` are empty in the pipeline. Existing grants
+are not removed. The existing `foundry-access.bicep` is not replayed; changes
+to that access and to the evidence and registry grants are owner actions. This
+avoids giving a workflow RBAC-administrator rights, but leaves access changes
+outside the pipeline until the owner decides otherwise.
+
+An independent preview identity runs what-if on same-repository pull requests
+and on a daily schedule. Fork pull requests fail explicitly because untrusted
+fork code must not receive the Azure identity. A failure or an ARM-predicted
+change is reported in the check and its artifact; the workflow never deploys.
+The preview identity must not have resource-write or registry data access.
+The protected held-out registry and its custody identity are not managed by
+this pipeline, even though they share a resource group with the image registry.
+
+## Fabric trial exception
+
+For existing **synthetic reporting only**, the active West Europe FTL4 trial
+is retained as an exception under delegation, pending owner ratification. It is
+not the Sweden Central paid F2 resource in `fabric-capacity.bicep`, is not
+created by this pipeline, and does not establish a residency, cost or
+production approval. On 2026-12-06 the Power BI capacities API reported an
+active FTL4 capacity in West Europe. Expiry, paid replacement and real-data
+qualification remain owner decisions; see [Fabric KPI reporting](fabric-kpi-reporting.md)
+and [the assumptions](../assumptions/shared-resource-deployment.md).
+
+## Owner setup required before the first promotion
+
+These are requests, not grants already made. The owner creates two distinct
+user-assigned managed identities and federates them to the immutable GitHub
+subjects below, with issuer `https://token.actions.githubusercontent.com` and
+audience `api://AzureADTokenExchange`:
+
+```text
+repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:shared-preview
+repo:JoranBergfeld@6608305/procurement-automation@1456592023:environment:shared
+```
+
+The owner creates `shared` with the repository owner as the sole required
+reviewer, self-review allowed, administrator bypass disabled and only `main`
+as its custom deployment branch. The owner must also disable administrator
+bypass on the existing `build` environment, which allowed bypass when checked.
+The workflow checks these settings on both environments before either shared
+job runs.
+The owner creates `shared-preview` separately, permits `main` and
+`refs/pull/*/merge`, and does not configure a reviewer if scheduled checks are
+to run unattended. The preview identity can read shared-resource metadata from
+same-repository pull-request code, so these branches are a trust boundary.
+Set the environment variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and
+`AZURE_SUBSCRIPTION_ID` separately in each environment; the client IDs must be
+the corresponding identities, not repository-wide fallback variables.
+
+Grant the following at **each** of
+`rg-procurement-shared-synthetic`, `rg-procurement-evidence-synthetic` and
+`rg-procurement-foundry-synthetic` in the approved subscription:
+
+| Principal | Role or actions | Scope |
+|---|---|---|
+| Preview identity | Built-in `Reader`, plus a custom what-if role with `Microsoft.Resources/deployments/whatIf/action` and `Microsoft.Resources/deployments/validate/action` | Each of the three resource groups |
+| Deploy identity | Built-in `Reader`, plus a custom deployment role with `Microsoft.Resources/deployments/write`, `Microsoft.Resources/deployments/whatIf/action` and `Microsoft.Resources/deployments/validate/action` | Each of the three resource groups |
+
+Additionally grant the **deploy identity only** these custom resource-scoped
+actions (the `Reader` grants above supply reads):
+
+| Existing resource scope | Actions |
+|---|---|
+| `rg-procurement-shared-synthetic` / `Microsoft.ContainerRegistry/registries/crprocurementsyndc66ej` | `Microsoft.ContainerRegistry/registries/write` |
+| `rg-procurement-evidence-synthetic` / `Microsoft.ContainerRegistry/registries/crprocevidysek22kr` | `Microsoft.ContainerRegistry/registries/write` |
+| `rg-procurement-foundry-synthetic` / `Microsoft.CognitiveServices/accounts/aif-procurement-syn-sgr7pk` | `Microsoft.CognitiveServices/accounts/write`, `Microsoft.CognitiveServices/accounts/projects/write`, `Microsoft.CognitiveServices/accounts/deployments/write` |
+
+Use the full resource IDs under subscription
+`fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77`. These scopes deliberately do not give
+either identity `Microsoft.Authorization/roleAssignments/write`, resource
+deletion, registry data access or subscription-wide Contributor. The deployer
+can change security-relevant configuration of its three resources and invoke
+ARM deployments in their groups; the approval and branch controls are therefore
+essential. The preview role uses `ProviderNoRbac` validation, but Microsoft's
+general what-if permissions guidance also describes deployment-write
+requirements. Its sufficiency for these nested templates is **unverified**:
+the owner must test it with the preview identity, not broaden it silently.
+
+The owner must also verify the pre-existing grants: `AcrPush` for each
+environment's journey identity and `AcrPull` for each release identity on the
+evidence registry; `Cognitive Services OpenAI User` for each runtime, journey
+and release identity on the Foundry account; and the image registry's required
+pull grants. Revoking other standing direct-write access, while preserving
+approved break-glass access, is an owner action. Until that is done the claim
+that these resources can be changed **only** by this pipeline is not enforced.
+
+## Evidence and remaining gaps
+
+- Read-only inventory on 2026-12-06 found Premium image registry
+  `crprocurementsyndc66ej`, Basic evidence registry `crprocevidysek22kr`, and
+  Foundry account `aif-procurement-syn-sgr7pk` in Sweden Central. The product
+  `gpt-4.1-mini` and judge `oracle-judge-gpt-6-1-sol` deployments were both
+  `DataZoneStandard`; the Global Standard persona is on a different account.
+- Azure what-if against the compiled bundle targeted the existing names.
+  Evidence registry was `NoChange`; the image registry predicted changes to
+  `properties.encryption` and `properties.networkRuleBypassAllowedForTasks`.
+  Foundry predicted removal of provider-returned project/account metadata and
+  `properties.currentCapacity`. No registry task was listed. These predictions
+  are not proof that a deployment is safe; the owner must inspect the full
+  what-if and decide before approval. Two successive plans matched.
+- The scheduled drift job reports those predicted differences and therefore
+  fails on the current baseline. ARM can report default or read-only values as
+  deletions; none is silently suppressed. A failing check does not by itself
+  establish actual drift.
+- Preview/deploy role sufficiency, protected-environment access, attestation
+  verification in GitHub and an approved live shared promotion remain
+  unverified. Resource-scoped permissions and the adoption guard deliberately
+  do not bootstrap missing registries or accounts. A fresh-subscription
+  creation path remains part of the reviewed naming migration.
+- The SBOM describes the compiled archive; it is not proof that every
+  transitive source of an Azure Verified Module is represented.
+
+## Sources
+
+- [#157](https://github.com/JoranBergfeld/procurement-automation/issues/157),
+  [#155](https://github.com/JoranBergfeld/procurement-automation/issues/155),
+  [#160](https://github.com/JoranBergfeld/procurement-automation/issues/160)
+- [CI/CD identity and supply chain](cicd-pipeline-and-supply-chain.md);
+  [Azure landing-zone workarounds](azure-landing-zone-workarounds.md)
+- [Azure what-if validation levels and limitations](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/deploy-what-if)
+- [GitHub deployment branch restrictions](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)

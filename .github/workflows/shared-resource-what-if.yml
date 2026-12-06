@@ -1,0 +1,76 @@
+name: Shared-resource what-if and drift
+
+on:
+  pull_request:
+  schedule:
+    - cron: "37 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fork-preview-unavailable:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "::error::Azure what-if is unavailable for fork pull requests; request a trusted-branch preview."
+          exit 1
+
+  preview-preflight:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Require an explicitly configured preview environment
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/shared-preview" >/dev/null || {
+            echo "::error::The owner must configure shared-preview before Azure what-if"; exit 1;
+          }
+
+  what-if:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: [preview-preflight]
+    runs-on: ubuntu-latest
+    environment: shared-preview
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Compile before Azure sign-in
+        run: |
+          node procurement-system/scripts/shared-resources.mjs bundle \
+            --source procurement-system --output "$RUNNER_TEMP/shared-bundle"
+      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Preview the candidate or check scheduled drift
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then flags+=(--drift); fi
+          node "$RUNNER_TEMP/shared-bundle/shared-resources.mjs" plan \
+            --bundle "$RUNNER_TEMP/shared-bundle" --subscription "$AZURE_SUBSCRIPTION_ID" \
+            --output "$RUNNER_TEMP/shared-plan.json" "${flags[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: shared-what-if-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/shared-plan.json
+          if-no-files-found: warn
+          retention-days: 30

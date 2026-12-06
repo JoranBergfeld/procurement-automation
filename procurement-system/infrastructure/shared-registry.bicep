@@ -1,6 +1,4 @@
-// One-time bootstrap, run by a human with Owner rights before any environment is provisioned:
-//   az deployment group create --subscription <id> --resource-group rg-procurement-shared-synthetic \
-//     --template-file infrastructure/shared-registry.bicep
+// Managed by the shared-resource path of the attested promotion workflow.
 // Decision #43: a single Premium registry, admin user and anonymous pull disabled, deploy by digest only.
 targetScope = 'resourceGroup'
 
@@ -22,6 +20,7 @@ module registry 'br/public:avm/res/container-registry/registry:0.13.3' = {
     acrSku: 'Premium'
     acrAdminUserEnabled: false
     anonymousPullEnabled: false
+    roleAssignmentMode: 'LegacyRegistryPermissions'
     // Decision: authenticated (Entra/RBAC-only) public endpoint. ARM rejects disabled exports while public
     // network access is enabled, and AVM defaults exports to disabled, so all three are set explicitly.
     // Exports remain gated by RBAC; a Deny default with no IP rules would block every push and pull.

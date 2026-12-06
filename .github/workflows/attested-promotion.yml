@@ -2,6 +2,15 @@ name: Attested synthetic promotion
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: What to promote
+        type: choice
+        options:
+          - application
+          - shared
+        default: application
+        required: true
 
 permissions:
   contents: read
@@ -12,6 +21,7 @@ concurrency:
 
 jobs:
   build:
+    if: inputs.target != 'shared'
     runs-on: ubuntu-latest
     environment: build
     permissions:
@@ -71,6 +81,181 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           sbom-path: ${{ runner.temp }}/sbom.spdx.json
           push-to-registry: true
+
+  shared-preflight:
+    if: inputs.target == 'shared'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Require protected main-only approval environments
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == "JoranBergfeld/procurement-automation" && "$GITHUB_REF" == "refs/heads/main" ]] || {
+            echo "::error::Shared promotion is restricted to this repository's main branch"; exit 1;
+          }
+          for environment in build shared; do
+            gh api "repos/$GITHUB_REPOSITORY/environments/$environment" > "$RUNNER_TEMP/$environment.json"
+            gh api "repos/$GITHUB_REPOSITORY/environments/$environment/deployment-branch-policies" > "$RUNNER_TEMP/$environment-branches.json"
+            jq -e --arg owner "$GITHUB_REPOSITORY_OWNER" '
+              .can_admins_bypass == false and
+              .deployment_branch_policy.custom_branch_policies == true and
+              any(.protection_rules[]?; .type == "required_reviewers" and
+                .prevent_self_review == false and
+                (.reviewers | length == 1 and .[0].type == "User" and .[0].reviewer.login == $owner))
+            ' "$RUNNER_TEMP/$environment.json" >/dev/null || {
+              echo "::error::$environment must require only the repository owner's approval, allow self-review, disable admin bypass, and use custom branch rules"; exit 1;
+            }
+            jq -e '.branch_policies | length == 1 and .[0].name == "main" and .[0].type == "branch"' \
+              "$RUNNER_TEMP/$environment-branches.json" >/dev/null || {
+              echo "::error::$environment must allow only the main branch"; exit 1;
+            }
+          done
+          gh api "repos/$GITHUB_REPOSITORY/environments/shared-preview" >/dev/null || {
+            echo "::error::The owner must configure shared-preview before promotion"; exit 1;
+          }
+
+  build-shared:
+    needs: [shared-preflight]
+    runs-on: ubuntu-latest
+    environment: build
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Compile the reviewed shared-resource bundle
+        run: |
+          set -euo pipefail
+          node procurement-system/scripts/shared-resources.mjs bundle \
+            --source procurement-system --output "$RUNNER_TEMP/shared-bundle"
+          tar -C "$RUNNER_TEMP/shared-bundle" -cf "$RUNNER_TEMP/shared-resources.tar" \
+            manifest.json shared-resources.mjs templates
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: ${{ runner.temp }}/shared-resources.tar
+      - uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          path: ${{ runner.temp }}/shared-bundle
+          format: spdx-json
+          output-file: ${{ runner.temp }}/shared-sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2
+        with:
+          subject-path: ${{ runner.temp }}/shared-resources.tar
+          sbom-path: ${{ runner.temp }}/shared-sbom.spdx.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shared-resources-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/shared-resources.tar
+          if-no-files-found: error
+          retention-days: 30
+
+  shared-plan:
+    needs: [build-shared]
+    runs-on: ubuntu-latest
+    environment: shared-preview
+    permissions:
+      contents: read
+      id-token: write
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: shared-resources-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/shared-artifact
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Verify the exact bundle and its release signer
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/shared-artifact/shared-resources.tar"
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/attested-promotion.yml" \
+            --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" --deny-self-hosted-runners
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/attested-promotion.yml" \
+            --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" --deny-self-hosted-runners \
+            --predicate-type https://spdx.dev/Document/v2.3
+          mkdir "$RUNNER_TEMP/shared-bundle"
+          tar -xf "$archive" -C "$RUNNER_TEMP/shared-bundle" --no-same-owner
+      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Produce the plan for owner review
+        run: |
+          node "$RUNNER_TEMP/shared-bundle/shared-resources.mjs" plan \
+            --bundle "$RUNNER_TEMP/shared-bundle" --subscription "$AZURE_SUBSCRIPTION_ID" \
+            --output "$RUNNER_TEMP/shared-plan.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shared-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/shared-plan.json
+          if-no-files-found: error
+          retention-days: 30
+
+  shared-deploy:
+    needs: [shared-plan]
+    runs-on: ubuntu-latest
+    environment: shared
+    permissions:
+      contents: read
+      id-token: write
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: shared-resources-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/shared-artifact
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: shared-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/shared-plan
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Verify the exact bundle and its release signer
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/shared-artifact/shared-resources.tar"
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/attested-promotion.yml" \
+            --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" --deny-self-hosted-runners
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/attested-promotion.yml" \
+            --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" --deny-self-hosted-runners \
+            --predicate-type https://spdx.dev/Document/v2.3
+          mkdir "$RUNNER_TEMP/shared-bundle"
+          tar -xf "$archive" -C "$RUNNER_TEMP/shared-bundle" --no-same-owner
+      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Recheck the approved plan and deploy incrementally
+        run: |
+          node "$RUNNER_TEMP/shared-bundle/shared-resources.mjs" apply \
+            --bundle "$RUNNER_TEMP/shared-bundle" --subscription "$AZURE_SUBSCRIPTION_ID" \
+            --approved-plan "$RUNNER_TEMP/shared-plan/shared-plan.json"
 
   test:
     needs: [build]
