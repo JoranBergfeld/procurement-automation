@@ -3,7 +3,7 @@
 // leaves the append-only entries unreadable. Retention erases expired keys under the dedicated retention role.
 import sql from "mssql";
 import {
-  CASE_FENCED, caseFenceDigest, journalCallId, journaledCall, journalKeyExpiryOf, newJournalKey, NO_KEY_EXPIRY,
+  CASE_FENCED, caseFenceDigest, journalCallId, journaledCall, journalKeyExpiryOf, journalStoreBinding, newJournalKey, NO_KEY_EXPIRY,
   PROCESS_INSTANCE, retentionClock, sealJournalEntry, type InferenceCallJournal, type JournalKeyExpiry,
 } from "../agent-runtime/call-journal.ts";
 
@@ -13,13 +13,16 @@ const ERASE = "secret = NULL, case_reference = NULL, erased_at = SYSUTCDATETIME(
 const RETENTION_ROLE = `IF COALESCE(IS_MEMBER(N'procurement_retention'),0) <> 1
   THROW 51023, 'Retention requires the dedicated retention role', 1;`;
 const FENCED = 51029;
+// Row-level security's block predicate refused the write: the call's key is not live for the bound case.
+const BLOCKED = 33504;
 // UPDLOCK + HOLDLOCK takes a key-range lock on the case's fence digest whether or not the row exists, so a begin and
 // an eraseCase for the same case serialise on it: whichever locks first commits before the other reads the fence.
 const FENCE_LOCK = "procurement.inference_call_case_fence WITH (UPDLOCK, HOLDLOCK) WHERE case_digest = @case_digest";
 
 /**
- * Binds the session to @case_reference for one transaction, so row-level security exposes only that case's fence
- * (call_journal_fence_isolation), and always unbinds it before the pooled connection is reused.
+ * Binds the session to @case_reference for one transaction, so row-level security exposes only that case's fence,
+ * keys and journal entries (call_journal_fence_isolation, call_journal_case_isolation), and always unbinds it before
+ * the pooled connection is reused.
  */
 function caseBound(body: string, afterCommit = "") {
   return `SET XACT_ABORT ON;
@@ -52,57 +55,75 @@ export function sqlCallJournal(
           .input("case_digest", sql.VarBinary(32), caseFenceDigest(start.caseReference))
           .input("expires_at", sql.DateTime2, expiresAt === null ? null : new Date(expiresAt))
           .input("entry_json", sql.NVarChar(sql.MAX), sealed)
+          .input("store_binding", sql.VarBinary(32), journalStoreBinding(key, callId, start.store))
           .query(caseBound(`
             IF EXISTS (SELECT 1 FROM ${FENCE_LOCK}) THROW ${FENCED}, '${CASE_FENCED}', 1;
-            INSERT INTO procurement.inference_call_key (call_id, secret, case_reference, expires_at)
-              VALUES (@call_id, @secret, @case_reference, @expires_at);
+            INSERT INTO procurement.inference_call_key (call_id, secret, case_reference, expires_at, store_binding)
+              VALUES (@call_id, @secret, @case_reference, @expires_at, @store_binding);
             INSERT INTO procurement.inference_call_journal (call_id, event, entry_json) VALUES (@call_id, 'started', @entry_json);`));
       } catch (error) {
         if ((error as { number?: number }).number === FENCED) throw new Error(CASE_FENCED, { cause: error });
         throw error;
       }
     },
-    async settle(callId, { outcome, ...rest }) {
+    async settle({ callId, caseReference }, { outcome, ...rest }) {
       const found = await pool.request().input("call_id", sql.Char(36), journalCallId(callId))
-        .query<{ secret: Buffer }>("SELECT secret FROM procurement.inference_call_key WHERE call_id = @call_id AND secret IS NOT NULL");
+        .input("case_reference", sql.NVarChar(256), caseReference)
+        .query<{ secret: Buffer | null }>(`DECLARE @secret varbinary(32);
+          ${caseBound(`SELECT @secret = secret FROM procurement.inference_call_key
+            WHERE call_id = @call_id AND erased_at IS NULL;`, "SELECT @secret AS secret;")}`);
       const key = found.recordset[0]?.secret;
       if (!key) throw new Error("The journaled call's key is erased");
       try {
+        // The block predicate refuses the entry if the key was erased since it was read, as for a shred.
         await pool.request().input("call_id", sql.Char(36), callId).input("event", sql.VarChar(16), outcome)
+          .input("case_reference", sql.NVarChar(256), caseReference)
           .input("entry_json", sql.NVarChar(sql.MAX), sealJournalEntry(key, callId, outcome, rest))
-          .query("INSERT INTO procurement.inference_call_journal (call_id, event, entry_json) VALUES (@call_id, @event, @entry_json)");
+          .query(caseBound(`IF NOT EXISTS (SELECT 1 FROM procurement.inference_call_journal WHERE call_id = @call_id AND event = @event)
+            INSERT INTO procurement.inference_call_journal (call_id, event, entry_json) VALUES (@call_id, @event, @entry_json);`));
       } catch (error) {
+        if ((error as { number?: number }).number === BLOCKED) throw new Error("The journaled call's key is erased", { cause: error });
         if (!duplicate(error)) throw error;
       }
     },
-    async open(limit, after = "") {
-      const result = await pool.request().input("limit", sql.Int, limit).input("after", sql.Char(36), after).query<{
-        call_id: string; started: string; outcome_event: string | null; outcome: string | null; secret: Buffer | null;
-      }>(`SELECT TOP (@limit) s.call_id, s.entry_json AS started, o.event AS outcome_event, o.entry_json AS outcome, k.secret
+    async open(caseReference, limit, after = "") {
+      const result = await pool.request().input("limit", sql.Int, limit).input("after", sql.Char(36), after)
+        .input("case_reference", sql.NVarChar(256), caseReference).query<{
+        call_id: string; started: string; outcome_event: string | null; outcome: string | null; secret: Buffer;
+        case_reference: string; store_binding: Buffer | null;
+      }>(caseBound(`SELECT TOP (@limit) s.call_id, s.entry_json AS started, o.event AS outcome_event, o.entry_json AS outcome,
+          k.secret, k.case_reference, k.store_binding
         FROM procurement.inference_call_journal s
+        JOIN procurement.inference_call_key k ON k.call_id = s.call_id AND k.erased_at IS NULL
+          AND CONVERT(varbinary(512), k.case_reference) = CONVERT(varbinary(512), @case_reference)
         LEFT JOIN procurement.inference_call_journal o ON o.call_id = s.call_id AND o.event IN ('answered', 'failed')
-        LEFT JOIN procurement.inference_call_key k ON k.call_id = s.call_id
         WHERE s.event = 'started' AND s.call_id > @after AND NOT EXISTS (
           SELECT 1 FROM procurement.inference_call_journal r WHERE r.call_id = s.call_id AND r.event = 'reconciled')
-        ORDER BY s.call_id`);
-      return result.recordset.map((row) => journaledCall(row.call_id, row.started, row.outcome_event, row.outcome, row.secret));
+        ORDER BY s.call_id;`));
+      return result.recordset.map((row) => journaledCall(row.call_id, row.started, row.outcome_event, row.outcome, row.secret,
+        { caseReference: row.case_reference, storeBinding: row.store_binding }));
     },
-    async reconciled(callIds) {
+    async reconciled(caseReference, callIds) {
       for (const callId of callIds) {
         try {
-          await pool.request().input("call_id", sql.Char(36), journalCallId(callId)).query(`SET XACT_ABORT ON; BEGIN TRANSACTION;
-            UPDATE procurement.inference_call_key SET ${ERASE} WHERE call_id = @call_id AND erased_at IS NULL;
-            IF NOT EXISTS (SELECT 1 FROM procurement.inference_call_journal WHERE call_id = @call_id AND event = 'reconciled')
-              INSERT INTO procurement.inference_call_journal (call_id, event, entry_json) VALUES (@call_id, 'reconciled', N'{}');
-            COMMIT;`);
+          // Bound to the case, so a call of another case is invisible here and is neither closed nor erased.
+          await pool.request().input("call_id", sql.Char(36), journalCallId(callId))
+            .input("case_reference", sql.NVarChar(256), caseReference).query(caseBound(`
+            IF EXISTS (SELECT 1 FROM procurement.inference_call_key WHERE call_id = @call_id AND erased_at IS NULL)
+            BEGIN
+              IF NOT EXISTS (SELECT 1 FROM procurement.inference_call_journal WHERE call_id = @call_id AND event = 'reconciled')
+                INSERT INTO procurement.inference_call_journal (call_id, event, entry_json) VALUES (@call_id, 'reconciled', N'{}');
+              UPDATE procurement.inference_call_key SET ${ERASE} WHERE call_id = @call_id AND erased_at IS NULL;
+            END`));
         } catch (error) {
           if (!duplicate(error)) throw error;
         }
       }
-      // Erases any key a lost earlier pass left behind for an already reconciled call.
-      await pool.request().query(`UPDATE k SET ${ERASE} FROM procurement.inference_call_key k
+      // Erases any key of the case a lost earlier pass left behind for an already reconciled call.
+      await pool.request().input("case_reference", sql.NVarChar(256), caseReference)
+        .query(caseBound(`UPDATE k SET ${ERASE} FROM procurement.inference_call_key k
         WHERE k.erased_at IS NULL AND EXISTS (SELECT 1 FROM procurement.inference_call_journal r
-          WHERE r.call_id = k.call_id AND r.event = 'reconciled')`);
+          WHERE r.call_id = k.call_id AND r.event = 'reconciled');`));
     },
     async eraseCase(caseReference) {
       const result = await pool.request().input("case_reference", sql.NVarChar(256), caseReference)

@@ -581,7 +581,7 @@ test("one reconciler per store recovers each located call into its own store and
       db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run(referenceB, "Synthetic need", "synthetic-officer", startTime));
     const answered = call(referenceA), interrupted = call(referenceB), inTender = call(referenceB), unlocated = call(referenceA);
     await inCase(referenceA).begin(answered);
-    await journal.settle(answered.callId, {
+    await journal.settle({ callId: answered.callId, caseReference: referenceA }, {
       outcome: "answered", servedModel: "synthetic-model", usage: { inputTokens: 2, outputTokens: 3 }, completedAt: startTime,
     });
     await cases.store(shared, referenceA).run((db) => recordInferenceCall(db, {
@@ -595,18 +595,21 @@ test("one reconciler per store recovers each located call into its own store and
 
     const options = { now: () => Date.parse(startTime) + 60_000 };
     await reconcileInferenceCallJournalByStore(shared, journal, stores, options);
-    assert.equal((await journal.open(10)).length, 4, "every partition call waits for the lease, this instance's included");
+    assert.equal((await journal.open(referenceA, 10)).length + (await journal.open(referenceB, 10)).length, 4,
+      "every partition call waits for the lease, this instance's included");
 
     options.now = () => Date.parse(startTime) + 16 * 60_000;
     const results = await reconcileInferenceCallJournalByStore(shared, journal, stores, options);
+    // Each store reads only the cases it holds, so the unlocated call is reported by every store holding its case.
     assert.deepEqual(results.map(({ store, unrouted }) => [store.kind, unrouted]).sort(),
-      [["case-partition", 0], ["case-partition", 0], ["shared", 1], ["tender-partition", 0]]);
+      [["case-partition", 0], ["case-partition", 1], ["shared", 1], ["tender-partition", 0]]);
     assert.deepEqual(await recorded(cases.store(shared, referenceA)),
       [{ case_reference: referenceA, outcome: "answered", recovery_reason: null }]);
     assert.deepEqual((await recorded(cases.store(shared, referenceB))).map((row) => row.case_reference), [referenceB]);
     assert.deepEqual((await recorded(tenders.store(shared, tender))).map((row) => row.case_reference), [referenceB]);
     assert.deepEqual(await recorded(shared), []);
-    assert.deepEqual((await journal.open(10)).map((item) => item.callId), [unlocated.callId]);
+    assert.deepEqual((await journal.open(referenceA, 10)).map((item) => item.callId), [unlocated.callId]);
+    assert.deepEqual(await journal.open(referenceB, 10), []);
   } finally {
     await journal.close();
     await shared.close();

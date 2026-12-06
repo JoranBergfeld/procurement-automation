@@ -139,4 +139,7 @@ export const bootstrapGrants = `
     END;
     -- A case fence is append-only for the runtime, beside its permanence trigger.
     IF OBJECT_ID('procurement.inference_call_case_fence') IS NOT NULL
-      DENY UPDATE, DELETE ON OBJECT::procurement.inference_call_case_fence TO procurement_runtime;`;
+      DENY UPDATE, DELETE ON OBJECT::procurement.inference_call_case_fence TO procurement_runtime;
+    -- The journal-entry policy is not schema-bound, so the runtime needs SELECT on its predicate.
+    IF OBJECT_ID('procurement_security.call_entry_access') IS NOT NULL
+      GRANT SELECT ON OBJECT::procurement_security.call_entry_access TO procurement_runtime;`;

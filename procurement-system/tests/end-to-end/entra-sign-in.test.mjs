@@ -2108,7 +2108,7 @@ test("partitioned negotiation agent enforces pauses and shared recipients", asyn
     const run = await proposed.json();
     assert.equal(proposed.status, 201, JSON.stringify(run));
     assert.equal(server.inference.calls.length, 1);
-    assert.deepEqual((await server.journal.open(10)).map((call) => [call.caseReference, call.store]),
+    assert.deepEqual((await server.journal.open(reference, 10)).map((call) => [call.caseReference, call.store]),
       [[reference, { kind: "case-partition", partitionId: `case_${reference}` }]]);
     assert.equal((await server.post(base, {
       operation: "approve", run_id: run.runId, output_hash: run.record.outputHash, message_hash: run.messageHash,
