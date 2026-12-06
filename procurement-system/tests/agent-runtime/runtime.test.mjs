@@ -130,14 +130,14 @@ test("a model call is journaled before it is made, and is never made if it canno
   const journal = (failure = {}) => ({
     instance: "test", open: async () => [], reconciled: async () => {}, close: async () => {},
     async begin(start) { if (failure.begin) throw new Error("journal down"); events.push(["started", start.caseReference, start.callId]); },
-    async settle(callId, outcome) { if (failure.settle) throw new Error("journal down"); events.push([outcome.outcome, callId, outcome.usage]); },
+    async settle(ref, outcome) { if (failure.settle) throw new Error("journal down"); events.push([outcome.outcome, ref.caseReference, ref.callId, outcome.usage]); },
   });
   const db = setup();
   const model = fakeInference({ quantity: 2, rationale: "x" });
   const result = await runAgent(draftAgent, { need: "laptops" }, context(db, { ...model, callJournal: journal() }));
   assert.equal(result.status, "proposed");
   const call = db.prepare("SELECT call_id FROM inference_calls").get();
-  assert.deepEqual(events, [["started", "AGENT-RT-SYNTHETIC", call.call_id], ["answered", call.call_id, { inputTokens: 12, outputTokens: 7 }]]);
+  assert.deepEqual(events, [["started", "AGENT-RT-SYNTHETIC", call.call_id], ["answered", "AGENT-RT-SYNTHETIC", call.call_id, { inputTokens: 12, outputTokens: 7 }]]);
 
   const errors = console.error;
   console.error = () => {};

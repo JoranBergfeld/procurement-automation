@@ -333,7 +333,7 @@ async function executeAgent<Input, Output>(
       startedAt: callStarted, completedAt,
     });
     // Best effort: without it a crash before commit still attributes the call, with its usage unknown.
-    await journal?.settle(callId, { outcome, servedModel, usage, completedAt }).catch(() =>
+    await journal?.settle({ callId, caseReference: context.caseReference }, { outcome, servedModel, usage, completedAt }).catch(() =>
       console.error(JSON.stringify({ event: "inference.journal.settle_failed", "agent.id": agentLabel(definition.agentId) })));
   };
   let reply: InferenceResult;

@@ -50,7 +50,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Regional recovery exercise](regional-recovery-exercise.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)
 - [Qualification report: protected oracle results](qualification-protected-results.md)
-- [Procurement records and retention](records-and-retention.md) - conditional #202 synthetic expiry interpretation pending ratification; declared backup window and disabled long-term retention assumed; legacy plaintext journal entries assumed synthetic-only; real cases assumed to require partitions (journal case RLS is an open gap, #239); geo-secondary erasure confirmation assumes commit-ordered replication and observable read-only role; authority schedule, holds, key custody and backup erasure remain unapproved.
+- [Procurement records and retention](records-and-retention.md) - conditional #202 synthetic expiry interpretation pending ratification; declared backup window and disabled long-term retention assumed; legacy plaintext journal entries assumed synthetic-only; real cases assumed to require partitions; journal case RLS implemented (#239) assuming the runtime binds the right case and every held case has a `cases` row; geo-secondary erasure confirmation assumes commit-ordered replication and observable read-only role; authority schedule, holds, key custody and backup erasure remain unapproved.
 - [X-Road service scope and registration](xroad-service.md)
 - [X-Road A2A transport](xroad-a2a-transport.md) - conditional Security Server, intermediary failure, hosting, supplier trust and evidence assumptions; local stand-in only, unsigned fixtures isolated.
 - [Supplier X-Road eligibility](supplier-xroad-eligibility.md)

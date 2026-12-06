@@ -62,3 +62,55 @@ EXEC(N'CREATE SECURITY POLICY procurement.call_journal_fence_isolation
   ADD FILTER PREDICATE procurement_security.case_fence_access(case_digest) ON procurement.inference_call_case_fence,
   ADD BLOCK PREDICATE procurement_security.case_fence_access(case_digest) ON procurement.inference_call_case_fence AFTER INSERT
   WITH (STATE = ON, SCHEMABINDING = ON);');`;
+
+
+// Additive: case isolation for journal entries and keys, like the case ledger's. A key row, and every journal entry of
+// its call, is visible and insertable only while the session is bound to that key's case (or, for key rows, to the
+// retention role, which reads expiry and erasure times only); an erased key and a legacy entry without a key belong to
+// no case and are hidden from the runtime. Each live key row also carries a store binding: an HMAC of the call and its
+// owning store under the call's own key (journalStoreBinding), which needs no erasure, and which, like the key's case
+// reference and secret, cannot change while the key is live.
+export const callJournalIsolationSchema = `
+ALTER TABLE procurement.inference_call_key ADD store_binding binary(32) NULL;
+EXEC(N'CREATE TRIGGER procurement.TR_inference_call_key_binding_fixed ON procurement.inference_call_key AFTER UPDATE AS
+BEGIN
+  SET NOCOUNT ON;
+  IF EXISTS (SELECT 1 FROM deleted d JOIN inserted i ON i.call_id = d.call_id
+    WHERE d.erased_at IS NULL AND i.erased_at IS NULL AND (
+      ISNULL(CONVERT(varbinary(512), i.case_reference), 0x) <> ISNULL(CONVERT(varbinary(512), d.case_reference), 0x)
+      OR ISNULL(i.secret, 0x) <> ISNULL(d.secret, 0x)
+      OR ISNULL(i.store_binding, 0x) <> ISNULL(d.store_binding, 0x)))
+    THROW 51030, ''A live inference call key cannot change its case, secret or store binding'', 1;
+END');
+EXEC(N'CREATE FUNCTION procurement_security.call_key_case(@case_reference nvarchar(256)) RETURNS TABLE WITH SCHEMABINDING AS
+  RETURN SELECT 1 AS allowed WHERE CONVERT(varbinary(512), @case_reference)
+    = CONVERT(varbinary(512), CONVERT(nvarchar(256), SESSION_CONTEXT(N''journal_case_reference'')));');
+-- Row-level security also filters a trigger's inserted rows, so the trigger above cannot see a key moved to another
+-- case; an update may therefore only leave a key in the bound case or erase it (case reference NULL).
+EXEC(N'CREATE FUNCTION procurement_security.call_key_kept(@case_reference nvarchar(256)) RETURNS TABLE WITH SCHEMABINDING AS
+  RETURN SELECT 1 AS allowed WHERE @case_reference IS NULL OR CONVERT(varbinary(512), @case_reference)
+    = CONVERT(varbinary(512), CONVERT(nvarchar(256), SESSION_CONTEXT(N''journal_case_reference'')));');
+EXEC(N'CREATE FUNCTION procurement_security.call_key_access(@case_reference nvarchar(256)) RETURNS TABLE WITH SCHEMABINDING AS
+  RETURN SELECT 1 AS allowed WHERE CONVERT(varbinary(512), @case_reference)
+    = CONVERT(varbinary(512), CONVERT(nvarchar(256), SESSION_CONTEXT(N''journal_case_reference'')))
+    OR IS_MEMBER(N''procurement_retention'') = 1;');
+EXEC(N'CREATE FUNCTION procurement_security.call_entry_access(@call_id char(36)) RETURNS TABLE WITH SCHEMABINDING AS
+  RETURN SELECT 1 AS allowed FROM procurement.inference_call_key k
+    WHERE k.call_id = @call_id AND k.erased_at IS NULL AND CONVERT(varbinary(512), k.case_reference)
+      = CONVERT(varbinary(512), CONVERT(nvarchar(256), SESSION_CONTEXT(N''journal_case_reference'')));');
+EXEC(N'CREATE SECURITY POLICY procurement.call_journal_case_isolation
+  ADD FILTER PREDICATE procurement_security.call_key_access(case_reference) ON procurement.inference_call_key,
+  ADD BLOCK PREDICATE procurement_security.call_key_case(case_reference) ON procurement.inference_call_key AFTER INSERT,
+  ADD BLOCK PREDICATE procurement_security.call_key_kept(case_reference) ON procurement.inference_call_key AFTER UPDATE
+  WITH (STATE = ON, SCHEMABINDING = ON);');
+-- A schema-bound policy whose predicate reads another table needs its creator to hold SELECT on that table, which
+-- would give the migration identity the keys' secrets. This policy is therefore not schema-bound: each query is
+-- checked against the caller's own permissions, so the migration grants the runtime SELECT on the predicate, which it
+-- owns. The predicate itself stays schema-bound, so the key table's columns it reads cannot change under it.
+EXEC(N'CREATE SECURITY POLICY procurement.call_journal_entry_isolation
+  ADD FILTER PREDICATE procurement_security.call_entry_access(call_id) ON procurement.inference_call_journal,
+  ADD BLOCK PREDICATE procurement_security.call_entry_access(call_id) ON procurement.inference_call_journal AFTER INSERT
+  WITH (STATE = ON, SCHEMABINDING = OFF);');
+-- A database without the runtime user (bootstrap creates it) gets the grant from bootstrap's grants instead.
+IF DATABASE_PRINCIPAL_ID('procurement_runtime') IS NOT NULL
+  EXEC(N'GRANT SELECT ON OBJECT::procurement_security.call_entry_access TO procurement_runtime');`;
