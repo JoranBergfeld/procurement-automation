@@ -23,8 +23,9 @@ or any model upgrade.
 2. **Campaign pass rate is a sufficient behavioural gate.** The synthetic
    campaign and the oracle checks are assumed to cover the behaviours that a
    model change could break.
-   - *Evidence:* see the comparison on #207.
-   - *Uncertainty:* the held-out set was not rerun, and the campaign covers a
+   - *Evidence:* none yet. No comparative campaign against the `gpt-4.1-mini`
+     baseline has been recorded on #207.
+   - *Uncertainty:* the held-out run is pending, and the campaign covers a
      small number of tenders.
    - *If false:* a regression could reach qualification unnoticed.
 
@@ -41,7 +42,7 @@ or any model upgrade.
 
 4. **List price is indicative of cost.** Retail list prices are assumed to
    indicate relative cost.
-   - *Evidence:* the Azure retail prices API on 2026-12-07.
+   - *Evidence:* the Azure retail prices API on 2026-12-06.
    - *Uncertainty:* agreement pricing, cached-input discounts, and any
      additional output tokens are not included.
    - *If false:* the cost comparison misstates the change.
