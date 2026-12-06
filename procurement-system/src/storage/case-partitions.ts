@@ -19,6 +19,12 @@ export const minimalCasePartition = (db: DatabaseSync) => initializeWorkspace(db
 
 export type CasePartitionCreation = "created" | "exists" | "unsplit-case" | "invalid";
 
+/**
+ * Case content written into a new partition before its map entry is published. `content` must be idempotent: it runs
+ * in the partition's first commit and again on a retry whose earlier attempt left `verify` false.
+ */
+export type CasePartitionContent = { content: (db: DatabaseSync) => void; verify: (db: DatabaseSync) => boolean };
+
 export interface CasePartitionProvider {
   /** The authoritative mapping for a case, read from the shared workspace on every call. */
   partitionOf(shared: WorkspaceStore, reference: string): Promise<CasePartitionEntry | undefined>;
@@ -26,7 +32,7 @@ export interface CasePartitionProvider {
    * Gives a new case its own minimal partition and a content-free shared stub, so shared authorisation rows can
    * reference it. An existing unsplit case is refused: it must be migrated, never handed an empty partition.
    */
-  create(root: DatabaseSync, reference: string, actor: string): Promise<CasePartitionCreation>;
+  create(root: DatabaseSync, reference: string, actor: string, content?: CasePartitionContent): Promise<CasePartitionCreation>;
   /**
    * The case's partition store. Every operation re-reads the map first and throws UnknownCasePartition when the case
    * is unmapped or released, or IncompleteCasePartition when shared tables still hold rows the migration did not
@@ -41,7 +47,7 @@ export function casePartitionedCases(
 ): CasePartitionProvider {
   return {
     partitionOf: (shared, reference) => shared.run((root) => casePartitionOf(root, reference)),
-    async create(root, reference, actor) {
+    async create(root, reference, actor, content) {
       if (!isCaseReference(reference)) return "invalid";
       if (casePartitionOf(root, reference)) return "exists";
       if (root.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) return "unsplit-case";
@@ -52,7 +58,19 @@ export function casePartitionedCases(
       await seedCasePartition(partitions.repository(id), (db) => {
         initialize(db);
         insertCaseReferenceData(db, reference_data);
+        content?.content(db);
       }, `case-partition:${reference}`);
+      if (content) {
+        const { content: write, verify } = content;
+        // The partition is unmapped, so nothing else writes to it; publishing waits until its content verifies.
+        const store = await openCaseLedgerWorkspace(partitions.repository(id), initialize);
+        try {
+          await store.commit!((db) => {
+            if (!verify(db)) write(db);
+            if (!verify(db)) throw new Error("case-partition-content-unverified");
+          });
+        } finally { await store.close(); }
+      }
       registerCasePartition(root, reference, actor);
       return "created";
     },

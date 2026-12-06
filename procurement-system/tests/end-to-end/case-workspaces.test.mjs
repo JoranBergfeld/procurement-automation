@@ -330,6 +330,18 @@ test("a new case partition starts minimal and an existing unsplit case cannot be
     assert.equal(await shared.run((root) => casePartitionOf(root, "NEED-LOST-SYNTHETIC")), undefined);
     assert.equal(await create("NEED-LOST-SYNTHETIC"), "created");
     assert.equal(await shared.run((root) => casePartitionOf(root, "NEED-LOST-SYNTHETIC").routable), true);
+    // Case content is written and verified in the partition before the map is published; a retry completes it.
+    const content = (db) => db.prepare("INSERT OR IGNORE INTO cases VALUES ('NEED-CONTENT-SYNTHETIC', 'content need', 'officer-case-001', 1, '2026-01-01T00:00:00.000Z')").run();
+    const verify = (db) => Boolean(db.prepare("SELECT 1 FROM cases WHERE reference = 'NEED-CONTENT-SYNTHETIC'").get());
+    await assert.rejects(shared.run(async (root) => {
+      await cases.create(root, "NEED-CONTENT-SYNTHETIC", "officer-case-001");
+      throw new Error("lost map commit");
+    }), /lost map commit/);
+    await assert.rejects(shared.run((root) => cases.create(root, "NEED-CONTENT-SYNTHETIC", "officer-case-001", { content: () => {}, verify })),
+      /case-partition-content-unverified/);
+    assert.equal(await shared.run((root) => casePartitionOf(root, "NEED-CONTENT-SYNTHETIC")), undefined);
+    assert.equal(await shared.run((root) => cases.create(root, "NEED-CONTENT-SYNTHETIC", "officer-case-001", { content, verify })), "created");
+    await restored(ledger, casePartitionId("NEED-CONTENT-SYNTHETIC"), (db) => assert.equal(verify(db), true));
     await restored(ledger, casePartitionId("NEED-NEW-SYNTHETIC"), (db) => {
       assert.equal(db.prepare("SELECT count(*) AS n FROM cases").get().n, 0);
       for (const table of caseKeyed(db)) assert.equal(db.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n, 0, table);
@@ -338,7 +350,7 @@ test("a new case partition starts minimal and an existing unsplit case cannot be
     await shared.run((root) => {
       assert.equal(root.prepare("SELECT need FROM cases WHERE reference = ?").get("NEED-NEW-SYNTHETIC").need, CASE_PARTITION_STUB);
       assert.deepEqual(listCasePartitions(root).map((item) => [item.case_reference, item.status, item.routable]),
-        [["NEED-LOST-SYNTHETIC", "active", true], ["NEED-NEW-SYNTHETIC", "active", true]]);
+        [["NEED-CONTENT-SYNTHETIC", "active", true], ["NEED-LOST-SYNTHETIC", "active", true], ["NEED-NEW-SYNTHETIC", "active", true]]);
     });
   } finally { await shared.close(); }
 });
