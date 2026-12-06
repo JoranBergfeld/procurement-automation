@@ -101,7 +101,7 @@ export function casePartitionedCases(
 export type CaseAuthorizationAdoption = { case_reference: string; adopted: Record<string, number> };
 
 /**
- * Copies a mapped case's agent assignment and workflow links from its partition into shared, where they are
+ * Copies a mapped case's agent assignment, workflow links and per-case permission grants from its partition into shared, where they are
  * authoritative. A case split before these tables were shared-only kept them only in its partition, so agent runs for
  * it stay refused until this runs. Safe to repeat. A shared row that differs from the partition row fails with
  * `case-authorization-conflict` and adopts nothing. The partition copies remain and are never read.
@@ -111,24 +111,28 @@ export async function adoptCaseAuthorization(
 ): Promise<CaseAuthorizationAdoption> {
   const entry = await shared.run((root) => casePartitionOf(root, reference));
   if (!entry || entry.status !== "active") throw new UnknownCasePartition();
-  const columns = { case_agent_assignments: "case_reference", case_workflow_links: "case_reference" } as const;
+  const keys: Record<string, string[]> = {
+    case_agent_assignments: ["case_reference"], case_workflow_links: ["workflow_reference"],
+    workspace_case_permissions: ["identity", "case_reference", "permission"],
+  };
   const found = await inspectPartition(partitions, entry.partition_id, (db) => Object.fromEntries(
     SHARED_ONLY_IN_PARTITIONS.map((table) => [table,
       db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)
-        ? (db.prepare(`SELECT * FROM "${table}" WHERE "${columns[table as keyof typeof columns]}" = ?`).all(reference) as
+        ? (db.prepare(`SELECT * FROM "${table}" WHERE "case_reference" = ?`).all(reference) as
           Record<string, unknown>[]).map((row) => ({ ...row }))
         : []])) as Record<string, Record<string, unknown>[]>);
   const adopted = await shared.commit!((root) => {
     const counts: Record<string, number> = {};
     for (const [table, rows] of Object.entries(found)) {
       counts[table] = 0;
-      const key = table === "case_agent_assignments" ? "case_reference" : "workflow_reference";
+      const key = keys[table];
       for (const row of rows) {
         const names = Object.keys(row);
-        const existing = root.prepare(`SELECT * FROM "${table}" WHERE "${key}" = ?`).get(row[key] as string) as Record<string, unknown> | undefined;
+        const existing = root.prepare(`SELECT * FROM "${table}" WHERE ${key.map((name) => `"${name}" = ?`).join(" AND ")}`)
+          .get(...key.map((name) => row[name] as string)) as Record<string, unknown> | undefined;
         if (existing) {
           if (names.some((name) => existing[name] !== row[name])) {
-            throw new Error(`case-authorization-conflict: ${table} ${String(row[key])} differs between shared and ${entry.partition_id}`);
+            throw new Error(`case-authorization-conflict: ${table} ${key.map((name) => String(row[name])).join("/")} differs between shared and ${entry.partition_id}`);
           }
           continue;
         }

@@ -6,11 +6,11 @@ import { CASE_PARTITION_STUB, casePartitionId, registerCasePartition } from "./c
 // assignment). Their rows for a split case are reported, not moved, and case authorisation shredding erases them.
 export const SHARED_AUTHORIZATION_TABLES = new Set([
   "auth_case_owners", "auth_case_assignments", "access_assignments", "access_case_resources", "access_events",
-  "negotiation_case_access", "offer_supplier_memberships", "case_agent_assignments", "case_workflow_links",
+  "negotiation_case_access", "offer_supplier_memberships", "case_agent_assignments", "case_workflow_links", "workspace_case_permissions",
 ]);
 
 /** Shared-authoritative tables that case partitions refuse to write (`case-authorization-shared-only`). */
-export const SHARED_ONLY_IN_PARTITIONS = ["case_agent_assignments", "case_workflow_links"];
+export const SHARED_ONLY_IN_PARTITIONS = ["case_agent_assignments", "case_workflow_links", "workspace_case_permissions"];
 
 /** Marks a workspace as a case partition (idempotent), arming the shared-only write guards. */
 export function markCasePartition(db: DatabaseSync): void {

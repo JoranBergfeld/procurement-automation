@@ -478,6 +478,10 @@ test("a released case's shared authorization rows are deleted and every key that
     await shared.run((root) => {
       root.prepare("INSERT INTO access_assignments VALUES ('officer-shred', 'org-shred', ?, 'read', 'active', 'synthetic')").run(SHREDDED);
       root.prepare("INSERT INTO negotiation_case_access VALUES (?, 'officer-shred', 'buyer')").run(SHREDDED);
+      // Per-case reporting grants are shared authorisation rows; wildcard grants name no case and stay.
+      root.prepare("INSERT INTO workspace_case_permissions VALUES ('reporter-shred', ?, 'report', 'active')").run(SHREDDED);
+      root.prepare("UPDATE workspace_case_permissions SET status = 'revoked' WHERE case_reference = ?").run(SHREDDED);
+      root.prepare("INSERT OR IGNORE INTO workspace_case_permissions VALUES ('reporter-all', '*', 'report', 'active')").run();
     });
     // Rewriting a row adds another key for the same row; every version's key must go.
     await shared.run((root) => root.prepare("UPDATE access_assignments SET status = 'revoked' WHERE case_id = ?").run(SHREDDED));
@@ -488,18 +492,21 @@ test("a released case's shared authorization rows are deleted and every key that
     await assert.rejects(shredCaseAuthorization(shared, partitions, SHREDDED), /released/);
     assert.equal(await shared.run((root) => cases.release(root, SHREDDED)), true);
     const shredded = await shredCaseAuthorization(shared, partitions, SHREDDED);
-    assert.deepEqual(shredded.tables.sort(), ["access_assignments", "negotiation_case_access"]);
-    assert.equal(shredded.rows_deleted, 2);
-    // Two live rows, each with its insert, update (one) and deletion keys.
-    assert.equal(shredded.keys_requested, 5);
+    assert.deepEqual(shredded.tables.sort(), ["access_assignments", "negotiation_case_access", "workspace_case_permissions"]);
+    assert.equal(shredded.rows_deleted, 3);
+    // Three live rows, each with its committed versions' keys (the grant's insert and revocation share one commit)
+    // and its deletion key.
+    assert.equal(shredded.keys_requested, 7);
     await shared.run((root) => {
       assert.equal(root.prepare("SELECT count(*) AS n FROM access_assignments WHERE case_id = ?").get(SHREDDED).n, 0);
       assert.equal(root.prepare("SELECT count(*) AS n FROM negotiation_case_access WHERE case_reference = ?").get(SHREDDED).n, 0);
       assert.equal(root.prepare("SELECT count(*) AS n FROM access_assignments WHERE case_id = 'KEPT-CASE'").get().n, 1);
+      assert.equal(root.prepare("SELECT count(*) AS n FROM workspace_case_permissions WHERE case_reference = ?").get(SHREDDED).n, 0);
+      assert.equal(root.prepare("SELECT count(*) AS n FROM workspace_case_permissions WHERE identity = 'reporter-all' AND case_reference = '*'").get().n, 1);
     });
     // Requested shreds are due for the retention job, which alone may delete keys.
-    assert.equal(await ledger.expiredKeys(now), dueBefore + 5);
-    assert.equal(await ledger.retain(now), dueBefore + 5);
+    assert.equal(await ledger.expiredKeys(now), dueBefore + 7);
+    assert.equal(await ledger.retain(now), dueBefore + 7);
     assert.equal(await ledger.expiredKeys(now), 0);
 
     // Re-running is idempotent and finds no keys left; the kept case's rows still read.
@@ -839,18 +846,20 @@ test("a case split while governance rows moved with it adopts them back into sha
     db.exec("DELETE FROM case_partition_role");
     db.prepare("INSERT INTO case_agent_assignments VALUES (?, ?, ?, ?, ?, ?)").run(...Object.values(rows[0]));
     db.prepare("INSERT INTO case_workflow_links VALUES (?, ?, ?, ?, ?)").run(...Object.values(rows[1]));
+    db.prepare("INSERT INTO workspace_case_permissions VALUES ('reporter-adopted', ?, 'report', 'active')").run(SPLIT);
   });
   const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
   try {
     assert.equal(await shared.run((db) => db.prepare("SELECT count(*) AS n FROM case_agent_assignments WHERE case_reference = ?").get(SPLIT).n), 0);
     assert.deepEqual(await adoptCaseAuthorization(shared, partitions, SPLIT),
-      { case_reference: SPLIT, adopted: { case_agent_assignments: 1, case_workflow_links: 1 } });
+      { case_reference: SPLIT, adopted: { case_agent_assignments: 1, case_workflow_links: 1, workspace_case_permissions: 1 } });
     await shared.run((db) => {
       assert.deepEqual({ ...db.prepare("SELECT * FROM case_agent_assignments WHERE case_reference = ?").get(SPLIT) }, rows[0]);
       assert.equal(agentRestriction(db, WORKFLOW), "agents-off");
+      assert.equal(db.prepare("SELECT status FROM workspace_case_permissions WHERE identity = 'reporter-adopted' AND case_reference = ?").get(SPLIT).status, "active");
     });
     assert.deepEqual(await adoptCaseAuthorization(shared, partitions, SPLIT),
-      { case_reference: SPLIT, adopted: { case_agent_assignments: 0, case_workflow_links: 0 } });
+      { case_reference: SPLIT, adopted: { case_agent_assignments: 0, case_workflow_links: 0, workspace_case_permissions: 0 } });
     // A shared row that disagrees with the partition is never overwritten.
     await shared.commit((db) => db.prepare("UPDATE case_agent_assignments SET mode = 'assisted' WHERE case_reference = ?").run(SPLIT));
     await assert.rejects(adoptCaseAuthorization(shared, partitions, SPLIT), /case-authorization-conflict/);
