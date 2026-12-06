@@ -67,16 +67,43 @@ document.querySelectorAll("[data-effort-prompt] form").forEach((form) => form.ad
 }));
 </script>`;
 
+export const observedEffortNotice = {
+  en: {
+    title: "Privacy notice: active time measurement",
+    paragraphs: [
+      "Controller: the public authority responsible for this procurement. Purpose: measuring how much active work procurement cases take for buyers and suppliers, so the service and its business case can be evaluated.",
+      "Lawful basis: GDPR Article 6(1)(e), a task carried out in the public interest in organising public procurement. This is not consent, and declining does not affect your case.",
+      "What is recorded: your user identifier, case, activity, supplier response version, active seconds and time. Time counts only while this page is visible, focused and recently used (60-second idle cutoff), in intervals of at most 60 seconds. Keystrokes, page content and other applications are not recorded.",
+      "Use: results are reported in aggregate and are not used to assess individual performance or for disciplinary decisions. Your own effort reports remain separate.",
+      "Retention: 12 months from recording, then deleted or kept only as aggregates.",
+      "Your rights: you may request access, rectification, erasure or restriction, and you may object to this processing by contacting the controller. You may complain to the Estonian Data Protection Inspectorate (Andmekaitse Inspektsioon).",
+      "This notice is based on assumptions recorded in place of a data protection officer or legal review. It is not an approval.",
+    ],
+  },
+  et: {
+    title: "Privaatsusteave: aktiivse aja mõõtmine",
+    paragraphs: [
+      "Vastutav töötleja: selle hanke eest vastutav avaliku sektori asutus. Eesmärk: mõõta, kui palju aktiivset tööd hankemenetlused ostjatelt ja pakkujatelt nõuavad, et teenust ja selle tasuvust hinnata.",
+      "Õiguslik alus: isikuandmete kaitse üldmääruse artikli 6 lõike 1 punkt e, avalikes huvides täidetav ülesanne riigihangete korraldamisel. See ei ole nõusolek ja keeldumine ei mõjuta teie menetlust.",
+      "Mida salvestatakse: teie kasutajatunnus, menetlus, tegevus, pakkumuse versioon, aktiivsed sekundid ja aeg. Aega arvestatakse ainult siis, kui see leht on nähtav, fookuses ja hiljuti kasutatud (60 sekundi tegevusetuse piir), kuni 60-sekundiliste vahemikena. Klahvivajutusi, lehe sisu ega teisi rakendusi ei salvestata.",
+      "Kasutamine: tulemused esitatakse koondatult ning neid ei kasutata isiku töö hindamiseks ega distsiplinaarotsusteks. Teie enda esitatud töömahu andmed jäävad eraldi.",
+      "Säilitamine: 12 kuud salvestamisest, seejärel kustutatakse või säilitatakse ainult koondandmetena.",
+      "Teie õigused: võite taotleda andmetega tutvumist, parandamist, kustutamist või töötlemise piiramist ning esitada vastuväite, võttes ühendust vastutava töötlejaga. Kaebuse võite esitada Andmekaitse Inspektsioonile.",
+      "See teave põhineb eeldustel, mis on kirja pandud andmekaitsespetsialisti või õigusliku hinnangu asemel. See ei ole kinnitus.",
+    ],
+  },
+} as const;
+
 export function observedEffortTracking(
   caseReference: string, activity: string, responseReference?: string, language: "en" | "et" = "en",
 ): string {
   if (!observedEffortEnabled()) return "";
-  const notice = language === "et"
-    ? "Selles sünteetilises näidiskeskkonnas mõõdetakse aktiivset aega ainult siis, kui see leht on nähtav, fookuses ja hiljuti kasutatud (60 sekundi tegevusetuse piir). Klahvivajutusi ega lehe sisu ei salvestata. Tegelike kasutajate jälgimise õiguslik alus, teavitus ja säilitamine vajavad omaniku ning õigusnõustaja kinnitust."
-    : "This synthetic demonstration records active time only while this page is visible, focused and recently used (60-second idle cutoff). Keystrokes and page content are not recorded. The legal basis, notice and retention for monitoring real users require owner and legal approval.";
+  const notice = observedEffortNotice[language];
   return `<aside class="card" data-observed-effort-tracker data-case="${escape(caseReference)}"
     data-activity="${escape(activity)}"${responseReference ? ` data-response="${escape(responseReference)}"` : ""}>
-    <p>${notice}</p><p role="status" aria-live="polite" data-tracking-status></p></aside>
+    <section data-observed-effort-notice aria-label="${escape(notice.title)}"><h2>${escape(notice.title)}</h2>
+    ${notice.paragraphs.map((text) => `<p>${escape(text)}</p>`).join("")}</section>
+    <p role="status" aria-live="polite" data-tracking-status></p></aside>
     <script>
     (() => {
       const surface = document.currentScript.previousElementSibling;

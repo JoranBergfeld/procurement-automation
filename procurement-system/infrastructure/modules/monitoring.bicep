@@ -14,6 +14,8 @@ param alwaysOnRegions string[]
 param actionGroupId string
 param primary bool
 param tags object
+// utcNow() is only permitted as a parameter default. It moves the heartbeat grace window on every deployment.
+param deployedAt string = utcNow('o')
 
 resource insights 'Microsoft.Insights/components@2020-02-02' = {
   name: 'ai-${namePrefix}${empty(nameSuffix) ? '' : '-${nameSuffix}'}'
@@ -50,6 +52,34 @@ resource publishers 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for 
 
 var scopeFilter = '| where _ResourceId =~ "${insights.id}"\n| where tostring(Properties["deployment.environment"]) == "${environmentName}"\n'
 var liveFilter = concat(scopeFilter, '| where tostring(Properties["monitoring.drill"]) != "true"\n')
+// Test-only drill twins evaluate the same rule body over drill-marked telemetry only, so a drill proves the live
+// rule's logic without ever paging through it.
+var drillFilter = concat(scopeFilter, '| where tostring(Properties["monitoring.drill"]) == "true"\n')
+var agentLatencyBody = '''
+| where Name == "agent.run"
+| where tostring(Properties["agent.outcome"]) in ("proposed", "failed")
+| summarize completed=count(), p95=percentile(todouble(Properties["agent.duration_ms"]), 95) by agent=tostring(Properties["agent.id"])
+| where completed >= 20 and p95 > 60000
+'''
+var agentStuckBody = '''
+| where Name in ("agent.started", "agent.run")
+| summarize started=minif(TimeGenerated, Name == "agent.started"), ended=countif(Name == "agent.run"), timeout=max(tolong(Properties["execution.timeout_ms"])) by OperationId, run=tostring(Properties["run.id"]);
+runs
+| where ended == 0 and isnotnull(started) and now() - started > timeout * 1ms
+'''
+var dependencyFailuresBody = '''
+| where Name == "model.dependency"
+| where tostring(Properties["dependency.outcome"]) != "refused"
+| summarize completed=count(), failed=countif(tostring(Properties["dependency.outcome"]) == "failed")
+| where completed >= 20 and 100.0 * failed / completed > 10
+'''
+var requestFailuresBody = '''
+| where Name !endswith "/healthz"
+| summarize completed=count(), failed=countif(tostring(Properties["request.outcome"]) == "failed")
+| where completed >= 20 and 100.0 * failed / completed > 10
+'''
+// A redeployment replaces the always-on replica; its heartbeat gap is expected, not an outage.
+var heartbeatGraceMinutes = 30
 var crossDependencies = concat('union isfuzzy=true AppDependencies', join(map(otherWorkspaceIds, id => ', workspace("${id}").AppDependencies'), ''), '\n')
 var crossFilter = concat('| where _ResourceId in~ (', join(map(allInsightsIds, id => '"${id}"'), ','), ')\n| where tostring(Properties["deployment.environment"]) == "${environmentName}"\n')
 var healthTemplate = loadTextContent('health-model.kql')
@@ -75,47 +105,28 @@ var catalogue = [
     severity: 3
     window: 'PT10M'
     enabled: true
-    query: concat('AppDependencies\n', liveFilter, '''
-| where Name == "agent.run"
-| where tostring(Properties["agent.outcome"]) in ("proposed", "failed")
-| summarize completed=count(), p95=percentile(todouble(Properties["agent.duration_ms"]), 95) by agent=tostring(Properties["agent.id"])
-| where completed >= 20 and p95 > 60000
-''')
+    query: concat('AppDependencies\n', liveFilter, agentLatencyBody)
   }
   {
     id: 'agent-stuck'
     severity: 2
     window: 'P1D'
     enabled: true
-    query: concat('let runs = AppDependencies\n', liveFilter, '''
-| where Name in ("agent.started", "agent.run")
-| summarize started=minif(TimeGenerated, Name == "agent.started"), ended=countif(Name == "agent.run"), timeout=max(tolong(Properties["execution.timeout_ms"])) by OperationId, run=tostring(Properties["run.id"]);
-runs
-| where ended == 0 and isnotnull(started) and now() - started > timeout * 1ms
-''')
+    query: concat('let runs = AppDependencies\n', liveFilter, agentStuckBody)
   }
   {
     id: 'dependency-failures'
     severity: 2
     window: 'PT5M'
     enabled: true
-    query: concat('AppDependencies\n', liveFilter, '''
-| where Name == "model.dependency"
-| where tostring(Properties["dependency.outcome"]) != "refused"
-| summarize completed=count(), failed=countif(tostring(Properties["dependency.outcome"]) == "failed")
-| where completed >= 20 and 100.0 * failed / completed > 10
-''')
+    query: concat('AppDependencies\n', liveFilter, dependencyFailuresBody)
   }
   {
     id: 'request-failures'
     severity: 2
     window: 'PT5M'
     enabled: true
-    query: concat('AppRequests\n', liveFilter, '''
-| where Name !endswith "/healthz"
-| summarize completed=count(), failed=countif(tostring(Properties["request.outcome"]) == "failed")
-| where completed >= 20 and 100.0 * failed / completed > 10
-''')
+    query: concat('AppRequests\n', liveFilter, requestFailuresBody)
   }
   {
     id: 'missing-heartbeat'
@@ -128,7 +139,7 @@ runs
 expected
 | join kind=leftouter seen on region
 | where isnull(lastSeen) or lastSeen < ago(10m)
-''')
+''', '| where now() > datetime(${deployedAt}) + ${heartbeatGraceMinutes}m\n')
   }
   {
     id: 'ingestion-budget'
@@ -141,15 +152,34 @@ expected
 ''')
   }
   {
+    // The dependency-failures twin; the name predates the other twins and is referenced by the SRE agent runbook.
     id: 'controlled-drill'
     severity: 4
     window: 'PT5M'
     enabled: environmentName == 'test'
-    query: concat('AppDependencies\n', scopeFilter, '''
-| where Name == "model.dependency" and tostring(Properties["monitoring.drill"]) == "true"
-| summarize completed=count(), failed=countif(tostring(Properties["dependency.outcome"]) == "failed")
-| where completed >= 20 and 100.0 * failed / completed > 10
-''')
+    query: concat('AppDependencies\n', drillFilter, dependencyFailuresBody)
+  }
+  {
+    id: 'controlled-drill-latency'
+    severity: 4
+    window: 'PT10M'
+    enabled: environmentName == 'test'
+    query: concat('AppDependencies\n', drillFilter, agentLatencyBody)
+  }
+  {
+    // A shorter window than the live P1D rule so the twin auto-resolves once the abandoned run ages out.
+    id: 'controlled-drill-stuck'
+    severity: 4
+    window: 'PT30M'
+    enabled: environmentName == 'test'
+    query: concat('let runs = AppDependencies\n', drillFilter, agentStuckBody)
+  }
+  {
+    id: 'controlled-drill-availability'
+    severity: 4
+    window: 'PT5M'
+    enabled: environmentName == 'test'
+    query: concat('AppRequests\n', drillFilter, requestFailuresBody)
   }
   {
     id: 'cross-region-failures'
