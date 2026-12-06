@@ -1,0 +1,12 @@
+[
+  {
+    "path": "procurement-system/infrastructure/sre-agent/guard-tool-use.py",
+    "count": 8,
+    "reason": "Security allowlist of the SRE Agent PreToolUse hook (issue #133). The hook runs inside the agent without the repository, so it carries the monitored resource groups itself; test_guard_tool_use.py keeps it equal to sre-agent.parameters.json."
+  },
+  {
+    "path": "procurement-system/infrastructure/sre-agent/issue-drill.ps1",
+    "count": 2,
+    "reason": "Owner-run drill against the deployed SRE Agent (issue #133). Azure generates the data-plane endpoint when it creates the agent, and the drill text names the test resource group the simulated alert claims to come from. Pass -Endpoint for another agent."
+  }
+]

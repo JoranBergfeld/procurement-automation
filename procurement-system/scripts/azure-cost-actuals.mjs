@@ -4,9 +4,10 @@
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { adoptedSubscription } from "./environment-resources.mjs";
 
 const option = (name, fallback) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback;
-const subscription = process.env.AZURE_COST_SUBSCRIPTION_ID || "fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77";
+const subscription = process.env.AZURE_COST_SUBSCRIPTION_ID || adoptedSubscription();
 const tenant = process.env.AZURE_COST_TENANT_ID || "24eab5ed-cc38-4964-b9d4-e6c478353360";
 const pattern = new RegExp(process.env.AZURE_COST_RESOURCE_GROUP_PATTERN || "procurement", "i");
 const today = new Date().toISOString().slice(0, 10);

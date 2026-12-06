@@ -11,6 +11,13 @@ export function environmentAdoption(environment, subscription) {
   return entries[0]?.[1];
 }
 
+// The single subscription holding the adopted environments; owner scripts default to it so it is never a literal.
+export function adoptedSubscription() {
+  const subscriptions = new Set(Object.keys(inventory.environments).map((scope) => scope.split("/")[0]));
+  if (subscriptions.size !== 1) throw new Error("Supply the Azure subscription explicitly; adoption spans several subscriptions");
+  return [...subscriptions][0];
+}
+
 export function environmentResourceGroup(environment, subscription, configured) {
   const adopted = environmentAdoption(environment, subscription);
   const group = configured || adopted?.resourceGroup;

@@ -20,7 +20,7 @@ Use it only after the monitoring of issue #131 is deployed. Run
 
 .EXAMPLE
 $env:AZURE_CONFIG_DIR = '<config dir>'
-./apply-config.ps1 -SubscriptionId fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77
+./apply-config.ps1 -SubscriptionId <subscription-id>
 
 .EXAMPLE
 ./apply-config.ps1 -SubscriptionId <id> -ConnectGitHub
@@ -33,8 +33,8 @@ $env:AZURE_CONFIG_DIR = '<config dir>'
 [CmdletBinding(DefaultParameterSetName = 'Base')]
 param(
     [Parameter(Mandatory)] [string] $SubscriptionId,
-    [string] $ResourceGroupName = 'rg-procurement-sre-synthetic',
-    [string] $AgentName = 'sre-procurement-syn',
+    [string] $ResourceGroupName = (Get-Content (Join-Path $PSScriptRoot '..\sre-agent.parameters.json') -Raw | ConvertFrom-Json).parameters.resourceGroupName.value,
+    [string] $AgentName = (Get-Content (Join-Path $PSScriptRoot '..\sre-agent.parameters.json') -Raw | ConvertFrom-Json).parameters.agentName.value,
     [switch] $ConnectGitHub,
     [Parameter(ParameterSetName = 'Enable', Mandatory)] [switch] $EnableIncidentResponse,
     [Parameter(ParameterSetName = 'Enable', Mandatory)] [string[]] $ApplicationInsightsResourceIds,

@@ -1,6 +1,6 @@
 // Azure AI Foundry inference for government agents (decision: foundry-agent-runtime). Agents run in Container Apps
 // and call this deployment for inference only; no agent state, threads or procurement content live in Foundry.
-//   az deployment group create --subscription <id> --resource-group rg-procurement-foundry-synthetic \
+//   az deployment group create --subscription <id> --resource-group <foundry-resource-group> \
 //     --template-file infrastructure/foundry.bicep --parameters modelName=<model> modelVersion=<version> inferencePrincipals=[...]
 targetScope = 'resourceGroup'
 
