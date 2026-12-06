@@ -23,6 +23,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Fabric KPI reporting](fabric-kpi-reporting.md)
 - [eForms notice validation](eforms-notice-validation.md)
 - [Foundry inference](foundry-inference.md)
+- [Buyer clarification disclosure](buyer-clarification-disclosure.md) - conditional; human review, case authority and recipient eligibility need validation before non-synthetic use.
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)
 - [Negotiation policy](negotiation-policy.md)

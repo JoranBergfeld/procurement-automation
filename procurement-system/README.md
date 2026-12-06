@@ -525,24 +525,33 @@ runs and `POST` to the same endpoint with URL-encoded fields:
 | `apply` | `run_id` | Rechecks approval, pause, policy and the current disclosure/case-version gate before common distribution. |
 | `qualification` | `run_id`, `scenario_id` (`NEG-001` or `NEG-002`), `path` (`scripted` or `synthetic`), `contract_hash` (SHA-256) | Exports a #92 attempt through `qualificationAttemptFromRun`; correctness and qualitative outcome remain inconclusive. |
 
-Only the existing fictional officer identity can draft, review, decide or apply.
-Supplier agents can ask questions through the existing gateway but cannot approve
-buyer answers. Model context excludes supplier identity metadata, offers and
-internal limits. Question text is delimited untrusted data, never authority.
+An officer with an active, organisation-matched `clarify-case` assignment can
+draft, review, decide or apply. Synthetic assignments are still seeded
+automatically; institution-scoped assignment administration and an explicit
+synthetic seed profile remain open under #146. Supplier agents can ask questions
+through the existing gateway but cannot approve buyer answers. Model context
+excludes supplier identity metadata, offers and internal limits. Question text
+is delimited untrusted data, never authority.
 The runtime holds any negotiation or price/value-change action this agent
 proposes, because none is in its permission set. No agent output changes an
 offer or case limits. Negotiation is a separate task of the Buyer agent,
 described [below](#synthetic-negotiation-policy-and-permitted-negotiation-for-tickets-56-88-and-94).
 
-The existing synthetic disclosure allowlist is deliberately retained: only
-the reviewed delivery-window answer can be distributed. That existing reviewed
-text also constrains the model's output schema; it is product grounding, not
-an oracle supplied to the model. Unsupported questions,
-invented answers, private disclosures, schema violations and mismatched
-question/version references fail closed. This is model-driven drafting behind
-a deterministic disclosure gate, not a general confidentiality classifier.
-Publication records the human actor, `agent-run:<id>` approval basis, recipients
-and applicable policy/case versions.
+Before drafting or manual publication, the officer records the exact reviewed
+common text with `POST /cases/{case}/clarification-clearances`: supply
+`question_id`, `case_limits_version`, `clarification` and `confirm_review=yes`.
+The optional `operation` is `approve` (default) or `revoke`; a later review
+supersedes the previous review for that question and version. The agent may
+propose only the current reviewed text and its output still requires separate
+human approval. Publication rechecks the assignment, review, current published
+version and applicable policy, and records the review ID, human actor,
+`agent-run:<id>` approval basis, recipients and policy/case versions.
+
+The review is a human assertion, not a confidentiality classifier or legal
+clearance. The same officer may review and approve; the
+[disclosure assumptions](../docs/assumptions/buyer-clarification-disclosure.md)
+require validation before non-synthetic use. Unknown questions, unreviewed or
+changed text, stale versions and unavailable policies fail closed.
 
 `tests/agent-runtime/buyer-clarification.test.mjs` injects a fake
 `InferenceClient` and exercises the runtime and officer HTTP handler, with
@@ -583,17 +592,13 @@ and `/gateway/cases/{case}/clarifications` endpoints. The clarification
 resource is read-only; supplier agents ask questions through
 `POST /gateway/v1/cases/{case}/questions` but cannot submit or approve answers.
 
-This is deliberately a **narrow synthetic fixture**, not general-purpose
-disclosure approval: only the fixed delivery-window question and answer in
-`synthetic-fixed-clarification-v1` can be distributed, in response to a
-question beginning with that wording. The officer must
-explicitly select that text and cite the current published case-limit version.
-All other proposed text, stale versions and unavailable questions are blocked
-and escalated without exposing their contents to other suppliers. Original
-questions, proposed disclosures, recipients, actors and policy/case versions
-are retained in case-scoped mock audit at `/audit/clarifications/{case}`.
-The fixed fixture is not legal authority, a confidentiality classifier, or an
-approval workflow suitable for real procurement.
+The same case-scoped reviewed-text gate applies to manual publication.
+Unreviewed text, stale versions and unavailable questions are blocked and
+escalated without exposing their contents to other suppliers. Original
+questions, reviews, proposed disclosures, recipients, actors and policy/case
+versions are retained in case-scoped mock audit at
+`/audit/clarifications/{case}`. This is not an approval workflow suitable for
+real procurement.
 
 The clarification tests use local synthetic identities, SQLite and the
 project-owned gateway stub, not Azure or live X-Road. The mock audit is not

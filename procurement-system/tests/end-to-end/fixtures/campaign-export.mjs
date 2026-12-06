@@ -53,7 +53,9 @@ export function workspaceImage(directory, name, fill) {
     },
     applied(runId, by, at) { run("INSERT INTO agent_run_applications VALUES (?, ?, ?)", runId, by, at); },
     clarification(tender, id, at, recipients) {
-      run(`INSERT INTO common_clarifications VALUES (?, ?, 'Q1', 'Synthetic answer', 'officer-case-001', ?, 'case-limits-v1', 'p1', 'synthetic', NULL, NULL)`, id, tender, at);
+      run(`INSERT INTO common_clarifications
+        (id, case_reference, question_id, text, actor, created_at, case_limits_version, policy_version, policy_source, policy_effective_from, approval_basis)
+        VALUES (?, ?, 'Q1', 'Synthetic answer', 'officer-case-001', ?, 'case-limits-v1', 'p1', 'synthetic', NULL, NULL)`, id, tender, at);
       for (const organisation of recipients) run("INSERT INTO clarification_recipients VALUES (?, ?)", id, organisation);
     },
     escalation(reference, id, kind, status, mandatory, at) {

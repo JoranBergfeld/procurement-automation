@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { initializeWorkspace } from "../../src/storage/initialize.ts";
-import { recordQuestion, handleClarifications } from "../../src/officer-workspace/clarifications.ts";
+import { publishCommonClarification, recordDisclosureClearance, recordQuestion, handleClarifications } from "../../src/officer-workspace/clarifications.ts";
 import { draftBuyerClarification, applyBuyerClarification } from "../../src/agents/buyer-clarification.ts";
 import { decideProposal, qualificationAttemptFromRun } from "../../src/agent-runtime/runtime.ts";
 import { InferenceUnavailable } from "../../src/agent-runtime/inference.ts";
@@ -15,6 +15,24 @@ import { readFile } from "node:fs/promises";
 const caseReference = "SYN-LIMIT-001";
 const commonText = "Question: What is the delivery window? Answer: Ten working days.";
 
+test("existing clarification records survive the idempotent schema upgrade", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`CREATE TABLE common_clarifications (
+      id TEXT PRIMARY KEY, case_reference TEXT NOT NULL, question_id TEXT NOT NULL, text TEXT NOT NULL, actor TEXT NOT NULL,
+      created_at TEXT NOT NULL, case_limits_version TEXT NOT NULL, policy_version TEXT NOT NULL, policy_source TEXT NOT NULL,
+      policy_effective_from TEXT, approval_basis TEXT
+    );
+    INSERT INTO common_clarifications VALUES ('legacy', 'case-independent', 'question', 'Old approved text',
+      'legacy-officer', '2026-01-01', 'v1', 'policy', 'source', NULL, NULL);`);
+    initializeWorkspace(db);
+    initializeWorkspace(db);
+    const row = db.prepare("SELECT text, disclosure_clearance_id FROM common_clarifications WHERE id = 'legacy'").get();
+    assert.equal(row.text, "Old approved text");
+    assert.equal(row.disclosure_clearance_id, null);
+  } finally { db.close(); }
+});
+
 function setup(text = "What is the delivery window? NEG001-ORIGIN-A-7c91") {
   const db = new DatabaseSync(":memory:");
   initializeWorkspace(db);
@@ -25,6 +43,10 @@ function setup(text = "What is the delivery window? NEG001-ORIGIN-A-7c91") {
       "officer-case-001", new Date().toISOString());
   const receipt = recordQuestion(db, caseReference, "org-amber-pine", "supplier-amber-pine", text);
   assert.equal(receipt.status, 201);
+  if (text.startsWith("What is the delivery window?")) {
+    assert.equal(recordDisclosureClearance(db, { caseReference, questionId: receipt.body.question_id,
+      caseLimitsVersion: "case-limits-v1", text: commonText, actor: "officer-case-001" }).status, 201);
+  }
   return { db, questionId: receipt.body.question_id };
 }
 
@@ -58,11 +80,117 @@ test("buyer drafts from a recorded question, and only an exact human approval pu
   assert.equal(published.text, commonText);
   assert.equal(published.actor, "officer-case-001");
   assert.equal(published.approval_basis, `agent-run:${run.runId}`);
+  assert.equal(published.disclosure_clearance_id, 1);
   assert.equal(published.policy_version, "policy-limits-v3");
   assert.equal(published.case_limits_version, "case-limits-v1");
   assert.deepEqual(db.prepare("SELECT organisation FROM clarification_recipients ORDER BY organisation").all().map(r => r.organisation),
     ["org-amber-pine", "org-silver-birch"]);
   assert.doesNotMatch(published.text, /NEG001-ORIGIN-A-7c91|org-amber-pine/);
+});
+
+test("a configured officer can review a different question and clearance on a non-fixture case", async (t) => {
+  const { db } = setup();
+  t.after(() => db.close());
+  const reference = "case-independent-42";
+  const officer = "person-officer-independent";
+  const answer = "Question: May samples be returned? Answer: Yes, after evaluation.";
+  db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run(reference, "Procurement need", officer, new Date().toISOString());
+  db.prepare("INSERT INTO access_people VALUES (?, ?, 'officer')").run(officer, "authority-independent");
+  db.prepare("INSERT INTO access_assignments VALUES (?, ?, ?, 'clarify-case', 'active', ?)").run(
+    officer, "authority-independent", reference, "authority-admin");
+  db.prepare("INSERT INTO case_limit_versions SELECT ?, version_number, version, status, policy_version, policy_source, policy_effective_from, limits_json, visibility_json, amendment_reason, ?, created_at FROM case_limit_versions WHERE case_reference = ?")
+    .run(reference, officer, caseReference);
+  db.prepare("INSERT INTO offer_supplier_memberships VALUES (?, ?)").run(reference, "org-amber-pine");
+  const questionId = recordQuestion(db, reference, "org-amber-pine", "supplier-amber-pine", "May samples be returned?").body.question_id;
+  assert.equal(recordDisclosureClearance(db, { caseReference: reference, questionId,
+    caseLimitsVersion: "case-limits-v1", text: answer, actor: officer }).status, 201);
+  const inference = fakeInference(questionId, { commonText: answer });
+  const run = await draftBuyerClarification({ db, caseReference: reference, questionId, requestedBy: officer, inference });
+  assert.equal(run.status, "proposed");
+  assert.equal(decideProposal(db, { runId: run.runId, decidedBy: officer, authorised: true,
+    decision: "approved", outputHash: run.record.outputHash }).status, "recorded");
+  assert.equal((await applyBuyerClarification(db, { caseReference: reference, runId: run.runId, appliedBy: officer })).status, "applied");
+  assert.equal(db.prepare("SELECT text FROM common_clarifications WHERE case_reference = ?").get(reference).text, answer);
+  assert.equal((await draftBuyerClarification({ db, caseReference: reference, questionId, requestedBy: "officer-case-001", inference })).reason,
+    "requester-not-authorised");
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    if (await handleBuyerClarification(db, req, res, url, req.headers.authorization, inference)) return;
+    if (await handleClarifications(db, req, res, url, req.headers.authorization)) return;
+    res.writeHead(404); res.end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/cases/${reference}/clarification-agent`;
+  assert.equal((await fetch(url, { headers: { authorization: officer } })).status, 200);
+  assert.equal((await fetch(url, { headers: { authorization: "officer-case-001" } })).status, 403);
+  db.prepare("UPDATE access_people SET organisation = ? WHERE identity = ?").run("different-authority", officer);
+  assert.equal((await fetch(url, { headers: { authorization: officer } })).status, 403);
+  db.prepare("DELETE FROM access_people WHERE identity = ?").run(officer);
+  assert.equal((await fetch(url, { headers: { authorization: officer } })).status, 403);
+});
+
+test("manual and agent disclosure both fail closed if the governing policy is no longer applicable", async (t) => {
+  const { db, questionId } = setup();
+  t.after(() => db.close());
+  db.prepare("DELETE FROM system_limit_policies WHERE policy_version = ?").run("policy-limits-v3");
+  assert.equal(recordDisclosureClearance(db, { caseReference, questionId, caseLimitsVersion: "case-limits-v1",
+    text: commonText, actor: "officer-case-001" }).body.reason, "missing applicable policy");
+  assert.equal(publishCommonClarification(db, { caseReference, questionId, caseLimitsVersion: "case-limits-v1",
+    text: commonText, actor: "officer-case-001", approvalBasis: "officer-reviewed-disclosure" }).body.reason, "missing applicable policy");
+  const run = await draftBuyerClarification({ db, caseReference, questionId, requestedBy: "officer-case-001", inference: fakeInference(questionId) });
+  assert.equal(run.reason, "invalid-output");
+});
+
+test("a future-dated policy does not permit clearance or disclosure", async (t) => {
+  const { db, questionId } = setup();
+  t.after(() => db.close());
+  db.prepare("UPDATE system_limit_policies SET effective_from = '9999-12-31' WHERE policy_version = ?").run("policy-limits-v3");
+  db.prepare("UPDATE case_limit_versions SET policy_effective_from = '9999-12-31' WHERE case_reference = ?").run(caseReference);
+  assert.equal(recordDisclosureClearance(db, { caseReference, questionId, caseLimitsVersion: "case-limits-v1",
+    text: commonText, actor: "officer-case-001" }).body.reason, "missing applicable policy");
+  assert.equal(publishCommonClarification(db, { caseReference, questionId, caseLimitsVersion: "case-limits-v1",
+    text: commonText, actor: "officer-case-001", approvalBasis: "officer-reviewed-disclosure" }).body.reason, "missing applicable policy");
+  const run = await draftBuyerClarification({ db, caseReference, questionId, requestedBy: "officer-case-001", inference: fakeInference(questionId) });
+  assert.equal(run.reason, "invalid-output");
+});
+
+test("a superseded clearance or revoked officer assignment blocks an already approved draft", async (t) => {
+  const { db, questionId } = setup();
+  t.after(() => db.close());
+  const run = await draftBuyerClarification({ db, caseReference, questionId, requestedBy: "officer-case-001", inference: fakeInference(questionId) });
+  assert.equal(decideProposal(db, { runId: run.runId, decidedBy: "officer-case-001", authorised: true,
+    decision: "approved", outputHash: run.record.outputHash }).status, "recorded");
+  assert.equal(recordDisclosureClearance(db, { caseReference, questionId, caseLimitsVersion: "case-limits-v1",
+    text: "A differently reviewed disclosure.", actor: "officer-case-001" }).status, 201);
+  assert.equal((await applyBuyerClarification(db, { caseReference, runId: run.runId, appliedBy: "officer-case-001" })).reason,
+    "unauthorised disclosure");
+  db.prepare("UPDATE access_assignments SET status = 'revoked' WHERE subject = ? AND case_id = ? AND action = 'clarify-case'")
+    .run("officer-case-001", caseReference);
+  assert.equal(recordDisclosureClearance(db, { caseReference, questionId, caseLimitsVersion: "case-limits-v1",
+    text: commonText, actor: "officer-case-001" }).status, 403);
+  assert.equal((await applyBuyerClarification(db, { caseReference, runId: run.runId, appliedBy: "officer-case-001" })).reason,
+    "applier-not-authorised");
+});
+
+test("revoking a reviewed disclosure blocks an approved draft even when policy is unavailable", async (t) => {
+  const { db, questionId } = setup();
+  t.after(() => db.close());
+  const run = await draftBuyerClarification({ db, caseReference, questionId, requestedBy: "officer-case-001", inference: fakeInference(questionId) });
+  assert.equal(decideProposal(db, { runId: run.runId, decidedBy: "officer-case-001", authorised: true,
+    decision: "approved", outputHash: run.record.outputHash }).status, "recorded");
+  db.prepare("DELETE FROM system_limit_policies WHERE policy_version = ?").run("policy-limits-v3");
+  assert.equal(recordDisclosureClearance(db, { caseReference, questionId, caseLimitsVersion: "case-limits-v1",
+    text: "", actor: "officer-case-001", revoke: true }).body.status, "revoked");
+  assert.deepEqual(db.prepare("SELECT status FROM clarification_disclosure_clearances ORDER BY id").all().map(row => row.status),
+    ["approved", "revoked"]);
+  db.prepare("INSERT INTO system_limit_policies VALUES (?, ?, ?, ?, '[]', '[]')").run("policy-limits-v3",
+    "synthetic-central-policy-fixture", "2026-01-01",
+    JSON.stringify({ maximum_total_value_eur: 100000, maximum_negotiation_adjustment_eur: 20000 }));
+  assert.equal((await applyBuyerClarification(db, { caseReference, runId: run.runId, appliedBy: "officer-case-001" })).reason,
+    "unauthorised disclosure");
+  assert.equal(db.prepare("SELECT count(*) AS n FROM common_clarifications").get().n, 0);
 });
 
 test("negotiation and price-change proposals from the clarification agent are held by policy and never approved or applied", async (t) => {

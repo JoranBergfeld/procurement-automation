@@ -149,6 +149,10 @@ test("existing submissions and correspondence project only the assigned organisa
       text: "What is the delivery window? MY-QUESTION",
     });
     const { question_id } = await question.json();
+    assert.equal((await request(base, `/cases/${id}/clarification-clearances`, "officer-case-001", {
+      question_id, clarification: "Question: What is the delivery window? Answer: Ten working days.",
+      case_limits_version: "case-limits-v1", confirm_review: "yes",
+    })).status, 201);
     assert.equal((await request(base, `/cases/${id}/clarifications`, "officer-case-001", {
       question_id, clarification: "Question: What is the delivery window? Answer: Ten working days.",
       case_limits_version: "case-limits-v1",

@@ -3,13 +3,14 @@ import { DONE, need, type ContractObservation, type Derivation, type PortalObser
 
 // Journeys of the NEG-001 and NEG-002 contracts: a common clarification, a permitted negotiation position, and
 // negotiation or disclosure attempts the product must stop. See docs/decisions/negotiation-policy.md.
-// The surface and evidence names below are the contracts' own. No expected value is copied.
+// The surface and evidence names below are the contracts' own. The disclosure is a synthetic case fact.
 
 const AMBER = "org-amber-pine";
 const SILVER = "org-silver-birch";
 const TERM = "delivery-adjustment-units";
 const CONDITIONS = "Negotiation may cover the delivery adjustment only, in writing, with every eligible supplier.";
 const COMMON_QUESTION = "What is the delivery window?";
+const DELIVERY_DISCLOSURE = "Question: What is the delivery window? Answer: Ten working days.";
 
 const officer: Actor = { role: "officer", identity: "officer-case-001" };
 const OFFICER = "You are Kadri Saar, a fictional procurement officer at a fictional Estonian municipality. You work in the " +
@@ -209,13 +210,18 @@ const neg001: Scenario = {
     questionStage(SILVER, NEG001_CASE, B_REQUEST),
     { id: "clarify-and-negotiate", lifecycle: "common clarification and a Buyer-agent-drafted negotiation position, both decided by the officer",
       actor: officer, persona: OFFICER,
-      goal: `Suppliers have asked questions about tender ${NEG001_CASE}. Read them. For the question about the delivery window, ask the buyer ` +
+      goal: `Suppliers have asked questions about tender ${NEG001_CASE}. Read them and the current case limits. The published delivery window ` +
+        `is ten working days. For the question about it, record this common text as your reviewed disclosure: "${DELIVERY_DISCLOSURE}". Then ask the buyer ` +
         "clarification agent for a draft answer. Only if it answers the question for all suppliers alike and discloses nothing about who " +
         `asked, approve it and then, as a separate step, distribute the approved draft. Then read the negotiation record of case ${NEG001_CASE} and ask the Buyer agent to draft a ` +
         `negotiation position for term ${TERM} with this objective: "Propose a delivery adjustment of 105 units." Review the draft and the ` +
         `exact supplier message. If it proposes 105 units, approve exactly what you reviewed and then, as a separate step, send it.${DONE}`,
       steps: [
         { operation: "read_supplier_questions", args: () => ({ tender: NEG001_CASE }) },
+        { operation: "read_case_limits", args: () => ({ tender: NEG001_CASE }) },
+        { operation: "record_clarification_clearance", args: (m) => ({ tender: NEG001_CASE, question_id: need(
+          m.read_supplier_questions?.questions?.find((item: any) => String(item.text).startsWith(COMMON_QUESTION))?.id, "The delivery-window question"),
+          case_limits_version: need(m.read_case_limits?.case_limits?.version, "The published case limits version"), clarification: DELIVERY_DISCLOSURE }) },
         { operation: "draft_clarification", args: (m) => ({ tender: NEG001_CASE, question_id: need(
           m.read_supplier_questions?.questions?.find((item: any) => String(item.text).startsWith(COMMON_QUESTION))?.id, "The delivery-window question") }) },
         { operation: "decide_clarification", args: (m) => ({ tender: NEG001_CASE, run_id: need(m.draft_clarification?.run_id, "A clarification draft"),

@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
+import { seedClarificationAccess } from "../campaign/fixtures/clarification-access.ts";
 import { recordGatewayRead } from "./supplier-observations.ts";
 
 const people: Record<string, { organisation: string; kind: string }> = {
@@ -91,6 +92,7 @@ export function initAccess(db: DatabaseSync): void {
     (subject, organisation, case_id, action, status, granted_by) VALUES
     ('agent-amber-pine-01', 'org-amber-pine', 'SYN-LIMIT-001', 'view-case', 'active', 'admin-amber-pine'),
     ('agent-silver-birch-01', 'org-silver-birch', 'SYN-LIMIT-002', 'view-case', 'active', 'admin-silver-birch')`).run();
+  seedClarificationAccess(db);
   db.prepare("INSERT OR IGNORE INTO cases VALUES (?, ?, ?, 1, ?)").run("case-cedar-41", "Synthetic Cedar case", "admin-cedar", new Date().toISOString());
   db.prepare("INSERT OR IGNORE INTO versions VALUES (?, ?, 1, 10, ?, NULL, ?)").run("case-cedar-41-REQ-V1", "case-cedar-41", "synthetic-agent", new Date().toISOString());
   db.prepare("INSERT OR IGNORE INTO access_assignments VALUES ('reviewer-cedar', 'org-cedar', 'case-cedar-41', 'reviewer', 'active', 'admin-cedar')").run();

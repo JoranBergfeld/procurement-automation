@@ -1,13 +1,36 @@
 # Buyer clarification agent
 
-**Status:** Synthetic implementation decision, 2026-12-05, for clarification.
-Its "negotiation stays off" scope was replaced later the same day by the
-[negotiation policy decision](negotiation-policy.md): a separate Buyer agent
-task may now draft a policy-gated negotiation position. The clarification
-behaviour below is unchanged. General disclosure policy and agent
-qualification remain open.
+**Status:** Partial synthetic implementation for
+[#146](https://github.com/JoranBergfeld/procurement-automation/issues/146),
+pending owner ratification. General disclosure policy, authorization
+administration and agent qualification remain open. The earlier "negotiation
+stays off" scope was replaced by the
+[negotiation policy decision](negotiation-policy.md).
 
-## Context and decision
+## Delegated interim decision for #146
+
+Remove the fixed answer from the agent schema and the publication gate. An
+assigned officer may explicitly record the exact common text they have
+reviewed for one question and published case-limits version. The agent may
+propose that text only; its proposal still requires an officer's approval of
+the exact output hash. Publication checks the current case version, applicable
+system policy, current case assignment and latest reviewed text again. A new
+review supersedes the earlier text for that question and version. Manual
+review can also be explicitly revoked without recording replacement text.
+Manual publication requires the same reviewed text, and the publication
+record links to the review record.
+
+This is deliberately conservative: the model cannot publish arbitrary
+model-written text, and a reviewed text is a human assertion, not an automated
+confidentiality classifier, legal clearance or an independently approved
+policy. The reviewer and the draft approver may be the same officer. The
+[supporting assumptions](../assumptions/buyer-clarification-disclosure.md)
+require validation before non-synthetic use. Existing synthetic case-role
+assignments are still loaded with other fixture data; administrable
+institution-scoped case assignments and an explicit synthetic seed profile
+remain work under #146. This change does not complete that issue.
+
+## Earlier context and decision
 
 The delegated implementation for [#94](https://github.com/JoranBergfeld/procurement-automation/issues/94)
 under [#57](https://github.com/JoranBergfeld/procurement-automation/issues/57)
@@ -29,22 +52,21 @@ inference runtime to propose common answers, not to negotiate.
   checks the question, current published case version and the existing
   deterministic disclosure gate, then distributes identical text to all
   eligible organisations and retains provenance.
-- The existing delivery-window disclosure allowlist remains intact. The
-  model drafts the supported synthetic answer; it cannot invent an answer
-  for another question or make a supplier-specific disclosure. This is a
-  limited demonstration, not authority to publish arbitrary model-written text.
-  The existing reviewed text constrains the output schema as well as the
-  publication gate; it is not taken from the scenario oracle.
+- At the time of this earlier decision, a fixed delivery-window disclosure
+  constrained both the schema and the publication gate. The interim #146
+  decision above replaces that fixture-specific gate with case-scoped reviewed
+  text; it does not authorize an arbitrary model-written disclosure.
 - #92 attempts use `qualificationAttemptFromRun`. An exported attempt records
   run evidence but does not assert independently evaluated correctness,
   independent completion, priced cost or qualification.
 
 ## Consequences and gaps
 
-The supported delivery-window fixture has a model-driven drafting path and
-human decision boundary. Other questions need a separately approved disclosure
-policy and grounding before this agent can publish answers. The reviewed fixture
-is not legal clearance or a production confidentiality classifier.
+Questions other than the original delivery-window example now have the same
+reviewed-text and human-approval path, provided the case is configured.
+Whether that process and its grounding are sufficient for any production use
+is unverified. It is not legal clearance or a production confidentiality
+classifier.
 
 The NEG-001/002 contracts were unapproved drafts when this was written and
 have since received approval assertions. NEG-001 expects a permitted
