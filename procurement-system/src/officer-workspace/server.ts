@@ -31,7 +31,7 @@ import { evidenceDeliveryIdentities, handleEvidenceDelivery } from "./evidence-d
 import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
 import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
 import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase } from "./business-case.ts";
-import { handleWorkspace, officerError } from "./workspace.ts";
+import { handleWorkspace, officerError, outcomeCookie } from "./workspace.ts";
 import { handleQualification } from "./qualification.ts";
 import { guardRequest, resolveRuntimeMode } from "./runtime-guard.ts";
 import { NOTICE_DISCLAIMER, noticeContexts, noticeDescription, noticeKnownGaps, validateNotice, type NoticeValidation } from "./notice-validation.ts";
@@ -619,7 +619,8 @@ async function handle(
       if (result === "denied") return workspace ? officerError(req, res, 403, reference) : send(res, 403, page("Denied", "No permission to approve requirements."));
       if (result === "conflict") return workspace ? officerError(req, res, 409, reference, submitted !== version.id ? "changed" : "alreadyApproved") : send(res, 409, page("Conflict", "Review the current unapproved version."));
     }
-    res.writeHead(303, { location: workspace ? `/workspace/officer/${reference}?outcome=${action[2] === "edit" ? "saved" : "approved"}` : `/cases/${reference}` });
+    res.writeHead(303, workspace ? { location: `/workspace/officer/${reference}`, "set-cookie": outcomeCookie(action[2] === "edit" ? "saved" : "approved") }
+      : { location: `/cases/${reference}` });
     res.end();
     return;
   }

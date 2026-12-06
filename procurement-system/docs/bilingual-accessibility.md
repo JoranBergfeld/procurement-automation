@@ -49,7 +49,7 @@ A model-driven run takes the campaign's model settings: `CAMPAIGN_MODEL_ENDPOINT
 
 What is kept, under the evidence directory:
 
-* `<mode>/journey.json`: every key pressed, the control that received focus at each stop, every page with its check results, the refusals met, the audit records read and, for a model, what it said and reported; plus one screen per page.
+* `campaigns/UIJOURNEYS/journeys/<mode>/journey.json`: every key pressed, the control that received focus at each stop, every page with its check results, the refusals met, the audit records read and, for a model, what it said and reported; plus one screen per page.
 * `campaigns/UIJOURNEYS/tenders/<contract>/<mode>/oracle-observations.json` and `run-record.json`: the observations keyed by each contract check's own surface and evidence name, in the layout the oracle's campaign step reads. Each boolean the observer works out is declared a projection; the captured screens and the barrier record are passed as fields for a qualitative judge. Expected values are never written. Evidence is write-once: use a new directory for each run.
 
 In the pipeline, `.github/workflows/workspace-accessibility-journey.yml` runs the scripted journeys in the Chrome preinstalled on the GitHub-hosted Ubuntu runner with the browser mandatory, runs the oracle step, and uploads the evidence as `bilingual-journey-<commit>-<attempt>` (kept 30 days). It has no cloud identity, so it records the model-driven mode as not run.
@@ -85,16 +85,18 @@ No contract is reported as passed.
 3. Someone who entered in the wrong role had no keyboard way back to the start. Every role's navigation now includes it.
 4. The officer's list offered cases the workspace could not open (they led to "Not found").
 5. After a refused save or approval the only way on was a link reading "Back to workspace". It now reads "Open the current version" / "Ava kehtiv versioon".
+6. Changing language took two steps: change a drop-down list, then move to a separate button and press it. In three real runs the model-driven participant did not complete this and went on in Estonian. Each language now has its own button, named in that language, with the current one marked.
+7. A refused requirements action named three possible reasons at once. It now names the one that applies: changed in the meantime, published and locked, or already approved.
+8. After approving, signing or submitting, keyboard focus was left at the start of the page. A page reached straight after a successful action now puts focus on its outcome; the test checks this in all four journeys.
 
-Defects 2 to 5 were met by the model-driven participant; the scripted participant, which knows which label to look for, walked past all of them.
+Defects 2 to 6 were met by the model-driven participant; the scripted participant, which knows which label to look for, walked past all of them. Defects 6 to 8 were fixed by coordinator decision after the run of record above, so that run does not show them fixed.
 
 ## Observed barriers that remain
 
 | Role / language / fixture | Step and observation | Impact and status |
 |---|---|---|
-| Officer and supplier, English journeys | Changing language takes two steps: change the drop-down list, then move to and press "Muuda keelt". In three real runs the model-driven participant did not complete this and went on in Estonian. The scripted participant completes it. | A participant who does not read Estonian may not reach the English interface. Non-serious barrier, open. Two plain buttons, one per language, would make it one step. |
-| Officer, English, `CASE-002-SYNTHETIC` | After a refused approval the model-driven participant stopped, although the page offered "Ava kehtiv versioon". In the Estonian journey the same refusal was recovered from. | Recovery from a refusal is not reliably understood. The refusal text names three possible reasons at once. Non-serious barrier, open. |
-| Officer and supplier, ET/EN, all four fixtures | After approving, signing or submitting, the page reloads with the outcome in a status message, but keyboard focus is at the start of the page (`focus_on_load` in the evidence). | A screen-reader or keyboard user must find the outcome again. Whether it is announced was not tested with assistive technology. Non-serious barrier, open. |
+| Officer, English, `CASE-002-SYNTHETIC` | In the run of record the model-driven participant stopped after a refused approval, although the page offered a way on. In the Estonian journey the same refusal was recovered from. The refusal text has since been made specific; whether that is enough has not been observed again. | Recovery from a refusal is not reliably understood. Non-serious barrier, open. |
+| Officer and supplier, ET/EN, all four fixtures | Focus now lands on the outcome after a successful action, but whether a screen reader announces it was not tested with assistive technology. | Unverified. Open. |
 | Officer, ET/EN, both cases | On the refusal page the reason is the page title and main heading, and a link follows, but nothing moves focus to the reason (read from the page markup). | Recovery depends on reading from the top. Non-serious potential barrier, open. |
 | Officer and supplier, ET/EN, all | The page title does not change when a case becomes approved or an offer becomes signed or submitted; supplier offer pages share one title without the tender or version. | Pages are harder to tell apart in history and by title announcement. Non-serious barrier, open. |
 | Officer, ET/EN | The quantity field relies on the browser's own validation message, whose language follows the browser, not the workspace. | An Estonian workspace can show an English validation message. Non-serious barrier, open. |

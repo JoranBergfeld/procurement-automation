@@ -196,7 +196,9 @@ export async function runJourneys({
   campaignId = process.env.CAMPAIGN_ID ?? "UIJOURNEYS",
 }) {
   const screens = new Map();
-  const dir = evidenceDir ? resolve(evidenceDir, mode) : null;
+  // The raw trace and screens sit inside this campaign's own folder, so nothing else in a shared evidence tree is touched.
+  const materialPath = `campaigns/${campaignId}/journeys/${mode}`;
+  const dir = evidenceDir ? resolve(evidenceDir, materialPath) : null;
   if (dir) mkdirSync(dir, { recursive: true });
   const findings = [];
   const evidence = {
@@ -407,7 +409,7 @@ export async function runJourneys({
   evidence.finished_at = now();
   const journeyFile = JSON.stringify({ ...evidence, observation_files: undefined }, null, 2) + "\n";
   if (dir) writeFileSync(resolve(dir, "journey.json"), journeyFile);
-  const source = { identity: "browser-observer", path: `${mode}/journey.json`, http_status: null, response_sha256: sha256(journeyFile) };
+  const source = { identity: "browser-observer", path: `${materialPath}/journey.json`, http_status: null, response_sha256: sha256(journeyFile) };
   const definitions = journeys();
   for (const { role, ids } of CONTRACTS) {
     const both = evidence.journeys.filter((j) => j.role === role);

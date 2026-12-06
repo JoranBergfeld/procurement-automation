@@ -27,10 +27,14 @@ stated. None of these is a compliance determination.
    worth looking at; where it succeeds, that does not show a person would. One repetition per journey was
    run; nothing statistical is claimed. The served model's identity is whatever the provider reports and
    is not verified.
-8. **Synthetic page text may leave the EU data zone in a model-driven run.** The persona deployment used on
-   2026-12-05 is `GlobalStandard`. This is assumed acceptable only because every page holds fictional
-   data. It would not be acceptable for real procurement content, and the
+8. **Synthetic page text left the EU data zone in the first model-driven runs.** The persona deployment
+   used on 2026-12-05 and 2026-12-06 was `GlobalStandard`. This was assumed acceptable only because every
+   page holds fictional data. It would not be acceptable for real procurement content. By coordinator
+   decision later runs use the EU Data Zone deployment, and the
    [region and data boundary decision](../decisions/azure-region-and-data-boundary.md) is unchanged.
+9. **The new interface wording is unreviewed.** The refusal reasons, the "open the current version" link
+   and the Estonian task texts given to model-driven participants were written without a language review,
+   like the rest of the interface wording.
 ## Impact if false
 
 If emulated zoom or headless input differs from real use, a person may meet a barrier the checks passed

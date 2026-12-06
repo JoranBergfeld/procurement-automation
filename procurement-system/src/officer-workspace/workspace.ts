@@ -85,10 +85,14 @@ async function form(req: IncomingMessage): Promise<URLSearchParams> {
 }
 
 // A page reached straight after a successful action puts keyboard focus on its outcome, so the outcome is where a
-// keyboard or screen-reader user starts. An ordinary visit leaves focus alone.
+// keyboard or screen-reader user starts. The redirect carries a one-time marker that the next page uses up, so the
+// address stays the same and an ordinary visit or a refresh leaves focus alone.
 const FOCUSED = ' tabindex="-1" autofocus';
-function focusOutcome(url: URL, ...outcomes: string[]): string {
-  return outcomes.includes(url.searchParams.get("outcome") ?? "") ? FOCUSED : "";
+const OUTCOME = /(?:^|;\s*)workspace_outcome=([a-z]+)/;
+/** The cookie that tells the next workspace page which successful action it follows. */
+export const outcomeCookie = (outcome: "saved" | "approved" | "signed") => `workspace_outcome=${outcome}; SameSite=Strict; Path=/; Max-Age=60`;
+function focusOutcome(req: IncomingMessage, ...outcomes: string[]): string {
+  return outcomes.includes(OUTCOME.exec(req.headers.cookie ?? "")?.[1] ?? "") ? FOCUSED : "";
 }
 
 function redirect(res: ServerResponse, path: string): void {
@@ -103,7 +107,8 @@ function page(req: IncomingMessage, res: ServerResponse, status: number, title: 
   const start = `<a href="/workspace">${t.welcome}</a>`;
   const nav = role === "officer" ? `<a href="/workspace/officer">${t.cases}</a>${start}`
     : role === "supplier" ? `<a href="/workspace/supplier">${t.supplier}</a>${start}` : start;
-  res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
+    ...(OUTCOME.test(req.headers.cookie ?? "") ? { "set-cookie": "workspace_outcome=; SameSite=Strict; Path=/; Max-Age=0" } : {}) });
   res.end(`<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <title>${escape(title)} — ${t.name}</title><style>
     *{box-sizing:border-box}body{margin:0;color:#172e44;background:#f2f5f8;font:1rem/1.5 system-ui,sans-serif}
@@ -200,7 +205,7 @@ export async function handleWorkspace(
     const hidden = `<input type="hidden" name="workspace" value="1"><input type="hidden" name="version" value="${escape(version.id)}">`;
     page(req, res, 200, reference, `<p><a href="/workspace/officer">${t.back}</a></p><section class="card"><h2>${t.requirements}</h2>
       <p>${t.need}: ${escape(item.need)}</p><p>${t.version}: ${escape(version.id)}</p><p>${t.quantity}: ${escape(version.quantity)}</p>
-      <p role="status"${focusOutcome(url, "saved", "approved")}>${t.status}: ${approved ? t.approved : t.draft}</p>
+      <p role="status"${focusOutcome(req, "saved", "approved")}>${t.status}: ${approved ? t.approved : t.draft}</p>
       ${permissions.edit ? `<form method="post" action="/cases/${reference}/edit">${hidden}<label>${t.correct} <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label><button>${t.save}</button></form>` : ""}
       ${permissions.approve && !approved ? `<form method="post" action="/cases/${reference}/approve">${hidden}<button>${t.approve}</button></form>` : ""}</section>`, "officer"); return true;
   }
@@ -227,7 +232,7 @@ export async function handleWorkspace(
         page(req, res, 409, t.conflict, `<p><a href="${path}">${t.return}</a></p>`, "supplier", path); return true;
       }
       db.prepare("INSERT OR IGNORE INTO workspace_signatures VALUES (?, ?, ?, ?, ?, 'simulated', ?)").run(caseId, person.organisation, version, hash(offer), user, new Date().toISOString());
-      redirect(res, `${path}?outcome=signed`); return true;
+      res.writeHead(303, { location: path, "set-cookie": outcomeCookie("signed") }); res.end(); return true;
     }
     if (step === "/submit" && req.method === "POST") {
       const values = await form(req);
@@ -271,7 +276,7 @@ export async function handleWorkspace(
         <p>${t.cases}: ${escape(caseId)}</p><p>${t.version}: ${escape(version)}</p><p>${t.status}: ${offer.status === "draft" ? t.draft : offer.status === "accepted" ? t.accepted : escape(offer.status)}</p>
         <p>${t.content}: ${escape(offer.content)}</p><p>${t.amount}: ${escape(offer.amount_eur)} EUR</p><p><strong>${t.disclaimer}</strong></p>
         <p>${confirmation === "geo-secondary" ? t.confirmationNoticeGeo : confirmation === "single-region" ? t.confirmationNoticeSingle : t.confirmationNotice}</p>
-        ${signed ? `<p role="status"${focusOutcome(url, "signed")}>${t.signed}: ${escape(version)}</p>` : ""}
+        ${signed ? `<p role="status"${focusOutcome(req, "signed")}>${t.signed}: ${escape(version)}</p>` : ""}
         ${shown ? `<p role="status"${url.searchParams.has("action") ? FOCUSED : ""}>${t.submission}: ${outcome(shown)} — ${escape(shown.action_id)}</p>` : ""}
         ${attempts.length > 1 ? `<ul>${attempts.filter((a) => a !== shown).map((a) => `<li>${outcome(a)} — ${escape(a.action_id)}</li>`).join("")}</ul>` : ""}
         ${offer.status === "draft" && !signed && mayAct ? `<form method="post" action="${path}/sign"><input type="hidden" name="version" value="${escape(version)}"><input type="hidden" name="content_hash" value="${hash(offer)}"><button>${t.sign}</button></form>` : ""}

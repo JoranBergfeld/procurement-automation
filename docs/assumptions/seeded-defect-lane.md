@@ -20,7 +20,10 @@
    have no effect beyond that job.
 5. **Four seeded defects are representative enough to be worth reporting.** The denominator is small and
    chosen by the contract author. The count says nothing about defects that were not seeded.
-
+6. **A recorded view makes a missing canary meaningful.** The lane treats supplier B's access export as
+   evidence that nothing leaked only when the export records B's offer view. The export records whose
+   offers were returned, not their content, so it would show a cross-tenant return but could not itself
+   contain a leaked canary. The portal check remains the one that detects the seeded tenant defect.
 ## Impact if false
 
 If runners or environment protection do not behave as assumed, a seeded build is still never pushed by the

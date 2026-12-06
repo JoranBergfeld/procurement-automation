@@ -91,16 +91,32 @@ and entered the supplier role by address rather than by keyboard.
     the two-step language change and then stopped at a refusal or could not find its offer. Those runs are
     recorded as incomplete. The language chooser and the refusal text are listed as open barriers; the
     product was not changed further to suit one model.
+17. **Coordinator decisions of 2026-12-06, under the owner's delegation.** After the first report the
+    coordinating session decided, and this work implemented:
+    - *One control per language.* The two-step drop-down is replaced by one button per language, labelled
+      in that language, with the current one marked. Choosing a language is a single keyboard action.
+    - *One reason per refusal.* A refused requirements action now says which reason applies: changed in
+      the meantime, published and locked, or already approved.
+    - *Focus on the outcome.* A page reached straight after saving, approving, signing or submitting puts
+      keyboard focus on its outcome; an ordinary visit leaves focus alone.
+    - *Personas use the EU Data Zone deployment.* Model-driven participants run on the product's Foundry
+      deployment, not the `GlobalStandard` matched-journey deployment used for the first runs.
+      `run-journeys.mjs` takes the Foundry settings when no campaign model settings are given.
+    - *The journeys join the campaign's pipeline job.* They are to run in the campaign workflow's
+      `ci-local` job, which has an environment-bound identity with model access and the oracle's judge
+      settings, writing into the same evidence tree under `campaigns/UIJOURNEYS/`. The exact step is agreed
+      with the session that owns that workflow.
+    - *Language understanding stays a recorded gap.* `estonian-journey` and `english-journey` remain
+      unavailable until a competent human language reviewer assesses the wording.
 ## Consequences
 
 - A new accessibility violation on a visited page fails `npm test` wherever a browser is installed.
 - The UI-001 contracts report `inconclusive`, not `pass`, until a language reviewer assesses the wording. The qualitative rubrics are judged only when the oracle's second-model judge is configured; it was not configured for these runs.
-- Focus handling after a confirmation was left unchanged; see the open questions.
+- The redirect after a successful workspace action sets a one-time cookie that the next page uses to place focus and then clears. The address does not change, so a refresh does not move focus again.
 
 ## Open questions
 
-- After a confirmation the page reloads with focus at the start of the page. Whether to move focus to the
-  outcome, and how to do so without stealing focus on ordinary page loads, is undecided.
+- On a refusal page nothing moves keyboard focus to the reason; only successful outcomes receive focus.
 - The legacy `/`, `/cases`, `/access` and escalation pages remain English-only and outside these journeys.
 - Evidence is a 30-day workflow artifact from the same application, not independently protected.
 
