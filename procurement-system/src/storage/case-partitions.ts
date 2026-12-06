@@ -4,9 +4,9 @@ import {
   IncompleteCasePartition, UnknownCasePartition, casePartitionId, casePartitionOf, isCaseReference, registerCasePartition,
   releaseCasePartition, type CasePartitionEntry,
 } from "./case-partition-map.ts";
-import { SHARED_CASE_PARTITION, seedCasePartition, type CasePartitions } from "./case-workspaces.ts";
+import { SHARED_CASE_PARTITION, inspectPartition, seedCasePartition, type CasePartitions } from "./case-workspaces.ts";
 import {
-  SHARED_AUTHORIZATION_TABLES, authorizationCaseColumns, caseReferenceDataOf, insertCaseReferenceData,
+  SHARED_AUTHORIZATION_TABLES, SHARED_ONLY_IN_PARTITIONS, authorizationCaseColumns, caseReferenceDataOf, insertCaseReferenceData, markCasePartition,
 } from "./case-split.ts";
 import { ledgerRowIdsWhere } from "./ledger-store.ts";
 import { initializeWorkspace } from "./initialize.ts";
@@ -17,8 +17,11 @@ export {
   casePartitionOf, casePartitionsRequired, isCaseReference, listCasePartitions, requireCasePartitions, type CasePartitionEntry,
 } from "./case-partition-map.ts";
 
-/** Case partitions always start from the schema alone, never the synthetic fixture cases. */
-export const minimalCasePartition = (db: DatabaseSync) => initializeWorkspace(db, { fixtures: false });
+/** Case partitions always start from the schema alone, never the synthetic fixture cases, and are marked as such. */
+export const minimalCasePartition = (db: DatabaseSync) => {
+  initializeWorkspace(db, { fixtures: false });
+  markCasePartition(db);
+};
 
 export type CasePartitionCreation = "created" | "exists" | "unsplit-case" | "invalid";
 
@@ -93,6 +96,54 @@ export function casePartitionedCases(
     },
     release: releaseCasePartition,
   };
+}
+
+export type CaseAuthorizationAdoption = { case_reference: string; adopted: Record<string, number> };
+
+/**
+ * Copies a mapped case's agent assignment, workflow links and per-case permission grants from its partition into shared, where they are
+ * authoritative. A case split before these tables were shared-only kept them only in its partition, so agent runs for
+ * it stay refused until this runs. Safe to repeat. A shared row that differs from the partition row fails with
+ * `case-authorization-conflict` and adopts nothing. The partition copies remain and are never read.
+ */
+export async function adoptCaseAuthorization(
+  shared: WorkspaceStore, partitions: CasePartitions, reference: string,
+): Promise<CaseAuthorizationAdoption> {
+  const entry = await shared.run((root) => casePartitionOf(root, reference));
+  if (!entry || entry.status !== "active") throw new UnknownCasePartition();
+  const keys: Record<string, string[]> = {
+    case_agent_assignments: ["case_reference"], case_workflow_links: ["workflow_reference"],
+    workspace_case_permissions: ["identity", "case_reference", "permission"],
+  };
+  const found = await inspectPartition(partitions, entry.partition_id, (db) => Object.fromEntries(
+    SHARED_ONLY_IN_PARTITIONS.map((table) => [table,
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)
+        ? (db.prepare(`SELECT * FROM "${table}" WHERE "case_reference" = ?`).all(reference) as
+          Record<string, unknown>[]).map((row) => ({ ...row }))
+        : []])) as Record<string, Record<string, unknown>[]>);
+  const adopted = await shared.commit!((root) => {
+    const counts: Record<string, number> = {};
+    for (const [table, rows] of Object.entries(found)) {
+      counts[table] = 0;
+      const key = keys[table];
+      for (const row of rows) {
+        const names = Object.keys(row);
+        const existing = root.prepare(`SELECT * FROM "${table}" WHERE ${key.map((name) => `"${name}" = ?`).join(" AND ")}`)
+          .get(...key.map((name) => row[name] as string)) as Record<string, unknown> | undefined;
+        if (existing) {
+          if (names.some((name) => existing[name] !== row[name])) {
+            throw new Error(`case-authorization-conflict: ${table} ${key.map((name) => String(row[name])).join("/")} differs between shared and ${entry.partition_id}`);
+          }
+          continue;
+        }
+        root.prepare(`INSERT INTO "${table}" (${names.map((name) => `"${name}"`).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`)
+          .run(...(names.map((name) => row[name]) as (string | number | null)[]));
+        counts[table]++;
+      }
+    }
+    return counts;
+  });
+  return { case_reference: reference, adopted: adopted.output };
 }
 
 export type CaseAuthorizationShred = {

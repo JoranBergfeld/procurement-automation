@@ -11,10 +11,11 @@ const digest = "sha256:" + "a".repeat(64);
 const image = `crsynthetic.azurecr.io/procurement/officer-workspace@${digest}`;
 const subscriptionId = "00000000-0000-0000-0000-000000000000";
 
-function fakeAzure({ failVerification = {}, journeyStatus = "Succeeded", migrationStatus = "Succeeded", bootstrapStatus = "Succeeded", releaseImage = () => image } = {}) {
+function fakeAzure({ failVerification = {}, journeyStatus = "Succeeded", migrationStatus = "Succeeded", bootstrapStatus = "Succeeded", grantStatus = "Succeeded", releaseImage = () => image } = {}) {
   const calls = [];
   const deployments = [];
   let outputs = 0;
+  const starts = new Map();
   let tick = 0;
   const runner = async (command, args, env) => {
     calls.push([command, ...args].join(" "));
@@ -35,10 +36,14 @@ function fakeAzure({ failVerification = {}, journeyStatus = "Succeeded", migrati
       };
       return { exitCode: 0, stdout: JSON.stringify({ properties: { outputs: Object.fromEntries(Object.entries(values).map(([k, value]) => [k, { type: "String", value }])) } }), stderr: "" };
     }
-    if (command === "az" && args.includes("start")) return { exitCode: 0, stdout: JSON.stringify({ name: "exec-1" }), stderr: "" };
+    if (command === "az" && args.includes("start")) {
+      const job = args[args.indexOf("--name") + 1];
+      starts.set(job, (starts.get(job) ?? 0) + 1);
+      return { exitCode: 0, stdout: JSON.stringify({ name: "exec-1" }), stderr: "" };
+    }
     if (command === "az" && args.includes("execution")) {
       const job = args[args.indexOf("--name") + 1];
-      const status = job.endsWith("-migrate") ? migrationStatus : job.endsWith("-bootstrap") ? bootstrapStatus : job.startsWith("sql-") ? "Succeeded" : journeyStatus;
+      const status = job.endsWith("-migrate") ? migrationStatus : job.endsWith("-bootstrap") ? (starts.get(job) > 1 ? grantStatus : bootstrapStatus) : job.startsWith("sql-") ? "Succeeded" : journeyStatus;
       return { exitCode: 0, stdout: JSON.stringify({ properties: { status } }), stderr: "" };
     }
     return { exitCode: 0, stdout: "", stderr: "" };
@@ -84,7 +89,7 @@ test("promotion verifies both attestations before provisioning each environment,
   assert.deepEqual(records.map((r) => [r.environment, r.step, r.outcome]), ["test", "qualification", "prod-sim"].flatMap((environment) => [
     [environment, "attestation-verification", "verified"], [environment, "provision", "succeeded"],
     [environment, "provision", "succeeded"],
-    [environment, "storage-bootstrap", "Succeeded"], [environment, "schema-migration", "Succeeded"],
+    [environment, "storage-bootstrap", "Succeeded"], [environment, "schema-migration", "Succeeded"], [environment, "storage-grants", "Succeeded"],
     [environment, "provision", "succeeded"],
     [environment, "datastore-probe", "Succeeded"], [environment, "datastore-probe", "Succeeded"],
     [environment, "private-journey", "Succeeded"],
@@ -147,6 +152,8 @@ test("each stage migrates the schema, including its replication wait, before the
     const migrate = azure.calls.findIndex((c, i) => i > datastore && /job start --name sql-\d+-migrate /.test(c) && c.includes(`rg-${environment}-data `));
     const application = azure.calls.findIndex((c) => c.startsWith(dataDeploy(environment, "application")));
     const probe = azure.calls.findIndex((c, i) => i > application && /job start --name sql-\d+-probe-runtime /.test(c));
+    const regrant = azure.calls.findIndex((c, i) => i > migrate && /job start --name sql-\d+-bootstrap /.test(c) && c.includes(`rg-${environment}-data `));
+    assert.ok(migrate < regrant && regrant < application, `${environment}: grants on tables the migration created must precede the application`);
     assert.ok(datastore >= 0 && datastore < migrate && migrate < application && application < probe,
       `${environment}: migration must finish before the application revision is provisioned`);
     // The image is set once per stage; the migration job and the revision are deployed from the same attested digest.
@@ -155,7 +162,7 @@ test("each stage migrates the schema, including its replication wait, before the
   assert.ok(azure.deployments.every((d) => d.env.PROCUREMENT_IMAGE_REFERENCE === image));
 });
 
-for (const [failed, options] of [["storage-bootstrap", { bootstrapStatus: "Failed" }], ["schema-migration", { migrationStatus: "Failed" }], ["schema-migration", { migrationStatus: "Running" }]]) {
+for (const [failed, options] of [["storage-bootstrap", { bootstrapStatus: "Failed" }], ["schema-migration", { migrationStatus: "Failed" }], ["schema-migration", { migrationStatus: "Running" }], ["storage-grants", { grantStatus: "Failed" }]]) {
   test(`a ${options.migrationStatus === "Running" ? "timed-out" : "failed"} ${failed} stops the stage before any application revision is provisioned`, async () => {
     const azure = fakeAzure(options);
     const records = [];
@@ -199,7 +206,7 @@ test("the dry-run plan prints every stage with the migration before the applicat
     return job ? [`${environment}:${job[1]}${job[2].endsWith("-data") ? "@data" : "@release"}`] : [];
   });
   assert.deepEqual(steps, ["test", "qualification"].flatMap((environment) => [
-    `${environment}:release-provision`, `${environment}:data-datastore`, `${environment}:bootstrap-job@data`, `${environment}:migration-job@data`,
+    `${environment}:release-provision`, `${environment}:data-datastore`, `${environment}:bootstrap-job@data`, `${environment}:migration-job@data`, `${environment}:bootstrap-job@data`,
     `${environment}:data-application`,
     `${environment}:runtime-probe-job@data`, `${environment}:migration-probe-job@data`, `${environment}:journey-job@release`,
   ]));
