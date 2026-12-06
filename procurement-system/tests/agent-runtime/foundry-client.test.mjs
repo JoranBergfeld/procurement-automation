@@ -53,6 +53,35 @@ test("the Foundry client calls the pinned deployment with an Entra bearer token 
   }
 });
 
+test("a GPT-5 family model gets max_completion_tokens and an explicit reasoning effort; temperature only without reasoning", async () => {
+  const foundry = await fakeFoundry(() => ok("{}"));
+  try {
+    const gpt5 = { deployment: "gpt-5.4-mini", modelName: "gpt-5.4-mini", modelVersion: "2026-03-17" };
+    await client(foundry.endpoint, gpt5).complete({ messages: [], maxOutputTokens: 300 });
+    await client(foundry.endpoint, { ...gpt5, reasoningEffort: "low" }).complete({ messages: [], maxOutputTokens: 300 });
+    await client(foundry.endpoint, gpt5).complete({ messages: [] });
+    const [none, low, unbounded] = foundry.requests.map((request) => request.body);
+    assert.equal(none.max_tokens, undefined, "GPT-5 models reject max_tokens");
+    assert.equal(none.max_completion_tokens, 300);
+    assert.equal(none.reasoning_effort, "none");
+    assert.equal(none.temperature, 0, "without reasoning the model still accepts a deterministic temperature");
+    assert.equal(low.reasoning_effort, "low");
+    assert.equal("temperature" in low, false, "with reasoning only the default temperature is accepted");
+    assert.equal("max_completion_tokens" in unbounded, false);
+  } finally {
+    foundry.close();
+  }
+  assert.throws(() => client("https://synthetic.openai.azure.com", { modelName: "gpt-5.4-mini", reasoningEffort: "extreme" }),
+    InferenceUnavailable);
+  assert.throws(() => client("https://synthetic.openai.azure.com", { reasoningEffort: "low" }), InferenceUnavailable,
+    "a reasoning effort for a model without reasoning is a configuration error");
+  const env = { FOUNDRY_OPENAI_ENDPOINT: "https://synthetic.openai.azure.com/", FOUNDRY_MODEL_DEPLOYMENT: "gpt-5.4-mini",
+    FOUNDRY_MODEL_NAME: "gpt-5.4-mini", FOUNDRY_MODEL_VERSION: "2026-03-17" };
+  await assert.rejects(createInferenceClientFromEnv({ ...env, FOUNDRY_MODEL_REASONING_EFFORT: "extreme" }).complete({ messages: [] }),
+    InferenceUnavailable);
+  assert.equal(createInferenceClientFromEnv({ ...env, FOUNDRY_MODEL_REASONING_EFFORT: "low" }).binding.modelName, "gpt-5.4-mini");
+});
+
 test("provider errors, filtered or truncated replies and token failures all surface as InferenceUnavailable", async () => {
   const cases = [
     [() => [429, { error: { code: "429" } }], {}],

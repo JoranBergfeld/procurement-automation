@@ -48,9 +48,9 @@ param frontDoorOriginMode string = 'disabled'
 param foundryOpenAiEndpoint string = ''
 
 @description('Centrally configured model deployment. A change is a new release, never an automatic upgrade.')
-param foundryModelDeployment string = 'gpt-4.1-mini'
-param foundryModelName string = 'gpt-4.1-mini'
-param foundryModelVersion string = '2025-04-14'
+param foundryModelDeployment string = 'gpt-5.4-mini'
+param foundryModelName string = 'gpt-5.4-mini'
+param foundryModelVersion string = '2026-03-17'
 @description('Defaults to the existing product deployment until shared promotion creates the dedicated actor deployment. Opt in only after verifying that deployment.')
 param campaignModelDeployment string = foundryModelDeployment
 param campaignModelName string = foundryModelName

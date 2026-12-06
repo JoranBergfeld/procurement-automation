@@ -210,16 +210,17 @@ test("inconsistent Foundry inventory and what-if results stop before any write",
 test("a reviewed new model is permitted only when inventory and what-if agree it is absent", (t) => {
   const updated = clone(manifest);
   const product = updated.targets.find((target) => target.name === "foundry-product");
+  const deployment = product.parameters.deploymentName;
   product.expected.find((item) => item.type === "Microsoft.CognitiveServices/accounts/deployments").mustExist = false;
   const { bundle } = fixture(t, updated);
   const creation = (response, target) => {
     if (target.name === product.name) {
-      response.changes.find((item) => item.resourceId.endsWith("/deployments/gpt-4.1-mini")).changeType = "Create";
+      response.changes.find((item) => item.resourceId.endsWith(`/deployments/${deployment}`)).changeType = "Create";
     }
   };
-  const absent = azure({ missing: ["gpt-4.1-mini"], mutate: creation });
+  const absent = azure({ missing: [deployment], mutate: creation });
   const plan = planBundle(bundle, subscription, absent.runner);
-  assert.deepEqual(plan.foundryInventory.missing, ["gpt-4.1-mini"]);
+  assert.deepEqual(plan.foundryInventory.missing, [deployment]);
   applyBundle(bundle, subscription, plan, absent.runner);
   assert.equal(absent.calls.filter((args) => args[2] === "create").length, manifest.targets.length);
 
