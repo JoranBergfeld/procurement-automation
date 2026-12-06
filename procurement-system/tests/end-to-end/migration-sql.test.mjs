@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import sql from "mssql";
-import { bootstrapGrants } from "../../src/storage/bootstrap.ts";
+import { bootstrapGrants, retentionMembership } from "../../src/storage/bootstrap.ts";
 import { migrateDatabase, migrations } from "../../src/storage/migrations.ts";
 
 // Bootstrap's Entra users (WITH SID, TYPE = E) cannot exist on a local server, so the same grants are applied to a
@@ -48,7 +48,12 @@ test("the migration identity applies v3-v5 over an existing v2 database with onl
       WHERE object_id = OBJECT_ID('procurement.case_isolation')`);
     assert.deepEqual({ ...policy.recordset[0] }, { is_enabled: true, is_schema_bound: true });
     await admin.request().batch(bootstrapGrants);
-
+    // Promotion reruns bootstrap: with a retention identity configured, its membership is applied again.
+    await admin.request().batch("CREATE USER procurement_retention_job WITHOUT LOGIN;");
+    for (let run = 0; run < 2; run += 1) await admin.request().batch(`${bootstrapGrants}${retentionMembership}`);
+    const members = await admin.request().query(`SELECT USER_NAME(member_principal_id) AS member FROM sys.database_role_members
+      WHERE role_principal_id = DATABASE_PRINCIPAL_ID('procurement_retention')`);
+    assert.deepEqual(members.recordset.map((row) => row.member), ["procurement_retention_job"]);
     await assert.rejects(migration.request().query("SELECT COUNT(*) FROM procurement.[checkpoint]"), /SELECT permission was denied/);
     await assert.rejects(migration.request().query("SELECT COUNT(*) FROM procurement.case_data_key"), /SELECT permission was denied/);
     // Rerunning bootstrap after v5 lets retention read only key ids of shred requests, and the runtime cannot withdraw one.
