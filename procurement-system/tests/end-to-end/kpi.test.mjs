@@ -138,23 +138,18 @@ test("local reporting surface is restricted and excludes bid content", async () 
     const missing = await (await fetch(`${base}/reporting/kpis/KPI-002?as_of=2026-03-01T00%3A00%3A00Z`,
       { headers: { cookie: "mock_session=ops-kpi-reader-001" } })).json();
     assert.equal(missing.workflows["open-procedure"].buyer.missing, 1);
-    assert.equal(missing.workflows["below-threshold"].publicationToSignature.unknownApplicability, 1);
-    assert.equal(missing.units.some((unit) => unit.id === "KPI002-OPEN-D"), false);
+    assert.deepEqual([missing.workflows["below-threshold"].publicationToSignature.notApplicable,
+      missing.workflows["below-threshold"].publicationToSignature.unknownApplicability], [1, 0],
+      "publication applicability is a recorded fact");
     assert.deepEqual([missing.datasetCoverage.configuredItems, missing.datasetCoverage.includedCases,
-      missing.datasetCoverage.status], [4, 3, "incomplete"]);
-    assert.deepEqual(missing.datasetCoverage.unavailableItems.map((item) =>
-      [item.item_reference, item.workflow, item.unit_type]), [["KPI002-OPEN-D", "open-procedure", "procedure"]]);
-    assert.match(missing.datasetCoverage.unavailableItems[0].reason, /No case initiation was recorded/);
-    const unavailable = await fetch(`${base}/reporting/kpis/KPI-002?case=KPI002-OPEN-D&as_of=2026-03-01T00%3A00%3A00Z`,
-      { headers: { cookie: "mock_session=ops-kpi-reader-001" } });
-    assert.equal(unavailable.status, 200);
-    const unavailableReport = await unavailable.json();
-    assert.deepEqual(unavailableReport.units, []);
-    assert.equal(unavailableReport.datasetCoverage.status, "incomplete");
-    const past = await (await fetch(`${base}/reporting/kpis/KPI-002?as_of=2025-01-01T00%3A00%3A00Z`,
+      missing.datasetCoverage.unavailableItems.length], [4, 4, 0]);
+    const unobserved = await (await fetch(`${base}/reporting/kpis/KPI-002?case=KPI002-OPEN-D&as_of=2026-03-01T00%3A00%3A00Z`,
+      { headers: { cookie: "mock_session=ops-kpi-reader-001" } })).json();
+    assert.deepEqual([unobserved.units[0].initiation, unobserved.units[0].fullFlow.status], [null, "missing-start"],
+      "an unobserved initiation is reported, not invented");    const past = await (await fetch(`${base}/reporting/kpis/KPI-002?as_of=2025-01-01T00%3A00%3A00Z`,
       { headers: { cookie: "mock_session=ops-kpi-reader-001" } })).json();
     assert.deepEqual([past.datasetCoverage.configuredItems, past.datasetCoverage.includedCases,
-      past.datasetCoverage.withoutCaseEvidenceAtAsOf], [4, 0, 3]);
+      past.datasetCoverage.withoutCaseEvidenceAtAsOf], [4, 0, 4]);
     assert.equal((await fetch(`${base}/reporting/kpis/KPI-001?as_of=bad`,
       { headers: { cookie: "mock_session=ops-kpi-reader-001" } })).status, 400);
   } finally {
