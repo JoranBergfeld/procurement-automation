@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import { recordGatewayRead } from "./supplier-observations.ts";
+import { agentsOff } from "./agent-assignment.ts";
 
 const people: Record<string, { organisation: string; kind: string }> = {
   "admin-amber-pine": { organisation: "org-amber-pine", kind: "administrator" },
@@ -111,6 +112,7 @@ export function recordOfferView(db: DatabaseSync, actor: string, organisation: s
 
 export function authorization(db: DatabaseSync, subject: string, caseId: string, action: string): string {
   const person = lookup(db, subject);
+  if (person?.kind === "agent" && agentsOff(db, caseId)) return "agents-off";
   if (!person || !caseOrganisationAllowed(db, caseId, person.organisation, action)) return "no-current-assignment";
   const row = db.prepare("SELECT status FROM access_assignments WHERE subject = ? AND organisation = ? AND case_id = ? AND action = ?")
     .get(subject, person.organisation, caseId, action);

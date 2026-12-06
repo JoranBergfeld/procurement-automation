@@ -52,7 +52,15 @@ result. Run `npm run eforms:prepare` before `npm start` if you have not run
 the tests; without the prepared rules every notice validation is inconclusive.
 
 Open `http://127.0.0.1:3000`, select the fictional officer, and create a
-synthetic case. A reference must end in `-SYNTHETIC`. The agent is a
+synthetic case. A reference must end in `-SYNTHETIC`. Choose an agent mode and
+record the reason; this is manual, non-randomised assignment, not matching.
+For agents-off, enter a quantity and prepare and approve the requirements
+yourself. The case-scoped agent runtime and supplier gateway refuse agents for
+that case. The existing campaign's separate fixture identifiers are not
+automatically bound to it, so a complete agents-off campaign is not yet
+available. See the [decision](../docs/decisions/agents-off-comparison.md).
+
+For an agent-assisted case, the agent is a
 model-driven Requirement Structuring agent (L2) using the shared Foundry
 inference runtime; the [autonomy decision](../docs/decisions/agent-autonomy.md)
 records the remaining historical prompt-label discrepancy. The case creation
