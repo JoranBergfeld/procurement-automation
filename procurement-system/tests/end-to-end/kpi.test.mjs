@@ -152,5 +152,7 @@ test("malformed as_of is a client error but calculator failures are server error
     server.kill();
     await once(server, "close");
   }
-  assert.match(errors, /synthetic calculator failure/);
+  // The failure is recorded, but its message is withheld because errors can carry tender content.
+  assert.equal(errors.match(/"event":"application\.request\.failed"/g)?.length, 1);
+  assert.doesNotMatch(errors, /synthetic calculator failure/);
 });
