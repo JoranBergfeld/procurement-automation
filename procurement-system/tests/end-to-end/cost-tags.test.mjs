@@ -10,7 +10,7 @@ const read = (file) => readFileSync(resolve(infrastructure, file), "utf8");
 
 test("each resource-producing entry point propagates configurable interim cost allocation tags", () => {
   for (const file of [
-    "main.bicep", "data.bicep", "shared-registry.bicep", "foundry.bicep", "evidence-registry.bicep",
+    "release.bicep", "single-stage/main.bicep", "data.bicep", "shared-registry.bicep", "foundry.bicep", "evidence-registry.bicep",
     "fabric-capacity.bicep", "sre-agent.bicep", "datastore-validation.bicep", "datastore-runner.bicep",
   ]) {
     const source = read(file);
@@ -18,6 +18,14 @@ test("each resource-producing entry point propagates configurable interim cost a
     assert.match(source, /@minLength\(1\)\s+param owner string = 'JoranBergfeld'/, file);
     assert.match(source, /'cost-center': costCenter/, file);
     assert.match(source, /owner: owner/, file);
+  }
+  // The azd entry point creates nothing itself; it forwards the tag parameters to whichever shape it deploys.
+  const dispatcher = read("main.bicep");
+  assert.match(dispatcher, /@minLength\(1\)\s+param costCenter string = 'procurement-synthetic'/);
+  assert.match(dispatcher, /@minLength\(1\)\s+param owner string = 'JoranBergfeld'/);
+  for (const module of ["singleStage", "release"]) {
+    const body = dispatcher.split(new RegExp(`\\nmodule ${module} `))[1].split(/\n\}/)[0];
+    assert.match(body, /costCenter: costCenter\s+owner: owner/, module);
   }
   const parameters = JSON.parse(read("main.parameters.json")).parameters;
   assert.equal(parameters.costCenter.value, "${PROCUREMENT_COST_CENTER=procurement-synthetic}");
@@ -41,8 +49,8 @@ test("resource and module declarations pass tags without overriding owner", () =
     "Microsoft.Network/privateEndpoints/privateDnsZoneGroups", "Microsoft.Insights/components/CurrentBillingFeatures",
     "Microsoft.CostManagement/scheduledActions", "Microsoft.Resources/tags",
   ]);
-  for (const file of [...readdirSync(infrastructure).filter((f) => f.endsWith(".bicep")),
-    ...readdirSync(resolve(infrastructure, "modules")).filter((f) => f.endsWith(".bicep")).map((f) => `modules/${f}`)]) {
+  for (const file of ["", "modules/", "single-stage/", "single-stage/modules/"].flatMap((directory) =>
+    readdirSync(resolve(infrastructure, directory)).filter((f) => f.endsWith(".bicep")).map((f) => `${directory}${f}`))) {
     const source = read(file);
     const declarations = [...source.matchAll(/^resource\s+\w+\s+'([^@']+)@[^']+'\s+(existing\s+)?=/gm)];
     for (const [index, declaration] of declarations.entries()) {
@@ -56,6 +64,7 @@ test("resource and module declarations pass tags without overriding owner", () =
     const modules = [...source.matchAll(/^module\s+(\w+)\s+'([^']+)'\s*=/gm)];
     for (const [index, module] of modules.entries()) {
       if (["registry-access.bicep", "sre-agent-reader.bicep", "runtime-grants.bicep"].some((grantOnly) => module[2].endsWith(grantOnly))) continue;
+      if (file === "main.bicep") continue; // the entry point forwards costCenter and owner, asserted above
       const body = source.slice(module.index, modules[index + 1]?.index ?? source.length).split(/\n(?:resource|module|output|var)\s/)[0];
       assert.match(body, /\btags:\s*(?:tags\b|regionTags\b|union\(tags,|\{)/, `${file}: ${module[1]} must receive tags`);
     }
@@ -72,10 +81,11 @@ test("anomaly notifications are subscription-scoped, email-only, and have an exp
 });
 
 test("promotion merges cost tags onto the resource group and the named release identity", () => {
-  const source = read("main.bicep");
-  assert.match(source, /resource groupTags 'Microsoft\.Resources\/tags@[^']+' = \{\s+name: 'default'\s+properties: \{ tags: union\(resourceGroup\(\)\.tags \?\? \{\}, tags\) \}/);
-  assert.match(source, /resource releaseIdentity 'Microsoft\.ManagedIdentity\/userAssignedIdentities@[^']+' existing = if \(!empty\(releaseIdentityName\)\)/);
-  assert.match(source, /resource releaseIdentityTags 'Microsoft\.Resources\/tags@[^']+' = if \(!empty\(releaseIdentityName\)\) \{\s+name: 'default'\s+scope: releaseIdentity\s+properties: \{ tags: union\(releaseIdentity\.\?tags \?\? \{\}, tags\) \}/);
+  for (const source of [read("release.bicep"), read("single-stage/main.bicep")]) {
+    assert.match(source, /resource groupTags 'Microsoft\.Resources\/tags@[^']+' = \{\s+name: 'default'\s+properties: \{ tags: union\(resourceGroup\(\)\.tags \?\? \{\}, tags\) \}/);
+    assert.match(source, /resource releaseIdentity 'Microsoft\.ManagedIdentity\/userAssignedIdentities@[^']+' existing = if \(!empty\(releaseIdentityName\)\)/);
+    assert.match(source, /resource releaseIdentityTags 'Microsoft\.Resources\/tags@[^']+' = if \(!empty\(releaseIdentityName\)\) \{\s+name: 'default'\s+scope: releaseIdentity\s+properties: \{ tags: union\(releaseIdentity\.\?tags \?\? \{\}, tags\) \}/);
+  }
   assert.equal(JSON.parse(read("main.parameters.json")).parameters.releaseIdentityName.value, "${PROCUREMENT_RELEASE_IDENTITY_NAME=}");
   const workflow = readFileSync(resolve(infrastructure, "../../.github/workflows/promote-environment.yml"), "utf8");
   assert.match(workflow, /azd env set PROCUREMENT_RELEASE_IDENTITY_NAME "id-procurement-\$\{TARGET_ENVIRONMENT\}-release"/);

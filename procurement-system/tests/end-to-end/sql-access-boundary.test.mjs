@@ -109,8 +109,26 @@ const delegableRoles = {
   [costReader]: { actions: ["Microsoft.Consumption/*/read", "Microsoft.CostManagement/*/read", "Microsoft.Billing/billingPeriods/read", "Microsoft.Resources/subscriptions/read", "Microsoft.Resources/subscriptions/resourceGroups/read", "Microsoft.Support/*", "Microsoft.Advisor/configurations/read", "Microsoft.Advisor/recommendations/read", "Microsoft.Management/managementGroups/read", "Microsoft.Billing/billingProperty/read"], dataActions: [] },
 };
 
-const release = compile("main.bicep");
+// The release scope as PROCUREMENT_SQL_IDENTITY_SPLIT=enabled deploys it; the entry point test below proves that is all it deploys.
+const release = compile("release.bicep");
 const data = compile("data.bicep");
+
+test("with the split enabled the azd entry point deploys the release scope and nothing else", async () => {
+  const entry = compile("main.bicep");
+  const withoutMetadata = (template) => JSON.stringify({ ...template, metadata: undefined });
+  assert.equal(entry.parameters.sqlIdentitySplit.defaultValue, "disabled", "the split is off until an environment is cut over");
+  assert.deepEqual(entry.parameters.sqlIdentitySplit.allowedValues, ["disabled", "enabled"]);
+  assert.equal(entry.variables.splitEnabled, "[equals(parameters('sqlIdentitySplit'), 'enabled')]");
+  // The entry point declares nothing of its own: only the two mutually exclusive shapes.
+  assert.deepEqual(Object.keys(entry.resources), ["singleStage", "release"]);
+  assert.equal(entry.resources.release.condition, "[variables('splitEnabled')]");
+  assert.equal(withoutMetadata(entry.resources.release.properties.template), withoutMetadata(release), "enabled deploys exactly release.bicep");
+  // ARM skips a deployment whose condition is false without validating or authorising its content, so the single-stage
+  // shape, whose deployment identity is the SQL administrator, is never evaluated once the split is enabled.
+  assert.equal(entry.resources.singleStage.condition, "[not(variables('splitEnabled'))]");
+  const parameters = JSON.parse(await readFile(resolve(root, "infrastructure", "main.parameters.json"), "utf8")).parameters;
+  assert.equal(parameters.sqlIdentitySplit.value, "${PROCUREMENT_SQL_IDENTITY_SPLIT=disabled}");
+});
 
 test("the release role holds no operation that reaches SQL in any scope", async () => {
   const role = await json("release-role.json");

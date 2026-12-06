@@ -15,6 +15,11 @@ export type CommandRunner = (command: string, args: string[], env?: Record<strin
 // the SQL-capable identities, the officer workspaces and the storage jobs.
 export const PROMOTION_STAGES = ["release", "data"] as const;
 export type PromotionStage = (typeof PROMOTION_STAGES)[number];
+// The split sits behind PROCUREMENT_SQL_IDENTITY_SPLIT, off by default: disabled keeps the single-stage promotion in
+// which the release identity provisions everything, SQL included; enabled runs the release and data stages above. An
+// environment is switched only after its owner cut-over (#192). See docs/decisions/ci-sql-identity-separation.md.
+export const SQL_IDENTITY_SPLIT_MODES = ["disabled", "enabled"] as const;
+export type SqlIdentitySplit = (typeof SQL_IDENTITY_SPLIT_MODES)[number];
 export const DATA_TEMPLATE_PARAMETERS = "infrastructure/data.bicepparam";
 export const dataResourceGroup = (releaseResourceGroup: string) => `${releaseResourceGroup}-data`;
 
@@ -39,8 +44,10 @@ export type PromotionInput = {
   signerWorkflow?: string;
   journeyPollAttempts?: number;
   sleep?: (ms: number) => Promise<void>;
+  sqlIdentitySplit?: SqlIdentitySplit;
+  // Split only: the stages to run, both by default.
   stages?: PromotionStage[];
-  // Release resource group, required when the data stage runs without the release stage (a separate workflow job).
+  // Split only: release resource group, required when the data stage runs without the release stage (a separate workflow job).
   releaseResourceGroup?: string;
 };
 const DIGEST_REFERENCE = /^(?<registry>[a-z0-9.-]+(?::\d+)?)\/(?<repository>[a-z0-9._/-]+)@(?<digest>sha256:[0-9a-f]{64})$/;
@@ -80,6 +87,9 @@ export async function promote(input: PromotionInput) {
   const sleep = input.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const attempts = input.journeyPollAttempts ?? 60;
   const completed: EnvironmentName[] = [];
+  const split = input.sqlIdentitySplit ?? "disabled";
+  if (!SQL_IDENTITY_SPLIT_MODES.includes(split)) throw new Error(`The SQL identity split must be one of ${SQL_IDENTITY_SPLIT_MODES.join(", ")}`);
+  if (split === "disabled" && (input.stages || input.releaseResourceGroup)) throw new Error("Stages and a release resource group apply only when the SQL identity split is enabled");
   const stages = input.stages ?? [...PROMOTION_STAGES];
   if (stages.length === 0 || stages.some((stage) => !PROMOTION_STAGES.includes(stage))) throw new Error(`Stages must be drawn from ${PROMOTION_STAGES.join(", ")}`);
   if (input.releaseResourceGroup && environments.length !== 1) throw new Error("An explicit release resource group applies to exactly one environment");
@@ -101,8 +111,8 @@ export async function promote(input: PromotionInput) {
     const stopped = { status: "stopped" as const, stopped_at: environment, completed };
     const values: Record<string, string> = {};
     const scopes = { release: input.releaseResourceGroup ?? "", data: "" };
-    const runJobs = async (scope: keyof typeof scopes, jobs: { name: string; step: PromotionRecord["step"] }[]) => {
-      const target = ["--resource-group", scopes[scope], "--subscription", input.subscriptionId];
+    const runJobs = async (scope: keyof typeof scopes | undefined, jobs: { name: string; step: PromotionRecord["step"] }[]) => {
+      const target = ["--resource-group", scope ? scopes[scope] : values.AZURE_RESOURCE_GROUP, "--subscription", input.subscriptionId];
       for (const job of jobs) {
         if (!job.name) throw new Error(`Provisioning did not export the ${job.step} job name`);
         const started = JSON.parse((await must(input.runner, "az", ["containerapp", "job", "start", "--name", job.name, ...target, "--output", "json"])).stdout);
@@ -115,7 +125,7 @@ export async function promote(input: PromotionInput) {
           if (!["Running", "Processing", "Unknown"].includes(status)) break;
           await sleep(10_000);
         }
-        await note(environment, job.step, status, { job: job.name, execution: started.name, scope });
+        await note(environment, job.step, status, { job: job.name, execution: started.name, ...(scope ? { scope } : {}) });
         if (status !== "Succeeded") return false;
       }
       return true;
@@ -129,12 +139,51 @@ export async function promote(input: PromotionInput) {
       return true;
     };
 
-    if (stages.includes("release")) {
+    const setReleaseValues = async () => {
       for (const [name, value] of [
         ["AZURE_SUBSCRIPTION_ID", input.subscriptionId],
         ["PROCUREMENT_IMAGE_REFERENCE", image],
         ["PROCUREMENT_AGENT_VERSION", input.agentVersion],
+        ["PROCUREMENT_SQL_IDENTITY_SPLIT", split],
       ]) await must(input.runner, "azd", ["env", "set", name, value, "-e", environment]);
+    };
+
+    if (split === "disabled") {
+      // Single-stage: the release identity provisions SQL too. The datastore phase updates everything except the
+      // application revision and journey job, so the schema is migrated before any revision of this release exists.
+      await setReleaseValues();
+      const provisionPhase = async (phase: "datastore" | "application") => {
+        await must(input.runner, "azd", ["env", "set", "PROCUREMENT_DEPLOYMENT_PHASE", phase, "-e", environment]);
+        const provision = await run(input.runner, "azd", ["provision", "-e", environment, "--no-prompt"]);
+        if (!provision.ok) {
+          await note(environment, "provision", "failed", { phase, stderr: provision.stderr.slice(-2000) });
+          return false;
+        }
+        Object.assign(values, JSON.parse((await must(input.runner, "azd", ["env", "get-values", "-e", environment, "--output", "json"])).stdout));
+        if (values.RELEASE_IMAGE !== image) {
+          await note(environment, "provision", "release-image-mismatch", { phase, release_image: values.RELEASE_IMAGE ?? null });
+          return false;
+        }
+        await note(environment, "provision", "succeeded", { phase, release_image: values.RELEASE_IMAGE });
+        return true;
+      };
+      if (!(await provisionPhase("datastore"))) return stopped;
+      if (!(await runJobs(undefined, [
+        { name: values.SQL_BOOTSTRAP_JOB_NAME, step: "storage-bootstrap" },
+        { name: values.SQL_MIGRATION_JOB_NAME, step: "schema-migration" },
+      ]))) return stopped;
+      if (!(await provisionPhase("application"))) return stopped;
+      if (!(await runJobs(undefined, [
+        { name: values.SQL_RUNTIME_PROBE_JOB_NAME, step: "datastore-probe" },
+        { name: values.SQL_MIGRATION_PROBE_JOB_NAME, step: "datastore-probe" },
+        { name: values.JOURNEY_JOB_NAME, step: "private-journey" },
+      ]))) return stopped;
+      completed.push(environment);
+      continue;
+    }
+
+    if (stages.includes("release")) {
+      await setReleaseValues();
       const provision = await run(input.runner, "azd", ["provision", "-e", environment, "--no-prompt"]);
       if (!provision.ok) {
         await note(environment, "provision", "failed", { scope: "release", stderr: provision.stderr.slice(-2000) });
@@ -181,7 +230,8 @@ export async function promote(input: PromotionInput) {
       ]))) return stopped;
       // The journey job lives in the release scope and runs as the journey identity, which has no SQL access.
       if (!(await runJobs("release", [{ name: values.JOURNEY_JOB_NAME, step: "private-journey" }]))) return stopped;
-    }    completed.push(environment);
+    }
+    completed.push(environment);
   }
   return { status: "promoted" as const, completed };
 }

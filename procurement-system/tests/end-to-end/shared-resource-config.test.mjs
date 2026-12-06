@@ -13,7 +13,7 @@ const manifest = JSON.parse(read("../../infrastructure/shared-resources.json"));
 test("unset overrides preserve the adopted resources and the Bicep fallback's evidence target", () => {
   const image = manifest.targets.find((target) => target.name === "shared-registry");
   const evidence = manifest.targets.find((target) => target.name === "evidence-registry");
-  assert.equal(manifest.targets[1], evidence, "main.bicep reads this manifest target for the fallback");
+  assert.equal(manifest.targets[1], evidence, "release.bicep and single-stage/main.bicep read this manifest target for the fallback");
   const values = resolveSharedResourceConfig(manifest);
   assert.equal(values.IMAGE_REGISTRY_NAME, image.expected[0].name);
   assert.equal(values.IMAGE_REGISTRY_RESOURCE_GROUP, image.resourceGroup);
@@ -81,6 +81,8 @@ test("the touched deployment and campaign paths do not duplicate the adopted res
   ];
   for (const path of [
     "../../infrastructure/main.bicep",
+    "../../infrastructure/release.bicep",
+    "../../infrastructure/single-stage/main.bicep",
     "../../infrastructure/foundry-access.bicep",
     "../../../.github/workflows/attested-promotion.yml",
     "../../../.github/workflows/promote-environment.yml",

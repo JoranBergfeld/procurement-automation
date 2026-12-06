@@ -4,6 +4,9 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseImageReference, promote } from "../../src/deployment/promotion.ts";
 
+// PROCUREMENT_SQL_IDENTITY_SPLIT=enabled: the release and data stages. The default single-stage promotion is covered by
+// deployment-promotion-single-stage.test.mjs.
+
 const digest = "sha256:" + "a".repeat(64);
 const image = `crsynthetic.azurecr.io/procurement/officer-workspace@${digest}`;
 const subscriptionId = "00000000-0000-0000-0000-000000000000";
@@ -59,7 +62,7 @@ test("tag-only and malformed image references are rejected", () => {
 test("promotion verifies both attestations before provisioning each environment, in order", async () => {
   const azure = fakeAzure();
   const records = [];
-  const result = await promote({
+  const result = await promote({ sqlIdentitySplit: "enabled",
     image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId,
     environments: ["test", "qualification", "prod-sim"],
     runner: azure.runner, clock: azure.clock, record: (r) => records.push(r),
@@ -97,7 +100,7 @@ test("promotion verifies both attestations before provisioning each environment,
 
 test("SQL-capable jobs run only in the data scope; the release scope runs only the journey", async () => {
   const azure = fakeAzure();
-  await promote({ image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId, environments: ["test"], runner: azure.runner, clock: azure.clock, record: () => {} });
+  await promote({ sqlIdentitySplit: "enabled", image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId, environments: ["test"], runner: azure.runner, clock: azure.clock, record: () => {} });
   const starts = azure.calls.filter((c) => c.includes("job start"));
   assert.ok(starts.length > 0);
   for (const start of starts) {
@@ -112,7 +115,7 @@ test("SQL-capable jobs run only in the data scope; the release scope runs only t
 
 test("the release stage alone never deploys the data scope or starts a job", async () => {
   const azure = fakeAzure();
-  const result = await promote({ image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId, environments: ["test"], stages: ["release"], runner: azure.runner, clock: azure.clock, record: () => {} });
+  const result = await promote({ sqlIdentitySplit: "enabled", image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId, environments: ["test"], stages: ["release"], runner: azure.runner, clock: azure.clock, record: () => {} });
   assert.equal(result.status, "promoted");
   assert.deepEqual(azure.calls.filter((c) => c.startsWith("azd provision")), ["azd provision -e test --no-prompt"]);
   assert.ok(!azure.calls.some((c) => c.startsWith("az deployment") || c.includes("job start") || c.includes("-data")));
@@ -120,7 +123,7 @@ test("the release stage alone never deploys the data scope or starts a job", asy
 
 test("the data stage alone re-verifies the digest and deploys only the release group's data scope", async () => {
   const azure = fakeAzure();
-  const result = await promote({
+  const result = await promote({ sqlIdentitySplit: "enabled",
     image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId, environments: ["qualification"], stages: ["data"],
     releaseResourceGroup: "rg-procurement-qualification-synthetic", runner: azure.runner, clock: azure.clock, record: () => {},
   });
@@ -128,13 +131,13 @@ test("the data stage alone re-verifies the digest and deploys only the release g
   assert.ok(azure.calls[0].startsWith("gh attestation verify"));
   assert.ok(!azure.calls.some((c) => c.startsWith("azd ")), "the data custodian does not run azd for the release scope");
   assert.deepEqual([...new Set(azure.deployments.map((d) => d.group))], ["rg-procurement-qualification-synthetic-data"]);
-  await assert.rejects(promote({ image, agentVersion: "v", subscriptionId, environments: ["test"], stages: ["data"], runner: azure.runner, clock: azure.clock, record: () => {} }), /release resource group/);
-  await assert.rejects(promote({ image, agentVersion: "v", subscriptionId, environments: ["test"], stages: ["sql"], runner: azure.runner, clock: azure.clock, record: () => {} }), /Stages/);
+  await assert.rejects(promote({ sqlIdentitySplit: "enabled", image, agentVersion: "v", subscriptionId, environments: ["test"], stages: ["data"], runner: azure.runner, clock: azure.clock, record: () => {} }), /release resource group/);
+  await assert.rejects(promote({ sqlIdentitySplit: "enabled", image, agentVersion: "v", subscriptionId, environments: ["test"], stages: ["sql"], runner: azure.runner, clock: azure.clock, record: () => {} }), /Stages/);
 });
 
 test("each stage migrates the schema, including its replication wait, before the application revision is provisioned", async () => {
   const azure = fakeAzure();
-  const result = await promote({
+  const result = await promote({ sqlIdentitySplit: "enabled",
     image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId, environments: ["test", "qualification"],
     runner: azure.runner, clock: azure.clock, record: () => {},
   });
@@ -156,7 +159,7 @@ for (const [failed, options] of [["storage-bootstrap", { bootstrapStatus: "Faile
   test(`a ${options.migrationStatus === "Running" ? "timed-out" : "failed"} ${failed} stops the stage before any application revision is provisioned`, async () => {
     const azure = fakeAzure(options);
     const records = [];
-    const result = await promote({
+    const result = await promote({ sqlIdentitySplit: "enabled",
       image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId, environments: ["test", "qualification"],
       runner: azure.runner, clock: azure.clock, record: (record) => records.push(record), journeyPollAttempts: 3, sleep: async () => {},
     });
@@ -172,7 +175,7 @@ test("a provision whose release output is not the attested digest stops the stag
   for (const [mismatch, scope, phase] of [[1, "release", undefined], [2, "data", "datastore"], [3, "data", "application"]]) {
     const azure = fakeAzure({ releaseImage: (call) => (call === mismatch ? other : image) });
     const records = [];
-    const result = await promote({
+    const result = await promote({ sqlIdentitySplit: "enabled",
       image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId, environments: ["test"],
       runner: azure.runner, clock: azure.clock, record: (record) => records.push(record),
     });
@@ -185,7 +188,7 @@ test("a provision whose release output is not the attested digest stops the stag
 });
 test("the dry-run plan prints every stage with the migration before the application revision", () => {
   const output = execFileSync(process.execPath, [fileURLToPath(new URL("../../scripts/promote.mjs", import.meta.url)),
-    "--image", image, "--agent-version", "DEPLOY-001-AGENT-V1", "--environments", "test,qualification"], { encoding: "utf8" });
+    "--image", image, "--agent-version", "DEPLOY-001-AGENT-V1", "--environments", "test,qualification", "--sql-identity-split", "enabled"], { encoding: "utf8" });
   const plan = output.split(/\r?\n/).filter((line) => line.startsWith("[dry-run] "));
   const steps = plan.flatMap((line) => {
     const environment = /(?:-e |<|rg-procurement-)(test|qualification)\b/.exec(line)?.[1];
@@ -199,13 +202,14 @@ test("the dry-run plan prints every stage with the migration before the applicat
     `${environment}:release-provision`, `${environment}:data-datastore`, `${environment}:bootstrap-job@data`, `${environment}:migration-job@data`,
     `${environment}:data-application`,
     `${environment}:runtime-probe-job@data`, `${environment}:migration-probe-job@data`, `${environment}:journey-job@release`,
-  ]));  assert.match(output, /Dry run only: nothing executed, no evidence recorded/);
+  ]));
+  assert.match(output, /Dry run only: nothing executed, no evidence recorded/);
 });
 
 test("a failed SBOM verification stops promotion before any provisioning", async () => {
   const azure = fakeAzure({ failVerification: { spdx: true } });
   const records = [];
-  const result = await promote({
+  const result = await promote({ sqlIdentitySplit: "enabled",
     image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId,
     environments: ["test", "qualification", "prod-sim"],
     runner: azure.runner, clock: azure.clock, record: (r) => records.push(r),
@@ -218,7 +222,7 @@ test("a failed SBOM verification stops promotion before any provisioning", async
 
 test("a failed private journey stops promotion to later environments", async () => {
   const azure = fakeAzure({ journeyStatus: "Failed" });
-  const result = await promote({
+  const result = await promote({ sqlIdentitySplit: "enabled",
     image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId,
     environments: ["test", "qualification", "prod-sim"],
     runner: azure.runner, clock: azure.clock, record: () => {},
@@ -231,12 +235,12 @@ test("a failed private journey stops promotion to later environments", async () 
 
 test("environments must follow the test, qualification, prod-sim promotion order", async () => {
   const azure = fakeAzure();
-  await assert.rejects(promote({
+  await assert.rejects(promote({ sqlIdentitySplit: "enabled",
     image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId,
     environments: ["qualification", "test"],
     runner: azure.runner, clock: azure.clock, record: () => {},
   }), /order/);
-  await assert.rejects(promote({
+  await assert.rejects(promote({ sqlIdentitySplit: "enabled",
     image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId,
     environments: ["production"],
     runner: azure.runner, clock: azure.clock, record: () => {},
@@ -247,7 +251,7 @@ test("environments must follow the test, qualification, prod-sim promotion order
 test("a failed schema migration stops before either probe or private journey runs", async () => {
   const azure = fakeAzure({ migrationStatus: "Failed" });
   const records = [];
-  const result = await promote({
+  const result = await promote({ sqlIdentitySplit: "enabled",
     image, agentVersion: "DEPLOY-001-AGENT-V1", subscriptionId, environments: ["test", "qualification"],
     runner: azure.runner, clock: azure.clock, record: (record) => records.push(record),
   });

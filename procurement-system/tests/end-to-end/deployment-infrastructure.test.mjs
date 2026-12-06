@@ -36,7 +36,8 @@ function nestedDeployments(template) {
   return found;
 }
 
-const template = compile("main.bicep");
+// The release scope the split deploys; the default single-stage shape is main's template, frozen in single-stage/.
+const template = compile("release.bicep");
 // The data scope: SQL, the SQL-capable identities, the storage jobs and the officer-workspace app.
 const data = compile("data.bicep");
 

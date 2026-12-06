@@ -23,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     timeout-minutes: 90
+    outputs:
+      sql-identity-split: ${{ steps.initialize.outputs.sql-identity-split }}
     defaults:
       run:
         shell: bash
@@ -45,6 +47,9 @@ jobs:
       PROCUREMENT_COST_DAILY_THRESHOLD: ${{ vars.PROCUREMENT_COST_DAILY_THRESHOLD }}
       PROCUREMENT_COST_ANOMALY_PERCENT: ${{ vars.PROCUREMENT_COST_ANOMALY_PERCENT }}
       PROCUREMENT_COST_ANOMALY_FLOOR: ${{ vars.PROCUREMENT_COST_ANOMALY_FLOOR }}
+      # Off by default: disabled keeps the single-stage promotion; enabled deploys only the release scope here and hands
+      # the data scope to the owner-gated data job. Enable an environment only after its owner cut-over (#192).
+      PROCUREMENT_SQL_IDENTITY_SPLIT: ${{ vars.PROCUREMENT_SQL_IDENTITY_SPLIT || 'disabled' }}
       GH_TOKEN: ${{ github.token }}
       AZURE_CORE_COLLECT_TELEMETRY: "false"
       AZD_COLLECT_TELEMETRY: "no"
@@ -76,6 +81,7 @@ jobs:
       - name: Authenticate azd with OIDC
         run: azd auth login --client-id "$AZURE_CLIENT_ID" --tenant-id "$AZURE_TENANT_ID" --federated-credential-provider github
       - name: Initialize isolated azd environment
+        id: initialize
         env:
           MONITORING_OWNER_EMAIL: ${{ secrets.MONITORING_OWNER_EMAIL }}
         run: |
@@ -83,6 +89,11 @@ jobs:
             test|qualification|prod-sim) ;;
             *) echo "::error::Not a synthetic promotion environment"; exit 1 ;;
           esac
+          case "$PROCUREMENT_SQL_IDENTITY_SPLIT" in
+            disabled|enabled) ;;
+            *) echo "::error::PROCUREMENT_SQL_IDENTITY_SPLIT must be disabled or enabled"; exit 1 ;;
+          esac
+          echo "sql-identity-split=$PROCUREMENT_SQL_IDENTITY_SPLIT" >> "$GITHUB_OUTPUT"
           node --input-type=module -e '
             if (!process.env.MONITORING_OWNER_EMAIL?.trim() && !process.env.MONITORING_ACTION_GROUP_ID?.trim()) {
               console.error("::error::Configure MONITORING_OWNER_EMAIL or MONITORING_ACTION_GROUP_ID in the protected environment");
@@ -105,13 +116,17 @@ jobs:
           azd env set PROCUREMENT_COST_DAILY_THRESHOLD "$PROCUREMENT_COST_DAILY_THRESHOLD" -e "$TARGET_ENVIRONMENT"
           azd env set PROCUREMENT_COST_ANOMALY_PERCENT "$PROCUREMENT_COST_ANOMALY_PERCENT" -e "$TARGET_ENVIRONMENT"
           azd env set PROCUREMENT_COST_ANOMALY_FLOOR "$PROCUREMENT_COST_ANOMALY_FLOOR" -e "$TARGET_ENVIRONMENT"
-      - name: Verify and promote the attested digest to the release scope
+          azd env set PROCUREMENT_SQL_IDENTITY_SPLIT "$PROCUREMENT_SQL_IDENTITY_SPLIT" -e "$TARGET_ENVIRONMENT"
+      - name: Verify and promote the attested digest
         run: |
+          stages=()
+          if [ "$PROCUREMENT_SQL_IDENTITY_SPLIT" = enabled ]; then stages=(--stages release); fi
           npm run deploy:promote -- \
             --image "$IMAGE_REFERENCE" \
             --agent-version "$AGENT_VERSION" \
             --environments "$TARGET_ENVIRONMENT" \
-            --stages release \
+            --sql-identity-split "$PROCUREMENT_SQL_IDENTITY_SPLIT" \
+            "${stages[@]}" \
             --execute --subscription "$AZURE_SUBSCRIPTION_ID" \
             --ledger promotion-ledger.jsonl
       - name: Preserve the verification and promotion ledger, including failure
@@ -127,8 +142,10 @@ jobs:
   # owner-gated data custodian. Its protected environment <env>-data has required reviewers, and its AZURE_CLIENT_ID is
   # id-procurement-<env>-data, whose federated credential trusts only that environment. The release identity above
   # holds no rights in the data scope, so it cannot reach SQL directly or through any SQL-capable workload.
+  # It runs only when the environment's SQL identity split is enabled; single-stage promotion finishes in the job above.
   data:
     needs: promote
+    if: needs.promote.outputs.sql-identity-split == 'enabled'
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}-data
     timeout-minutes: 90
@@ -194,6 +211,7 @@ jobs:
             --image "$IMAGE_REFERENCE" \
             --agent-version "$AGENT_VERSION" \
             --environments "$TARGET_ENVIRONMENT" \
+            --sql-identity-split enabled \
             --stages data \
             --release-resource-group "$TARGET_RESOURCE_GROUP" \
             --execute --subscription "$AZURE_SUBSCRIPTION_ID" \

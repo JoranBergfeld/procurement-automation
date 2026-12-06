@@ -1660,8 +1660,13 @@ Executable paths (dry run unless `--execute`; every Azure call names `--subscrip
 
 - `npm run deploy:promote -- --image <registry>/<repo>@sha256:<digest> --agent-version <v> [--execute --subscription <id>]`
   verifies provenance and SPDX attestations, then provisions each environment
-  in order. `--stages release,data` (the default) selects the scopes:
-  `release` provisions `main.bicep` into the release group as
+  in order. `--sql-identity-split` (default `PROCUREMENT_SQL_IDENTITY_SPLIT`,
+  else `disabled`) selects the shape. `disabled` is the legacy single-stage
+  promotion: one `procurement-<env>-<phase>` deployment of the frozen
+  `infrastructure/single-stage/main.bicep` into the release group, with
+  `--stages` and `--release-resource-group` rejected. `enabled` splits it.
+  `--stages release,data` (the default) then selects the scopes:
+  `release` provisions `release.bicep` into the release group as
   `procurement-<env>-release` and writes the ledger; `data` provisions
   `data.bicep` into `<release group>-data` as `procurement-<env>-data-<phase>`
   and needs `--release-resource-group` when run alone. The workflow runs them as
@@ -2417,7 +2422,11 @@ tag**, signs GitHub build provenance, scans that exact digest for an SPDX JSON
 SBOM, and signs the SBOM. Both attestations are stored in GitHub and ACR.
 `test` -> `qualification` -> `prod-sim` call `promote-environment.yml` with the
 same `registry/repository@sha256:...` output and the source commit as agent
-version. Each environment runs two jobs. The `<stage>` job signs in as
+version. With `PROCUREMENT_SQL_IDENTITY_SPLIT` unset or `disabled` on the
+`<stage>` environment, each environment runs one job, as before the split: it
+signs in as `id-procurement-<stage>-release`, verifies both attestations and
+runs the legacy single-stage promotion. With it `enabled`, each environment
+runs two jobs. The `<stage>` job signs in as
 `id-procurement-<stage>-release` and runs `npm run deploy:promote --execute
 --stages release`: it verifies both attestations, writes the ledger and
 provisions the release scope. The `<stage>-data` job then waits for its own
@@ -2457,7 +2466,10 @@ ABAC repository permissions. Do not silently change its role-assignment mode.
 Run this PowerShell from the repository root as the approved administrator,
 after signing into that tenant. Review grants first; none are subscription-wide
 for workflow identities. This creates **dedicated release identities** and, in
-the second block, **data custodian identities**. The templates no longer create
+the second block, **data custodian identities**, for environments with
+`PROCUREMENT_SQL_IDENTITY_SPLIT=enabled`. An environment left `disabled` needs
+the legacy grants described under the rollout flag below instead. The split
+templates no longer create
 the legacy `id-procurement-<abbreviation>-deployment` identities. ARM
 incremental deployment does not remove existing resources or assignments; an
 administrator must remove them separately after reviewing the cutover below.
@@ -2573,8 +2585,24 @@ foreach ($stage in @('test', 'qualification', 'prod-sim')) {
 }
 ```
 
-**SQL access boundary (#158).** The release and deployment identities have no
-SQL data-plane access, directly or indirectly. SQL, the runtime, migration and
+**SQL identity split rollout flag.** The split below is opt-in per GitHub
+environment through the `PROCUREMENT_SQL_IDENTITY_SPLIT` environment variable
+(`disabled` by default, or `enabled`). `infrastructure/main.bicep` is a
+dispatcher: `disabled` deploys `single-stage/main.bicep`, a frozen copy of the
+pre-split template (main at `85fa89c`), and the workflow runs one job, exactly
+as before; `enabled` deploys `release.bicep` and runs the `<stage>-data` job.
+While an environment is `disabled` it keeps its legacy grants (Contributor plus
+the RBAC Administrator condition allowing Contributor, RBAC Administrator,
+AcrPull, Key Vault Secrets User and Monitoring Metrics Publisher) and its legacy
+`-deployment` identity, so **the boundary below is not in force**. Do not apply
+the release role or remove those grants before switching. Switch only after the
+owner cutover below, and do not switch back. Fixes an un-cut-over environment
+needs must be mirrored into `single-stage/` until every environment is enabled
+and the copy is deleted. See the rollout flag in
+`docs/decisions/ci-sql-identity-separation.md`.
+
+**SQL access boundary (#158), with the split enabled.** The release and
+deployment identities have no SQL data-plane access, directly or indirectly. SQL, the runtime, migration and
 bootstrap identities, the SQL jobs, the officer-workspace app and its health
 probe live only in the `-data` group. The release role cannot be assigned there. In its own group
 it has no SQL, app, federated-credential, exec, auth-token, secret-listing or
@@ -2682,6 +2710,13 @@ The workflow never creates role definitions.
    effective SQL permissions and lack of inherited access. Rerun the gated
    promotion and retain bootstrap, migration and probe evidence. A failed
    first run is not successful promotion evidence.
+
+   Steps 2 and 3 apply to an environment that has been switched: set
+   `gh variable set PROCUREMENT_SQL_IDENTITY_SPLIT --env <stage> --body enabled
+   --repo JoranBergfeld/procurement-automation` after steps 0 and 1 and the
+   grant changes in step 2, and before the dispatch in step 3. The variable
+   belongs on `<stage>`, not `<stage>-data`, because the release job decides
+   whether the data job runs.
 
 **GitHub setup (repository administrator):**
 create exactly `build`, `test`, `qualification`, and `prod-sim` under Settings >

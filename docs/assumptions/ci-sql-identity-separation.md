@@ -53,6 +53,39 @@
   `RETENTION_CLIENT_ID`. Owner: #153/#215 implementers; trigger: when a
   template deploys it.
 
+### Rollout flag
+
+- **Skipped modules are not evaluated.** ARM skips a nested deployment whose
+  condition is false. It checks no permissions for it and evaluates none of its
+  parameters or `fail()` calls. So `enabled` never checks the release role
+  against `single-stage/` SQL resources, and `disabled` never trips
+  `release.bicep`'s guards. *Inference* from the ARM conditional-deployment
+  model; not observed. Owner: system administrator; trigger: first promotion
+  in each mode.
+- **Conditional outputs.** The dispatcher's `if`/ternary outputs read only the
+  module that ran. *Inference*; ARM evaluates the branches lazily. If false,
+  azd provisioning fails on output evaluation. Owner: system administrator;
+  trigger: first promotion in each mode.
+- **Unchanged resources in `disabled`.** Wrapping the frozen template in a
+  module changes only the deployment hierarchy names (`procurement-<env>-<phase>`
+  now has a nested `singleStage` deployment). Resource names and IDs are
+  identical; `resource-naming.test.mjs` checks every adopted name through the
+  dispatcher. *Not observed*: no what-if has been run against a live
+  environment. Owner: system administrator; trigger: first `disabled`
+  promotion after merge, or a read-only what-if before it.
+- **Template size.** The compiled dispatcher embeds both templates, about
+  1.6 MB compacted, below ARM's 4 MB limit. Further growth of either copy
+  reduces this margin.
+- **Skipped data job.** A job skipped by its `if` in the reusable
+  `promote-environment.yml` does not fail the calling stage, so later stages
+  still run in `disabled` mode. *Inference* from GitHub Actions semantics; not
+  observed in a dispatch. Owner: repository owner; trigger: first dispatch
+  after merge.
+- **Frozen copy drift.** No change that an un-cut-over environment needs will
+  land in `release.bicep` without being mirrored into `single-stage/`.
+  *Assumption* about contributor discipline; nothing enforces it. Owner:
+  repository owner; trigger: any infrastructure change before #192 completes.
+
 ## Evidence and sources
 
 **Evidence:**

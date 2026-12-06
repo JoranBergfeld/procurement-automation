@@ -25,21 +25,23 @@ function templateSnapshot(t, templateName, parameters, subscriptionId = subscrip
   return JSON.parse(readFileSync(join(directory, "names.snapshot.json"), "utf8"));
 }
 
-// An environment is two templates: the release scope (main.bicep) and the data scope (data.bicep) in <group>-data.
-// Both must resolve the same names, so the snapshot is their union.
+const common = (environmentName, subscriptionId) => ({
+  environmentName, primaryLocation: "swedencentral", standbyLocation: "francecentral",
+  imageReference: `crexample.azurecr.io/procurement@sha256:${"a".repeat(64)}`,
+  containerRegistryResourceId: `/subscriptions/${subscriptionId}/resourceGroups/shared/providers/Microsoft.ContainerRegistry/registries/crexample`,
+  agentVersion: "snapshot", minReplicas: 0, frontDoorOriginMode: "disabled",
+  foundryOpenAiEndpoint: "https://example.invalid/", authMode: "mock",
+});
+const releaseParameters = {
+  evidenceRegistryLoginServer: "crexample.azurecr.io", monitoringOwnerEmail: "snapshot@example.invalid", monitoringActionGroupId: "",
+  syntheticAccessKey: "snapshot-placeholder-key-not-a-credential",
+};
+
+// With PROCUREMENT_SQL_IDENTITY_SPLIT=enabled an environment is two templates: the release scope (release.bicep) and the
+// data scope (data.bicep) in <group>-data. Both must resolve the same names, so the snapshot is their union.
 function snapshot(t, environmentName, subscriptionId = subscription, resourceGroup = "rg-fresh") {
-  const common = {
-    environmentName, primaryLocation: "swedencentral", standbyLocation: "francecentral",
-    imageReference: `crexample.azurecr.io/procurement@sha256:${"a".repeat(64)}`,
-    containerRegistryResourceId: `/subscriptions/${subscriptionId}/resourceGroups/shared/providers/Microsoft.ContainerRegistry/registries/crexample`,
-    agentVersion: "snapshot", minReplicas: 0, frontDoorOriginMode: "disabled",
-    foundryOpenAiEndpoint: "https://example.invalid/", authMode: "mock",
-  };
-  const release = templateSnapshot(t, "main.bicep", {
-    ...common, evidenceRegistryLoginServer: "crexample.azurecr.io", monitoringOwnerEmail: "snapshot@example.invalid", monitoringActionGroupId: "",
-    syntheticAccessKey: "snapshot-placeholder-key-not-a-credential",
-  }, subscriptionId, resourceGroup);
-  const data = templateSnapshot(t, "data.bicep", { ...common, ...sqlAdminGroup, frontDoorId: "", releaseResourceGroupName: resourceGroup },
+  const release = templateSnapshot(t, "release.bicep", { ...common(environmentName, subscriptionId), ...releaseParameters }, subscriptionId, resourceGroup);
+  const data = templateSnapshot(t, "data.bicep", { ...common(environmentName, subscriptionId), ...sqlAdminGroup, frontDoorId: "", releaseResourceGroupName: resourceGroup },
     subscriptionId, `${resourceGroup}-data`);
   return { predictedResources: [...release.predictedResources, ...data.predictedResources], release, data };
 }
@@ -76,32 +78,46 @@ for (const [scope, adoption] of Object.entries(inventory.environments)) {
     const result = snapshot(t, adoption.environmentName, subscriptionId, resourceGroup);
     const names = new Set(result.predictedResources.map((resource) => resource.name));
     const abbreviation = { test: "tst", qualification: "qual", "prod-sim": "psim" }[adoption.environmentName];
-    const [primarySuffix, secondarySuffix] = {
-      test: ["zycb3j", ""], qualification: ["pcx3je", "dmo5ko"], "prod-sim": ["iy5p6g", "g6ggbp"],
-    }[adoption.environmentName];
-    assert.equal(adoption.suffix, primarySuffix, "the adoption record must pin the live name, not a recalculated hash");
-    assert.equal(adoption.secondarySqlSuffix, secondarySuffix);
-    const expected = [
-      `log-procurement-${abbreviation}-${adoption.suffix}`,
-      `ai-procurement-${abbreviation}-${adoption.suffix}`,
-      `kvproc${abbreviation}pri${adoption.suffix}`,
-      `pep-kvproc${abbreviation}pri${adoption.suffix}-vault-0`,
-      `sql-procurement-${abbreviation}-pri-${adoption.suffix}`,
-      `vnet-procurement-${abbreviation}-swedencentral`,
-      `cae-procurement-${abbreviation}-pri`, `ca-procurement-${abbreviation}-pri`,
-      `job-procurement-${abbreviation}-pri-journey`, `job-procurement-${abbreviation}-pri-tenders`,
-      ...["runtime", "journey", "migration", "bootstrap"].map((role) => `id-procurement-${abbreviation}-${role}`),
-      ...["bootstrap", "migrate", "probe-rt", "probe-mig"].map((role) => `job-procurement-${abbreviation}-${role}`),
-    ];
-    if (adoption.environmentName !== "test") expected.push(
-      `log-procurement-${abbreviation}-${adoption.suffix}-sby`,
-      `sql-procurement-${abbreviation}-sby-${adoption.secondarySqlSuffix}`,
-      `cae-procurement-${abbreviation}-sby`, `ca-procurement-${abbreviation}-sby`,
-      `job-procurement-${abbreviation}-sby-journey`, `job-procurement-${abbreviation}-sby-tenders`,
-    );
+    const expected = adoptedNames(adoption, abbreviation, "bootstrap");
     for (const name of expected) assert.ok(names.has(name), `missing adopted name ${name}`);
     assert.ok(!names.has(`id-procurement-${abbreviation}-deployment`), "the legacy deployment identity is not redeployed");
   });
+
+  test(`${adoption.environmentName} keeps every adopted name, deployment identity included, while the split is disabled`, (t) => {
+    // The azd entry point with its default PROCUREMENT_SQL_IDENTITY_SPLIT=disabled: today's single-stage template.
+    const result = templateSnapshot(t, "main.bicep", { ...common(adoption.environmentName, subscriptionId), ...releaseParameters, frontDoorId: "" },
+      subscriptionId, resourceGroup);
+    const names = new Set(result.predictedResources.map((resource) => resource.name));
+    const abbreviation = { test: "tst", qualification: "qual", "prod-sim": "psim" }[adoption.environmentName];
+    for (const name of adoptedNames(adoption, abbreviation, "deployment")) assert.ok(names.has(name), `missing adopted name ${name}`);
+  });
+}
+
+function adoptedNames(adoption, abbreviation, sqlAdministrator) {
+  const [primarySuffix, secondarySuffix] = {
+    test: ["zycb3j", ""], qualification: ["pcx3je", "dmo5ko"], "prod-sim": ["iy5p6g", "g6ggbp"],
+  }[adoption.environmentName];
+  assert.equal(adoption.suffix, primarySuffix, "the adoption record must pin the live name, not a recalculated hash");
+  assert.equal(adoption.secondarySqlSuffix, secondarySuffix);
+  const expected = [
+    `log-procurement-${abbreviation}-${adoption.suffix}`,
+    `ai-procurement-${abbreviation}-${adoption.suffix}`,
+    `kvproc${abbreviation}pri${adoption.suffix}`,
+    `pep-kvproc${abbreviation}pri${adoption.suffix}-vault-0`,
+    `sql-procurement-${abbreviation}-pri-${adoption.suffix}`,
+    `vnet-procurement-${abbreviation}-swedencentral`,
+    `cae-procurement-${abbreviation}-pri`, `ca-procurement-${abbreviation}-pri`,
+    `job-procurement-${abbreviation}-pri-journey`, `job-procurement-${abbreviation}-pri-tenders`,
+    ...["runtime", "journey", "migration", sqlAdministrator].map((role) => `id-procurement-${abbreviation}-${role}`),
+    ...["bootstrap", "migrate", "probe-rt", "probe-mig"].map((role) => `job-procurement-${abbreviation}-${role}`),
+  ];
+  if (adoption.environmentName !== "test") expected.push(
+    `log-procurement-${abbreviation}-${adoption.suffix}-sby`,
+    `sql-procurement-${abbreviation}-sby-${adoption.secondarySqlSuffix}`,
+    `cae-procurement-${abbreviation}-sby`, `ca-procurement-${abbreviation}-sby`,
+    `job-procurement-${abbreviation}-sby-journey`, `job-procurement-${abbreviation}-sby-tenders`,
+  );
+  return expected;
 }
 
 test("the same group in a different subscription does not adopt legacy names", (t) => {

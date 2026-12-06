@@ -24,7 +24,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Personal-data release](personal-data-release.md) - conditional assumptions in lieu of legal/DPIA review, not approval; partial synthetic audit controls and real-data technical gaps.
 - [Case-scoped authorization](case-scoped-authorization.md) - conditional organisation, supplier authority, approval-duty and deprovisioning assumptions require validation.
 - [Entra sign-in](entra-sign-in.md)
-- [CI and SQL identity separation](ci-sql-identity-separation.md) - conditional; cross-group placement, role sufficiency and the data-environment approval await live validation.
+- [CI and SQL identity separation](ci-sql-identity-separation.md) - conditional; cross-group placement, role sufficiency, the data-environment approval and the rollout flag's conditional deployment await live validation.
 - [Application alert thresholds and monitoring prerequisites](application-alert-thresholds.md) - conditional; Sandbox Entra ingestion validated in all three environments; post-deployment heartbeat grace and drill representativeness added; thresholds and noise await owner acceptance.
 - [Regional monitoring](regional-monitoring.md) - conditional; standby failover, shared routing and per-region costs await validation.
 - [Front Door origin](front-door-origin.md)

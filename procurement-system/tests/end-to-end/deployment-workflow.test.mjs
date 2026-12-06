@@ -199,19 +199,28 @@ test("each protected environment uses OIDC and the existing verifying, ledger-wr
   assert.equal(data.environment, "${{ inputs.environment }}-data");
   for (const name of ["AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID"]) assert.equal(data.env[name], `\${{ vars.${name} }}`);
   assert.ok(data.steps.some((s) => s.name === "Authenticate to the attestation registry"));
-  for (const [current, stage, suffix] of [[job, "release", ""], [data, "data", "-data"]]) {
-    const deploy = current.steps.find((s) => s.name === `Verify and promote the attested digest to the ${stage} scope`);
+  // PROCUREMENT_SQL_IDENTITY_SPLIT, an environment variable defaulting to disabled, selects the shape; the data job runs only when enabled.
+  assert.equal(job.env.PROCUREMENT_SQL_IDENTITY_SPLIT, "${{ vars.PROCUREMENT_SQL_IDENTITY_SPLIT || 'disabled' }}");
+  assert.equal(initialize.id, "initialize");
+  assert.match(initialize.run, /case "\$PROCUREMENT_SQL_IDENTITY_SPLIT" in\s+disabled\|enabled\) ;;\s+\*\) echo "::error::PROCUREMENT_SQL_IDENTITY_SPLIT must be disabled or enabled"; exit 1 ;;/);
+  assert.match(initialize.run, /echo "sql-identity-split=\$PROCUREMENT_SQL_IDENTITY_SPLIT" >> "\$GITHUB_OUTPUT"/);
+  assert.match(initialize.run, /azd env set PROCUREMENT_SQL_IDENTITY_SPLIT "\$PROCUREMENT_SQL_IDENTITY_SPLIT"/);
+  assert.equal(job.outputs["sql-identity-split"], "${{ steps.initialize.outputs.sql-identity-split }}");
+  assert.equal(data.if, "needs.promote.outputs.sql-identity-split == 'enabled'");
+  for (const [current, name, split, stage] of [[job, "Verify and promote the attested digest", '"\\$PROCUREMENT_SQL_IDENTITY_SPLIT"', '"\\$\\{stages\\[@\\]\\}"'],
+    [data, "Verify and promote the attested digest to the data scope", "enabled", "--stages data"]]) {
+    const deploy = current.steps.find((s) => s.name === name);
     assert.match(deploy.run, /npm run deploy:promote --/);
-    for (const flag of ['--image "\\$IMAGE_REFERENCE"', '--agent-version "\\$AGENT_VERSION"', '--environments "\\$TARGET_ENVIRONMENT"', `--stages ${stage} `, '--execute', '--subscription "\\$AZURE_SUBSCRIPTION_ID"', '--ledger promotion-ledger.jsonl']) {
+    for (const flag of ['--image "\\$IMAGE_REFERENCE"', '--agent-version "\\$AGENT_VERSION"', '--environments "\\$TARGET_ENVIRONMENT"', `--sql-identity-split ${split} `, `${stage} `, '--execute', '--subscription "\\$AZURE_SUBSCRIPTION_ID"', '--ledger promotion-ledger.jsonl']) {
       assert.match(deploy.run, new RegExp(flag));
     }
-    if (stage === "data") assert.match(deploy.run, /--release-resource-group "\$TARGET_RESOURCE_GROUP"/);
+    if (current === data) assert.match(deploy.run, /--release-resource-group "\$TARGET_RESOURCE_GROUP"/);
     assert.ok(!current.steps.some((s) => /azd (provision|deploy)\b|az deployment/.test(s.run ?? "")), "do not bypass attestation verification");
     const ledger = current.steps.find((s) => s.uses?.startsWith("actions/upload-artifact@"));
     assert.equal(ledger.if, "always()");
     assert.equal(ledger.with.path, "procurement-system/promotion-ledger.jsonl");
     assert.equal(ledger.with["if-no-files-found"], "error");
-    assert.equal(ledger.with.name, `promotion-ledger-\${{ inputs.environment }}${suffix}-\${{ github.run_attempt }}`);
+    assert.equal(ledger.with.name, `promotion-ledger-\${{ inputs.environment }}${current === data ? "-data" : ""}-\${{ github.run_attempt }}`);
     for (const step of current.steps) {
       if (step.uses) assert.match(step.uses, /^[\w-]+\/[\w-]+@[0-9a-f]{40}$/);
       assert.equal(step["continue-on-error"], undefined);
@@ -326,4 +335,22 @@ test("pull requests and scheduled drift use the preview identity, never the depl
   assert.match(job.steps.find((step) => step.name === "Preview the candidate or check scheduled drift").run, /--drift/);
   assert.ok(!job.steps.some((step) => /\bapply\b|deployment group create/.test(step.run ?? "")));
   assert.ok(job.steps.every((step) => !step.uses || /^[\w-]+\/[\w-]+@[0-9a-f]{40}$/.test(step.uses)));
+});
+
+test("the release step passes --stages release only when the SQL identity split is enabled", (t) => {
+  const bash = spawnSync("bash", ["-c", "true"]);
+  if (bash.error || bash.status !== 0) return t.skip("bash is not available");
+  const deploy = workflow("promote-environment").jobs.promote.steps.find((s) => s.name === "Verify and promote the attested digest");
+  const script = deploy.run.replace("npm run deploy:promote --", "printf '%s\\n'");
+  const argv = (split) => {
+    const result = spawnSync("bash", ["-c", script], { env: { ...process.env, PROCUREMENT_SQL_IDENTITY_SPLIT: split, IMAGE_REFERENCE: "image",
+      AGENT_VERSION: "agent", TARGET_ENVIRONMENT: "test", AZURE_SUBSCRIPTION_ID: "subscription" }, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split(/\r?\n/);
+  };
+  const disabled = argv("disabled");
+  assert.deepEqual(disabled, ["--image", "image", "--agent-version", "agent", "--environments", "test", "--sql-identity-split", "disabled",
+    "--execute", "--subscription", "subscription", "--ledger", "promotion-ledger.jsonl"], "single-stage promotion, unchanged, with no empty argument");
+  const enabled = argv("enabled");
+  assert.deepEqual(enabled.slice(6, 10), ["--sql-identity-split", "enabled", "--stages", "release"]);
 });

@@ -1,6 +1,6 @@
 # CI and SQL identity separation
 
-**Status:** Synthetic implementation for [#158](https://github.com/JoranBergfeld/procurement-automation/issues/158). The scope split and the data custodian are delegated decisions, **pending owner ratification**. Live cutover is an owner item in [#192](https://github.com/JoranBergfeld/procurement-automation/issues/192). No live environment has been changed or verified.
+**Status:** Synthetic implementation for [#158](https://github.com/JoranBergfeld/procurement-automation/issues/158). The scope split, the data custodian and the rollout flag are delegated decisions, **pending owner ratification**. The split is off by default (`PROCUREMENT_SQL_IDENTITY_SPLIT=disabled`), so the boundary is in force only in environments that have switched it on. Live cutover is an owner item in [#192](https://github.com/JoranBergfeld/procurement-automation/issues/192). No live environment has been changed or verified.
 
 ## Context
 
@@ -22,7 +22,7 @@ by a different identity, and no role crosses into the other group's SQL reach.
 
 | Scope | Template | Deployed by | Holds |
 |---|---|---|---|
-| Release `rg-procurement-<env>-synthetic` | `main.bicep` | `id-procurement-<env>-release`, GitHub environment `<env>` | Network, Container Apps environment, journey identity and jobs, the opt-in cost identity and collector job, vaults, monitoring |
+| Release `rg-procurement-<env>-synthetic` | `release.bicep` | `id-procurement-<env>-release`, GitHub environment `<env>` | Network, Container Apps environment, journey identity and jobs, the opt-in cost identity and collector job, vaults, monitoring |
 | Data `rg-procurement-<env>-synthetic-data` | `data.bicep` | `id-procurement-<env>-data`, GitHub environment `<env>-data` with required reviewers | Azure SQL, the runtime, migration and bootstrap identities, the SQL jobs, the officer-workspace app and its health probe |
 
 - The release role (`release-role.json`) is an explicit allowlist. It has no
@@ -71,6 +71,50 @@ Fitting them into the split needed three further delegated decisions:
 - The opt-in retention user (#215) is created by the data scope's bootstrap job
   only when `RETENTION_CLIENT_ID` is set, which no release-scope template does.
 
+### Rollout flag, pending owner ratification
+
+The coordinator asked that the split sit behind a variable that is off by
+default, so that the code can merge and deploy before the owner cutover in
+#192. Unflagged, promotion fails until each environment is moved.
+
+- **Per-environment switch.** `PROCUREMENT_SQL_IDENTITY_SPLIT` is a GitHub
+  environment variable on `<env>`, defaulting to `disabled`. The release job
+  validates it, passes it to azd and to `deploy:promote --sql-identity-split`,
+  and exports it as a job output. The data job runs only when that output is
+  `enabled`. Environment variables are not available in a job-level `if`, so
+  the output carries the decision.
+- **`disabled` is today's promotion, unchanged.** `infrastructure/main.bicep`
+  is now a dispatcher. Its `sqlIdentitySplit` parameter selects one of two
+  conditional modules: `single-stage/main.bicep`, a frozen copy of the
+  template at main `85fa89c`, or `release.bicep`. Outputs pass through.
+  `promotion.ts` keeps main's single-stage flow for `disabled`, and rejects
+  `--stages` and `--release-resource-group` in that mode.
+- **`enabled` is the split above:** `--stages release` and then, after the
+  `<env>-data` approval, `--stages data`.
+- **The copy is frozen.** Fixes that a `disabled` environment needs must be
+  mirrored into `single-stage/` by hand. Delete `single-stage/`, the dispatcher
+  and `deployment-promotion-single-stage.test.mjs` once every environment is
+  enabled (#192).
+- **The switch is one-way per environment.** Switching back would redeploy SQL
+  and its identities into the release group next to the copies in the data
+  group, and the release identity would no longer have the grants it needs.
+  This is unsupported.
+- **While `disabled`, the #158 boundary is not in force.** The release identity
+  keeps its legacy Contributor and RBAC Administrator grants, and the legacy
+  deployment identity remains. The boundary test proves the enabled shape and
+  that `main.bicep` deploys only `release.bicep` when enabled.
+- **Foundry access is enabled-shape only.** The owner-run
+  `foundry-access.bicep` targets the runtime identity in the `-data` group. In
+  a `disabled` environment that identity is still in the release group, so do
+  not redeploy that module there before cutover.
+
+Alternatives considered: a workflow-only switch that kept `main.bicep` as the
+release scope. This was rejected because a `disabled` environment would then
+deploy only the release scope and never update its SQL, SQL jobs or
+officer-workspace app, which is not today's promotion. Two azd projects were
+also rejected, because `azure.yaml` is the hook boundary and would have to be
+duplicated.
+
 ## Alternatives considered
 
 - **Narrow the single release role further.** This was rejected. A principal
@@ -98,7 +142,7 @@ Fitting them into the split needed three further delegated decisions:
 - Use of the officer-workspace API through the harness key or Entra sign-in is
   application access under the application's rules. It is not SQL data-plane
   access.
-- Live environments must be moved before this is effective; see #192. The
+- Live environments must be moved, and the variable set to `enabled`, before this is effective; see #192. The
   role definitions and assignments, the data groups, the custodian identity,
   the `<env>-data` environment and removal of the legacy
   `id-procurement-<abbr>-deployment` identity are owner actions.

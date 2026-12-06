@@ -30,7 +30,7 @@ const containers = (template) => {
 const envOf = (container) => Object.fromEntries(container.env.map((item) => [item.name, item.value ?? `secret:${item.secretRef}`]));
 
 test("promotion before shared-model creation defaults every caller to an existing EU deployment", () => {
-  const template = compile("main.bicep");
+  const template = compile("release.bicep");
   const manifest = JSON.parse(readFileSync(new URL("../../infrastructure/shared-resources.json", import.meta.url), "utf8"));
   const existing = manifest.targets.filter((target) => target.template === "foundry" &&
     target.expected.find((item) => item.type === "Microsoft.CognitiveServices/accounts/deployments").mustExist)
@@ -55,7 +55,7 @@ test("promotion before shared-model creation defaults every caller to an existin
 });
 
 test("the deployed app has Foundry inference configured and the campaign job runs privately as the journey identity", () => {
-  const template = compile("main.bicep");
+  const template = compile("release.bicep");
   const deployments = containers(template);
   // The officer-workspace app runs in the data scope, next to the SQL identity it uses.
   const data = compile("data.bicep");
