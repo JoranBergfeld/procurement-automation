@@ -50,7 +50,6 @@ env:
   FOUNDRY_MODEL_DEPLOYMENT: gpt-4.1-mini
   FOUNDRY_MODEL_NAME: gpt-4.1-mini
   FOUNDRY_MODEL_VERSION: "2025-04-14"
-  CAMPAIGN_MODEL_ENDPOINT: https://aif-procurement-syn-sgr7pk.openai.azure.com/
   CAMPAIGN_MODEL_DEPLOYMENT: ${{ inputs.dedicated_models && 'campaign-actors-gpt-4-1-mini' || 'gpt-4.1-mini' }}
   CAMPAIGN_MODEL_NAME: gpt-4.1-mini
   CAMPAIGN_MODEL_VERSION: "2025-04-14"

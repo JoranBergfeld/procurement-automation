@@ -33,6 +33,7 @@ export function resolveSharedResourceConfig(manifest, overrides = {}) {
     IMAGE_NAME: `${imageName}.azurecr.io/procurement/officer-workspace`,
     EVIDENCE_REGISTRY: `${evidenceName}.azurecr.io`,
     FOUNDRY_OPENAI_ENDPOINT: `https://${foundryName}.openai.azure.com/`,
+    CAMPAIGN_MODEL_ENDPOINT: `https://${foundryName}.openai.azure.com/`,
     ORACLE_JUDGE_ENDPOINT: `https://${foundryName}.cognitiveservices.azure.com`,
   };
 }

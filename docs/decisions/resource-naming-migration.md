@@ -109,6 +109,16 @@ assurance. Existing names, including both private endpoints, were preserved.
 Provider-default, alert/workbook, and placeholder-secret differences are
 modifications, not evidence of a live no-op or authorization to deploy.
 
+After merging main's regional-health and EU-model changes, previews repeated
+at 12:04 UTC also succeeded. The nested preview retained the same 16 no-change,
+27 modify and 11 ignore resources, with zero deletes or unsupported resources.
+Its only two creates are main's new `health-degraded` and `health-unhealthy`
+alerts under the existing `procurement-tst-zycb3j` prefix; no alternate
+four-character workload names are created in the adopted scope. The top-level
+preview has the same two alert creates and eight unevaluated role assignments.
+Existing actor-model settings were carried forward for the read-only nested
+preview. The model/SKU changes belong to #160, not this naming change.
+
 ## Sources
 
 - [#155](https://github.com/JoranBergfeld/procurement-automation/issues/155),

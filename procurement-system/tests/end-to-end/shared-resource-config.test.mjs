@@ -19,6 +19,7 @@ test("unset overrides preserve the adopted resources and the Bicep fallback's ev
   assert.equal(values.IMAGE_REGISTRY_RESOURCE_GROUP, image.resourceGroup);
   assert.equal(values.EVIDENCE_REGISTRY, `${evidence.expected[0].name}.azurecr.io`);
   assert.equal(values.FOUNDRY_OPENAI_ENDPOINT, `https://${manifest.foundry.accountName}.openai.azure.com/`);
+  assert.equal(values.CAMPAIGN_MODEL_ENDPOINT, values.FOUNDRY_OPENAI_ENDPOINT);
   assert.equal(values.ORACLE_JUDGE_ENDPOINT, `https://${manifest.foundry.accountName}.cognitiveservices.azure.com`);
   assert.deepEqual(resolveSharedResourceConfig(manifest, {
     PROCUREMENT_IMAGE_REGISTRY_NAME: "", PROCUREMENT_IMAGE_REGISTRY_RESOURCE_GROUP: "",
@@ -37,6 +38,7 @@ test("overrides select other resources and reject malformed values before writin
   assert.equal(values.IMAGE_REGISTRY_RESOURCE_GROUP, "rg-fresh-shared");
   assert.equal(values.EVIDENCE_REGISTRY, "crevidence1234.azurecr.io");
   assert.equal(values.FOUNDRY_OPENAI_ENDPOINT, "https://aif-fresh-1234.openai.azure.com/");
+  assert.equal(values.CAMPAIGN_MODEL_ENDPOINT, "https://aif-fresh-1234.openai.azure.com/");
   for (const [key, value] of [
     ["PROCUREMENT_IMAGE_REGISTRY_NAME", "bad\nOTHER=1"],
     ["PROCUREMENT_IMAGE_REGISTRY_RESOURCE_GROUP", "rg/bad"],
