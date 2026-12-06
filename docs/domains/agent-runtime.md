@@ -1,6 +1,6 @@
 # Agent runtime and AI governance
 
-> **Status:** synthetic-only. The shared runtime, fail-closed Foundry inference client, version pinning, pauses and agents-off assignment are implemented and unit-tested with a fake model. Live inference has been exercised only against the synthetic sandbox. Provider-served model identity is recorded but **not verified**; EU data-zone residency, meaningful human oversight and the AI Act classification are assumptions, not validated facts. AI output never decides eligibility, scores or award. Real-data mode is refused.
+> **Status:** synthetic mode only; [real mode](../../README.md#operating-modes) is under construction and refused at startup. The shared runtime, fail-closed Foundry inference client, version pinning, pauses and agents-off assignment are implemented and unit-tested with a fake model. Live inference has been exercised only against the synthetic sandbox. Provider-served model identity is recorded but **not verified**; EU data-zone residency, meaningful human oversight and the AI Act classification are assumptions, not validated facts. AI output never decides eligibility, scores or award.
 
 ## Why this domain
 
