@@ -3,6 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { syntheticKpiEvidence } from "../../src/campaign/fixtures/reporting.ts";
+import { calculateOutcomes as calculateLegacyOutcomes, syntheticOutcomes } from "../../src/campaign/fixtures/legacy-outcomes.ts";
+import { calculateBusinessCase as calculateLegacyBusinessCase, syntheticBusinessCase } from "../../src/campaign/fixtures/legacy-business-case.ts";
+import { outcomeContractViews, valueContractViews } from "../../src/campaign/fixtures/legacy-contract-views.ts";
 import { calculateOutcomes } from "../../src/officer-workspace/outcomes.ts";
 import { calculateBusinessCase } from "../../src/officer-workspace/business-case.ts";
 import { kpiReportingViews, outcomeReportingViews, businessCaseReportingViews } from "../../src/reporting/views.ts";
@@ -96,4 +99,18 @@ test("outcome views expose recorded observations without asserting unknown compl
     assert.equal(guardrails["audit-export"]["incident-statuses"].confirmed, "unknown");
     assert.equal(guardrails["audit-export"]["source-provenance"].units.length, 2);
   } finally { db.close(); }
+});
+
+test("legacy synthetic projections change when their source evidence changes", () => {
+  const outcomes = syntheticOutcomes();
+  const view = (data) => outcomeContractViews("OUTCOME-001", calculateLegacyOutcomes(data))["kpi-view"];
+  assert.equal(view(outcomes)["call-off-unknown-sme-status"], "unknown");
+  for (const bid of outcomes.bids) if (bid.caseId === "CALL-SYN-001") bid.sme = "no";
+  assert.equal(view(outcomes)["call-off-unknown-sme-status"], undefined);
+
+  const business = syntheticBusinessCase("VALUE-001");
+  const attribution = (data) => valueContractViews("VALUE-001", calculateLegacyBusinessCase(data))["kpi-view"].comparison.attribution;
+  assert.equal(attribution(business), "not established");
+  business.comparator = null;
+  assert.equal(attribution(business), "unknown");
 });

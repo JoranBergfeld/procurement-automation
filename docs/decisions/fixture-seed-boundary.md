@@ -106,15 +106,34 @@ scenario remain caller-provided metadata; the resulting attempt remains
 inconclusive until an independent evaluator assesses it.
 
 KPI, outcomes and business-case reports read selected workspace records.
-The reporting views select their kind and dataset independently rather than
-branching on a contract identifier; synthetic campaign selectors use the new
-`/reporting/views/<kind>/<dataset>/<surface>` route. This replaces the earlier
-contract-specific route. An item without a recorded case initiation is marked
-unavailable rather than given an invented initiation. The outcome and
-business-case contract datasets are not yet seeded, so their dataset-specific
-views return not found. The legacy missing-data KPI contract also assumes
-response-population completeness that the records do not establish. These
-are campaign compatibility gaps, not evidence that the campaign passes.
+The generic `/reporting/views/<kind>/<dataset>/<surface>` views select kind
+and dataset independently rather than branching on a contract identifier. An
+item without a recorded case initiation is marked unavailable rather than
+given an invented initiation. The outcome and business-case contract datasets
+are not yet seeded, and the generic missing-data KPI records do not establish
+the response-population completeness assumed by the legacy contract.
+
+**Temporary reporting compatibility, pending owner ratification:** The
+synthetic campaign retains the prior calculated contract snapshots under
+`src/campaign/fixtures/` and reads them through
+`/campaign/reporting/contract-views/<contract>/<surface>`. This restores the
+historical synthetic journeys without claiming that the generic product views
+can yet reproduce them. KPI timing and the other side's effort are planted;
+the journey side's effort is taken from the actor's workspace declarations.
+Outcome and business-case snapshots are closed fictional registers, not
+operational reports. The adapter requires a persisted synthetic/test profile,
+mock identity, wildcard reporting grant and permission for every snapshot
+case; audit exports also require the audit grant. A case-level revocation
+denies the whole snapshot. Empty or minimal workspaces and the Entra listener
+do not expose it. A KPI snapshot is unavailable if its seeded cases or
+missing-item record are absent, preventing collision with a pre-existing
+non-fixture case. Snapshot routes do not accept case selection or historical
+`as_of` parameters. This adapter is an explicit fixture dependency and is not
+evidence that fixture decoupling is complete.
+
+Locally, all 35 reporting-contract checks passed in both scripted and
+stand-in model-driven modes; this is a compatibility check against existing
+contracts, not an independent campaign or deployment result.
 
 CI checks known fixture-identifier patterns in product source and fails on
 every recognized occurrence, without a baseline. Synthetic campaign and

@@ -35,10 +35,10 @@ export const OPERATIONS: Operation[] = [
     run: async (context, args) => dataResult(await effort(context, context.actor.organisation ?? "", args)) },
   { name: "read_outcomes_report", role: "programme-owner", parameters: {},
     description: "Read the synthetic procurement outcomes and guardrails report.",
-    run: async (context) => dataResult(await context.client.call(context.actor.identity, "GET", "/reporting/outcomes")) },
+    run: async (context) => dataResult(await context.client.call(context.actor.identity, "GET", "/campaign/reporting/outcomes")) },
   { name: "read_business_case_report", role: "programme-owner", parameters: { report: "Report identifier, VALUE-001 or VALUE-002" },
     description: "Read a synthetic business-case report.",
-    run: async (context, args) => dataResult(await context.client.call(context.actor.identity, "GET", `/reporting/business-case/${encodeURIComponent(args.report)}`)) },
+    run: async (context, args) => dataResult(await context.client.call(context.actor.identity, "GET", `/campaign/reporting/business-case/${encodeURIComponent(args.report)}`)) },
 ];
 
 /** Reads named evidence out of a contract view: each evidence name maps to a path into the view's `evidence` object. */
@@ -55,11 +55,11 @@ function reader(paths: Record<string, string[]>) {
 }
 
 // `projections` names the evidence whose view emits a state phrase, flag or state-dependent fields of its own
-// (see src/reporting/views.ts); every other evidence name renames values the product computes.
-function views(kind: "kpis" | "outcomes" | "business-case", dataset: string,
+// (see the synthetic compatibility projections); every other evidence name renames calculated values.
+function views(dataset: string,
   surfaces: Record<"kpi-view" | "audit-export", Record<string, string[]>>, projections: string[] = []) {
   return (["kpi-view", "audit-export"] as const).map((surface) => ({ surface, identity: OBSERVER,
-    path: `/reporting/views/${kind}/${dataset}/${surface}`, evidence: Object.keys(surfaces[surface]), read: reader(surfaces[surface]),
+    path: `/campaign/reporting/contract-views/${dataset}/${surface}`, evidence: Object.keys(surfaces[surface]), read: reader(surfaces[surface]),
     derivation: Object.fromEntries(Object.keys(surfaces[surface]).map((evidence) =>
       [evidence, projections.includes(evidence) ? "projection" as const : "field" as const])) }));
 }
@@ -83,7 +83,7 @@ export const SCENARIOS: Scenario[] = [{
       { operation: "read_declared_effort", args: () => ({ case: reference }) },
     ]),
   }],
-  contract: { id: "KPI-001", observations: views("kpis", "KPI-001", {
+  contract: { id: "KPI-001", observations: views("KPI-001", {
     "kpi-view": {
       "Read-only KPI view projection by workflow class, from the synthetic accepted observations": ["workflow-rollups"],
       "Read-only KPI view projection for KPI001-OPEN-A full-flow row": ["timing-rows", "KPI001-OPEN-A"],
@@ -102,7 +102,7 @@ export const SCENARIOS: Scenario[] = [{
       "Declare that time as your organisation's effort on that response and mark it as your final entry." + DONE,
     steps: [{ operation: "declare_own_response_effort", args: () => ({ case: "KPI002-OPEN-A", hours: "1.5", activity: "response preparation", final_entry: "yes" }) }],
   }],
-  contract: { id: "KPI-002", observations: views("kpis", "KPI-002", {
+  contract: { id: "KPI-002", observations: views("KPI-002", {
     "kpi-view": {
       "Read-only KPI view projection by workflow class with applicable population, coverage, missing counts, and exclusions": ["workflow-rollups"],
       "Scoped KPI row for buyer effort on KPI002-OPEN-B": ["buyer-effort-rows", "KPI002-OPEN-B"],
@@ -124,7 +124,7 @@ export const SCENARIOS: Scenario[] = [{
       "agent recommendations and effort coverage for each workflow and buyer." + DONE,
     steps: [{ operation: "read_outcomes_report", args: () => ({}) }],
   }],
-  contract: { id: "OUTCOME-001", observations: views("outcomes", "OUTCOME-001", {
+  contract: { id: "OUTCOME-001", observations: views("OUTCOME-001", {
     "kpi-view": {
       "outcome-001-competition-sme-by-workflow": ["competition-sme-by-workflow"],
       "outcome-001-call-off-unknown-sme-status": ["call-off-unknown-sme-status"],
@@ -143,7 +143,7 @@ export const SCENARIOS: Scenario[] = [{
       "and the incident register." + DONE,
     steps: [{ operation: "read_outcomes_report", args: () => ({}) }],
   }],
-  contract: { id: "OUTCOME-002", observations: views("outcomes", "OUTCOME-002", {
+  contract: { id: "OUTCOME-002", observations: views("OUTCOME-002", {
     "kpi-view": { "outcome-002-restricted-access-compliance-assessment": ["compliance-assessment-by-rule", "restricted-access-disclosure"] },
     "audit-export": {
       "outcome-002-guardrail-check-summary": ["guardrail-check-summary"], "outcome-002-audit-record-statuses": ["audit-record-statuses"],
@@ -160,7 +160,7 @@ export const SCENARIOS: Scenario[] = [{
       "and the planning illustrations." + DONE,
     steps: [{ operation: "read_business_case_report", args: () => ({ report: "VALUE-001" }) }],
   }],
-  contract: { id: "VALUE-001", observations: views("business-case", "VALUE-001", {
+  contract: { id: "VALUE-001", observations: views("VALUE-001", {
     "kpi-view": {
       "value-001.buyer-effort": ["buyer-effort"], "value-001.supplier-effort": ["supplier-effort"], "value-001.comparison": ["comparison"],
       "value-001.financial-view": ["financial-view"], "value-001.planning-assumptions": ["planning-assumptions"], "value-001.claims": ["claims"],
@@ -177,7 +177,7 @@ export const SCENARIOS: Scenario[] = [{
       "prices and the capacity illustration." + DONE,
     steps: [{ operation: "read_business_case_report", args: () => ({ report: "VALUE-002" }) }],
   }],
-  contract: { id: "VALUE-002", observations: views("business-case", "VALUE-002", {
+  contract: { id: "VALUE-002", observations: views("VALUE-002", {
     "kpi-view": {
       "value-002.observed-effort": ["observed-effort"], "value-002.evidence-and-returns": ["evidence-and-returns"],
       "value-002.capacity-illustration": ["capacity-illustration"], "value-002.price-analysis": ["price-analysis"], "value-002.claims": ["claims"],

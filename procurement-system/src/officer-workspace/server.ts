@@ -47,6 +47,7 @@ import { caseProcedureTypes, caseProductContext, handleProductData, saveCaseProd
 import { agentAssignment, agentRestriction, agentsOff, linkWorkflow, workflowLinks } from "./agent-assignment.ts";
 import { reportingViews, type ReportingViewKind } from "../reporting/views.ts";
 import { workspaceReportingEvidence } from "../reporting/campaign.ts";
+import { handleLegacyReporting } from "../campaign/fixtures/legacy-reporting.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import { inferenceCallPreservation } from "../agent-runtime/runtime.ts";
 import { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } from "../agent-runtime/call-journal.ts";
@@ -294,6 +295,7 @@ async function handle(
   if (await handleTenderWorkspaces(db, req, res, url, user, inTender, tenders)) return;
   if (handleGatewayClients(db, req, res, url, user)) return;
   if (user) recordGatewayCall(db, req, url, user);
+  if (!session && handleLegacyReporting(db, req, res, url, user)) return;
   if (await handleQualification(db, req, res, user, url.pathname)) return;
   const businessCaseRoute = /^\/reporting\/business-case(?:\/((?!audit(?:\/|$))[A-Za-z0-9._-]+))?(\/audit)?$/.exec(url.pathname);
   const outcomeRoute = /^\/reporting\/outcomes(\/audit)?$/.exec(url.pathname);

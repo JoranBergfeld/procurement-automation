@@ -37,11 +37,18 @@ templates select the synthetic profile.
    preserve existing observations. A caller can span multiple cases, so those
    grants are not case-level isolation and must not be treated as suitable
    authorization for real data.
+5. **Historical synthetic reporting snapshots are an acceptable temporary
+   compatibility route for the campaign.** The local checks demonstrate
+   parity with the existing synthetic contracts, not independent evidence
+   that generic product reports meet them. If this premise is rejected, the
+   campaign needs sufficient product-record evidence and generic projections
+   before the fixture-backed adapter can be removed or used for acceptance.
 
 ## Validation
 
 **Owner:** Project owner for ratification; the responsible migration and
-record-custody owners are unknown.
+record-custody owners are unknown. The project owner must also decide whether
+the temporary reporting compatibility is acceptable.
 
 **Trigger:** Before migrating an existing workspace or promoting the changed
 image; before any non-synthetic use; and when the award evidence or seed

@@ -21,7 +21,7 @@ function fixture(id: string, workflow: string, initiation: string | null, public
       submittedAt: submitted ? signature : null, effortCompleteAt: supplier !== null ? signature : null }], effort };
 }
 
-// Standalone synthetic calculation inputs for test and campaign tooling, never read by product report routes.
+// Standalone synthetic calculation inputs for the campaign compatibility adapter and test tooling.
 export function syntheticKpiEvidence(scenario: "KPI-001" | "KPI-002"): Unit[] {
   if (scenario === "KPI-001") return [
     fixture("KPI001-OPEN-A", "open-procedure", "2026-01-05T09:00:00+02:00", "2026-01-06T09:00:00+02:00", "2026-01-08T09:00:00+02:00", [1.5, 0.5], 2),
@@ -35,6 +35,33 @@ export function syntheticKpiEvidence(scenario: "KPI-001" | "KPI-002"): Unit[] {
     fixture("KPI002-OPEN-D", "open-procedure", null, "2026-01-15T09:00:00+02:00", "2026-01-17T09:00:00+02:00", [2.5], 2.5),
     fixture("KPI002-BELOW-THRESHOLD", "below-threshold", "2026-01-20T09:00:00+02:00", null, "2026-01-21T09:00:00+02:00", [2.5], undefined),
   ];
+}
+
+export const kpiJourneys = {
+  "KPI-001": { side: "buyer" as const, cases: ["KPI001-OPEN-A", "KPI001-OPEN-B", "KPI001-RESTRICTED-A", "KPI001-RESTRICTED-B"] },
+  "KPI-002": { side: "supplier" as const, cases: ["KPI002-OPEN-A"] },
+};
+
+type DeclaredEffort = { id: string; caseReference: string; subject: string; hours: number; kind: "measured" | "stubbed-estimate";
+  source: string; recordedAt: string; supersedes: string | null };
+
+export function journeyKpiEvidence(scenario: "KPI-001" | "KPI-002", declared: DeclaredEffort[],
+  complete: { caseReference: string; subject: string; declaredAt: string }[]): Unit[] {
+  const journey = kpiJourneys[scenario];
+  return syntheticKpiEvidence(scenario).map((unit) => {
+    if (!journey.cases.includes(unit.id)) return unit;
+    const buyer = journey.side === "buyer";
+    const own = declared.filter((report) => report.caseReference === unit.id && (report.subject === "buyer") === buyer);
+    const done = complete.find((item) => item.caseReference === unit.id && (item.subject === "buyer") === buyer)?.declaredAt ?? null;
+    const subject = buyer ? "buyer" : unit.responses[0]?.id;
+    return { ...unit,
+      buyerEffortCompleteAt: buyer ? done : unit.buyerEffortCompleteAt,
+      responses: buyer ? unit.responses : unit.responses.map((response) => ({ ...response, effortCompleteAt: done })),
+      effort: [...unit.effort.filter((item) => (item.subject === "buyer") !== buyer),
+        ...(subject ? own.map((report) => ({ id: report.id, subject, hours: report.hours, kind: report.kind,
+          source: report.source, recordedAt: report.recordedAt,
+          ...(report.supersedes ? { supersedes: report.supersedes } : {}) })) : [])] };
+  });
 }
 
 export const fabricKpiReconciliationScopes = {

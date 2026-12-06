@@ -6,7 +6,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 
 ## Current records
 
-- [Fixture seed boundary](fixture-seed-boundary.md) - delegated profile-gated synthetic seeds and strict recognized-identifier guard, pending owner ratification; legacy award resolution, independent campaign and real-account scope remain open.
+- [Fixture seed boundary](fixture-seed-boundary.md) - delegated profile-gated synthetic seeds, strict recognized-identifier guard and temporary synthetic reporting compatibility, pending owner ratification; fixture-backed reporting, legacy award resolution and independent campaign remain open.
 - [Ledger retention and case isolation](ledger-retention-and-isolation.md) - partial synthetic #202 implementation pending owner ratification; opt-in case-partitioned server mode, registry-based migration and secondary/backup erasure reporting with disposable SQL evidence, while legacy plaintext, Azure qualification, observed backup erasure and Entra case roles remain open.
 
 - [Product measurement context and SME declarations](product-measurement-context.md) - synthetic implementation pending owner ratification; live register, real-use acceptance and single-case evidence remain open.
@@ -30,7 +30,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 - [Azure deployment envelope](azure-deployment-envelope.md) - completed planning decision; qualification and controlled-implementation gates remain open.
 - [Fabric KPI reporting](fabric-kpi-reporting.md) - implemented for synthetic data; Fabric is rebuilt from code, accepts a campaign export, and reconciles figures and report visuals before reporting. Holds the final deployed campaign.
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md) - synthetic implementation decisions made under delegation; read-only views, contract-named fixtures and two changed incident audit values await the owner's review.
-- [Campaign measurement and reporting](campaign-measurement-and-reporting.md) - implemented for synthetic campaign exports; KPI, outcomes and business-case reports and the reporting contracts' journeys. Run on both deployed campaigns; the final one is current. The #147 observed-effort amendment is default-off and remains pending owner ratification; its lawful basis and notice are assumed in lieu of legal review.
+- [Campaign measurement and reporting](campaign-measurement-and-reporting.md) - historical deployed synthetic campaign exports and locally restored fixture-backed reporting journeys; revised deployment and independent acceptance remain open. The #147 observed-effort amendment is default-off and pending owner ratification; its lawful basis and notice are assumptions, not approval.
 - [Business case validation after the synthetic controlled implementation](business-case-validation.md) - conclusion: further controlled work; neither a national rollout decision nor stopping is supported. Holds the measured values of one synthetic campaign. For the owner to confirm.
 - [Public-data no-agent baseline](public-data-no-agent-baseline.md) - partial implementation under delegation, pending owner ratification; public records are candidates, not verified no-agent comparators.
 - [Successor platform purpose and workflow order](successor-platform-purpose.md) - delegated workflow sequence and partial amendment of the earlier integration exclusion; pending owner ratification.

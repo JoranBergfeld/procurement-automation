@@ -890,6 +890,7 @@ test("people sign in with Entra into their role workspace; mock identities are r
     const auditor = await signIn(server, oid.auditor, ["Procurement.Auditor"]);
     assert.equal(auditor.location, "/audit/cases");
     assert.equal((await server.get("/audit/cases", { cookie: auditor.session })).status, 200);
+    assert.equal((await server.get("/campaign/reporting/contract-views/KPI-001/kpi-view", { cookie: auditor.session })).status, 404);
     assert.equal((await server.get("/audit/clarifications/SYN-LIMIT-001", { cookie: auditor.session })).status, 403);
     assert.equal((await server.get("/audit/clarifications/SYN-LIMIT-002", { cookie: auditor.session })).status, 403);
 

@@ -242,6 +242,79 @@ test("synthetic reporting evidence requires an explicit profile and one-time see
   }
 });
 
+test("legacy reporting snapshots are synthetic-only and respect reporting assignments", async () => {
+  for (const profile of ["empty", "minimal", "test"]) {
+    const store = await openLocalWorkspace(":memory:", (db) =>
+      initializeWorkspace(db, profile === "minimal" ? { fixtures: false } : profile));
+    await store.run((db) => {
+      db.prepare(`INSERT INTO workspace_mock_principals
+        VALUES ('snapshot-reader', 0, 0, 0, 0, 0, 1, 'Procurement.Auditor', '/cases', 'active')`).run();
+      db.prepare(`INSERT INTO workspace_mock_principals
+        VALUES ('snapshot-other', 0, 0, 0, 0, 0, 1, 'Procurement.Auditor', '/cases', 'active')`).run();
+      db.prepare("INSERT INTO workspace_case_permissions VALUES ('snapshot-reader', '*', 'reporting-kpis', 'active')").run();
+    });
+    const server = createOfficerServer(store, undefined, { keyRequired: false, syntheticHarness: true });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const base = `http://127.0.0.1:${server.address().port}`;
+      const path = "/campaign/reporting/contract-views/KPI-001/kpi-view";
+      const get = (identity, suffix = "") => fetch(base + path + suffix, {
+        headers: identity ? { cookie: `mock_session=${identity}` } : {},
+      });
+      if (profile !== "test") {
+        assert.equal((await get("snapshot-reader")).status, 404);
+        continue;
+      }
+      assert.equal((await get()).status, 401);
+      assert.equal((await get("snapshot-other")).status, 403);
+      const response = await get("snapshot-reader");
+      assert.equal(response.status, 200);
+      const report = await response.json();
+      assert.equal(report.scope, "synthetic-local-only");
+      assert.ok(report.evidence["workflow-rollups"]);
+      assert.equal((await get("snapshot-reader", "?as_of=bad")).status, 400);
+      assert.equal((await get("snapshot-reader", "?as_of=2026-03-01T00:00:00Z")).status, 400);
+      assert.equal((await get("snapshot-reader", "?case=KPI001-OPEN-A")).status, 400);
+      assert.equal((await fetch(base + "/campaign/reporting/outcomes", {
+        headers: { cookie: "mock_session=snapshot-reader" },
+      })).status, 403);
+      assert.equal((await fetch(base + "/campaign/reporting/business-case/VALUE-999", {
+        headers: { cookie: "mock_session=snapshot-reader" },
+      })).status, 404);
+      assert.equal((await fetch(base + path, { method: "POST", headers: { cookie: "mock_session=snapshot-reader" } })).status, 405);
+      const auditPath = "/campaign/reporting/contract-views/KPI-001/audit-export";
+      const audit = () => fetch(base + auditPath, { headers: { cookie: "mock_session=snapshot-reader" } });
+      assert.equal((await audit()).status, 403);
+      await store.run((db) => {
+        db.prepare("INSERT INTO workspace_case_permissions VALUES ('snapshot-reader', '*', 'reporting-audit', 'active')").run();
+        db.prepare("INSERT INTO workspace_case_permissions VALUES ('snapshot-other', 'KPI001-OPEN-A', 'reporting-kpis', 'active')").run();
+      });
+      assert.equal((await audit()).status, 200);
+      assert.equal((await get("snapshot-other")).status, 403, "one case assignment cannot authorize a whole snapshot");
+      await store.run((db) => db.prepare(
+        "INSERT INTO workspace_case_permissions VALUES ('snapshot-reader', 'KPI001-OPEN-A', 'reporting-audit', 'revoked')",
+      ).run());
+      assert.equal((await audit()).status, 403);
+      assert.equal((await get("snapshot-reader")).status, 200);
+      await store.run((db) => db.prepare(
+        "DELETE FROM reporting_dataset_cases WHERE dataset_id = 'KPI-001' AND case_reference = 'KPI001-OPEN-A'",
+      ).run());
+      assert.equal((await get("snapshot-reader")).status, 409);
+      await store.run((db) => {
+        db.prepare("INSERT INTO reporting_dataset_cases VALUES ('KPI-001', 'KPI001-OPEN-A')").run();
+        db.prepare("UPDATE cases SET creator = 'planner' WHERE reference = 'KPI001-OPEN-A'").run();
+      });
+      assert.equal((await get("snapshot-reader")).status, 409, "a colliding case cannot be read as a fixture");
+      await store.run((db) => {
+        db.prepare("UPDATE cases SET creator = 'synthetic-reporting-seed' WHERE reference = 'KPI001-OPEN-A'").run();
+        db.prepare("INSERT INTO workspace_case_permissions VALUES ('snapshot-reader', 'KPI001-OPEN-A', 'reporting-kpis', 'revoked')").run();
+      });
+      assert.equal((await get("snapshot-reader")).status, 403);
+    } finally { await closeWorkspaceServers(store, [server]); }
+  }
+});
+
 test("enabling synthetic seeds never adopts or overwrites a pre-existing similarly named case", () => {
   const db = new DatabaseSync(":memory:");
   try {
