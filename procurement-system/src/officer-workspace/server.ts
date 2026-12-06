@@ -252,6 +252,17 @@ async function handleTenderWorkspaces(
   return true;
 }
 
+/** A member case of the dataset (indexed or named by a register record) whose content has moved to its own partition. */
+function reportingMembersMoved(db: DatabaseSync, datasetId: string): string | undefined {
+  if (!mapsAnyCase(db)) return undefined;
+  const members = [
+    ...db.prepare("SELECT case_reference FROM reporting_dataset_cases WHERE dataset_id = ?").all(datasetId).map((row) => String(row.case_reference)),
+    ...sourceRegisterCases(db, datasetId),
+  ];
+  const mapped = db.prepare("SELECT 1 FROM case_partition_map WHERE case_reference = ?");
+  return members.find((reference) => mapped.get(reference));
+}
+
 function reportingSelection(
   db: DatabaseSync, user: string, permission: ReportingPermission, datasetId: string | null, reference: string | null, audit: boolean,
 ) {
@@ -324,6 +335,9 @@ async function handle(
     const permission: ReportingPermission = businessCaseRoute || reportView?.[1] === "business-case" ? "reporting-business-case"
       : outcomeRoute || reportView?.[1] === "outcomes" ? "reporting-outcomes" : "reporting-kpis";
     const datasetId = businessCaseRoute?.[1] ?? kpiRoute?.[1] ?? reportView?.[2] ?? null;
+    // Shared holds no content for a case moved to its own partition, so a report over it would silently undercount.
+    const movedMember = datasetId ? reportingMembersMoved(db, datasetId) : undefined;
+    if (movedMember) return sendJson(res, 409, { status: "case-partition-not-routed", case_reference: movedMember });
     const registerKind = datasetId ? sourceRegisterKind(db, datasetId) : null;
     if (registerKind && (!reportView || reportView[1] === "kpis")) {
       return send(res, 404, page("Not found", "The reporting dataset is not configured."));

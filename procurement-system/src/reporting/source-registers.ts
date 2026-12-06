@@ -53,20 +53,28 @@ export function sourceRegisterCases(db: DatabaseSync, datasetId: string): string
     .all(datasetId).map((row) => String(row.case_id));
 }
 
-function loadRegister(db: DatabaseSync, datasetId: string, asOf: string) {
+/** A register's case-free parent: its kind, scope and calculation settings. */
+export type RegisterHeader = { kind: RegisterKind; scope: string; description: string; settings: Record<string, any> };
+export type OrderedRecord = SourceRecord & { ordinal: number };
+
+export function loadRegisterHeader(db: DatabaseSync, datasetId: string): RegisterHeader | null {
   const row = db.prepare("SELECT * FROM reporting_source_registers WHERE dataset_id = ?").get(datasetId);
-  if (!row) throw new Error("No source register for this dataset");
+  if (!row) return null;
+  return { kind: row.register_kind as RegisterKind, scope: String(row.scope), description: String(row.description),
+    settings: JSON.parse(String(row.settings_json)) as Record<string, any> };
+}
+
+/** The register's records visible at the cutoff. A record counts only once it has both happened and been observed. */
+export function loadRegisterRecords(db: DatabaseSync, datasetId: string, asOf: string): OrderedRecord[] {
   const cutoff = Date.parse(asOf);
   if (Number.isNaN(cutoff)) throw new Error("Invalid reporting cutoff");
-  // A record counts only once it has both happened and been observed by the cutoff.
-  const records = db.prepare("SELECT * FROM reporting_source_records WHERE dataset_id = ? ORDER BY ordinal").all(datasetId)
+  return db.prepare("SELECT * FROM reporting_source_records WHERE dataset_id = ? ORDER BY ordinal").all(datasetId)
     .filter((r) => Date.parse(String(r.occurred_at)) <= cutoff && Date.parse(String(r.recorded_at)) <= cutoff)
-    .map((r): SourceRecord => ({ id: String(r.record_id), kind: String(r.kind), caseId: r.case_id === null ? null : String(r.case_id),
+    .map((r): OrderedRecord => ({ ordinal: Number(r.ordinal), id: String(r.record_id), kind: String(r.kind),
+      caseId: r.case_id === null ? null : String(r.case_id),
       source: String(r.source), version: String(r.version), occurredAt: String(r.occurred_at), recordedAt: String(r.recorded_at),
       actorRole: String(r.actor_role), evidenceRef: r.evidence_ref === null ? null : String(r.evidence_ref),
       attributes: JSON.parse(String(r.attributes_json)) }));
-  return { scope: String(row.scope), description: String(row.description),
-    settings: JSON.parse(String(row.settings_json)) as Record<string, any>, records };
 }
 
 const ratio = (n: number, d: number) => d ? `${n}/${d}` : "not-applicable";
@@ -344,8 +352,14 @@ export function calculateRegisterBusinessCase(data: BusinessCaseEvidence, settin
 
 /** The ordinary report (kpi-view) omits per-record provenance; the audit export includes it. */
 export function sourceRegisterReport(db: DatabaseSync, datasetId: string, asOf: string, audit: boolean) {
-  const kind = sourceRegisterKind(db, datasetId);
-  const { scope, records, settings } = loadRegister(db, datasetId, asOf);
+  const header = loadRegisterHeader(db, datasetId);
+  if (!header) throw new Error("No source register for this dataset");
+  return calculateSourceRegisterReport(header, loadRegisterRecords(db, datasetId, asOf), asOf, audit);
+}
+
+/** Calculates a register report from records already loaded and authorized, possibly from several stores. */
+export function calculateSourceRegisterReport(header: RegisterHeader, records: SourceRecord[], asOf: string, audit: boolean) {
+  const { kind, scope, settings } = header;
   const report = kind === "outcomes"
     ? calculateRegisterOutcomes(outcomeEvidence(records), settings, scope, asOf)
     : calculateRegisterBusinessCase(businessCaseEvidence(records), settings, scope, asOf);

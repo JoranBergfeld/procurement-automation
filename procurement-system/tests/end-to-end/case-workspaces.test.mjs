@@ -17,6 +17,10 @@ import {
   casePartitionsRequired, listCasePartitions, requireCasePartitions, shredCaseAuthorization,
 } from "../../src/storage/case-partitions.ts";
 
+import { OUTCOME_REGISTER_DATASET, seedReportingSourceRegisters } from "../../src/campaign/fixtures/reporting-registers.ts";
+import { sourceRegisterReport } from "../../src/reporting/source-registers.ts";
+import { PartitionedReportRefused, partitionedSourceRegisterReport } from "../../src/reporting/partitioned-registers.ts";
+
 const HEADER = "x-synthetic-tender-workspace";
 const A = "TENDER-ALPHA-SCRIPTED-SYNTHETIC";
 const B = "TENDER-ALPHA-MODEL-SYNTHETIC";
@@ -623,4 +627,67 @@ test("a case split refuses to copy a parent row that belongs to another case", a
   });
   await assert.rejects(migrateWorkspaceToCaseLedger(image, partitionsOf(createMemoryCaseLedger()), "s", { cases: [SPLIT] }),
     /case-keyed split_probe_parent rows of another case/);
+});
+
+async function registerSplitAcrossPartitions(cases) {
+  const asOf = new Date().toISOString();
+  let expected;
+  const image = await legacyImageWithCases((db) => {
+    seedReportingSourceRegisters(db);
+    const ids = db.prepare("SELECT DISTINCT case_id FROM reporting_source_records WHERE dataset_id = ? AND case_id IS NOT NULL ORDER BY case_id")
+      .all(OUTCOME_REGISTER_DATASET).map((row) => row.case_id);
+    const assign = db.prepare("UPDATE reporting_source_records SET case_id = ? WHERE dataset_id = ? AND case_id = ?");
+    ids.forEach((id, i) => assign.run(i % 2 ? KEPT : SPLIT, OUTCOME_REGISTER_DATASET, id));
+    db.prepare("DELETE FROM reporting_dataset_cases WHERE dataset_id = ?").run(OUTCOME_REGISTER_DATASET);
+    for (const reference of [SPLIT, KEPT]) db.prepare("INSERT INTO reporting_dataset_cases VALUES (?, ?)").run(OUTCOME_REGISTER_DATASET, reference);
+    expected = sourceRegisterReport(db, OUTCOME_REGISTER_DATASET, asOf, true);
+  });
+  const ledger = createMemoryCaseLedger();
+  const partitions = partitionsOf(ledger);
+  await migrateWorkspaceToCaseLedger(image, partitions, "synthetic-register", { cases });
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  return { asOf, expected, partitions, shared, provider: casePartitionedCases(partitions) };
+}
+
+test("a register report read across case partitions equals the unsplit report and is refused on partial authorization", async () => {
+  const { asOf, expected, shared, provider } = await registerSplitAcrossPartitions([SPLIT, KEPT]);
+  try {
+    assert.equal(await shared.run((db) => db.prepare(`SELECT COUNT(*) AS n FROM reporting_source_records
+      WHERE dataset_id = ? AND case_id IS NOT NULL`).get(OUTCOME_REGISTER_DATASET).n), 0);
+    const seen = [];
+    const report = await partitionedSourceRegisterReport(shared, provider, OUTCOME_REGISTER_DATASET, asOf, true,
+      (_db, references) => { seen.push(...references); return true; });
+    assert.equal(report.status, "ok");
+    assert.deepEqual(seen, [SPLIT, KEPT].sort());
+    assert.deepEqual(report.evidence, expected);
+    const denied = await partitionedSourceRegisterReport(shared, provider, OUTCOME_REGISTER_DATASET, asOf, true,
+      (_db, references) => references.every((reference) => reference === SPLIT));
+    assert.deepEqual(denied, { status: "denied" });
+    // A row of another case smuggled into a partition is refused rather than aggregated.
+    await provider.store(shared, SPLIT).commit((db) => db.prepare(`INSERT INTO reporting_source_records VALUES (?, 9999, 'FOREIGN', 'case',
+      ?, 's', '1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'o', NULL, '{}')`).run(OUTCOME_REGISTER_DATASET, KEPT));
+    await assert.rejects(partitionedSourceRegisterReport(shared, provider, OUTCOME_REGISTER_DATASET, asOf, true, () => true),
+      (error) => error instanceof PartitionedReportRefused && error.reason === "partition-row-mismatch" && error.caseReference === SPLIT);
+  } finally { await shared.close(); }
+});
+
+test("a register report fails closed when a member case is unsplit, and the shared route refuses moved members", async () => {
+  const { asOf, shared, provider } = await registerSplitAcrossPartitions([SPLIT]);
+  try {
+    await assert.rejects(partitionedSourceRegisterReport(shared, provider, OUTCOME_REGISTER_DATASET, asOf, true, () => true),
+      (error) => error instanceof PartitionedReportRefused && error.reason === "case-content-in-shared" && error.caseReference === KEPT);
+    await shared.commit((db) => {
+      db.prepare("DELETE FROM reporting_source_records WHERE dataset_id = ? AND case_id = ?").run(OUTCOME_REGISTER_DATASET, KEPT);
+      db.prepare("DELETE FROM reporting_dataset_cases WHERE dataset_id = ? AND case_reference = ?").run(OUTCOME_REGISTER_DATASET, KEPT);
+      db.prepare("INSERT INTO reporting_source_records VALUES (?, 9998, 'UNINDEXED', 'case', ?, 's', '1', ?, ?, 'o', NULL, '{}')")
+        .run(OUTCOME_REGISTER_DATASET, KEPT, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z");
+    });
+    await assert.rejects(partitionedSourceRegisterReport(shared, provider, OUTCOME_REGISTER_DATASET, asOf, true, () => true),
+      (error) => error instanceof PartitionedReportRefused && error.reason === "membership-incomplete");
+    await serve(shared, {}, async (call) => {
+      const response = await call(`/reporting/views/outcomes/${OUTCOME_REGISTER_DATASET}/kpi-view`, { identity: "officer-case-001" });
+      assert.equal(response.status, 409);
+      assert.deepEqual(await response.json(), { status: "case-partition-not-routed", case_reference: SPLIT });
+    });
+  } finally { await shared.close(); }
 });
