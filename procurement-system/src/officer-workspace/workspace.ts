@@ -43,6 +43,7 @@ const words = {
     welcome: "Vali fiktiivne kasutaja", officerLogin: "Sisene hankijana", supplierLogin: "Sisene pakkujana (Amber Pine)",
     effortTitle: "Pakkuja tööaja eneseraport", effortQuestion: "Kui palju aega kulus selle vastuse ettevalmistamiseks?",
     effortHours: "Tunnid", effortSubmit: "Salvesta eneseraport", effortSaved: "Aitäh. Eneseraport salvestati.", effortFailed: "Eneseraportit ei salvestatud.",
+    reviews: "Vaidlustuste register",
   },
   en: {
     name: "Procurement review centre", local: "Local demonstration with fictional data, not a real procurement.",
@@ -70,6 +71,7 @@ const words = {
     welcome: "Choose a fictional user", officerLogin: "Enter as officer", supplierLogin: "Enter as supplier (Amber Pine)",
     effortTitle: "Supplier effort self-report", effortQuestion: "How much time did you spend preparing this response?",
     effortHours: "Hours", effortSubmit: "Save self-report", effortSaved: "Thank you. The self-report was saved.", effortFailed: "The self-report was not saved.",
+    reviews: "Review-application register",
   },
 } as const;
 
@@ -106,7 +108,7 @@ function redirect(res: ServerResponse, path: string): void {
 
 // `back` is where the language selector returns to. A refused POST has no page of its own, so its caller names one.
 type EffortTracking = { caseReference: string; activity: string; responseReference?: string };
-function page(req: IncomingMessage, res: ServerResponse, status: number, title: string, content: string,
+export function page(req: IncomingMessage, res: ServerResponse, status: number, title: string, content: string,
   role: "officer" | "supplier" | "visitor", back?: string, tracking?: EffortTracking): void {
   const lang = locale(req), t = words[lang];
   const path = back ?? (req.method === "GET" ? new URL(req.url ?? "/", "http://localhost").pathname : "/workspace");
@@ -218,7 +220,8 @@ export async function handleWorkspace(
       <p>${t.need}: ${escape(item.need)}</p><p>${t.version}: ${escape(version.id)}</p><p>${t.quantity}: ${escape(version.quantity)}</p>
       <p role="status"${focusOutcome(req, "saved", "approved")}>${t.status}: ${approved ? t.approved : t.draft}</p>
       ${permissions.edit ? `<form method="post" action="/cases/${reference}/edit">${hidden}<label>${t.correct} <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label><button>${t.save}</button></form>` : ""}
-      ${permissions.approve && !approved ? `<form method="post" action="/cases/${reference}/approve">${hidden}<button>${t.approve}</button></form>` : ""}</section>`,
+      ${permissions.approve && !approved ? `<form method="post" action="/cases/${reference}/approve">${hidden}<button>${t.approve}</button></form>` : ""}</section>
+      ${user === "officer-case-001" ? `<p><a href="/review-applications/page?case=${encodeURIComponent(reference)}">${t.reviews}</a></p>` : ""}`,
     "officer", undefined, { caseReference: reference, activity: "case-review" }); return true;
   }
   const supplier = /^\/workspace\/supplier(?:\/(SYN-LIMIT-00[12])\/([A-Za-z0-9-]+)(\/sign|\/submit)?)?$/.exec(url.pathname);

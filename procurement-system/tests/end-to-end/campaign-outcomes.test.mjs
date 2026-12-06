@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { syntheticCampaign } from "./fixtures/campaign-export.mjs";
+import { syntheticCampaign, workspaceImage } from "./fixtures/campaign-export.mjs";
 import { campaignBusinessCase, campaignOutcomes, loadCampaign } from "../../src/reporting/campaign.ts";
 
 test("campaign effort reports observed focused time beside self-reports with separate coverage", () => {
@@ -45,6 +45,34 @@ test("campaign effort reports observed focused time beside self-reports with sep
   assert.equal(open.supplierEffort.reportedActiveHours, 2);
 });
 
+test("campaign disputes use the case register and suppress rates when coverage is incomplete", () => {
+  const { directory, manifestPath, manifest } = syntheticCampaign();
+  const image = workspaceImage(directory, "disputes.sqlite", (w) => {
+    w.needCase("TENDER-A-SYNTHETIC", "2026-12-01T08:00:00.000Z");
+    w.sql(`INSERT INTO review_application_events
+      (id, case_reference, review_reference, filed_on, applicant_role, decision, status, outcome, evidence_request_ids_json, actor, recorded_at, action)
+      VALUES ('R1', 'TENDER-A-SYNTHETIC', 'VAKO-1', '2026-12-01', 'supplier', 'award', 'resolved', 'upheld', '[]', 'officer-case-001', '2026-12-02T00:00:00.000Z', 'created')`);
+    w.sql(`INSERT INTO review_application_coverage_events (case_reference, challengeable, complete, actor, recorded_at)
+      VALUES ('TENDER-A-SYNTHETIC', 'yes', 'yes', 'officer-case-001', '2026-12-03T00:00:00.000Z')`);
+  });
+  Object.assign(manifest.units[0], image);
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const report = campaignOutcomes(loadCampaign(manifestPath));
+  const dispute = report.outcomes.scripted["open-procedure"]["municipal-A"].disputes;
+  assert.deepEqual([dispute.applications, dispute.per100, dispute.upheldFraction, dispute.coverage], [1, 100, "1/1", "1/1"]);
+  const model = report.outcomes["model-driven"]["open-procedure"]["municipal-A"].disputes;
+  assert.deepEqual([model.applications, model.per100, model.unknownApplicability], ["unknown", null, 1]);
+  const earlier = campaignOutcomes(loadCampaign(manifestPath), "2026-12-02T12:00:00.000Z")
+    .outcomes.scripted["open-procedure"]["municipal-A"].disputes;
+  assert.deepEqual([earlier.applications, earlier.per100], ["unknown", null]);
+  // Two workspaces may use the same case reference; each is a distinct campaign unit.
+  manifest.units[1].mode = "scripted";
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const mixed = campaignOutcomes(loadCampaign(manifestPath)).outcomes.scripted["open-procedure"]["municipal-A"].disputes;
+  assert.deepEqual([mixed.population, mixed.observedApplications, mixed.applications, mixed.unknownApplicability, mixed.per100],
+    [2, 1, "unknown", 1, null]);
+});
+
 test("campaign outcomes keep applicable denominators, declared labels and unknowns apart by mode, workflow and buyer", () => {
   const report = campaignOutcomes(loadCampaign(syntheticCampaign().manifestPath));
   assert.deepEqual(report.population.byMode, { scripted: 2, "model-driven": 1 });
@@ -55,7 +83,7 @@ test("campaign outcomes keep applicable denominators, declared labels and unknow
     startedNotSubmitted: 1,
     sme: { yes: 1, no: 0, unknown: 0, knownBidUnits: 1, unknownUnits: 0, participationFraction: "1/1", knownBidderShare: "1/1",
       statusSource: "campaign-declared scenario label, not a register lookup" } });
-  assert.deepEqual([open.disputes.register, open.disputes.applications, open.disputes.per100], ["absent", "unknown", null]);
+  assert.deepEqual([open.disputes.register, open.disputes.applications, open.disputes.per100], ["present", "unknown", null]);
   // Four runs: one approved and applied, one rejected, one awaiting a decision, one failed.
   const { byAgent, note, ...agent } = open.agent;
   assert.deepEqual(agent, { runs: 4, pendingDecision: 1, approved: 1, rejected: 1, applied: 1, held: 0, failed: 1, blocked: 0,

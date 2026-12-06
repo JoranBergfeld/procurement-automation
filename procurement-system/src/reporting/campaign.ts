@@ -6,6 +6,7 @@ import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { calculateKpis, type Unit } from "../officer-workspace/kpis.ts";
 import { isAgentActor } from "../agent-runtime/runtime.ts";
+import { disputeSummary, type Application, type Coverage } from "../officer-workspace/review-applications.ts";
 
 export type CampaignUnit = {
   case: string; workspace?: string; mode?: string; image: string; imageSha256?: string;
@@ -37,6 +38,7 @@ export type UnitEvidence = {
   incidents: { id: string; status: string }[]; limitations: string[];
   observedEffort: { subject: string; actor: string; activity: string; responseReference: string | null;
     activeSeconds: number; recordedAt: string }[];
+  disputeEvents: { applications: Application[]; coverage: Coverage[] } | null;
 };
 export type Campaign = { manifest: CampaignManifest; units: UnitEvidence[] };
 
@@ -191,6 +193,10 @@ function readUnit(db: DatabaseSync, declared: CampaignUnit, id: string, base: Om
     incidents: all("incident_escalations", "SELECT incident_id, status FROM incident_escalations ORDER BY created_at, incident_id")
       .map((i) => ({ id: String(i.incident_id), status: String(i.status) })),
     observedEffort,
+    disputeEvents: tables.has("review_application_events") && tables.has("review_application_coverage_events") ? {
+      applications: all("review_application_events", "SELECT * FROM review_application_events WHERE case_reference = ? ORDER BY seq", needCase) as Application[],
+      coverage: all("review_application_coverage_events", "SELECT * FROM review_application_coverage_events WHERE case_reference = ? ORDER BY seq", needCase) as Coverage[],
+    } : null,
   };
 }
 
@@ -213,6 +219,7 @@ export function loadCampaign(manifestPath: string): Campaign {
       image: { file: declared.image, sha256: digest, declaredSha256: declared.imageSha256 ?? null },
       bidders: [], startedResponses: [], signed: false, agentRuns: [], checks: [], audit: null, escalations: [], incidents: [],
       observedEffort: [],
+      disputeEvents: null,
       limitations: [
         ...(declared.imageSha256 ? [] : ["The manifest declares no image digest; the image was not verified against one."]),
         ...(declared.journeyStatus && declared.journeyStatus !== "completed" ? [`Run ${id} is declared ${declared.journeyStatus} by the campaign: ` +
@@ -366,6 +373,16 @@ export function campaignOutcomes(campaign: Campaign, asOf = campaign.manifest.ex
       const unknownUnits = competitive.filter((u) => !u.bidders.some((b) => sme(b) === "yes") && u.bidders.some((b) => sme(b) === "unknown")).length;
       const one = competitive.filter((u) => u.bidders.length === 1).length;
       const runs = group.flatMap((u) => u.agentRuns);
+      const disputeSnapshot = { applications: [] as Application[], coverage: [] as Coverage[] };
+      for (const unit of group) {
+        const events = unit.disputeEvents;
+        if (!events) continue;
+        const before = (row: { recorded_at: string }) => Date.parse(row.recorded_at) <= Date.parse(asOf);
+        const applications = new Map(events.applications.filter(before).map((row) => [row.id, { ...row, case_reference: unit.id }]));
+        disputeSnapshot.applications.push(...applications.values());
+        const coverage = events.coverage.filter(before).at(-1);
+        if (coverage) disputeSnapshot.coverage.push({ ...coverage, case_reference: unit.id });
+      }
       const agentSummary = (items: AgentRun[]) => {
         const decided = items.filter((r) => r.decision !== null);
         const rejected = decided.filter((r) => r.decision === "rejected").length;
@@ -387,8 +404,9 @@ export function campaignOutcomes(campaign: Campaign, asOf = campaign.manifest.ex
           sme: { yes, no, unknown: bidders.length - yes - no, knownBidUnits, unknownUnits,
             participationFraction: unknownUnits || unknownCompetition ? "unknown" : ratio(knownBidUnits, competitive.length),
             knownBidderShare: ratio(yes, yes + no), statusSource: "campaign-declared scenario label, not a register lookup" } },
-        disputes: { register: "absent", challengeableUnits: "unknown", applications: "unknown", per100: null, upheldFraction: "unknown",
-          note: "The workspace has no formal review-application register; absence of records is not zero disputes." },
+        disputes: { register: group.every((unit) => unit.disputeEvents !== null) ? "present" : "incomplete",
+          ...disputeSummary(group.map((unit) => unit.id), disputeSnapshot),
+          note: "Coverage and challengeability are officer declarations; missing declarations are not zero disputes." },
         agent: { ...agentSummary(runs), byAgent: Object.fromEntries([...new Set(runs.map((r) => r.agent))].sort()
           .map((agent) => [agent, agentSummary(runs.filter((r) => r.agent === agent))])),
           note: "Agent compute time is not human effort." },
