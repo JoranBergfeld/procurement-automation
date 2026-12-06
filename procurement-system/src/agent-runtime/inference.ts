@@ -2,6 +2,7 @@
 // Callers depend on InferenceClient, so tests inject a fake and production injects FoundryInferenceClient.
 import type { Span } from "@opentelemetry/api";
 import { observeOperation, setOperationStatus } from "../monitoring/telemetry.ts";
+import type { InferenceCallJournal } from "./call-journal.ts";
 
 export type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
@@ -37,6 +38,8 @@ export type InferenceResult = {
 
 export interface InferenceClient {
   readonly binding: ModelBinding;
+  /** When set, each call is journaled durably before it is made, so it is attributed to its case even after a crash. */
+  readonly callJournal?: InferenceCallJournal;
   complete(request: InferenceRequest): Promise<InferenceResult>;
 }
 

@@ -217,6 +217,68 @@ test("a model call survives when its checkpoint operation fails, conflicts or ca
   }
 });
 
+test("a model call is attributed to its case when the process stops before its checkpoint operation commits", async () => {
+  const { runAgent } = await import("../../src/agent-runtime/runtime.ts");
+  const { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } = await import("../../src/agent-runtime/call-journal.ts");
+  const directory = await mkdtemp(join(tmpdir(), "procurement-checkpoint-"));
+  const path = join(directory, "seed.sqlite");
+  const db = new DatabaseSync(path);
+  initializeWorkspace(db);
+  db.prepare("INSERT INTO cases VALUES (?, ?, ?, 1, ?)").run("CALL-JOURNAL-SYNTHETIC", "synthetic need", "officer-case-001", "2026-12-01T08:00:00Z");
+  db.close();
+  let state = { version: 1, bytes: await readFile(path) };
+  const repository = {
+    async load() { return { ...state }; },
+    async compareExchange(expected, bytes) {
+      if (state.version !== expected) throw new Error("Checkpoint conflict");
+      state = { version: state.version + 1, bytes };
+    },
+    async close() {},
+  };
+  const agent = {
+    agentId: "journal-test", agentVersion: "journal-test@1", instructions: "Return JSON.", permittedActions: ["noop"],
+    outputSchema: { type: "object" }, renderInput: () => "synthetic", proposeActions: () => [{ action: "noop", summary: "noop", payload: {} }],
+  };
+  const model = { binding: { provider: "fake", deployment: "d", modelName: "m", modelVersion: "1", endpointHost: "fake.invalid" },
+    async complete() { return { content: "{}", servedModel: "m-served", usage: { inputTokens: 11, outputTokens: 4 } }; } };
+  const context = (db, inference) => ({ db, caseReference: "CALL-JOURNAL-SYNTHETIC", requestedBy: "officer-case-001", requesterAuthorised: true, inference });
+  const journalPath = join(directory, "calls.sqlite");
+  const crashedJournal = sqliteCallJournal(journalPath, "crashed-process");
+  const restartedJournal = sqliteCallJournal(journalPath, "restarted-process");
+  try {
+    // The first process makes the call, then stops before its operation commits: it never resolves and is never closed.
+    const crashed = await openCheckpointWorkspace(repository, initializeWorkspace);
+    let called;
+    const answered = new Promise((resolve) => { called = resolve; });
+    void crashed.run(async (db) => { await runAgent(agent, {}, context(db, journaledInference(model, crashedJournal))); called(); await new Promise(() => {}); });
+    await answered;
+    assert.equal(state.version, 1, "nothing was committed");
+
+    const restarted = await openCheckpointWorkspace(repository, initializeWorkspace);
+    try {
+      const startedAt = Date.now();
+      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal),
+        { recovered: 0, confirmed: 0, deferred: 1 }, "another process's recent call may still be in flight");
+      await restarted.run((db) => runAgent(agent, {}, context(db, journaledInference(model, restartedJournal))));
+      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal, { now: () => startedAt + 16 * 60 * 1000 }),
+        { recovered: 1, confirmed: 1, deferred: 0 });
+      assert.deepEqual(await reconcileInferenceCallJournal(restarted, restartedJournal), { recovered: 0, confirmed: 0, deferred: 0 });
+      const rows = await restarted.run((db) => db.prepare(`SELECT case_reference, outcome, served_model, usage_json, recovery_reason
+        FROM inference_calls ORDER BY recovery_reason IS NULL, started_at`).all().map((row) => ({ ...row })));
+      assert.deepEqual(rows, [
+        { case_reference: "CALL-JOURNAL-SYNTHETIC", outcome: "answered", served_model: "m-served",
+          usage_json: JSON.stringify({ inputTokens: 11, outputTokens: 4 }), recovery_reason: "process-interrupted" },
+        { case_reference: "CALL-JOURNAL-SYNTHETIC", outcome: "answered", served_model: "m-served",
+          usage_json: JSON.stringify({ inputTokens: 11, outputTokens: 4 }), recovery_reason: null },
+      ], "the interrupted call is recovered once and the committed call is not duplicated");
+    } finally { await restarted.close(); }
+  } finally {
+    await crashedJournal.close();
+    await restartedJournal.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a checkpoint seeded before newer workspace tables existed still serves the private journey", async () => {
   const { createOfficerServer } = await import("../../src/officer-workspace/server.ts");
   const { once } = await import("node:events");
