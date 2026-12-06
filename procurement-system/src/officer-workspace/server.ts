@@ -54,7 +54,7 @@ import { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } 
 import {
   TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, hasTenderWorkspacePermission, imageTenderWorkspaces, type TenderWorkspaceProvider,
 } from "../storage/tender-workspaces.ts";
-import { partitionedCaseIn } from "../storage/case-partition-map.ts";
+import { UNPARSEABLE_BODY, casePartitionsRequired, mapsAnyCase, partitionedCaseIn, partitionedCaseInBody } from "../storage/case-partition-map.ts";
 import { createHash } from "node:crypto";
 import { handleGatewayClients, recordGatewayCall } from "./gateway-clients.ts";
 import { resolveAuthConfig, type AuthConfig } from "../identity/config.ts";
@@ -279,6 +279,17 @@ function reportingSelection(
   return { status: 200 as const, references: selected, unavailable, dataset };
 }
 
+// Buffers a mutating request's body once cases are partitioned, refuses any naming a moved case, and replays the bytes so
+// handlers still read it with `for await`.
+async function partitionedCaseInRequestBody(db: DatabaseSync, req: IncomingMessage): Promise<string | typeof UNPARSEABLE_BODY | undefined> {
+  if (req.method === "GET" || req.method === "HEAD" || !mapsAnyCase(db)) return undefined;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  const body = Buffer.concat(chunks);
+  Object.defineProperty(req, Symbol.asyncIterator, { configurable: true, value: async function* () { if (body.length) yield body; } });
+  return partitionedCaseInBody(db, body, String(req.headers["content-type"] ?? ""));
+}
+
 async function handle(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient, inTender: boolean, user: string | undefined,
   businessRegister?: BusinessRegisterAdapter, session?: Session,
@@ -290,7 +301,8 @@ async function handle(
     ? (identity: string, reference: string) => identity === session.principal && !!permissions?.view && hasCaseAssignment(db, session, reference)
     : (identity: string, reference: string) => mayViewWorkspaceCase(db, identity, reference);
   // A case moved into its own partition leaves only a stub here; refuse it until a route is integrated with its partition.
-  const partitioned = partitionedCaseIn(db, url);
+  const partitioned = partitionedCaseIn(db, url) ?? await partitionedCaseInRequestBody(db, req);
+  if (partitioned === UNPARSEABLE_BODY) return sendJson(res, 400, { status: "case-partition-body-unparseable" });
   if (partitioned) return sendJson(res, 409, { status: "case-partition-not-routed", case_reference: partitioned });
   if (await handleTenderWorkspaces(db, req, res, url, user, inTender, tenders)) return;
   if (handleGatewayClients(db, req, res, url, user)) return;
@@ -508,6 +520,7 @@ async function handle(
   }
   if (req.method === "POST" && url.pathname === "/cases") {
     if (!permissions.create) return send(res, 403, page("Denied", "No permission to create a case."));
+    if (casePartitionsRequired(db)) return send(res, 409, page("Conflict", "Cases must be created in their own case partition."));
     const values = await form(req);
     const reference = values.get("reference")?.trim() ?? "";
     const need = values.get("need")?.trim() ?? "";

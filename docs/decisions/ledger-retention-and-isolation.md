@@ -43,18 +43,42 @@ Native Ledger verification still passes after deleting non-ledger keys. This is 
 - **Minimal seed.** `initializeWorkspace(db, { fixtures: false })` persists seed suppression without marking fixtures as applied. New case partitions and split targets therefore hold no synthetic cases, tenders, offers, memberships or people, even if reopened with a synthetic profile. Already seeded workspaces cannot be reclassified as minimal. Previously created unclassified minimal partitions that marked skipped versions need explicit review before migration. Escalation and transparency fixtures seed once through versioned `seedOnce` entries, so reopening shared does not back-fill a moved case. See the [fixture boundary decision](fixture-seed-boundary.md).
 - **Fail closed.** `store` re-reads the map for every operation and throws `UnknownCasePartition` (unmapped or released) or `IncompleteCasePartition` (unassigned tables). `create` returns `unsplit-case` for a case that already has shared content, instead of creating an empty partition for it. The shared server answers `409 case-partition-not-routed` for any request naming a partitioned case, until a route is integrated with that partition.
 
+### Mandatory partitions, recoverable creation and authorisation shredding (pending ratification)
+
+- **Mandatory partitions.** `requireCasePartitions` (or `CASE_LEDGER_REQUIRE_PARTITIONS=true` during `migrate-to-case-ledger`) irreversibly records `case_partition_policy`. Shared then accepts only content-free `cases` stubs, so every new case must get a partition. The officer `/cases` POST answers `409` instead of creating a shared case.
+- **Storage guards.** Once a case is mapped, SQLite triggers in shared abort inserts and updates of its rows in every case-keyed table (`case-partition-not-routed`), whoever writes them. That includes inference-journal recovery and the X-Road adapter, which receive only the shared store and therefore now fail closed rather than routing. The shared server also refuses `400` or `409` for a mapped case that appears only in a form, JSON (including escaped) or multipart body.
+- **Reference data.** `system_limit_policies` is snapshot-copied into each new or split partition, because case limits name policies by text. Later changes in shared do not propagate.
+- **Recoverable creation.** `create(root, reference, actor, content?)` seeds the partition before the shared map commits. A retry after a lost map commit resumes registration instead of orphaning the partition. Optional `content` is written in the seed. Before the map is published, it is checked with `verify` against the still-unmapped partition, rewritten once if needed, and otherwise refused with `case-partition-content-unverified`.
+- **Authorisation shredding.** `shredCaseAuthorization(shared, partitions, reference)` requires a released case. In one shared commit it deletes the case's rows from every shared authorisation table and records their ledger row ids in `case_authorization_shred`. It then asks the backend to mark every key that encrypted any version of those rows, including their history and the deletion tombstones. The retention job deletes marked keys with expired ones. A retry finds keys that a lost request left behind. Only the in-memory backend implements the request so far.
+
+### Shared-table inventory after a case is split and its authorisation shredded
+
+| Remains in shared | Content | Shreddable |
+|---|---|---|
+| `cases` stub | reference, creator, created time | No (needed by foreign keys and lookups) |
+| `case_partition_map` | reference, partition id, status, actor and times | No |
+| `case_authorization_shred` | reference and row-id hashes | No |
+| Authorisation tables | none for that case after shredding | Keys requested |
+| `system_limit_policies`, other non-case tables | not case-specific | Not applicable |
+
+The shared partition itself has no retention schedule.
+
 ### Known gaps
+
+- The SQL inference call journal (`procurement.inference_call_journal.entry_json`) stores `caseReference` in plaintext in an append-only table, outside case keys. Routing reconciliation to case partitions would not make it shreddable. It is a retention gap to resolve before real use.
+- SQL key-shred requests, a SQL-backend split run and scheduled deployment of the retention job are not implemented in this change.
+- The storage guards cover inserts and updates in tables with a case key column. They do not cover deletes, or foreign-key descendant tables without such a column.
 
 - The legacy checkpoint, the v2 workspace ledger and the migration source image remain append-only plaintext and cannot be shredded. This is tolerable only because the data is synthetic.
 - After migration the legacy store is not fenced against writes; operators must stop image-mode servers or switch their mode.
 - Releasing a tender deletes its registry marker, but a write that passed the marker check can still commit to the partition (a check-then-act race).
-- If the shared commit fails after a partition is seeded, the partition is orphaned and its id cannot be reused.
+- A tender partition whose shared registry commit fails stays orphaned and its id cannot be reused. Case partitions resume registration instead.
 - Superseded row versions keep live keys until their own expiry.
 - Case-ledger mode has no geo-secondary write fence, so offer submission fails closed rather than claiming geo-confirmation.
 - The Entra-authenticated server still uses only the shared partition; case-scoped Entra roles (#146) are not implemented. No officer, supplier or review route is integrated with case partitions yet (#203), so none is claimed isolated.
 - A tender partition is seeded with the full synthetic `initializeWorkspace` baseline (many unrelated synthetic cases and offers), as image-mode tenders were. Isolation means no writes from other partitions, not a partition holding only one case. Case partitions use the minimal seed instead.
 - Cases not named in `CASE_LEDGER_SPLIT_CASES` stay in the shared workspace. Splitting after shared is seeded is not supported yet.
-- Authorization tables stay shared plaintext, including `access_case_resources.private_content`; they are not shredded with the case partition. Releasing a case unroutes it at once, but access revocation is not atomic with an in-flight write.
+- Authorization tables stay shared plaintext, including `access_case_resources.private_content`, until the released case is shredded with `shredCaseAuthorization`. Releasing a case unroutes it at once, but access revocation is not atomic with an in-flight write.
 - Offer action identity moving to `(tender_id, action_id)` (#203) is compatible if the new tables carry `tender_id` or declare foreign keys; otherwise they surface as `unassigned_tables` and the case stays unroutable.
 - The case split has been exercised against the in-memory ledger only; the SQL backend stores `case_<reference>` partitions through the same `case_id` column but no SQL split run was observed.
 - Revoking access does not fence an in-flight write that already passed authorization, and does not shred keys.

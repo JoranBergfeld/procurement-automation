@@ -47,6 +47,7 @@ import { initProductData } from "../officer-workspace/product-data.ts";
 import { initAgentAssignments } from "../officer-workspace/agent-assignment.ts";
 import { seedNegotiationCases } from "../campaign/fixtures/negotiation.ts";
 import { initCasePartitionMap } from "./case-partition-map.ts";
+import { installCasePartitionGuards } from "./case-split.ts";
 
 export type WorkspaceInitialization = {
   /** False permanently suppresses synthetic seeds in a schema-only case partition. */
@@ -185,6 +186,7 @@ export function initializeWorkspace(
   initA2AXRoad(db);
   initProductData(db);
   initCasePartitionMap(db);
+  installCasePartitionGuards(db);
   if (profile === "empty") return;
   seedOnce(db, "access-v1", seedAccess);
   seedOnce(db, "workspace-principals-v1", seedWorkspacePrincipals);

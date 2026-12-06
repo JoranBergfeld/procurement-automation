@@ -18,7 +18,7 @@ Independently expiring keys are scoped to one case, record type and record gener
 
 The retention report assumes the declared point-in-time restore window (`SQL_BACKUP_RETENTION_DAYS`) matches the deployed database. The infrastructure does not declare it, so an undeclared window is reported as `unknown`. It also assumes long-term backup retention is disabled; this is unverified. A deleted key may remain restorable from backups until that window passes. Synthetic tender- and case-partition expiry (`CASE_LEDGER_SYNTHETIC_RETENTION_DAYS`) is an exercise setting only, not a records period.
 
-Shredding a case partition is assumed to erase that case's content, but its authorization rows (owners, assignments, memberships and `access_case_resources.private_content`) and its stub/map row stay in the shared partition. They are not covered by the case's keys. This is inferred from the current split design, not validated against a records schedule.
+Shredding a case partition is assumed to erase that case's content, but its authorization rows (owners, assignments, memberships and `access_case_resources.private_content`) and its stub/map row stay in the shared partition. They are not covered by the case's keys. A released case's authorization rows can now be deleted and their keys marked for the retention job with `shredCaseAuthorization`. We assume that release is the authority's trigger for doing so and that access-event audit rows may be shredded with the case; neither is validated against a records schedule. The `cases` stub, the map entry and the plaintext `caseReference` in the SQL inference call journal remain. This is inferred from the current design.
 
 ## Impact and validation
 

@@ -113,6 +113,14 @@ function tableInfo(db: DatabaseSync, cache: Map<string, TableInfo>, table: strin
 const keyOf = (values: unknown[]) => JSON.stringify(values.map(tag));
 const rowIdOf = (table: string, key: string) => sha256(`${table}\u0000${key}`);
 
+/** Ledger row ids (as used for per-row keys) of the rows of `table` that match `where`. */
+export function ledgerRowIdsWhere(db: DatabaseSync, table: string, where: string, ...params: SQLInputValue[]): string[] {
+  const info = tableInfo(db, new Map(), table);
+  const statement = db.prepare(`SELECT ${info.pk.map(quote).join(", ")} FROM ${quote(table)} WHERE ${where}`);
+  statement.setReadBigInts(true);
+  return (statement.all(...params) as Record<string, unknown>[]).map((row) => rowIdOf(table, keyOf(info.pk.map((c) => row[c]))));
+}
+
 function userTables(db: DatabaseSync): string[] {
   return (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[])
     .map((row) => row.name);

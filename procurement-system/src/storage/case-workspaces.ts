@@ -13,7 +13,7 @@ import {
 } from "./tender-workspaces.ts";
 import type { WorkspaceStore } from "./workspace.ts";
 import { initializeWorkspace } from "./initialize.ts";
-import { casePartitionId, casePartitionOf } from "./case-partition-map.ts";
+import { casePartitionId, casePartitionOf, requireCasePartitions } from "./case-partition-map.ts";
 import { copyCaseSplit, planCaseSplit, removeCaseSplit } from "./case-split.ts";
 
 // The partition holding everything that is not a registered tender: officer cases outside campaign runs and the
@@ -23,6 +23,11 @@ export const SHARED_CASE_PARTITION = "shared-synthetic";
 /** Case-scoped ledger repositories by partition id; each call must return a fresh repository. */
 export interface CasePartitions {
   repository(partitionId: string): LedgerRepository;
+  /**
+   * Requests deletion of every data key that encrypted any version of these ledger rows in the partition; the retention
+   * identity performs it. Returns the number of keys still held for them.
+   */
+  shred?(partitionId: string, rowIds: string[]): Promise<number>;
 }
 
 async function withTempDatabase<T>(image: Buffer | undefined, work: (db: DatabaseSync, path: string) => T | Promise<T>) {
@@ -155,7 +160,7 @@ export type MigratedCase = {
  * workspace is synthetic.
  */
 export async function migrateWorkspaceToCaseLedger(
-  image: Buffer, partitions: CasePartitions, source: string, options: { cases?: string[] } = {},
+  image: Buffer, partitions: CasePartitions, source: string, options: { cases?: string[]; requirePartitions?: boolean } = {},
 ) {
   const requested = [...new Set(options.cases ?? [])];
   for (const reference of requested) casePartitionId(reference);
@@ -219,11 +224,13 @@ export async function migrateWorkspaceToCaseLedger(
       db.prepare("UPDATE tender_workspaces SET image = ?, image_sha256 = ?, image_bytes = 0 WHERE image_sha256 <> ?")
         .run(new Uint8Array(0), CASE_PARTITION_MARKER, CASE_PARTITION_MARKER);
     }
-    if (!cases.length) return;
+    if (!cases.length && !options.requirePartitions) return;
     initializeWorkspace(db);
     for (const migrated of cases) {
       Object.assign(migrated, removeCaseSplit(db, planCaseSplit(db, migrated.case_reference), source));
     }
+    // Applies only when shared is first seeded; an existing shared partition is left unchanged.
+    if (options.requirePartitions) requireCasePartitions(db, source);
   }, source, image);
   return { shared, tenders, cases, legacy_plaintext: LEGACY_PLAINTEXT };
 }
