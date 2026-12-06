@@ -46,9 +46,11 @@ When enabled, the tracker shows a bilingual privacy notice. Its lawful basis,
 purpose limits, retention and rights are assumptions recorded in lieu of
 DPO/legal review, not approval; see
 [observed-effort monitoring](../docs/assumptions/observed-effort-monitoring.md).
-The assumed 12-month retention is not yet enforced by a deletion job, and
-objections have no workflow. Previously stored observations are not deleted by
-disabling capture.
+In every environment, whether or not capture is enabled, the server deletes
+observations older than 12 months from its live records at startup and hourly.
+Backup, ledger-history and exported-evidence copies are not removed, and
+objections have no workflow. Disabling capture does not delete newer
+observations.
 
 **Scenario approval status (2026-12-05):** The maintainer has accepted all 64
 exact scenario versions. The 62 new approval assertions and catalogue were

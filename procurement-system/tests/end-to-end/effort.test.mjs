@@ -242,3 +242,28 @@ test("whenever observed capture is enabled, its tracker shows the assumption-bas
     if (previous === undefined) delete process.env.OBSERVED_EFFORT_ENABLED; else process.env.OBSERVED_EFFORT_ENABLED = previous;
   }
 });
+
+test("observed active time older than 12 months is deleted at startup, even after capture is switched off, while self-reports are kept", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { initEffort } = await import("../../src/officer-workspace/effort.ts");
+  const file = join(mkdtempSync(join(tmpdir(), "effort-retention-")), "cases.sqlite");
+  const seed = new DatabaseSync(file);
+  initEffort(seed);
+  const day = 24 * 60 * 60 * 1000;
+  const insert = seed.prepare(`INSERT INTO observed_effort
+    (id, case_reference, subject, actor, activity, response_reference, active_seconds, recorded_at)
+    VALUES (?, 'EFFORT-RET-SYNTHETIC', 'buyer', 'officer-case-001', 'case-review', NULL, 30, ?)`);
+  insert.run("expired-observation", new Date(Date.now() - 400 * day).toISOString());
+  insert.run("current-observation", new Date(Date.now() - 300 * day).toISOString());
+  seed.prepare(`INSERT INTO effort_reports (id, case_reference, subject, hours, kind, activity, source, actor, supersedes, recorded_at)
+    VALUES ('old-report', 'EFFORT-RET-SYNTHETIC', 'buyer', 2, 'measured', 'case review', 'self', 'officer-case-001', NULL, ?)`)
+    .run(new Date(Date.now() - 400 * day).toISOString());
+  seed.close();
+  await withServer(async (base) => {
+    const view = await (await fetch(`${base}/measurement/effort?case=EFFORT-RET-SYNTHETIC`, {
+      headers: as("assurance-owner"),
+    })).json();
+    assert.equal(view.observed.length, 1);
+    assert.equal(view.reports.length, 1);
+  }, { CASE_DB: file });
+});
