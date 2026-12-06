@@ -214,6 +214,7 @@ output storageJobNames string[] = storageJobs.outputs.names
 output sqlServer string = datastore.outputs.server
 output monitoringDrillJobName string = regions[0].outputs.monitoringDrillJobName
 output monitoringDrillJobNames string[] = [for (location, i) in locations: regions[i].outputs.monitoringDrillJobName]
+output healthProbeJobNames string[] = [for (location, i) in locations: regions[i].outputs.healthProbeJobName]
 output applicationInsightsResourceId string = monitoring[0].outputs.resourceId
 output applicationInsightsResourceIds string[] = [for (location, i) in locations: monitoring[i].outputs.resourceId]
 output monitoringWorkspaceResourceIds string[] = [for (location, i) in locations: workspaces[i].outputs.resourceId]
