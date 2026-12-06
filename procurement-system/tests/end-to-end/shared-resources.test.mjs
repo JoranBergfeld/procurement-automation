@@ -83,13 +83,13 @@ test("the plan covers both registries and each existing Foundry deployment witho
     },
   });
   const plan = planBundle(bundle, subscription, runner);
-  assert.deepEqual(plan.targets.map((target) => target.name), ["shared-registry", "evidence-registry", "foundry-product", "foundry-judge"]);
+  assert.deepEqual(plan.targets.map((target) => target.name), manifest.targets.map((target) => target.name));
   assert.equal(hasDifferences(plan), true);
   assert.deepEqual(plan.foundryInventory, { unmanaged: [], missing: [] });
   const changes = plan.targets[0].changes[0].delta;
   assert.equal(changes.find((item) => item.path === "sku.name").after, "Standard");
   assert.doesNotMatch(JSON.stringify(plan), /private-old|private-new/);
-  assert.equal(calls.filter((args) => args[2] === "what-if").length, 4);
+  assert.equal(calls.filter((args) => args[2] === "what-if").length, manifest.targets.length);
   assert.ok(calls.every((args) => !args.includes("create") && !args.includes("role")));
 });
 
@@ -140,8 +140,21 @@ test("deployment rechecks the approved bundle and plan before sequential increme
   calls.length = 0;
   applyBundle(bundle, subscription, plan, runner);
   const operations = calls.filter((args) => args[0] === "deployment").map((args) => args[2]);
-  assert.deepEqual(operations, ["what-if", "what-if", "what-if", "what-if", "create", "create", "create", "create"]);
+  assert.deepEqual(operations, [...manifest.targets.map(() => "what-if"), ...manifest.targets.map(() => "create")]);
   assert.equal(calls.filter((args) => args[2] === "create").length, manifest.targets.length);
+});
+
+test("all shared models are constrained to the EU data-zone SKU", () => {
+  for (const target of manifest.targets.filter((item) => item.template === "foundry")) {
+    const invalid = clone(manifest);
+    invalid.targets.find((item) => item.name === target.name).parameters.deploymentSku = "GlobalStandard";
+    assert.throws(() => validateManifest(invalid), /invalid Foundry deployment parameters/);
+    delete invalid.targets.find((item) => item.name === target.name).parameters.deploymentSku;
+    assert.throws(() => validateManifest(invalid), /invalid Foundry deployment parameters/);
+  }
+  const foundry = readFileSync(new URL("../../infrastructure/foundry.bicep", import.meta.url), "utf8");
+  assert.match(foundry, /@allowed\(\['DataZoneStandard'\]\)\s*param deploymentSku/);
+  assert.match(foundry, /@allowed\(\['swedencentral'\]\)\s*param location/);
 });
 
 test("a changed plan, changed bundle, or unmanaged model stops deployment before any write", (t) => {

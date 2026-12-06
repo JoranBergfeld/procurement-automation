@@ -47,6 +47,7 @@
         "modelName": "gpt-4.1-mini",
         "modelVersion": "2025-04-14",
         "deploymentName": "gpt-4.1-mini",
+        "deploymentSku": "DataZoneStandard",
         "capacity": 500,
         "inferencePrincipals": []
       },
@@ -69,6 +70,70 @@
       ]
     },
     {
+      "name": "foundry-actors",
+      "resourceGroup": "rg-procurement-foundry-synthetic",
+      "template": "foundry",
+      "parameters": {
+        "accountName": "aif-procurement-syn-sgr7pk",
+        "projectName": "procurement-agents",
+        "modelName": "gpt-4.1-mini",
+        "modelVersion": "2025-04-14",
+        "deploymentName": "campaign-actors-gpt-4-1-mini",
+        "deploymentSku": "DataZoneStandard",
+        "capacity": 500,
+        "inferencePrincipals": []
+      },
+      "expected": [
+        {
+          "type": "Microsoft.CognitiveServices/accounts",
+          "name": "aif-procurement-syn-sgr7pk",
+          "mustExist": true
+        },
+        {
+          "type": "Microsoft.CognitiveServices/accounts/projects",
+          "name": "aif-procurement-syn-sgr7pk/procurement-agents",
+          "mustExist": true
+        },
+        {
+          "type": "Microsoft.CognitiveServices/accounts/deployments",
+          "name": "aif-procurement-syn-sgr7pk/campaign-actors-gpt-4-1-mini",
+          "mustExist": false
+        }
+      ]
+    },
+    {
+      "name": "foundry-persona",
+      "resourceGroup": "rg-procurement-foundry-synthetic",
+      "template": "foundry",
+      "parameters": {
+        "accountName": "aif-procurement-syn-sgr7pk",
+        "projectName": "procurement-agents",
+        "modelName": "gpt-4.1-mini",
+        "modelVersion": "2025-04-14",
+        "deploymentName": "journey-persona-gpt-4-1-mini",
+        "deploymentSku": "DataZoneStandard",
+        "capacity": 30,
+        "inferencePrincipals": []
+      },
+      "expected": [
+        {
+          "type": "Microsoft.CognitiveServices/accounts",
+          "name": "aif-procurement-syn-sgr7pk",
+          "mustExist": true
+        },
+        {
+          "type": "Microsoft.CognitiveServices/accounts/projects",
+          "name": "aif-procurement-syn-sgr7pk/procurement-agents",
+          "mustExist": true
+        },
+        {
+          "type": "Microsoft.CognitiveServices/accounts/deployments",
+          "name": "aif-procurement-syn-sgr7pk/journey-persona-gpt-4-1-mini",
+          "mustExist": false
+        }
+      ]
+    },
+    {
       "name": "foundry-judge",
       "resourceGroup": "rg-procurement-foundry-synthetic",
       "template": "foundry",
@@ -78,6 +143,7 @@
         "modelName": "gpt-6.1-sol",
         "modelVersion": "2026-09-29",
         "deploymentName": "oracle-judge-gpt-6-1-sol",
+        "deploymentSku": "DataZoneStandard",
         "capacity": 20,
         "inferencePrincipals": []
       },

@@ -171,6 +171,29 @@ which can produce duplicate notifications and may fail or return incomplete
 results if a workspace is inaccessible. It supplements, never replaces, the
 independent per-region rules. Disabled for a single-region deployment.
 
+### regional-health
+
+The [partial model](../decisions/regional-health-model.md) adds local
+severity-2 unhealthy and severity-3 degraded rules and one workbook query per
+region. Both use the existing human action group; the test rule name keeps the
+SRE Agent intake prefix. The prior signal rules stay enabled and may duplicate
+notifications. Open the regional workbook and inspect the component and flow
+rows, sample counts, data age and existing signal alerts before diagnosis.
+Unknown means there is not enough evidence, not that an asset is healthy.
+The rule can resolve when a bad observation becomes unknown; check actual
+telemetry and missing-heartbeat independently before calling an incident
+recovered. Query failures and missing cross-workspace permissions are not
+healthy results. Use the local workbook if the other workspace is unavailable.
+
+Before acceptance, run the exact deployed KQL in each workspace, then use an
+approved isolated fault plan to exercise each component, transition, recovery,
+action-group receipt and SRE intake. The current model has no individual
+component probes for SQL, failover group, Key Vault, X-Road, evidence registry
+or Fabric, and has no recurring private flow probes. Do not simulate coverage
+by mutating real procurements or scheduling the existing record-writing journey.
+The 24/7 contracted operations destination and named on-call rota remain owner
+actions; the interim email is not proof of receipt or round-the-clock staffing.
+
 ## Regional failover verification
 
 After an approved promotion, verify each workspace's final policy-modified
