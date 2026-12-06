@@ -214,7 +214,9 @@ test("minimal initialization cannot reclassify a seeded workspace", () => {
 const SPLIT = "NEED-SPLIT-SYNTHETIC";
 const KEPT = "NEED-KEPT-SYNTHETIC";
 
-async function legacyImageWithCases() {
+const CLARIFICATION = { [SPLIT]: "6f1c2b0e-0000-4000-8000-00000000c1a1", [KEPT]: "6f1c2b0e-0000-4000-8000-00000000c1a2" };
+
+async function legacyImageWithCases(edit) {
   const directory = await mkdtemp(join(tmpdir(), "case-split-"));
   try {
     const path = join(directory, "legacy.sqlite");
@@ -225,6 +227,10 @@ async function legacyImageWithCases() {
         assert.equal((await createCase(call, undefined, KEPT, "KEPT-CASE-NEED")).status, 303);
       });
     } finally { await legacy.close(); }
+    if (edit) {
+      const db = new DatabaseSync(path);
+      try { edit(db); } finally { db.close(); }
+    }
     return await readFile(path);
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
@@ -489,6 +495,39 @@ test("a released case's shared authorization rows are deleted and every key that
       assert.equal(casePartitionOf(db, SHREDDED).status, "released");
     });
   } finally { await shared.close(); }
+});
+
+test("a legacy split moves clarification recipients with their clarification and fails closed on undeclared references", async () => {
+  const clarify = (db, reference) => {
+    db.prepare(`INSERT INTO common_clarifications (id, case_reference, question_id, text, actor, created_at, case_limits_version,
+      policy_version, policy_source) VALUES (?, ?, 'q-1', 'Synthetic answer', 'officer-case-001', '2026-01-01T00:00:00Z', 'v1', 'p1', 'synthetic')`)
+      .run(CLARIFICATION[reference], reference);
+    db.prepare("INSERT INTO clarification_recipients VALUES (?, 'supplier-org-a'), (?, 'supplier-org-b')")
+      .run(CLARIFICATION[reference], CLARIFICATION[reference]);
+  };
+  const ledger = createMemoryCaseLedger();
+  const [moved] = (await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => { clarify(db, SPLIT); clarify(db, KEPT); }),
+    partitionsOf(ledger), "synthetic-legacy", { cases: [SPLIT] })).cases;
+  assert.equal(moved.moved.clarification_recipients, 2);
+  assert.deepEqual(moved.unassigned_tables, []);
+  await restored(ledger, casePartitionId(SPLIT), (db) => assert.deepEqual(
+    db.prepare("SELECT clarification_id, organisation FROM clarification_recipients ORDER BY organisation").all().map((row) => ({ ...row })),
+    [{ clarification_id: CLARIFICATION[SPLIT], organisation: "supplier-org-a" }, { clarification_id: CLARIFICATION[SPLIT], organisation: "supplier-org-b" }]));
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+    assert.deepEqual(db.prepare("SELECT DISTINCT clarification_id FROM clarification_recipients").all().map((row) => row.clarification_id),
+      [CLARIFICATION[KEPT]]);
+    assert.equal(casePartitionOf(db, SPLIT).routable, true);
+  });
+
+  // A shared row that names a moved row's id without a case column or declared foreign key keeps the case unroutable.
+  const strict = createMemoryCaseLedger();
+  const [held] = (await migrateWorkspaceToCaseLedger(await legacyImageWithCases((db) => {
+    clarify(db, SPLIT);
+    db.exec("CREATE TABLE synthetic_undeclared_links (id INTEGER PRIMARY KEY, link TEXT NOT NULL)");
+    db.prepare("INSERT INTO synthetic_undeclared_links (link) VALUES (?)").run(CLARIFICATION[SPLIT]);
+  }), partitionsOf(strict), "synthetic-legacy", { cases: [SPLIT] })).cases;
+  assert.deepEqual(held.unassigned_tables, ["synthetic_undeclared_links"]);
+  await restored(strict, SHARED_CASE_PARTITION, (db) => assert.equal(casePartitionOf(db, SPLIT).routable, false));
 });
 
 test("synthetic partition retention is an explicit opt-in and never applies to the shared partition", () => {
