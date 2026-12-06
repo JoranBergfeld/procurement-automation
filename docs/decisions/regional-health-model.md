@@ -104,6 +104,17 @@ sample and flows stay unknown, which doesn't alert. A drill still raises the
 alert: two failures in the window decide unhealthy regardless of self-probe
 successes.
 
+The probes use mock fixture identities, so they need a mock listener. They
+start only once every listener is bound and target the harness listener's
+resolved port, including an ephemeral `HARNESS_PORT=0`. Without a harness they
+use the main listener only when it runs mock sign-in. With Entra sign-in and no
+harness they are skipped and the skip is reported (`health.self_probe.skipped`,
+and `self_flow_probes` in the startup line). They never run against the Entra
+listener, where they would fail sign-in and report false unhealthy flows
+(`selfProbeTarget` in
+[`server.ts`](../../procurement-system/src/officer-workspace/server.ts)). Deployed apps run either Entra with the harness (port 3100) or mock sign-in, so
+both reach a mock listener.
+
 Flow probes must not write. In checkpoint storage (`WORKSPACE_STORAGE=azure-sql-checkpoint`)
 every officer request, including a GET, commits a full checkpoint image with a
 compare-and-swap. Without a guard, one probe round would add seven checkpoint

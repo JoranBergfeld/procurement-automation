@@ -120,6 +120,15 @@ test("an awake scale-to-zero replica reads only its own flows over loopback", as
     assert.equal(probeSignal(emitted[0])[1]["flow.name"], "create-approve");
   });
 });
+test("self flow probes target a bound mock listener or are skipped and reported", async () => {
+  const { selfProbeTarget } = await import("../../src/officer-workspace/server.ts");
+  const base = { enabled: true, accessKey: "k", mainPort: 4000 };
+  assert.equal(selfProbeTarget({ ...base, enabled: false, auth: "entra" }), undefined);
+  assert.deepEqual(selfProbeTarget({ ...base, auth: "entra" }), { skipped: "no-mock-listener" });
+  assert.deepEqual(selfProbeTarget({ ...base, accessKey: undefined, auth: "mock" }), { skipped: "no-access-key" });
+  assert.deepEqual(selfProbeTarget({ ...base, auth: "entra", harnessPort: 41234 }), { target: "http://127.0.0.1:41234" });
+  assert.deepEqual(selfProbeTarget({ ...base, auth: "mock" }), { target: "http://127.0.0.1:4000" });
+});
 test("flow probes commit no checkpoint, and a read-only probe that would write fails instead of dropping the write", async () => {
   const profile = process.env.WORKSPACE_PROFILE;
   process.env.WORKSPACE_PROFILE = "synthetic";
