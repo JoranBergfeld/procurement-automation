@@ -4,7 +4,7 @@ import type { CheckpointRepository } from "./checkpoint.ts";
 import { createHash } from "node:crypto";
 import { bootstrapDatabase } from "./bootstrap.ts";
 import { migrateDatabase, migrationStatement, type MigrationReplication } from "./migrations.ts";
-import { verifyDatabaseLedger } from "./ledger.ts";
+import { probeDatabaseLedger, verifyDatabaseLedger } from "./ledger.ts";
 import { openCheckpointWorkspace } from "./checkpoint.ts";
 import { rollbackSqlTransaction } from "./transaction.ts";
 import {
@@ -125,6 +125,8 @@ try {
       } finally { await rollbackSqlTransaction(transaction); }
       // Only the runtime identity acknowledges offers, so only it probes the offer fence.
       result.offer_secondary_confirmation = ledgerAuthoritative ? await probeLedgerFence(process.env) : await probeSecondaryFence(process.env);
+      // Every promotion runs this probe, so it is where live SQL Ledger verification is observed.
+      result.sql_ledger = await probeDatabaseLedger(pool, sql.NVarChar(sql.MAX));
     }
     if (permissions.recordset[0]?.database_user === "procurement_migration") {
       result.migrations = (await pool.request().query("SELECT version, checksum, applied_by, applied_at, image, replication_confirmed_at FROM procurement.schema_migrations ORDER BY version")).recordset;

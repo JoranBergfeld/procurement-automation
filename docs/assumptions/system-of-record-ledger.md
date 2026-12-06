@@ -6,9 +6,9 @@ These support the [system of record decision](../decisions/system-of-record-real
 
 ## Assumptions
 
-1. **Snapshot isolation is on in Azure SQL.** Ledger reads use `SNAPSHOT` isolation. Azure SQL Database enables `ALLOW_SNAPSHOT_ISOLATION` by default (evidence: documented default). The test environment's setting has not been observed; a read fails loudly, not silently, if it is off.
+1. **Snapshot isolation is on in Azure SQL.** Ledger reads use `SNAPSHOT` isolation, and `sys.sp_verify_database_ledger` refuses to run without `ALLOW_SNAPSHOT_ISOLATION ON` (observed on SQL Server 2022). Azure SQL Database enables it by default for new databases (evidence: [documented default](https://learn.microsoft.com/en-us/azure/azure-sql/database/analyze-prevent-deadlocks)). The test environment's setting has not been observed. If it is off, the runtime probe reports `sql_ledger` as `failed` with that cause.
 2. **Ledger tables work in the existing, non-Ledger database.** Evidence: SQL Server 2022 accepted migration v2 and `sys.sp_verify_database_ledger` passed in the container test. Inference: Azure SQL Database behaves the same; not yet observed live.
-3. **`ENABLE LEDGER` and `CREATE TABLE` plus `ALTER` on the schema are enough for the migration identity.** Inference from the documented permissions: the container test ran migrations as `sa`, so these grants are unverified until the migrate job runs as the Entra-backed migration identity.
+3. **The bootstrap grants are enough for the migration and runtime identities.** Evidence: on SQL Server 2022, SQL logins holding exactly the bootstrap grants created the ledger tables (migration: `CREATE TABLE`, `ENABLE LEDGER`, `ALTER` on the schema) and verified the ledger (runtime: `VIEW LEDGER CONTENT`; digest generation needs only `public`). The same run showed SQL Server 2022 rejects a `GENERATE LEDGER DIGEST` grant, so bootstrap no longer issues it. Inference: Entra-backed contained users on Azure SQL behave the same; unverified until the promotion's migrate and probe jobs run.
 4. **Global sequencing is acceptable until the peak is agreed.** Any two concurrent writes conflict. The measured cap (below) may be too low for real use; this is unknown until the owner agrees a peak. The mitigation is per-entity optimistic checks.
 5. **A disposable SQLite cache per replica is acceptable.** It is rebuilt from `workspace_row` at start-up and caught up before every operation. It holds workspace data on the replica's local disk, the same as the checkpoint design does today; personal-data handling is still blocked by [#154](https://github.com/JoranBergfeld/procurement-automation/issues/154).
 6. **A generated digest is not independent evidence.** Verification uses `sys.sp_generate_database_ledger_digest`. Trusted digest storage is [#29](https://github.com/JoranBergfeld/procurement-automation/issues/29).
@@ -35,4 +35,6 @@ These support the [system of record decision](../decisions/system-of-record-real
 
 - [System of record decision](../decisions/system-of-record-real-use.md)
 - [Snapshot isolation in Azure SQL Database](https://learn.microsoft.com/en-us/azure/azure-sql/database/transact-sql-tsql-differences-sql-server)
+- [Snapshot isolation is on by default in Azure SQL Database](https://learn.microsoft.com/en-us/azure/azure-sql/database/analyze-prevent-deadlocks)
+- [sys.sp_generate_database_ledger_digest permissions](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sys-sp-generate-database-ledger-digest-transact-sql)
 - [Ledger overview](https://learn.microsoft.com/en-us/sql/relational-databases/security/ledger/ledger-overview)
