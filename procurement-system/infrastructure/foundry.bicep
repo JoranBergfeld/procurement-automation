@@ -8,13 +8,21 @@ targetScope = 'resourceGroup'
 @allowed(['swedencentral'])
 param location string = 'swedencentral'
 
+@minLength(1)
+param costCenter string = 'procurement-synthetic'
+@minLength(1)
+param owner string = 'JoranBergfeld'
+
 @description('Model chosen centrally through the SDLC. A change is a new qualified release (#92), never an auto-upgrade.')
 param modelName string
 
 @description('Fixed model version. Deliberately has no default so the release must name it.')
 param modelVersion string
 
-param deploymentName string = modelName
+param deploymentName string = '${modelName}-${take(uniqueString(subscription().id, resourceGroup().id), 4)}'
+@description('Fresh names by default. The reviewed shared manifest pins the existing account and project.')
+param accountName string = 'aif-procurement-syn-${take(uniqueString(subscription().id, resourceGroup().id), 4)}'
+param projectName string = 'proj-procurement-syn-${take(uniqueString(subscription().id, resourceGroup().id), 4)}'
 
 @description('Data-zone processing only. The label is not evidence of residency; see docs/assumptions.')
 @allowed(['DataZoneStandard'])
@@ -32,8 +40,9 @@ param publicNetworkAccess string = 'Enabled'
 param inferencePrincipals { principalId: string, principalType: ('ServicePrincipal' | 'User' | 'Group') }[] = []
 
 var cognitiveServicesOpenAiUser = '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd'
-var accountName = 'aif-procurement-syn-${take(uniqueString(resourceGroup().id), 6)}'
 var tags = {
+  'cost-center': costCenter
+  owner: owner
   'data-classification': 'synthetic-only'
   'not-production': 'true'
 }
@@ -56,7 +65,7 @@ resource account 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
 
 resource project 'Microsoft.CognitiveServices/accounts/projects@2025-06-01' = {
   parent: account
-  name: 'procurement-agents'
+  name: projectName
   location: location
   identity: { type: 'SystemAssigned' }
   tags: tags
@@ -71,6 +80,7 @@ resource deployment 'Microsoft.CognitiveServices/accounts/deployments@2025-06-01
   // The account accepts one child operation at a time.
   dependsOn: [project]
   name: deploymentName
+  tags: tags
   sku: { name: deploymentSku, capacity: capacity }
   properties: {
     model: { format: 'OpenAI', name: modelName, version: modelVersion }

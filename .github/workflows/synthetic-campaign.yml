@@ -33,6 +33,10 @@ on:
         type: choice
         options: [auto, only, never]
         default: auto
+      dedicated_models:
+        description: Use dedicated actor and persona deployments in ci-local only after shared promotion has created them. The deployed profile uses its promoted job configuration.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -43,11 +47,12 @@ concurrency:
 
 env:
   AZURE_CORE_COLLECT_TELEMETRY: "false"
-  EVIDENCE_REGISTRY: crprocevidysek22kr.azurecr.io
-  FOUNDRY_OPENAI_ENDPOINT: https://aif-procurement-syn-sgr7pk.openai.azure.com/
   FOUNDRY_MODEL_DEPLOYMENT: gpt-4.1-mini
   FOUNDRY_MODEL_NAME: gpt-4.1-mini
   FOUNDRY_MODEL_VERSION: "2025-04-14"
+  CAMPAIGN_MODEL_DEPLOYMENT: ${{ inputs.dedicated_models && 'campaign-actors-gpt-4-1-mini' || 'gpt-4.1-mini' }}
+  CAMPAIGN_MODEL_NAME: gpt-4.1-mini
+  CAMPAIGN_MODEL_VERSION: "2025-04-14"
 
 jobs:
   ci-local:
@@ -72,6 +77,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
+      - name: Resolve shared resource configuration
+        env:
+          PROCUREMENT_EVIDENCE_REGISTRY_NAME: ${{ vars.PROCUREMENT_EVIDENCE_REGISTRY_NAME }}
+          PROCUREMENT_FOUNDRY_ACCOUNT_NAME: ${{ vars.PROCUREMENT_FOUNDRY_ACCOUNT_NAME }}
+        run: node scripts/shared-resource-config.mjs
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
@@ -114,10 +124,10 @@ jobs:
           FOUNDRY_AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           CAMPAIGN_PROFILE: ci-local
           CAMPAIGN_ENVIRONMENT: ci-local-loopback
-          CAMPAIGN_MODEL_ENDPOINT: ${{ env.FOUNDRY_OPENAI_ENDPOINT }}
-          CAMPAIGN_MODEL_DEPLOYMENT: ${{ env.FOUNDRY_MODEL_DEPLOYMENT }}
-          CAMPAIGN_MODEL_NAME: ${{ env.FOUNDRY_MODEL_NAME }}
-          CAMPAIGN_MODEL_VERSION: ${{ env.FOUNDRY_MODEL_VERSION }}
+          CAMPAIGN_MODEL_ENDPOINT: ${{ env.CAMPAIGN_MODEL_ENDPOINT }}
+          CAMPAIGN_MODEL_DEPLOYMENT: ${{ inputs.dedicated_models && 'journey-persona-gpt-4-1-mini' || 'gpt-4.1-mini' }}
+          CAMPAIGN_MODEL_NAME: gpt-4.1-mini
+          CAMPAIGN_MODEL_VERSION: "2025-04-14"
           REQUIRE_BROWSER: "1"
         run: |
           if [ -f tests/browser/run-journeys.mjs ]; then
@@ -154,7 +164,6 @@ jobs:
       - name: Judge with the oracle-side campaign entry point when this commit has one
         if: always()
         env:
-          ORACLE_JUDGE_ENDPOINT: https://aif-procurement-syn-sgr7pk.cognitiveservices.azure.com
           ORACLE_JUDGE_DEPLOYMENT: oracle-judge-gpt-6-1-sol
           ORACLE_JUDGE_MODEL: gpt-6.1-sol
           ORACLE_JUDGE_MODEL_VERSION: "2026-09-29"
@@ -203,6 +212,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
+      - name: Resolve shared resource configuration
+        env:
+          PROCUREMENT_EVIDENCE_REGISTRY_NAME: ${{ vars.PROCUREMENT_EVIDENCE_REGISTRY_NAME }}
+          PROCUREMENT_FOUNDRY_ACCOUNT_NAME: ${{ vars.PROCUREMENT_FOUNDRY_ACCOUNT_NAME }}
+        run: node scripts/shared-resource-config.mjs
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
@@ -223,6 +237,7 @@ jobs:
           CAMPAIGN_OIDC_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           SCENARIOS: ${{ inputs.scenarios }}
           EVIDENCE_EXECUTION: ${{ inputs.evidence_execution }}
+          AZURE_RESOURCE_GROUP: ${{ vars.PROCUREMENT_RESOURCE_GROUP }}
         run: |
           mkdir -p "$RUNNER_TEMP/result/deployed"
           node scripts/campaign-deployed.mjs \
@@ -249,7 +264,6 @@ jobs:
       - name: Judge with the oracle-side campaign entry point when this commit has one
         if: always()
         env:
-          ORACLE_JUDGE_ENDPOINT: https://aif-procurement-syn-sgr7pk.cognitiveservices.azure.com
           ORACLE_JUDGE_DEPLOYMENT: oracle-judge-gpt-6-1-sol
           ORACLE_JUDGE_MODEL: gpt-6.1-sol
           ORACLE_JUDGE_MODEL_VERSION: "2026-09-29"

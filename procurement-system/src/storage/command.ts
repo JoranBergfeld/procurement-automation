@@ -4,6 +4,7 @@ import type { CheckpointRepository } from "./checkpoint.ts";
 import { createHash } from "node:crypto";
 import { bootstrapDatabase } from "./bootstrap.ts";
 import { migrateDatabase, migrationStatement, type MigrationReplication } from "./migrations.ts";
+import { verifyDatabaseLedger } from "./ledger.ts";
 import { openCheckpointWorkspace } from "./checkpoint.ts";
 import { rollbackSqlTransaction } from "./transaction.ts";
 
@@ -91,6 +92,8 @@ try {
       result.migrations = (await pool.request().query("SELECT version, checksum, applied_by, applied_at, image, replication_confirmed_at FROM procurement.schema_migrations ORDER BY version")).recordset;
     }
     console.log(JSON.stringify(result));
+  } else if (mode === "verify-ledger") {
+    console.log(JSON.stringify(await verifyDatabaseLedger(pool, sql.NVarChar(sql.MAX))));
   } else if (mode === "verify-cas") {
     const repository = await connectCheckpointRepository(process.env);
     try {
@@ -121,7 +124,7 @@ try {
       console.log(JSON.stringify({ store: "whole-sqlite-checkpoint-in-one-azure-sql-row", reference, recovered_existing: before, persisted: true }));
     } finally { await store.close(); }
   } else {
-    throw new Error("Use bootstrap, migrate, probe, verify-cas, verify-offer-fence or verify-persistence");
+    throw new Error("Use bootstrap, migrate, probe, verify-ledger, verify-cas, verify-offer-fence or verify-persistence");
   }
 } finally {
   await pool.close();

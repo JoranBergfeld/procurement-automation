@@ -34,7 +34,11 @@ export function recomputeCampaignKpis(manifestPath: string, asOf: string): Recom
           WHERE d.id = (SELECT MAX(id) FROM award_decisions) AND julianday(s.signed_at) <= julianday(:asOf)) AS signed
         FROM cases c WHERE c.reference = :case AND julianday(c.created_at) <= julianday(:asOf)`).get({ case: needCase, asOf });
       if (!timing) continue;
-      const key = unit.unit === "call-off" ? `${unit.workflow} / call-off` : unit.workflow;
+      const context = has("case_measurement_context")
+        ? db.prepare("SELECT workflow, unit_type FROM case_measurement_context WHERE case_reference = ?").get(needCase) : undefined;
+      const workflow = context ? String(context.workflow) : "unknown-workflow";
+      const unitType = context?.unit_type ?? unit.unit ?? "procedure";
+      const key = unitType === "call-off" ? `${workflow} / call-off` : workflow;
       const totals = (result[unit.mode ?? "unspecified-mode"] ??= {})[key] ??= { units: 0,
         buyer: { eligible: 0, observed: 0, totalHours: null }, supplier: { started: 0, submitted: 0, observed: 0, totalHours: null },
         fullFlowHours: [], publicationToSignatureHours: [], publicationNotApplicable: 0 };
@@ -53,9 +57,13 @@ export function recomputeCampaignKpis(manifestPath: string, asOf: string): Recom
       totals.buyer.eligible += 1;
       add(totals.buyer, "buyer");
       const suppliers = new Map<string, boolean>();
+      const confirmationJoin = has("offer_confirmations") ? "LEFT JOIN offer_confirmations c ON c.action_id = s.action_id" : "";
+      const acceptedAt = confirmationJoin ? "COALESCE(c.resolved_at, s.created_at)" : "s.created_at";
       // A run with no offer stage (limitsTender null) has no observed submissions.
-      if (unit.fixtures?.limitsTender !== null) for (const row of db.prepare(`SELECT supplier_org, MAX(accepted = 1 AND action_kind = 'submit') AS submitted
-        FROM offer_submissions WHERE tender_id = ? AND julianday(created_at) <= julianday(?) GROUP BY supplier_org`).all(tender, asOf))
+      if (unit.fixtures?.limitsTender !== null) for (const row of db.prepare(`SELECT s.supplier_org,
+        MAX(s.accepted = 1 AND s.action_kind = 'submit' AND julianday(${acceptedAt}) <= julianday(?)) AS submitted
+        FROM offer_submissions s ${confirmationJoin}
+        WHERE s.tender_id = ? AND julianday(s.created_at) <= julianday(?) GROUP BY s.supplier_org`).all(asOf, tender, asOf))
         suppliers.set(String(row.supplier_org), !!row.submitted);
       if (has("effort_reports")) for (const row of db.prepare(`SELECT DISTINCT subject FROM effort_reports
         WHERE case_reference = ? AND subject <> 'buyer' AND julianday(recorded_at) <= julianday(?)`).all(needCase, asOf))

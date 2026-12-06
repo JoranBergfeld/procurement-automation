@@ -76,6 +76,7 @@
         "incidentPlatform": "AzMonitor",
         "isEnabled": true,
         "priorities": ["Sev0", "Sev1", "Sev2", "Sev3", "Sev4"],
+        "titleContainsAny": ["alert-procurement-tst-"],
         "handlingAgent": "procurement-incident-investigator",
         "agentMode": "Review",
         "maxAutomatedInvestigationAttempts": 1
