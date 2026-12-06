@@ -7,6 +7,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 ## Current records
 
 - [EU data-zone model deployments](eu-model-deployments.md) - partial implementation pending owner ratification and gated promotion; legacy Global Standard removal remains open.
+- [Programme cost instrumentation](programme-costs.md) - synthetic allocation and coverage rules under delegation, pending owner ratification; sourced operating data and live reconciliation remain open.
 - [X-Road hosting and signed A2A prototype](xroad-a2a-profile.md) - delegated local-only protocol, hosting and routing candidates pending owner ratification; real registration, qualified signing and operations remain unverified.
 - [Cost tags and alerts](cost-tags-and-alerts.md) - partial delegated implementation pending owner ratification; promotion-safe interim tag defaults and an undeployed email-only anomaly template outside release, with live coverage and monetary alerting open.
 - [Personal-data release gate](personal-data-release-gate.md) - synthetic-only startup gate under delegation, pending owner ratification; DPIA, retention and AI classification remain unapproved.
