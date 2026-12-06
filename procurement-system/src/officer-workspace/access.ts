@@ -58,7 +58,11 @@ export function xroadAuthorization(
 }
 
 export function supplierIdentity(db: DatabaseSync, subject: string): { organisation: string; kind: string } | undefined {
-  return lookup(db, subject);
+  const person = lookup(db, subject);
+  if (person) return person;
+  const account = db.prepare(`SELECT p.organisation FROM auth_principals p JOIN auth_accounts a ON a.principal = p.principal
+    WHERE p.principal = ? AND p.role = 'Supplier.Representative' AND a.role = p.role AND a.status = 'active'`).get(subject);
+  return account ? { organisation: String(account.organisation), kind: "representative" } : undefined;
 }
 
 export function knownAccessIdentity(db: DatabaseSync, identity: string): boolean {
@@ -111,6 +115,17 @@ export function recordOfferView(db: DatabaseSync, actor: string, organisation: s
 }
 
 export function authorization(db: DatabaseSync, subject: string, caseId: string, action: string): string {
+  const human = db.prepare("SELECT role FROM auth_principals WHERE principal = ?").get(subject);
+  if (human) {
+    const person = supplierIdentity(db, subject);
+    if (human.role !== "Supplier.Representative" || !person ||
+      !["view-case", "view-timeline", "submit-offer"].includes(action) ||
+      !db.prepare("SELECT 1 FROM offer_supplier_memberships WHERE tender_id = ? AND supplier_org = ?")
+        .get(caseId, person.organisation)) return "no-current-assignment";
+    const assignment = db.prepare(`SELECT status FROM auth_case_assignments
+      WHERE principal = ? AND case_reference = ? AND role = 'Supplier.Representative'`).get(subject, caseId);
+    return assignment?.status === "active" ? "allowed" : assignment?.status === "revoked" ? "revoked" : "no-current-assignment";
+  }
   const person = lookup(db, subject);
   if (person?.kind === "agent" && agentsOff(db, caseId)) return "agents-off";
   if (!person || !caseOrganisationAllowed(db, caseId, person.organisation, action)) return "no-current-assignment";

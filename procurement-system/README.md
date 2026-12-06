@@ -15,6 +15,12 @@ is refused even with Entra sign-in. These checks do not inspect or classify
 inputs: operators must not supply real data. Real-data controls and approvals
 are not implemented; see the [draft assessment](../docs/personal-data-handling-dpia.md).
 
+Entra accounts use generated principals and explicit case assignments. This is
+a partial synthetic implementation: unsupported case routes are denied, not
+migrated, and the real-data gate remains closed. See the [case-scoped
+authorization decision](../docs/decisions/case-scoped-authorization.md) for
+the legacy-binding migration, supported routes and remaining work.
+
 Observed-effort capture is **off by default** in local, test, qualification
 and prod-sim environments. Only the exact server setting
 `OBSERVED_EFFORT_ENABLED=true` enables it for explicitly authorised synthetic
