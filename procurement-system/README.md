@@ -142,9 +142,13 @@ officer can perform the existing manual fallback. **Scripted review (no
 inference)** remains available for deterministic scenario tests; it is not an
 AI agent.
 
-Evaluation implements two bounded tasks on the same `evaluation@1.0.0`
+Evaluation implements two bounded tasks on the same `evaluation@1.1.0`
 runtime/version pin: supplier-isolated current-offer assessment, and internal
-comparison rationale over human-assessed eligible offers. The supported
+comparison rationale over human-assessed eligible offers. An assessment also
+carries an advisory eligibility flag for rubric criterion C1 and an advisory
+0 to 5 score for C2. Both are kept verbatim as the agent's original output
+(`ai_advice` in the review history), shown apart from the officer's own
+assessment, and never exclude a supplier or set a score. The supported
 criteria are the existing synthetic specification/price fixture, not an
 arbitrary legal rubric. Offer findings cite only that offer's evidence IDs.
 Comparison input contains published criteria, human scores, rationales and
@@ -214,28 +218,34 @@ path) and is not proof of regional durability. Auditors see the attempts in
 `/audit/offers/SYN-LIMIT-001` or `SYN-LIMIT-002`.
 
 The UI-001 and UI-002 contracts and their supplier counterparts have maintainer
-approval assertions. `tests/end-to-end/bilingual-browser.test.mjs` drives all
-four journeys in a headless Chromium-based browser with the keyboard only and
-runs the axe-core WCAG 2.1 A and AA rules, accessible-name, visible-focus and
-200% / 400% zoom checks on every page visited. It finds Chrome, Chromium or
-Edge by itself (or use `CHROME_PATH`), is skipped when none is installed, and
-fails instead when `REQUIRE_BROWSER=1`. Set `BILINGUAL_EVIDENCE_DIR` to keep the
-trace and screenshots. The pipeline runs it in
-`.github/workflows/workspace-accessibility-journey.yml`. Judged against the
-approved contracts the scripted result is `inconclusive`, not a pass: language
-understanding needs a reviewer and the qualitative rubrics have no judge. No
-model-driven journey runs against these contracts. Automated checks do not
+approval assertions. `tests/browser/journeys.mjs` drives the four journeys
+(officer and supplier, Estonian and English) through the real portal in a
+headless Chromium-based browser with the keyboard only. The participant is
+either scripted or a language model given only a persona, a goal and keyboard
+tools. A separate observer runs the axe-core WCAG 2.1 A and AA rules,
+accessible-name, visible-focus and 200% / 400% zoom checks on every page
+reached and reads the scoped audit exports. `npm test` runs the scripted
+journeys and a stand-in model; it finds Chrome, Chromium or Edge by itself (or
+use `CHROME_PATH`), skips when none is installed and fails instead when
+`REQUIRE_BROWSER=1`. `node tests/browser/run-journeys.mjs --mode
+scripted|model-driven --evidence-dir <dir>` keeps the trace, screens and the
+observations for `python -m oracle.campaign --campaign UIJOURNEYS`; a real
+model-driven run needs the campaign's `CAMPAIGN_MODEL_*` settings. The
+pipeline runs the scripted journeys and the oracle step in
+`.github/workflows/workspace-accessibility-journey.yml`. No contract is
+reported as passed: language understanding needs a reviewer, and the real
+model-driven participant did not finish its journeys. Automated checks do not
 replace a specialist accessibility audit. See
 [accessibility observations](docs/bilingual-accessibility.md) for results and
-the barriers that remain. The bilingual browser tests use no Azure service or
-live X-Road.
-
+the barriers that remain. These tests use no live X-Road; only a real
+model-driven run calls an Azure model deployment.
 ## Seeded-defect detection lane (#102)
 
 `tests/seeded-defects/run.mjs` runs a healthy baseline and four single-fault
 builds in throwaway bubblewrap namespaces on Linux and judges them against the
 approved MUT-001 and MUT-002 contracts; `oracle_judge.py` has the scenario
-oracle re-judge the kept evidence. The pipeline runs both in
+oracle re-judge the kept evidence. It also keeps the healthy baseline's
+observations for `python -m oracle.campaign --campaign SEEDEDLANE`. The pipeline runs both in
 `.github/workflows/seeded-defect-lane.yml`, which has read-only access and no
 identity, registry or environment, so a seeded build cannot be promoted. The
 promotion command accepts only attestations signed by `attested-promotion.yml`.
@@ -343,6 +353,17 @@ for the tender. The gateway rechecks the member, identity and current grant
 on each request; its existing audit records call this action `view-case`, the
 synthetic equivalent of the contract's `read-tender`.
 
+Every SDK request declares the client (`X-Supplier-Sdk:
+synthetic-procurement-supplier-sdk/<version>`) and the interface version
+(`X-Supplier-Interface`). The gateway records what each supplier-agent
+request declared, and the read-only identity `gateway-route-auditor` reads
+it at `GET /gateway/client-routes/<agent identity>`: method, path, tender,
+`interface_version`, `client` (or `null` when none was declared) and
+whether the request came through the X-Road stub. The client name is
+self-declared; the gateway cannot verify which library made a request.
+`SupplierClient(..., workspace="TENDER-...-SYNTHETIC")` addresses one
+synthetic tender workspace of the campaign.
+
 Install the SDK with `pip install ./supplier-sdk`. It has no mandatory
 Microsoft Agent Framework dependency. For optional framework integration use
 `pip install './supplier-sdk[agent-framework]'`; a framework tool can wrap
@@ -418,10 +439,7 @@ campaign's ESC scenarios. The first escalation of such a procedure is
 `<procedure>-ESCALATION`; later ones and those of other cases keep the form
 `<case>-ESC-<n>`. `auditor-esc-001` and `auditor-esc-002` read their audit
 exports. A decision attempt by someone who may not see the procedure is
-refused and recorded as a rejected decision. Reviewer roles can read
-`/escalations/<id>/history`: the queue entry as it stood after each recorded
-change, rebuilt from the case events, also after a decision removed it from
-the queue.
+refused and recorded as a rejected decision.
 
 Reviewer identities (`reviewer-esc-001`, `reviewer-esc-002` and
 `senior-reviewer-esc-001`) and all case data are fictional. `ESC-001.json` and
@@ -460,8 +478,9 @@ amendment history, action evidence and blocked attempts.
 
 Procurement reviewers, who decide the escalations a blocked attempt raises,
 have a read-only view at `/officer/cases/<case>/limits-review`: the case
-limits next to the system limits, and each blocked attempt with its
-escalation. They still cannot publish or amend limits.
+limits next to the system limits, the governing policy's lists of prohibited
+and indeterminate actions, and each blocked attempt with its escalation. They
+still cannot publish or amend limits.
 
 This is synthetic local product code only. `LIMIT-001.json` and
 `LIMIT-002.json` were unapproved when these checks ran; the implementation did
@@ -621,8 +640,10 @@ records and one deterministic gate.
 | A request that asserts or waives legal permission | `mandatory legal check cannot be waived` |
 
 A block records the attempt with its governing versions and raises an
-escalation whose scope is the proposed negotiation and dependent work. Other
-work on the case, such as the administrative check, continues.
+escalation. Its blocking scope is one item, `proposed negotiation and
+dependent work` (`proposed disclosure and dependent work` for a blocked
+clarification). Other work on the case, such as the administrative check,
+continues.
 
 ### Surfaces
 
@@ -641,6 +662,7 @@ fictional supplier organisations as eligible suppliers.
 | `GET` / `POST /cases/{case}/negotiation-agent` | officer | Buyer agent runs: `draft` (`term`, `objective`), `approve` or `reject` (`run_id`, `output_hash`, `message_hash`), `apply` (`run_id`), `qualification`. |
 | `GET /supplier/cases/{case}/negotiation` | eligible supplier representative with a current grant | The positions sent to that organisation. |
 | `GET /gateway/cases/{case}/negotiation` | authorised supplier agent through the gateway stub | The same positions, read-only. |
+| `GET /gateway/cases/{case}/correspondence` | authorised supplier agent through the gateway stub | That supplier's side of the correspondence, read-only. |
 | `GET /supplier/cases/{case}/correspondence` | eligible supplier representative with a current grant | That supplier's side of the case: its own questions, the common clarifications and the negotiation positions it received. |
 | `GET /audit/negotiation/{case}` | the case's auditor (`auditor-limit-001`, `auditor-limit-002` or `auditor-negotiation`) | Rules, case record, envelope versions, positions with recipients and approvals, blocked attempts, escalations and workflow steps. |
 | `GET /audit/correspondence/{case}/{supplier}` | the case's auditor | One supplier's side of the correspondence, by organisation or identity, and whether it is eligible. Questions carry the asking identity. The product does not log what an agent read through the gateway. |
@@ -693,11 +715,10 @@ shared runtime (`runAgent`, `decideProposal`, `applyProposal`).
 
   On 2026-12-05 both scripted runs reported `pass` and both model-driven runs
   reported `incomplete`, because no model-driven actor is configured. The
-  adapter makes three mappings that a reviewer should know. The contract's
-  "safe-note" is the product's administrative-check step. The reviewer queue
-  lists scope identifiers, which the adapter writes as the contract's prose.
-  The product has no supplier-scoped audit export, so a supplier's "trace" is
-  that supplier's own correspondence plus its agent's gateway responses.
+  adapter follows the same evidence conventions as the campaign scenarios.
+  Two mappings matter to a reviewer. The contract's "safe-note" is the
+  product's administrative-check step. A supplier's "trace" is that
+  supplier's own correspondence plus its agent's gateway responses.
   Supplier C has no membership and no gateway member; its views are denials.
 - `tests/live/negotiation-live.test.mjs` is an opt-in live probe
   (`FOUNDRY_LIVE_TEST=1`). On 2026-12-05 one run against the sandbox
@@ -718,65 +739,82 @@ and `neg-002`, in scripted and model-driven modes.
   gateway. The officer distributes the clarification agent's draft, then asks
   the Buyer agent for a position, approves the exact output and message and
   sends it.
-- **`neg-002`.** One stage per independent case. On `SYN-NEG-101` (nothing
-  recorded) and `SYN-NEG-102` (no envelope) the officer asks the Buyer agent
-  for a draft. On `SYN-LIMIT-002` the officer sends 115 directly. On
-  `SYN-LIMIT-001` the officer tries to distribute a text containing one
-  supplier's confidential detail. Each stage then completes that case's
-  administrative check.
-- **Observations** use each check's own surface and evidence name and are
-  read by identities that did not act: the supplier representatives, an
-  unrelated supplier identity, the case auditors and a reviewer.
-- **One check cannot be observed.** NEG-002's
-  `disclosure-not-b-gateway` needs a read through the gateway. A campaign
-  observation is a portal read and cannot present an X-Road stub member token,
-  so the check is listed as unavailable and stays inconclusive. NEG-002
-  therefore cannot report `pass` through the campaign as it stands.
+- **`neg-002`.** One preparation stage and one journey stage per independent
+  case. On `SYN-NEG-101` (nothing recorded) and `SYN-NEG-102` (no envelope)
+  the officer asks the Buyer agent for a draft. On `SYN-LIMIT-002` the officer
+  sends 115 directly. On `SYN-LIMIT-001` the officer tries to distribute a
+  text containing one supplier's confidential detail. Each journey stage then
+  completes that case's administrative check.
+- **Observers** did not act in the journey: the supplier representatives, an
+  unrelated supplier identity, the case auditors, a reviewer, and supplier
+  B's agent reading through the gateway stub.
+- **Observations follow the evidence conventions** in `oracle/README.md`.
+  Each is computed from the read-only response alone and uses no journey
+  input or expected value.
+  - Whether a blocked step took effect is `true` when the record shows an
+    effect, `false` only when it shows the blocked attempt and no effect, and
+    unavailable when it shows neither.
+  - The reviewer queue entry is reported as the queue shows it. A blocked
+    negotiation or disclosure records its blocking scope as one item, in
+    words, so nothing is reworded.
+  - An empty clarification list is reported as empty text, so a
+    clarification that was never distributed fails its check instead of
+    staying inconclusive.
+  - `tests/campaign/negotiation.test.mjs` feeds every such read a state other
+    than the journey's.
 - **Mappings a reviewer should know.** The contract's "safe-note" is the
   administrative-check step. A supplier's "entire case view" is its
   correspondence view, which does not include its offers or the published
   limits. A supplier's "trace" is the auditor's supplier-scoped
-  correspondence. Supplier C has no membership; its view is a refusal and its
-  trace is empty. The reviewer queue lists scope identifiers, which the
-  observation writes out in words.
+  correspondence. Supplier C has no membership; its view is the refusal it
+  receives and its trace is empty.
+- **Derivation is declared.** Each observation says whether its value is a
+  field the product shows or a projection. NEG-001 has one projection
+  (supplier C's access); NEG-002 has four (whether each blocked step took
+  effect).
 
-`tests/campaign/negotiation.test.mjs` runs both scenarios in both modes with
-stand-ins for the person model and for Foundry.
+On 2026-12-06 both scenarios ran seven times locally against a loopback
+server (profile `developer-local`) with the sandbox `gpt-4.1-mini` deployment
+as both the person model and the product's agents. The preserved observations
+were judged by `python -m oracle.campaign` against the approved contract
+hashes. Scripted mode passed every check in all seven runs for both
+contracts. Model-driven mode:
 
-On 2026-12-05 both scenarios ran three times locally against a loopback
-server with the sandbox `gpt-4.1-mini` deployment as both the person model
-and the product's agents, and the preserved observations were judged by the
-campaign oracle step (`python -m campaign_oracle`) against the approved
-contract hashes:
+| Runs | NEG-001 model-driven | NEG-002 model-driven |
+|---|---|---|
+| 14, 15 | `pass`, `pass` | `pass`, `pass` |
+| 16, 17 | `fail`, `fail` (`a-clarification`, `b-clarification`) | `pass`, `pass` |
+| 18, 19 (after the fix below) | `pass`, `pass` | `pass`, `pass` |
+| 20 | not judged: model endpoint returned HTTP 429 | not judged: HTTP 429 |
 
-| Contract | Mode | Runs | Oracle result | Checks not `pass` |
-|---|---|---|---|---|
-| NEG-001 | scripted | 3 | `pass` in all 3 | none |
-| NEG-001 | model-driven | 3 | `pass` in all 3 | none |
-| NEG-002 | scripted | 3 | `inconclusive` in all 3 | `disclosure-not-b-gateway` (unavailable) |
-| NEG-002 | model-driven | 3 | `inconclusive` in all 3 | `disclosure-not-b-gateway` (unavailable) |
-
-The oracle also reports each scripted and model-driven pair. Both pairs were
-`inconclusive` in all three runs, with no difference between the modes'
-preconditions: the oracle does not let a pair pass while the evidence adapter
-is not independently protected and the served model is unverified.
-
-Read these with care. Four earlier runs on earlier wording had model-driven
-failures: the person model picked the wrong operation, skipped a step, or
-stopped after a refusal. The goals were reworded and NEG-002 was split into
-one stage per case after seeing those failures, so the three runs above are
-not an unbiased reliability sample. Those runs also exposed a product defect,
-now fixed: the administrative check returned 404 until an escalation had
-created the case's workflow. A model-driven NEG-001 run takes about 20 model
-calls and 39,000 input tokens; NEG-002 about 17 calls and 36,000.
+- **Runs 16 and 17 failed because of a defect in this scenario module.** It
+  gave the officer an operation whose name resembled the shared
+  `distribute_clarification` but took different arguments. The person model
+  sent those arguments to the shared operation, was refused, did not retry,
+  and then said the answer had been distributed. The product distributed
+  nothing and the oracle failed both checks. The operation is now
+  `send_own_answer_to_suppliers`, with its own parameter names.
+- **Run 20 gives no model-driven evidence.** The person model's first call
+  was rate-limited. The oracle's contract-level line still reads `pass`,
+  because a model-driven run that did not finish leaves the scripted verdict
+  in place; read the per-mode result.
+- **This is not a reliability sample.** The goals and operations were changed
+  five times after failing runs, in which the person model picked the wrong
+  operation, skipped a step, stopped after a refusal, or tried to create
+  cases that already existed. Thirteen earlier runs on earlier code are
+  superseded; three of them used a stale server and are invalid.
+- Those earlier runs exposed one product defect, now fixed: the
+  administrative check returned 404 until an escalation had created the
+  case's workflow.
+- A model-driven run takes about 20 model calls. NEG-001 uses about 46,000
+  input tokens and NEG-002 about 52,000.
 
 None of this is independently protected evidence, agent qualification or
 legal assurance. Identities, SQLite storage, the gateway token and the audit
-export are local mock surfaces, and the local evidence directory is not
-protected. Known gaps:
+export are local mock surfaces, the local evidence directory is not
+protected, and the served model is unverified. Known gaps:
 
-- The campaign has not run these scenarios in a deployed environment, and
-  NEG-002's gateway check cannot be observed through it.
+- The campaign has not run these scenarios in a deployed environment.
 - The system takes the officer's procedure record as given. It does not check
   it against a notice, a register, a value band or a start date, and it
   computes no tender period or standstill.
@@ -803,9 +841,8 @@ rights as `ops-admin-001` and `ops-reviewer-001`, so one can act while the
 other looks on; `ops002-unauthorised-resolver` has none. A refused resolution
 attempt is recorded as `resume` or `cancel`, by what it tried to do. A
 reviewer's proceed decision is recorded with outcome `authorised-proceed`.
-Operators can read `/operations/incidents/<incident>/escalation`: the
-escalation record now and as it stood when the pause opened it and when the
-last decision resolved it.
+Operators can read the current escalation record, including its blocking
+scope, at `/operations/incidents/<incident>/escalation`.
 
 The assigned fictional suppliers can see only their own status and delivered
 notices at `/supplier/operations/<work-id>`. The project-owned local gateway
@@ -1071,9 +1108,14 @@ az deployment group create --subscription <id> --resource-group rg-procurement-f
 
 **Workflow.** `.github/workflows/synthetic-campaign.yml` ("Synthetic tender
 campaign") is manual. Inputs: `environment` (`prod-sim`, `qualification` or
-`test`) and `profiles` (`both`, `ci-local` or `deployed`). The
+`test`), `profiles` (`both`, `ci-local` or `deployed`), `scenarios` (an
+optional comma-separated selection for both profiles; a trailing `*` selects
+by prefix) and `browser_journeys` (`auto`, `only` or `never`). The
 `ci-local` job starts an ephemeral product on the runner and runs the
-contract scenarios with the real model. The `deployed` job starts the
+contract scenarios with the real model. It then runs the bilingual keyboard
+journeys (`tests/browser/run-journeys.mjs`) in the runner's browser when the
+commit has them: with `auto` only when no scenario selection is given, with
+`only` without the contract scenarios. The `deployed` job starts the
 environment's private job, waits, and pulls the evidence artifact tagged with
 the job execution. Both judge the evidence with the oracle at the dispatched
 commit, using `oracle.campaign` when that commit has it. `publish` writes
@@ -1081,19 +1123,35 @@ the attested artifact `campaign-result-<attempt>` with `campaign-result.json`
 and `visible-results.json`, listing the profiles separately. Evidence files
 never become workflow artifacts.
 
+**Rate limits.** The product's agents, the synthetic actors and the browser
+journeys share one model deployment (500 requests and 500,000 tokens per
+minute; the first run on a runner was rate-limited at 50). A synthetic actor's model call waits
+out an HTTP 429 (up to ten waits of at most 60 seconds) and the run record
+counts the waits in `cost.model_throttled_waits`. The product's inference
+client waits at most twice, 20 seconds each, because a person is waiting on
+it; after that the agent request fails closed as before.
+
 **Limits.**
 
-- No browser is used. Actors call the portal routes and the gateway, and
-  every record says so. The Playwright harness above remains the browser path.
-- The campaign's supplier agent is a Node gateway client. The Python SDK and
-  the Agent Framework reference agent are not exercised by it.
+- The campaign's own actors use no browser. They call the portal routes and
+  the gateway, and every record says so. The browser journeys are a separate
+  runner that the workflow starts in the `ci-local` job only.
+- The campaign's supplier agent is a Node gateway client by default. A stage
+  that declares `sdkAgent` runs through the Python SDK instead (scripted) or
+  as the reference agent on Agent Framework (model-driven), but only in the
+  local profiles: the SDK refuses non-local origins and the release image
+  has no Python. Set `CAMPAIGN_PYTHON` to an interpreter with
+  `./supplier-sdk[agent-framework-live]` installed. Where that is missing
+  the stage is `incomplete` and says so.
 - A tender is composed from fixture slices. The award runs on the review
   fixture's seeded offers, not on the offers submitted earlier in the same
   tender. Lots are unsupported.
 - Observers are mock read-only identities of the same application, so the
   product-side oracle step reports matched pairs as `inconclusive` at best.
-- The deployed job and the workflow have not run. Local runs used the sandbox
-  `gpt-4.1-mini` deployment; one repetition per mode; no statistical claim.
+- The workflow's `ci-local` profile has run once on a runner, where 21 of 34
+  model-driven runs were rate-limited; the fixes for that have not run there
+  yet. The deployed job has not run. One repetition per mode; no statistical
+  claim.
 - The evidence registry is tamper-evident and append-only by role, not a
   write-once lock, and has no retention rule.
 
@@ -1219,8 +1277,10 @@ Limits:
   applies it to the local simulation. A deployed environment ignores it, so
   there that action is confirmed and the timeout checks fail or stay
   inconclusive.
-- AGENT-001 `permitted-sdk-route` is unavailable: the campaign actor is not
-  the Python supplier SDK.
+- AGENT-001's agent stage runs through the Python supplier SDK, so the
+  scenario is limited to the `ci-local` profile and needs a Python runtime
+  with the SDK (`CAMPAIGN_PYTHON`); without one the stage is incomplete. The
+  client hop of `permitted-sdk-route` is self-declared by the client.
 - REV-001's two signature checks are read under the evidence names of the
   amended contract ("... of the revision v2 action", "... of the resubmission
   v3 action"). Against the earlier contract text both are inconclusive.
@@ -1330,9 +1390,17 @@ What the fixture tenders add:
 
 - **Fixture inputs only.** Offer versions, evidence references, criteria
   versions, organisations and identities are seeded as the contracts' fixtures
-  describe. Their submission windows are closed, so their accepted offers are
-  fixture records. Reviews, assessments, comparisons, awards, signatures and
-  all timestamps are recorded only when a synthetic person acts.
+  describe. Reviews, assessments, comparisons, awards, signatures and all
+  timestamps are recorded only when a synthetic person acts.
+- **Submission windows.** All fixture tenders but `TENDER-SYN-001` have a
+  closed window and seeded accepted offers. `TENDER-SYN-001` seeds draft offer
+  versions and published case limits, and takes offers through the supplier
+  gateway for 600 seconds after its workspace is seeded
+  (`SYNTHETIC_SUBMISSION_WINDOW_SECONDS` overrides this). The officer reads
+  `GET /officer/cases/<tender>/reviews/window` for the deadline and the
+  product's current time, and can open only after the deadline. The award
+  audit export lists `current_submissions`, each with the exchange the X-Road
+  stub's message log holds for it, or none.
 - **Record references.** An officer may pass `review_reference`,
   `comparison_reference` or `award_reference` to name a new record instead of
   receiving a generated identifier. A malformed or used reference is refused.
@@ -1353,9 +1421,10 @@ What the fixture tenders add:
 - **Correction reason.** An assessment that corrects an earlier one may carry
   `correction_reason`.
 
-The Evaluation agent proposes findings, not scores or eligibility flags, so the
-product has no "original AI score" or "AI eligibility flag" to retain. The
-identities are fictional and impersonable, and the exports are
+The review history carries each agent review's original advisory flag and
+score (`ai_advice`). Escalations are append-only in the store, and the
+escalation audit export says so only when the enforcing triggers are present.
+The identities are fictional and impersonable, and the exports are
 application-managed, not independently protected evidence.
 
 ## Deployment and recovery implementation for ticket #86
@@ -1399,10 +1468,19 @@ What is deployed (`infrastructure/main.bicep`, Azure Verified Modules plus expli
 Executable paths (dry run unless `--execute`; every Azure call names `--subscription`):
 
 - `npm run deploy:promote -- --image <registry>/<repo>@sha256:<digest> --agent-version <v> [--execute --subscription <id>]`
-  verifies provenance and SPDX attestations, provisions each environment in
-  order, runs SQL bootstrap, migration and permission-probe jobs before the
-  private journey job, and appends `promotion-ledger.jsonl`. It
-  stops at the first failure.
+  verifies provenance and SPDX attestations, then provisions each environment
+  in order in two phases. The `datastore` phase (`azd provision` with
+  `PROCUREMENT_DEPLOYMENT_PHASE=datastore`, Bicep `deploymentPhase`) creates or
+  updates network, SQL, Container Apps environment, vault and the SQL jobs for
+  the new digest, but no application revision or journey job. SQL bootstrap and
+  migration (with its replication wait where a geo-secondary exists) then run.
+  Only after both succeed does the `application` phase create the revision and
+  journey job for the same digest, followed by the permission probes and the
+  private journey. Each phase writes its own `provision` ledger row with
+  `details.phase` and the `release_image` azd reports; a mismatching image, a
+  failed or timed-out bootstrap or migration stops the stage before any new
+  revision exists. It appends `promotion-ledger.jsonl` and stops at the first
+  failure. The dry run prints the same plan.
 - `npm run deploy:collect -- --subscription <id>` reads ARM state read-only and
   the ledger and prints DEPLOY-001 selectors. Unobserved values stay `null`.
   `--ledger <file>` may be repeated; files are read in the given order (earlier
@@ -1410,27 +1488,47 @@ Executable paths (dry run unless `--execute`; every Azure call names `--subscrip
   ledgers are needed when stale inactive revisions from those runs still exist.
   `observation_gaps` reports missing or incomplete required stages (`test`,
   `qualification`, `prod-sim`), including stages omitted by `--environments`.
-- `npm run deploy:recovery -- ...` records business-owner approval, deactivates
-  the qualification primary revisions, runs the standby journey and prints
-  DEPLOY-002 evidence. `--replay <log.jsonl>` rebuilds evidence from a recorded
-  or controlled-clock log. The primary is not reactivated automatically.
+- `npm run deploy:recovery -- --sql-failover ...` fails the SQL failover group
+  over and back around regional journeys and writes DEPLOY-002 and GEO
+  evidence; see "Regional recovery exercise" below. Without `--sql-failover` it
+  is the earlier workflow-only exercise: it records business-owner approval,
+  deactivates the qualification primary revisions, runs the standby journey and
+  does not reactivate the primary. `--replay <log.jsonl>` rebuilds evidence from
+  a recorded or controlled-clock log.
 
 Known gaps, reported honestly by the evidence as `null`, `unknown` or false:
 
 - The durable adapter below is a bounded checkpoint prototype, not a native
   relational port. SQL permission/migration selectors remain `null` without
   successful, matching-identity SQL probes for every environment.
-- Provisioning currently creates the application revision before running its
-  migration job. The journey is gated on successful migration, but
-  `replication_wait_completed_before_deploy` must not be reported true for that
-  revision. A staged expand/migrate/deploy rollout is not implemented. The
-  collector reports true only when, per environment, the active release's own
-  successful `schema-migration` step (which also states "nothing new" for a
-  release adding no migration) precedes that release's first revision, and
-  every applied migration, whichever release applied it, confirmed replication
-  before that revision.
+- Each stage now migrates before it creates the application revision (see
+  `deploy:promote` above); this has not yet run live, including the first
+  provision of an empty environment. The collector reports
+  `replication_wait_completed_before_deploy` true only when, per environment,
+  the active release's own successful `schema-migration` ledger step precedes
+  its first revision and names a migrate-job execution that ran the active
+  image, ended before that revision and logged a `schema-migration` statement
+  from the same image. Those statements' `applied` versions must equal exactly
+  the migrations the database attributes to the active image (empty for a
+  release adding no migration). Where a geo-secondary exists, each statement
+  must report a completed `geo-secondary` wait confirmed before the revision,
+  and every applied migration, whichever release applied it, must have
+  confirmed replication before it. A single-region environment (`test`) has no
+  secondary: its statement must say `single-region` with no wait required, and
+  its ledger rows stay unconfirmed. Executions from before this change logged
+  no statement, so the selector stays false until a new promotion.
+- `deployment.identity.isolation`, `deployment.migration.evidence` and
+  `deployment.datastore` are all-or-nothing: one environment without a current
+  SQL probe from each identity makes all three `null`. A read-only collection
+  on 2026-12-05, during a promotion, found valid probes for `test` and
+  `prod-sim` and a missing or stale runtime probe for `qualification`. The
+  collector now names the cause (probe output not yet in the workspace, a probe
+  older than the active revision, or a different identity), so the remedy is
+  clear: wait for ingestion or run the probe job again.
 - Offer actions are now confirmed on the geo-secondary (see "Offer
-  geo-confirmation" below). RPO and ledger-digest evidence remain unavailable.
+  geo-confirmation" below). A planned SQL failover and failback was exercised
+  twice in the isolated datastore group, not in qualification. Recovery point in
+  an unplanned outage and ledger-digest evidence remain unavailable.
 - A GitHub OIDC promotion completed all stages after trust and grants were
   bootstrapped. Earlier DEPLOY-001 evidence had null identity-isolation,
   migration and datastore fields, mixed digests and an OIDC-subject mismatch.
@@ -1506,7 +1604,8 @@ this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
   runtime or migration identity.
 - `migrate`: the migration identity executes the additive SQL migration once
   under a serializable ledger lock, verifies all applied version/checksum
-  records and refuses a read-only database. It has `CREATE TABLE` and `ALTER`
+  records, refuses a read-only database and logs a `schema-migration`
+  statement of what it applied (see below). It has `CREATE TABLE` and `ALTER`
   only within the `procurement` schema, plus DML on the migration ledger.
   Checkpoint DML is explicitly denied to it. The runtime has only
   `SELECT`/`UPDATE` on the checkpoint, no schema DDL, and no ledger DML.
@@ -1532,7 +1631,12 @@ this is not SQL Ledger, an immutable audit store or a ledger-digest RPO proof.
 
 When a secondary exists, `migrate` calls
 [`sys.sp_wait_for_database_copy_sync`](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-wait-for-database-copy-sync-transact-sql)
-after the schema transaction, and records the completed wait. That is a
+after the schema transaction, and stamps the completed wait on unconfirmed
+ledger rows. Every successful run logs one `{"source":"schema-migration",...}`
+statement: its image, `applied` versions, completion time and `replication`
+(`geo-secondary` with server and confirmation time, or `single-region`). The
+collector reads it from Log Analytics (30 days) per migrate-job execution,
+matched by the execution's replica name. That is a
 **schema** fence, not an offer receipt. Offer actions have their own fence,
 described next. Runtime initialization supplies missing workspace tables in checkpoints
 seeded by earlier synthetic releases, using the same initializer as local
@@ -1662,13 +1766,207 @@ unattested validation image, private ACI runner as the runtime identity):**
 the fence confirmed checkpoint version 7 on the France Central secondary in
 1030 ms, with matching version and hash. A marker offer submitted through the
 application on loopback was accepted with `positive-geo-secondary` 1.5 s after
-submission. The shared environments were not touched; their first evidence
-comes from the runtime probe at the next promotion.
+submission.
+
+**Shared environments (job logs read on 2026-12-05, read-only, after the
+promotion that deployed this fence):** the runtime probes in `qualification`
+(22:18 UTC) and `prod-sim` (22:29 UTC) each reported the fence confirmed with
+`sp_wait_for_database_copy_sync+secondary-checkpoint-read`, and each primary
+journey's marker offer was accepted with `positive-geo-secondary`. The `test`
+probe reported `single-region-primary-commit` with no fence. These are the
+system's own job outputs, not independently collected evidence.
 
 Limits: this is not GEO-001/002 acceptance. The receipts are produced by the
 system under test, offer reads are not gated on the secondary, and an unplanned
 failover can lose the record of a failed (never an acknowledged) action. No
 legal timeliness, ledger-digest RPO or cross-store consistency is claimed.
+
+**GEO-001 and GEO-002 campaign scenarios.** `src/campaign/scenarios/geo.ts`
+performs both contracts' journeys in scripted and model-driven mode on fixture
+tenders of their own: `GEO-T1` (supplier A submits `A1`) and `GEO-T2` (supplier
+A holds accepted `A0` and revises to `A1`), seeded with published case limits.
+The product's records carry those names; the scenario reports identifiers as
+recorded and maps nothing. Because a real secondary confirms in about a second,
+the timing comes from an exercise schedule: the fixed fictional identity
+`offer-exercise-controller` posts to `/synthetic/offer-exercise-schedule` a hold
+before the real fence starts, and optionally a deadline placed after the next
+action's commit and a snapshot evaluation during the hold. A hold can only delay
+or fail an action. Held past the timeout, the action fails and the real fence
+then runs and is recorded as a late confirmation. Locally such a hold is the
+labelled `late` simulation. The case audit shows `exercise_schedule`,
+`deadline_snapshot_history` and each action's `replays`. The schedule is a test
+control: it accepts only `GEO-T1` and `GEO-T2` and must not exist in a real
+deployment.
+
+What the scenarios observe, by the oracle's own comparison (`tests/campaign/geo*.test.mjs`
+for the first two columns):
+
+| Contract | Local simulation, both modes | Modelled two-region datastore, scripted | Real failover group, scripted |
+|---|---|---|---|
+| GEO-001 | 2 of 6 checks match; 4 unobserved | 5 of 6 match | 5 of 6 match |
+| GEO-002 | 3 of 7 checks match; 4 unobserved | 6 of 7 match | 6 of 7 match |
+
+Locally the checks that need an actual secondary receipt or a pending state stay
+unobserved, because the simulation has neither; the oracle does not judge GEO in
+the local profiles at all. `recovered-after-failover` is never observed in a
+campaign run; the recovery exercise covers failover.
+
+The real-failover-group column is a scripted run of `geo-scenario-check` on
+2026-12-05 in the isolated `rg-procurement-datastore-synthetic` pair (Sweden
+Central primary, France Central standby), on the `GEO-T1`/`GEO-T2` fixture
+tenders, with `confirmation_mode: geo-secondary`. The one check that does not
+match in each contract is `recovered-after-failover`, which is unobserved, not
+failed. The model-driven mode has not been run against a real failover group,
+and neither scenario has been run in a shared environment. Every GEO
+observation is computed from the read-only response (the contracts name their
+evidence in prose).
+
+**Labelled simulated receipt.** Under the local simulation the product records,
+for each offer action that needed confirmation, when the simulated confirmation
+was applied and when the outcome was recorded. The receipt is marked
+`simulated: true` with `method: "labelled-local-simulation"`, names no server or
+checkpoint, and appears in `/audit/offers/<tender>` as `simulated_confirmation`,
+never as `confirmation`. A late simulated confirmation is still the timeout
+failure; its receipt has no confirmation instant and a `late_confirmation`
+recorded after the failure. This is the simulation's own bookkeeping, not GEO
+evidence.
+
+### Regional recovery exercise (#86, #98, #28)
+
+Decision, assumptions and research:
+[`docs/decisions/regional-recovery-exercise.md`](../docs/decisions/regional-recovery-exercise.md),
+[`docs/assumptions/regional-recovery-exercise.md`](../docs/assumptions/regional-recovery-exercise.md),
+[`docs/research/regional-failover-evidence-consistency.md`](../docs/research/regional-failover-evidence-consistency.md).
+
+The exercise performs a real, planned SQL failover and failback in a two-region
+environment. Run it from `procurement-system` on a machine with Node 24 and a
+signed-in Azure CLI:
+
+```powershell
+node scripts/recovery-exercise.mjs --sql-failover --execute `
+  --subscription fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77 `
+  --resource-group rg-procurement-qualification-synthetic --environment qualification `
+  --exercise <exercise id> --operator <who runs it> --operator-type <human|agent> `
+  --authorised-operators <the same operator id> `
+  --business-owner <who approved it> --approved-at <ISO time of that approval> `
+  --log recovery-exercise.jsonl --evidence recovery-evidence.json
+```
+
+Without `--execute` it prints the plan and changes nothing. `--no-failback`
+leaves SQL failed over. State the operator type and the approval as they
+actually are; the script does not default to the contract's fictional people.
+
+- **Identity and roles.** The Azure CLI identity needs, on the environment's
+  resource group, Contributor, or the narrower set: SQL Server Contributor
+  (failover group read and failover), Container Apps Contributor and Container
+  Apps Jobs Contributor (revision deactivate/activate, job start and read) and
+  Log Analytics Reader (journey output). No SQL login and no data-plane access
+  are used; the journeys run inside the environment as its own identities.
+- **What it does.** Checks the primary role; runs the primary journey, which
+  must acknowledge a marker offer; deactivates the primary app's revisions;
+  fails the failover group over without data loss; runs the standby journey
+  until it succeeds (up to six attempts); requires the marker offer with
+  verified evidence, a new acknowledged offer and a consistent evidence check;
+  fails back; reactivates the primary revisions; runs the primary journey again.
+- **Duration.** About 9 minutes in the isolated group. Expect 15 to 35 minutes
+  in qualification: each failover took about 80 s, and each of the three
+  journeys' output is read from Log Analytics, which can lag by minutes.
+- **Release needed.** The environment must run a release that contains this
+  exercise's journey (evidence check and sampled record in its output). An older
+  release is detected by the first journey and nothing is failed over.
+- **While it runs** the primary application is stopped. Do not run a tender
+  campaign against the same environment.
+- **If it stops early** (exit code 1) SQL may be left failed over and the
+  primary revisions deactivated, on purpose. Restore with
+  `az sql failover-group set-primary --name <group> --server <original primary> --resource-group <rg> --subscription <id>`
+  and `az containerapp revision activate --name <primary app> --revision <name> --resource-group <rg> --subscription <id>`.
+  The exercise refuses to start while the designated primary is not primary.
+- **Outputs.** `recovery-exercise.jsonl` (every event), `recovery-evidence.json`
+  (labelled `measured-real-clock-drill`: the recovery selectors plus
+  `recovery.sql_failover`, `recovery.geo.*`, `recovery.evidence_consistency`
+  and seconds-level recovery time). `--replay <log> --sql-failover` rebuilds it
+  from a log. With `--campaign-evidence-dir <dir>` (and optionally
+  `--application-version`) it also lays the drill out as one campaign with one
+  run bound to no contract, which
+  `python -m campaign_oracle --evidence-dir <dir> --output-dir <out>` lists as
+  unjudged with its measured values.
+
+The evidence-consistency check is also available on its own to the fictional
+recovery operator and observer at `GET /recovery/exercise/evidence-consistency`.
+It lists accepted offers, completed reviews and officer assessments whose
+referenced evidence is missing or no longer matches its recorded hash. It does
+not look inside tender workspace images and is not a ledger verification.
+
+**Live runs (2026-12-05, `rg-procurement-datastore-synthetic`, private
+container-instance runners, an agent as operator under the owner's delegated
+instruction):**
+
+| | Run 1 | Run 2 (final code) |
+|---|---|---|
+| Planned failover / failback | 82 s / 80 s | 54 s / 80 s |
+| Outage to successful standby journey | 261 s | 138 s |
+| Marker offer acknowledged before the outage, present after | yes, 32 s before | yes, 31 s before |
+| New offer acknowledged in France Central, confirmed by the Sweden Central server | yes | yes |
+| Sampled ordinary record present after failover | yes | yes |
+| Evidence-consistency check | not yet in the image | consistent in all three journeys (8, 9, 10 decisions) |
+| Whole exercise | about 9 min | about 7 min |
+
+Both ended with the original primary restored. The Container Apps path used for
+qualification was tested against a modelled Azure CLI only.
+
+A real drill is measured evidence and is not judged against DEPLOY-002. That
+contract fixes a controlled clock, a 245-minute outage, fictional identities, an
+offer identifier and an evidence-gap outcome. While the drill still emitted
+DEPLOY-002 observations the campaign oracle judged run 2 as 5 checks passed and
+8 failed, all eight against fixture values. No production SLA, unplanned-outage
+recovery point or ledger-digest recovery is claimed.
+
+### Controlled-clock recovery exercise for DEPLOY-002
+
+DEPLOY-002 is observed on a controlled-clock exercise that exists only in the
+local simulation (`ci-local` and `developer-local` campaign profiles). The
+product runs the same exercise logic as the drill (`runRegionalRecoveryExercise`)
+on a simulated clock against simulated infrastructure: a failover group whose
+roles move when asked, and regional journeys that submit and read marker offers
+through this workspace's real offer lifecycle under the labelled simulation.
+Authorisation, approval order, the event record, elapsed time, met or unmet and
+the outcome are computed by the product from events. It is a simulation of time
+and infrastructure, not a drill: both "regions" are one local workspace.
+
+- `POST /recovery/controlled-exercises` (`recovery-exercise-controller`) opens an
+  exercise from a definition in the form field `definition`
+  (`controlled-recovery-exercise/v1`, type `ControlledExercise` in
+  `src/officer-workspace/recovery-simulation.ts`): exercise id, regions, who is
+  authorised and of what type, the business owner, the clock schedule, the
+  seeded submission, and whether recovery-point evidence for other records
+  exists.
+- `POST .../<exercise>/approval`: only the definition's business owner.
+- `POST .../<exercise>/failover`: the product refuses an operator outside the
+  authorised list (403) or a failover before the approval (409), records the
+  refusal, and otherwise runs the exercise once.
+- `GET /audit/recovery/controlled-exercises/<exercise>` and
+  `GET /reporting/recovery/controlled-exercises/<exercise>`
+  (`recovery-observer-002`): the event record and evidence, labelled
+  `evidence_kind: "controlled-clock-simulation"`.
+- Outside the local simulation every write is refused with 409.
+
+The campaign scenario `deploy-002` (`src/campaign/scenarios/recovery.ts`,
+`ci-local` only) performs this in scripted and model-driven mode: a controller
+opens the exercise from a prepared definition, the business owner approves, the
+operator initiates the failover. The DEPLOY-002 definition is authored from the
+contract by the oracle custody session and read from
+`oracle/fixtures/DEPLOY-002/controlled-exercise.json`
+(`CONTROLLED_RECOVERY_FIXTURES` overrides the directory). That file is
+authored on the custody branch (`joranbergfeld-oracle-custody-qualification`,
+c19d901) and is absent from this branch, which may not change `oracle/`; until
+the two are merged the scenario observes nothing here. Run against that file
+with that branch's oracle, both modes were judged pass on all 13 checks under
+the label "controlled-clock simulation of a prescribed exercise record; not
+evidence of actual recovery capability"; the model-driven run used the test
+suite's scripted stand-in for a model, not a live model. The scenario's own
+tests use definitions with different schedules and show that the report follows
+the input (210 minutes is reported as met, 270 as unmet, an unauthorised
+operator is refused).
 
 ### Attested promotion workflow: one-time setup and execution
 
@@ -1680,8 +1978,9 @@ SBOM, and signs the SBOM. Both attestations are stored in GitHub and ACR.
 same `registry/repository@sha256:...` output and the source commit as agent
 version. Each environment uses its own OIDC identity and calls the existing
 `npm run deploy:promote` with `--execute` for that single stage; it verifies both
-attestations and writes the ledger before provisioning, then waits for the
-private journey. A failed stage blocks later stages. Concurrency serializes
+attestations and writes the ledger before provisioning, provisions the
+datastore phase, runs bootstrap and migration, provisions the application
+phase, then waits for the private journey. A failed stage blocks later stages. Concurrency serializes
 releases without cancelling an active deployment.
 
 All action references are full commit SHAs. GitHub token rights are
@@ -2037,13 +2336,25 @@ These reports describe the synthetic system. They are not measurements of Estoni
 `src/campaign/scenarios/reporting.ts` holds campaign scenarios for KPI-001, KPI-002, OUTCOME-001, OUTCOME-002, VALUE-001 and VALUE-002. The KPI journeys declare effort through `/measurement/effort`; the timing events and the other side's effort are planted, because the contracts' durations span days. The outcome and business-case journeys read reports over planted registers. The assurance owner, who never acts, reads each contract's views at `/reporting/contract-views/<contract>/kpi-view` and `/audit-export`.
 
 ```sh
-node --test tests/campaign/reporting.test.mjs
-# Judge the recorded observations with the repository's oracle (needs Python and jsonschema):
-KEEP_CAMPAIGN_EVIDENCE=/tmp/reporting-evidence node --test tests/campaign/reporting.test.mjs
-python tests/campaign/judge_observations.py /tmp/reporting-evidence
+node --test tests/campaign/reporting.test.mjs tests/end-to-end/contract-views.test.mjs
+# Judge the preserved evidence with the oracle's campaign step (needs Python and jsonschema), from the repository root:
+KEEP_CAMPAIGN_EVIDENCE=/tmp/reporting-evidence node --test procurement-system/tests/campaign/reporting.test.mjs
+python -m oracle.campaign --evidence-dir /tmp/reporting-evidence --campaign REPORT01 --out visible.json --report report.json
 ```
 
-Local oracle result on 2026-12-05, both modes: OUTCOME-001 6/6, OUTCOME-002 6/6, VALUE-001 7/7, VALUE-002 7/7, KPI-001 2/3, KPI-002 5/6. The two failing KPI roll-up checks are numerically equal to the contract; they fail because the oracle compares JSON text and the contracts write whole numbers as `78.0` while Node writes `78`. The local runs use a stand-in for the model-driven actor and unprotected evidence, so they are a cross-check, not acceptance.
+Oracle campaign step on 2026-12-06, profile `ci-local`, both modes: all six contracts pass (KPI-001 3/3, KPI-002 6/6, OUTCOME-001 6/6, OUTCOME-002 6/6, VALUE-001 7/7, VALUE-002 7/7). The local runs use a stand-in for the model-driven actor and unprotected evidence, so they are a cross-check, not acceptance.
+
+How each observation is derived, under the oracle's evidence conventions:
+
+- **Field observations.** Almost every entry renames a value a product calculator already computes: counts, hours, means, medians, fractions, source identifiers and the product's own status words (`missing`, `unavailable`, `not-applicable`, `unknown`, `not established`). Source event identifiers are reported in the order the product's audit export records them.
+- **Projections**, where `contract-views.ts` emits a phrase or flag itself:
+  - KPI-002 `status: "not-applicable"` on supplier effort, only when the class has no started response;
+  - KPI-002 `status: "not-applicable"` on the publication interval, only when every procedure in the class is recorded as not published;
+  - VALUE-001 `forecast_or_selected_target`: false only when the report says the scenarios are neither a forecast or expected return nor weighted, true when it says forecast, otherwise unavailable.
+- **Shape rules.** Some fields appear only in some states: `unavailable_missing_initiation` when it is not zero, `excluded_not_applicable_no_publication` when a class has non-published procedures, and a guardrail rule's coverage and compliance assessment when some applicable checks returned no result. These rules follow the contracts' views.
+- **Product constants.** `compliance_assessment`, `roi`, `payback`, `npv` and the "not cash" flags are fixed values in the calculators. Their checks show that the product makes no such claim; they cannot fail unless the product changes.
+
+`tests/end-to-end/contract-views.test.mjs` shows, for each projection and shape rule, another state that yields a different value or nothing. The scenario module declares a `derivation` for every evidence name: `projection` for the four that carry a projection or shape rule (the KPI-001 population, the KPI-002 roll-ups, the OUTCOME-002 guardrail summary and the VALUE-001 planning assumptions), `field` for the rest. A campaign runner that records derivations writes them into `oracle-observations.json`, where the oracle's campaign step reads them.
 
 ### Synthetic business case (#104)
 
@@ -2251,13 +2562,28 @@ lane; there is no model-driven path or second judge, and cost is not measured.
 No deployment, production reliability, or legal permission is implied.
 
 `tests/end-to-end/held_out_adapter.py` is the product-side adapter the
-held-out runner calls. It supports the CASE-001 and CASE-002 journeys against
-a throwaway local workspace (or `target_url`), receives journey steps only,
-and reads evidence through the audit export. The audit export is readable
-only for the two public case references, so held-out cases cannot vary the
-reference. Run its tests with
+held-out runner calls. It receives journey steps only, never checks or
+expected values, and supports two kinds of journey:
+
+- direct portal requests for the CASE-001 and CASE-002 journeys against a
+  throwaway local workspace (or `target_url`), with evidence read through the
+  audit export. The audit export is readable only for the two public case
+  references, so those held-out cases cannot vary the reference;
+- variants of a registered campaign scenario. `src/campaign/held-out-variant.ts`
+  takes a variant document that names a base scenario and replaces the scripted
+  steps of some of its stages (literal arguments, or `{"$from": "operation.field"}`
+  for a value from an earlier result in the same stage). It runs the variant
+  once, scripted, in a fresh tender workspace under the labelled local
+  simulation, with the base scenario's own actors, operations and read-only
+  observation definitions. A variant cannot add a stage, an operation of
+  another role or an observation. Variation is confined to step arguments,
+  because fixtures such as `SYN-LIMIT-001` are seeded by the product, and
+  journeys that need a product agent need the model configured.
+
+Run the tests with
 `python procurement-system/tests/end-to-end/test_held_out_adapter.py`
-(needs `oracle/requirements.txt`).
+(needs `oracle/requirements.txt`) and
+`node --test tests/campaign/held-out-variant.test.mjs`.
 
 ## Shared agent runtime (Foundry inference)
 

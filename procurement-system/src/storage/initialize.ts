@@ -13,10 +13,12 @@ import { initWorkspace } from "../officer-workspace/workspace.ts";
 import { initQualification } from "../officer-workspace/qualification.ts";
 import { initAgentRuntime } from "../agent-runtime/runtime.ts";
 import { initRequirements } from "../officer-workspace/requirements.ts";
+import { initGatewayClients } from "../officer-workspace/gateway-clients.ts";
 import { initNegotiation } from "../officer-workspace/negotiation.ts";
 import { initEvidenceDelivery } from "../officer-workspace/evidence-delivery.ts";
 import { initEffort } from "../officer-workspace/effort.ts";
 import { initTenderWorkspaces } from "./tender-workspaces.ts";
+import { initRecoverySimulation } from "../officer-workspace/recovery-simulation.ts";
 import { initGatewayLog } from "../officer-workspace/gateway-log.ts";
 
 export function initializeWorkspace(db: DatabaseSync): void {
@@ -66,9 +68,11 @@ export function initializeWorkspace(db: DatabaseSync): void {
   initQualification(db);
   initAgentRuntime(db);
   initRequirements(db);
+  initGatewayClients(db);
   initNegotiation(db);
   initEvidenceDelivery(db);
   initEffort(db);
   initTenderWorkspaces(db);
+  initRecoverySimulation(db);
   initGatewayLog(db);
 }

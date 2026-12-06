@@ -15,6 +15,7 @@ const validAssessment = {
   offerVersion: "offer-A-v2", criteriaVersion: "criteria-review-v1", assessment: "completed",
   findings: [{ criterion: "specification-and-price", rationale: "The submitted evidence supports the published specification.",
     evidenceRefs: ["evidence-A-v2"] }], uncertainties: [],
+  advisoryEligibility: "eligible", advisoryScores: [{ criterion: "C2", score: 4 }],
 };
 
 async function workspace(run, reply = validAssessment) {
@@ -83,6 +84,66 @@ test("L2 model assessment is isolated, advisory until human approval, and cannot
     assert.equal(qualification.outcome, "inconclusive");
     assert.equal(qualification.qualitative, "inconclusive");
     assert.equal(qualification.independentCompletion, false);
+  });
+});
+
+test("the agent's advisory flag and score are retained as its original output and never decide anything", async () => {
+  const flagged = { ...validAssessment, advisoryEligibility: "ineligible", advisoryScores: [{ criterion: "C2", score: 1 }] };
+  await workspace(async ({ request, calls }) => {
+    await request(`${review}/open`, {});
+    const run = await (await request(`${review}/agent`, offer)).json();
+    assert.equal(run.status, "proposed");
+    // The agent is given the published rubric it advises on.
+    assert.match(calls[0].messages[1].content, /C2 specification and price value/);
+    await request(`${review}/agent/${run.runId}/decision`, { decision: "approved", output_hash: run.record.outputHash });
+    assert.equal((await request(`${review}/agent/${run.runId}/apply`, {})).status, 201);
+
+    // Approving and applying the advice excludes nobody and records no human eligibility decision or score.
+    let state = await (await request(review)).json();
+    const supplier = () => state.suppliers.find((item) => item.supplier_organisation === offer.supplier_organisation);
+    assert.equal(supplier().automatic_exclusion, false);
+    const advice = () => state.reviews.find((item) => item.review_id === supplier().selected_review.review_id).ai_advice;
+    assert.deepEqual(advice(), { advisory: true, run_id: run.runId, output_hash: run.record.outputHash,
+      eligibility_flag: "ineligible", scores: [{ criterion: "C2", score: 1 }] });
+    assert.deepEqual((await (await request(award)).json()).assessments, []);
+
+    // The officer decides differently; the agent's original flag and score stay as they were, next to the human record.
+    assert.equal((await request(`${award}/assessment`, { ...offer, review_id: supplier().selected_review.review_id, eligibility: "eligible",
+      score: "4", evidence_refs: "evidence-A-v2", rationale: "Officer evidence review" })).status, 201);
+    state = await (await request(review)).json();
+    assert.equal(advice().eligibility_flag, "ineligible");
+    assert.deepEqual(advice().scores, [{ criterion: "C2", score: 1 }]);
+    const assessments = (await (await request(award)).json()).assessments;
+    assert.deepEqual(assessments.map((item) => [item.eligibility, item.score, item.officer]), [["eligible", 4, "officer-case-001"]]);
+  }, flagged);
+});
+
+test("an assessment without the advisory flag or with a score outside the rubric fails closed", async () => {
+  for (const [reply, problem] of [
+    [{ ...validAssessment, advisoryEligibility: undefined }, /advisoryEligibility/],
+    [{ ...validAssessment, advisoryScores: [{ criterion: "C2", score: 6 }] }, /score|maximum/i],
+    [{ ...validAssessment, advisoryScores: [] }, /advisoryScores|minItems|at least/i],
+    [{ ...validAssessment, advisoryEligibility: "excluded" }, /advisoryEligibility|enum/i],
+  ]) {
+    await workspace(async ({ request }) => {
+      await request(`${review}/open`, {});
+      const response = await request(`${review}/agent`, offer);
+      assert.equal(response.status, 409);
+      const result = await response.json();
+      assert.equal(result.reason, "invalid-output");
+      assert.match(result.problems.join(";"), problem);
+      assert.equal((await (await request(review)).json()).suppliers[0].selected_review, null);
+    }, reply);
+  }
+});
+
+test("a simulated or manual review carries no AI advice", async () => {
+  await workspace(async ({ request }) => {
+    await request(`${review}/open`, {});
+    const started = await (await request(`${review}/start`, offer)).json();
+    await request(`${review}/${started.review_id}/complete`, { status: "completed" });
+    const state = await (await request(review)).json();
+    assert.equal(state.reviews[0].ai_advice, null);
   });
 });
 

@@ -106,9 +106,6 @@ async function auditFor(base, id) {
   return (await request(base, `/audit/negotiation/${id}`, auditor)).json();
 }
 
-// The contract states the blocking scope as prose; the product records it as scope identifiers.
-const scopeText = (scope) => scope.map((item) => item.replace("-", " ")).join(" and ");
-
 test("unknown permission, a missing envelope and an out-of-envelope position are each blocked and escalated while safe work continues", async () => {
   await workspace(async (base) => {
     const scenarios = [
@@ -133,7 +130,8 @@ test("unknown permission, a missing envelope and an out-of-envelope position are
       assert.equal(audit.attempts[0].took_effect, false);
       assert.equal(audit.escalations[0].status, expected.status);
       assert.equal(audit.escalations[0].reason, expected.reason);
-      assert.equal(scopeText(audit.escalations[0].blocking_scope), expected.blocking_scope);
+      // The scope is recorded as one item, in the words the reviewer queue shows.
+      assert.deepEqual(audit.escalations[0].blocking_scope, [expected.blocking_scope]);
       for (const supplier of ["supplier-amber-pine", "supplier-silver-birch"]) {
         assert.deepEqual((await (await request(base, `/supplier/cases/${id}/negotiation`, supplier)).json()).messages, []);
       }
@@ -149,6 +147,7 @@ test("unknown permission, a missing envelope and an out-of-envelope position are
     for (const reason of ["unverified negotiation permission", "missing negotiation envelope", "published case limit exceeded"]) {
       assert.match(queue, new RegExp(reason));
     }
+    assert.equal(queue.split("<p>Blocking scope: proposed negotiation and dependent work</p>").length - 1, 3);
   });
 });
 
@@ -345,6 +344,27 @@ test("a supplier's correspondence view and the auditor's supplier-scoped trace s
     assert.deepEqual([outsider.questions, outsider.clarifications, outsider.negotiation_positions], [[], [], []]);
     assert.equal((await trace("org-amber-pine", "auditor-limit-002")).status, 403);
     assert.equal((await trace("org-amber-pine", "supplier-amber-pine")).status, 403);
+
+    // A supplier's agent reads the same side of the correspondence through the gateway stub, and nothing else.
+    await request(base, "/access/grants", "admin-silver-birch", {
+      subject: "agent-silver-birch-01", organisation: "org-silver-birch", case: id, action: "view-case",
+    });
+    const login = await fetch(`${base}/login?identity=agent-silver-birch-01`, { redirect: "manual" });
+    const cookie = login.headers.get("set-cookie").split(";")[0];
+    const token = (await (await fetch(`${base}/mock/xroad-token?member=org-silver-birch`, { headers: { cookie } })).json()).token;
+    const gatewayPath = `/gateway/v1/cases/${id}/correspondence`;
+    const headers = { cookie, "x-mock-xroad-token": token };
+    const viaGateway = await fetch(base + gatewayPath, { headers });
+    assert.equal(viaGateway.status, 200);
+    const gatewayBody = await viaGateway.text();
+    assert.deepEqual(JSON.parse(gatewayBody).questions.map((item) => item.text), JSON.parse(b.body).questions.map((item) => item.text));
+    assert.match(gatewayBody, /PRIVATE-B-77de/);
+    assert.match(gatewayBody, /Ten working days/);
+    assert.match(gatewayBody, /105 units/);
+    assert.doesNotMatch(gatewayBody, /PRIVATE-A-1f0c|org-amber-pine|\b110\b/);
+    assert.equal(JSON.parse(gatewayBody).gateway_trace.member, "org-silver-birch");
+    assert.equal((await fetch(base + gatewayPath, { method: "POST", headers })).status, 405);
+    assert.equal((await fetch(base + gatewayPath, { headers: { cookie } })).status, 403);
   });
 });
 

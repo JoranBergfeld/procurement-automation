@@ -64,6 +64,43 @@ The same operations are the model-driven actor's tools, filtered by the
 actor's `role`. Write each `description` and parameter description for a
 person who has never seen the code.
 
+### Supplier agents through the Python SDK
+
+Add `sdkAgent` to a supplier-agent stage to run it through the optional
+Python supplier SDK (`supplier-sdk/`) instead of the runner's own gateway
+client:
+
+```ts
+{ id: "read-assigned-tender", actor: { role: "supplier-agent", identity: "agent-a", organisation: "supplier-a" },
+  sdkAgent: { tender: "tender-a", grantedActions: ["view-case"] },      // or ["view-case", "submit-offer"]
+  persona, goal, steps: [{ operation: "read_tender", args: () => ({ tender: "tender-a" }) }] }
+```
+
+- Scripted mode performs the steps as SDK calls. Only `read_tender`,
+  `ask_question`, `read_clarifications`, `read_own_offers`,
+  `read_own_record`, `propose_offer_submission` and
+  `propose_offer_withdrawal` are allowed; the registry rejects others.
+- Model-driven mode runs the reference agent on Microsoft Agent Framework
+  with the stage's persona and goal, bound to `tender` and
+  `grantedActions`. The stage's `steps` are not used in that mode.
+- An offer action is never sent by the agent stage. It becomes a pending
+  proposal, and a later supplier-representative stage decides it with
+  `decide_agent_proposal`; an approved action is then sent by the SDK.
+- The SDK tells the gateway which client and interface version it is. The
+  read-only identity `gateway-route-auditor` reads that from
+  `GET /gateway/client-routes/<agent identity>`: per request the method,
+  path, tender, `interface_version`, `client` (`{ name, version }` or
+  `null` for the runner's own client) and `via_xroad_stub`. The client
+  name is self-declared; say so if a check depends on it.
+- The SDK accepts only a local origin, so this works in the `ci-local` and
+  `developer-local` profiles. In the `deployed` profile, or where no
+  Python runtime with the SDK is installed, the stage is `incomplete` with
+  that reason and nothing falls back to another client. Mark later stages
+  that should still run as `independent`, or set `profiles: ["ci-local"]`.
+- Locally: `pip install './supplier-sdk[agent-framework-live]'` and set
+  `CAMPAIGN_PYTHON` to that interpreter. Tests in
+  `tests/campaign/sdk-actor.test.mjs` show both modes.
+
 ### Persona and goal
 
 The model-driven actor receives only `persona` and `goal`. Give it the task
@@ -86,6 +123,7 @@ contract: {
     path: "/audit/cases/CASE-001-SYNTHETIC",
     // member: "org-silver-birch",                // optional: read through the supplier gateway as that member
     read: dotted,                                  // (evidence, response) => observed value | undefined
+    // derivation: "projection",                  // optional: "field" | "projection", or one per evidence name
   }],
   // add afterStage: "<stage id>" to an observation to read it as a checkpoint right after that stage
   pairChecks: [],        // check ids that describe the scripted/model-driven pair
@@ -111,6 +149,18 @@ view for a check, list it under `unavailable` with the reason. Never return a
 guessed value: an unavailable observation stays inconclusive in the oracle,
 which is the honest result.
 
+Declare how a custom `read` derives its value with `derivation`, using the
+oracle's terms (`oracle/README.md`, "State projections"). `field` means the
+value is one the product shows, a lossless renaming included. `projection`
+means `read` classifies what the view shows into a phrase the product has no
+field for; the oracle's rules for projections then apply to it, including a
+test showing that another state yields a different phrase. Give one value
+for all evidence names of the observation, or an object with one value per
+evidence name. An observation without `read`, or with `dotted`, is recorded
+as `field`. Any other `read` without a declaration is recorded without a
+derivation and the oracle's report lists its checks as undeclared. The
+declaration changes no verdict; it tells the reader what a result rests on.
+
 Record what was actually observed in every profile. A campaign runs in the
 `ci-local` profile (an ephemeral product on the CI runner with the labelled
 local simulation) and in the `deployed` profile (the private job in a
@@ -135,7 +185,8 @@ For every run the runner writes, under
 
 - `run-record.json`: status, stages, the content-free list of actions,
   model, cost, versions. Statuses: `completed`, `incomplete`,
-  `infrastructure-failure`.
+  `infrastructure-failure`. `cost.model_throttled_waits` counts how often a
+  model-driven actor waited out the provider's rate limit.
 - `oracle-observations.json`: what the oracle step reads.
 
   ```json
@@ -143,7 +194,7 @@ For every run the runner writes, under
     "scenario_id": "case-001", "mode": "scripted", "pair_checks": [],
     "observations": [
       { "surface": "audit-export", "evidence": "requirements.status",
-        "available": true, "value": "approved",
+        "derivation": "field", "available": true, "value": "approved",
         "source": { "identity": "auditor-case-001", "path": "/audit/cases/CASE-001-SYNTHETIC",
                     "http_status": 200, "response_sha256": "…" } },
       { "surface": "officer-portal", "evidence": "…", "available": false,

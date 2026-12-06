@@ -8,6 +8,16 @@ It must not print: its output is captured as protected evidence.
 Local synthetic exploration only. Without `config["target_url"]` it starts a
 throwaway officer workspace from this checkout; mock identities are not
 authentication and the audit export is not independently protected evidence.
+
+Two kinds of journey are supported, chosen by the journey's context:
+
+- no `runner`: direct portal requests for the CASE-001 and CASE-002 journeys
+  (`steps` are `{path, identity, form}`; evidence is read from the audit export
+  named by `context.reference` and `context.auditor`);
+- `runner: "campaign"`: a variant of a registered campaign scenario
+  (`context.base_scenario_id`). `steps` are `{stage, steps}` replacements for
+  that scenario's stages. `src/campaign/held-out-variant.ts` runs them and the
+  base scenario's own read-only observers supply the evidence.
 """
 
 from contextlib import contextmanager
@@ -69,8 +79,62 @@ def _workspace(target_url):
             server.stdout.close()
 
 
+def _run_variant(base, scenario_id, stages):
+    """Run one campaign-scenario variant through the product-side bridge and return its observations."""
+    variant = {"format": "held-out-variant/v1", "base_scenario": scenario_id,
+               "stages": {stage["stage"]: {"steps": stage["steps"]} for stage in stages}}
+    # The variant and the preserved evidence are private: they live in a temporary directory that is removed here.
+    with tempfile.TemporaryDirectory(prefix="held-out-variant-") as directory:
+        document = Path(directory) / "variant.json"
+        document.write_text(json.dumps(variant), encoding="utf-8")
+        evidence = Path(directory) / "evidence"
+        completed = subprocess.run(
+            ["node", "src/campaign/held-out-variant.ts", str(document), str(evidence)],
+            cwd=ROOT / "procurement-system", capture_output=True, text=True, timeout=900,
+            env={**os.environ, "CAMPAIGN_TARGET_URL": base})
+        if completed.returncode != 0:
+            raise InfrastructureFailure("The campaign variant could not be run")
+        try:
+            status = json.loads(completed.stdout.strip().splitlines()[-1])["status"]
+            folder = evidence / "campaigns" / "HELDOUT1" / "tenders" / "held-out-variant" / "scripted"
+            observations = json.loads((folder / "oracle-observations.json").read_text(encoding="utf-8"))["observations"]
+        except (OSError, ValueError, KeyError, IndexError):
+            raise InfrastructureFailure("The campaign variant preserved no readable observations") from None
+    if status == "infrastructure-failure":
+        raise InfrastructureFailure("The campaign variant reported an infrastructure failure")
+    if status != "completed":
+        raise JourneyIncomplete("The campaign variant did not complete")
+    return observations
+
+
+@contextmanager
+def _campaign_journey(journey, config):
+    scenario_id = journey.get("context", {}).get("base_scenario_id")
+    if not isinstance(scenario_id, str) or not scenario_id:
+        raise InfrastructureFailure("Journey context lacks the base campaign scenario")
+    with _workspace(config.get("target_url")) as base:
+        observed = []
+
+        class Adapter:
+            @staticmethod
+            def actor(surface, steps):
+                observed.extend(_run_variant(base, scenario_id, steps))
+
+            @staticmethod
+            def observe(surface, evidence):
+                values = [item.get("value") for item in observed if item.get("surface") == surface
+                          and item.get("evidence") == evidence and item.get("available") is True]
+                return values[0] if len(values) == 1 else None
+
+        yield Adapter()
+
+
 @contextmanager
 def open_journey(base_scenario, journey, config):
+    if journey.get("context", {}).get("runner") == "campaign":
+        with _campaign_journey(journey, config) as adapter:
+            yield adapter
+        return
     if base_scenario not in SUPPORTED:
         raise InfrastructureFailure(f"No held-out adapter for {base_scenario}")
     context = journey.get("context", {})

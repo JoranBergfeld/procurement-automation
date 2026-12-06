@@ -3,7 +3,8 @@ import { InfrastructureError, ProductClient, type TargetOptions } from "./client
 import { notAttempted, runModelStage, runScriptedStage, type Mode, type StageOutcome, type ToolChatModel } from "./actors.ts";
 import type { EvidenceReference, EvidenceStore } from "./evidence.ts";
 import type { PendingSubmission } from "./operations.ts";
-import { dotted, type CampaignProfile, type ContractObservation, type Scenario, type TenderBinding } from "./scenario.ts";
+import { SdkActors, runSdkStage, type SdkModel } from "./sdk-actor.ts";
+import { dotted, type CampaignProfile, type ContractObservation, type Derivation, type Scenario, type TenderBinding } from "./scenario.ts";
 
 // Runs synthetic tenders end to end through the product surfaces of one environment, once with scripted actors and
 // once with model-driven actors, each in its own tender workspace, and preserves the evidence outside it.
@@ -22,6 +23,8 @@ export type CampaignOptions = {
   modes: Mode[];
   evidence: EvidenceStore;
   model: ToolChatModel | null;
+  /** The model deployment for supplier agents that run on Agent Framework through the Python SDK actor. */
+  supplierAgentModel?: SdkModel | null;
   maxTurns?: number;
   log?: (message: string) => void;
 };
@@ -126,9 +129,17 @@ function lifecycleFacts(observations: Observation[]): Record<string, unknown> {
 // One entry per contract check, keyed by the check's own surface and evidence names. `value` is what a separately
 // scoped read-only identity observed; an unavailable observation has no value and stays inconclusive in the oracle.
 type OracleObservation = {
-  surface: string; evidence: string; available: boolean; value?: unknown; reason?: string;
+  surface: string; evidence: string; available: boolean; value?: unknown; reason?: string; derivation?: Derivation;
   source: { identity: string; path: string; gateway_member?: string; http_status: number | null; response_sha256: string | null; after_stage?: string } | null;
 };
+
+// How the value is derived, as the scenario declared it. Only a plain path into the response is known to be a product
+// field without a declaration; the runner never guesses what a custom `read` does.
+function observationKey(item: ContractObservation, evidence: string): { surface: string; evidence: string; derivation?: Derivation } {
+  const declared = typeof item.derivation === "string" ? item.derivation : item.derivation?.[evidence];
+  const derivation = declared ?? (!item.read || item.read === dotted ? "field" : undefined);
+  return { surface: item.surface, evidence, ...(derivation ? { derivation } : {}) };
+}
 
 // `items` are the observations due now: one stage's checkpoints, or the end-of-journey observations.
 async function observeContract(client: ProductClient, items: ContractObservation[], label: string): Promise<{ values: OracleObservation[]; raw: Observation[] }> {
@@ -148,8 +159,8 @@ async function observeContract(client: ProductClient, items: ContractObservation
     for (const evidence of item.evidence) {
       const value = response ? (item.read ?? dotted)(evidence, response) : undefined;
       values.push(value === undefined || value === null
-        ? { surface: item.surface, evidence, available: false, reason: reason || "The read-only view did not provide this evidence", source }
-        : { surface: item.surface, evidence, available: true, value, source });
+        ? { ...observationKey(item, evidence), available: false, reason: reason || "The read-only view did not provide this evidence", source }
+        : { ...observationKey(item, evidence), available: true, value, source });
     }
   }
   return { values, raw };
@@ -191,7 +202,7 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
     started_at: new Date().toISOString(), finished_at: null, duration_seconds: null, status: "incomplete", reason: null,
     stages: [] as StageOutcome[], model,
     cost: { currency: null, amount: null, model_calls: 0, input_tokens: mode === "model-driven" ? 0 : null,
-      output_tokens: mode === "model-driven" ? 0 : null, compute_seconds: null },
+      output_tokens: mode === "model-driven" ? 0 : null, model_throttled_waits: mode === "model-driven" ? 0 : null, compute_seconds: null },
     repetitions: 1,
     uncertainty: "One repetition per mode; no variance, statistical significance or production reliability is estimated or claimed",
     lifecycle_facts: null, policy_version: null, evidence: {} as Record<string, EvidenceReference>,
@@ -217,6 +228,7 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
     ...(scenario.simulatedConfirmationFaults ? { simulatedConfirmationFaults: scenario.simulatedConfirmationFaults } : {}) });
   let observations: Observation[] = [];
   let failure: string | null = null;
+  const sdkActors = new SdkActors();
   try {
     const root = new ProductClient(options.target);
     const created = await root.call("campaign-operator", "POST", "/campaign/tender-workspaces", { form: { workspace_id: workspace } });
@@ -228,7 +240,9 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
     for (const stage of scenario.stages) {
       if (stopped) { record.stages.push(notAttempted(stage, stopped).outcome); continue; }
       client.forgetSessions();
-      const run = mode === "scripted" ? await runScriptedStage(stage, client, pending)
+      const run = stage.sdkAgent ? await runSdkStage({ stage, mode, client, pending, actors: sdkActors, model: options.supplierAgentModel ?? null,
+        simulatedConfirmation: options.target.simulatedSecondaryConfirmation, faults: scenario.simulatedConfirmationFaults })
+        : mode === "scripted" ? await runScriptedStage(stage, client, pending)
         : await runModelStage(stage, client, pending, options.model!, options.maxTurns ?? 24);
       record.stages.push(run.outcome);
       transcripts[stage.id] = run.transcript;
@@ -236,6 +250,7 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
       if (mode === "model-driven") {
         record.cost.input_tokens += run.outcome.input_tokens;
         record.cost.output_tokens += run.outcome.output_tokens;
+        record.cost.model_throttled_waits += run.outcome.throttled_waits ?? 0;
         if (run.outcome.served_model && record.model) record.model.served_name = run.outcome.served_model;
       }
       if (run.outcome.status === "infrastructure-failure") { failure = run.outcome.reason; stopped = "An earlier stage failed for infrastructure reasons"; }
@@ -249,7 +264,9 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
         checkpoints.raw.push(...observed.raw);
         reached.add(stage.id);
       }
-      options.log?.(`${scenario.id}/${mode}/${stage.id}: ${run.outcome.status}`);
+      // Reasons for these two statuses are written by the runner or the scenario and hold no page or offer content.
+      const why = ["incomplete", "infrastructure-failure"].includes(run.outcome.status) && run.outcome.reason ? ` (${run.outcome.reason})` : "";
+      options.log?.(`${scenario.id}/${mode}/${stage.id}: ${run.outcome.status}${why}`);
     }
     client.forgetSessions();
     if (scenario.tender) {
@@ -264,7 +281,7 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
     if (scenario.contract) {
       const observed = await observeContract(client, scenario.contract.observations.filter((item) => !item.afterStage), "end");
       for (const item of scenario.contract.observations.filter((entry) => entry.afterStage && !reached.has(entry.afterStage))) {
-        for (const evidence of item.evidence) observed.values.push({ surface: item.surface, evidence, available: false, source: null,
+        for (const evidence of item.evidence) observed.values.push({ ...observationKey(item, evidence), available: false, source: null,
           reason: `The journey did not reach the checkpoint after stage ${item.afterStage}` });
       }
       for (const item of scenario.contract.unavailable ?? []) observed.values.push({ ...item, available: false, source: null });
@@ -292,6 +309,8 @@ async function runTender(options: CampaignOptions, scenario: Scenario, ordinal: 
   } catch (error) {
     if (!(error instanceof InfrastructureError)) throw error;
     failure = error.message;
+  } finally {
+    sdkActors.close();
   }
   const statuses = record.stages.map((stage: StageOutcome) => stage.status);
   if (failure) return finish("infrastructure-failure", failure);

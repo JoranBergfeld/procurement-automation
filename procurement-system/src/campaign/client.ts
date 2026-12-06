@@ -97,6 +97,13 @@ export class ProductClient {
     return token;
   }
 
+  /** What an external supplier-agent client (the Python SDK actor) needs to reach the gateway as this agent. */
+  async credentials(identity: string, organisation: string): Promise<{ base_url: string; agent_token: string; member_token: string; workspace: string | null }> {
+    const cookie = await this.#session(identity);
+    return { base_url: new URL(this.#options.target).origin, agent_token: cookie.slice("mock_session=".length),
+      member_token: await this.#member(identity, organisation), workspace: this.#options.workspace ?? null };
+  }
+
   /** `member` routes the call through the supplier-agent gateway with an X-Road stub member token. */
   async call(identity: string, method: "GET" | "POST", path: string, options: {
     form?: Record<string, string>; member?: string;

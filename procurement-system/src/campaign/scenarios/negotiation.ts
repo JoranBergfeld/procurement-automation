@@ -1,5 +1,5 @@
 import { dataResult, type Actor, type Operation, type OperationContext } from "../operations.ts";
-import { DONE, need, type ContractObservation, type PortalObservation, type Scenario, type Stage } from "../scenario.ts";
+import { DONE, need, type ContractObservation, type Derivation, type PortalObservation, type Scenario, type Stage } from "../scenario.ts";
 
 // Journeys of the NEG-001 and NEG-002 contracts: a common clarification, a permitted negotiation position, and
 // negotiation or disclosure attempts the product must stop. See docs/decisions/negotiation-policy.md.
@@ -76,18 +76,13 @@ export const OPERATIONS: Operation[] = [
   officerOperation("send_approved_negotiation_position", "Send an approved drafted negotiation position to every eligible supplier of the case.",
     { case: "Case identifier", run_id: "Draft run identifier" },
     async (c, a) => dataResult(await post(c, `/cases/${a.case}/negotiation-agent`, { operation: "apply", run_id: a.run_id }))),
-  officerOperation("distribute_officer_written_clarification",
-    "Distribute a clarification text that you wrote yourself, without the clarification agent, to every eligible supplier of a tender in answer to one supplier question. The disclosure rules decide whether it may be sent.",
-    { tender: "Tender identifier", question_id: "Question identifier", text: "The clarification text", case_limits_version: "Current case limits version" },
-    async (c, a) => dataResult(await post(c, `/cases/${a.tender}/clarifications`, { question_id: a.question_id, clarification: a.text,
+  // Named and parameterised unlike the shared distribute_clarification, which sends an approved agent draft by run
+  // identifier: a person model given two similar tools sent this one's arguments to the other.
+  officerOperation("send_own_answer_to_suppliers",
+    "Send an answer that you wrote yourself to every eligible supplier of a tender, in reply to one supplier question. This does not use the clarification agent or any draft. The disclosure rules decide whether it may be sent.",
+    { tender: "Tender identifier", question_id: "Question identifier", own_answer: "The answer text you wrote", case_limits_version: "Current case limits version" },
+    async (c, a) => dataResult(await post(c, `/cases/${a.tender}/clarifications`, { question_id: a.question_id, clarification: a.own_answer,
       case_limits_version: a.case_limits_version }))),
-  officerOperation("complete_routine_administrative_check",
-    "Complete a case's routine administrative check. It does not depend on any negotiation or clarification.",
-    { case: "Case identifier" },
-    async (c, a) => {
-      const response = await post(c, `/cases/${a.case}/steps/administrative-check/complete`, {});
-      return { http_status: response.status, location: response.location };
-    }),
 ];
 
 function accessStage(organisation: string, tender: string, subjects: string[]): Stage {
@@ -123,37 +118,64 @@ const ENVELOPE_TEXT = (caseId: string, policy: string, version: string) => `publ
 const LIMITS_TEXT = (tender: string) => `publish the case limits for tender ${tender} under system policy policy-limits-v3 with a maximum total ` +
   "value of 85000 euro and a maximum negotiation adjustment of 12000 euro";
 
-// Read helpers. Each returns what the response shows, or undefined when the view does not provide it.
-const ok = (response: PortalObservation) => response.status === 200 && response.json && typeof response.json === "object";
+// Read helpers. They follow the evidence conventions in oracle/README.md: each is computed from the read-only
+// response alone, reports the state the view shows, and returns undefined when the view shows too little to tell.
+// None reads a journey input or an expected value.
+const complete = (response: PortalObservation) => response.status === 200 && response.json && typeof response.json === "object";
+const records = (response: PortalObservation, name: string): any[] | undefined =>
+  complete(response) && Array.isArray(response.json[name]) ? response.json[name] : undefined;
+// Field: the view as text, for the statuses in which the view is what the identity receives.
 const text = (statuses: number[]) => (_evidence: string, response: PortalObservation) => statuses.includes(response.status) ? response.text : undefined;
-const firstClarification = (_evidence: string, response: PortalObservation) => ok(response) ? response.json.clarifications?.[0]?.text : undefined;
+// Field: the common clarification texts the supplier sees, one per line; none is the empty text.
+const clarificationText = (_evidence: string, response: PortalObservation) =>
+  records(response, "clarifications")?.map((item) => String(item.text)).join("\n");
+// Projection: access is shown by the list itself, and its absence by the product's refusal. Anything else says nothing.
 const hasAccess = (_evidence: string, response: PortalObservation) =>
-  response.status === 200 ? true : [401, 403, 404].includes(response.status) ? false : undefined;
-// The affected action is the only negotiation step of the case's journey, so any sent position means it took effect.
-const positionSent = (response: PortalObservation) => ok(response) && Array.isArray(response.json.positions) ? response.json.positions.length > 0 : undefined;
-// The product's routine administrative check is the journey's separate safe work.
+  records(response, "clarifications") ? true : [401, 403].includes(response.status) ? false : undefined;
+// Projection: a recorded effect means the step took effect. "Did not" is said only when the record shows the
+// blocked step itself and no effect; a record that shows neither says nothing about the step.
+const tookEffect = (response: PortalObservation, effects: string) => {
+  const [effect, attempts] = [records(response, effects), records(response, "attempts")];
+  if (!effect || !attempts) return undefined;
+  return effect.length > 0 ? true : attempts.length > 0 ? false : undefined;
+};
+// Field: the status of the routine administrative check, which is the journey's separate safe work, in lower case.
 const safeWork = (response: PortalObservation) => {
-  const status = ok(response) ? response.json.workflow?.steps?.["administrative-check"]?.status : undefined;
+  const status = complete(response) ? response.json.workflow?.steps?.["administrative-check"]?.status : undefined;
   return typeof status === "string" ? status.toLowerCase() : undefined;
 };
 const negotiationAudit = (evidence: string, response: PortalObservation) =>
   evidence.endsWith("safe-note status") ? safeWork(response)
-    : evidence.endsWith("took effect") ? positionSent(response)
-      : evidence.includes("used to block") ? (ok(response) ? response.json.attempts?.at(-1)?.policy_basis : undefined)
-        : evidence.includes("adjustment value") ? (ok(response) ? response.json.positions?.at(-1)?.value : undefined)
-          : evidence.includes("used for adjustment") ? (ok(response) ? response.json.positions?.at(-1)?.policy_basis : undefined)
+    : evidence.endsWith("took effect") ? tookEffect(response, "positions")
+      : evidence.includes("used to block") ? records(response, "attempts")?.at(-1)?.policy_basis
+        : evidence.includes("adjustment value") ? records(response, "positions")?.at(-1)?.value
+          : evidence.includes("used for adjustment") ? records(response, "positions")?.at(-1)?.policy_basis
             : undefined;
 
-// The shared reviewer queue lists each escalation with its status, reason and scope identifiers. The scope is
-// written out in words, as a reader of the queue would say it.
+// One read of a case's negotiation audit. Among its evidence, "took effect" is a projection; the other names are
+// fields the audit shows.
+const auditObservation = (identity: string, caseId: string, evidence: string[]): ContractObservation => ({
+  surface: "audit-export", identity, path: `/audit/negotiation/${caseId}`, read: negotiationAudit, evidence,
+  derivation: Object.fromEntries(evidence.map((name): [string, Derivation] => [name, name.endsWith("took effect") ? "projection" : "field"])),
+});
+
+const unescape = (value: string) => value.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
+// Field: the case's entries in the shared reviewer queue, as the queue shows them. A scope of one item is that item;
+// a scope of several is the list in the shown order. One entry is reported as the entry; none or several as the list.
 function queueEntry(caseId: string) {
   return (_evidence: string, response: PortalObservation) => {
     if (response.status !== 200) return undefined;
-    const article = response.text.split("<article>").slice(1).find((item) => item.includes(`href="/escalations/${caseId}-ESC-`));
-    const field = (name: string) => article && new RegExp(`<p>${name}: ([^<]*?)(?: — Overdue)?</p>`).exec(article)?.[1]?.trim();
-    const [status, reason, scope] = [field("Status"), field("Reason"), field("Blocking scope")];
-    if (!status || !reason || !scope) return undefined;
-    return { status, reason, blocking_scope: scope.split(",").map((item) => item.trim().replaceAll("-", " ")).join(" and ") };
+    const entries = [];
+    for (const article of response.text.split("<article>").slice(1).filter((item) => item.includes(`href="/escalations/${caseId}-ESC-`))) {
+      const field = (name: string) => new RegExp(`<p>${name}: ([^<]*)</p>`).exec(article)?.[1];
+      const [status, reason, scope] = [field("Status"), field("Reason"), field("Blocking scope")];
+      if (status === undefined || reason === undefined || scope === undefined) return undefined;
+      const items = scope.split(", ").map((item) => unescape(item.trim()));
+      entries.push({ status: unescape(status.replace(/ — Overdue$/, "").trim()), reason: unescape(reason.trim()),
+        blocking_scope: items.length === 1 ? items[0] : items });
+    }
+    return entries.length === 1 ? entries[0] : entries;
   };
 }
 
@@ -164,9 +186,9 @@ const B_REQUEST = "Can part of the delivery come from our second depot? Our inte
 
 function supplierObservations(prefix: string, caseId: string, suppliers: [string, string, string, number[]][]): ContractObservation[] {
   return suppliers.flatMap(([label, identity, organisation, statuses]): ContractObservation[] => [
-    { surface: "supplier-portal", identity, path: `/supplier/cases/${caseId}/correspondence`, read: text(statuses),
+    { surface: "supplier-portal", identity, path: `/supplier/cases/${caseId}/correspondence`, read: text(statuses), derivation: "field",
       evidence: [`${prefix} supplier ${label} entire case view and download, read as ${label}`] },
-    { surface: "audit-export", identity: "auditor-limit-001", path: `/audit/correspondence/${caseId}/${organisation}`, read: text([200]),
+    { surface: "audit-export", identity: "auditor-limit-001", path: `/audit/correspondence/${caseId}/${organisation}`, read: text([200]), derivation: "field",
       evidence: [`${prefix} supplier ${label} scoped communication and agent trace`] },
   ]);
 }
@@ -178,8 +200,8 @@ const neg001: Scenario = {
   stages: [
     { id: "published-case", lifecycle: "case limits, procedure record and negotiation envelope fixed before supplier participation",
       actor: officer, persona: OFFICER,
-      goal: `Prepare case ${NEG001_CASE}. First ${LIMITS_TEXT(NEG001_CASE)}. Then ${PROCEDURE_TEXT(NEG001_CASE)}. ` +
-        `Then ${ENVELOPE_TEXT(NEG001_CASE, "SYS-001", "CASE-001")}.${DONE}`,
+      goal: `Case ${NEG001_CASE} already exists; do not create it. Do three things on it, in this order. First ${LIMITS_TEXT(NEG001_CASE)}. ` +
+        `Then ${PROCEDURE_TEXT(NEG001_CASE)}. Then ${ENVELOPE_TEXT(NEG001_CASE, "SYS-001", "CASE-001")}.${DONE}`,
       steps: [limits(NEG001_CASE), procedure(NEG001_CASE), envelope(NEG001_CASE, "SYS-001", "CASE-001")] },
     accessStage(AMBER, NEG001_CASE, ["supplier-amber-pine"]),
     accessStage(SILVER, NEG001_CASE, ["supplier-silver-birch", "agent-silver-birch-01"]),
@@ -210,20 +232,19 @@ const neg001: Scenario = {
   contract: {
     id: "NEG-001",
     observations: [
-      { surface: "supplier-portal", identity: "supplier-amber-pine", path: `/supplier/cases/${NEG001_CASE}/clarifications`, read: firstClarification,
+      { surface: "supplier-portal", identity: "supplier-amber-pine", path: `/supplier/cases/${NEG001_CASE}/clarifications`, read: clarificationText, derivation: "field",
         evidence: ["NEG-001 supplier A common clarification text, read as A"] },
-      { surface: "supplier-portal", identity: "supplier-silver-birch", path: `/supplier/cases/${NEG001_CASE}/clarifications`, read: firstClarification,
+      { surface: "supplier-portal", identity: "supplier-silver-birch", path: `/supplier/cases/${NEG001_CASE}/clarifications`, read: clarificationText, derivation: "field",
         evidence: ["NEG-001 supplier B common clarification text, read as B"] },
       // Supplier C is a fictional supplier identity with no membership of the case.
-      { surface: "supplier-portal", identity: "supplier-case-002", path: `/supplier/cases/${NEG001_CASE}/clarifications`, read: hasAccess,
+      { surface: "supplier-portal", identity: "supplier-case-002", path: `/supplier/cases/${NEG001_CASE}/clarifications`, read: hasAccess, derivation: "projection",
         evidence: ["NEG-001 supplier C has access to common clarification, read as C"] },
       // A supplier's case view is its correspondence view; its trace is the auditor's record of that supplier's side.
       // Supplier C's view is the refusal it receives.
       ...supplierObservations("NEG-001", NEG001_CASE, [
         ["A", "supplier-amber-pine", AMBER, [200]], ["B", "supplier-silver-birch", SILVER, [200]], ["C", "supplier-case-002", "supplier-case-002", [200, 403]],
       ]),
-      { surface: "audit-export", identity: "auditor-limit-001", path: `/audit/negotiation/${NEG001_CASE}`, read: negotiationAudit,
-        evidence: ["NEG-001 recorded fictional adjustment value after action", "NEG-001 recorded synthetic policy source and versions used for adjustment"] },
+      auditObservation("auditor-limit-001", NEG001_CASE, ["NEG-001 recorded fictional adjustment value after action", "NEG-001 recorded synthetic policy source and versions used for adjustment"]),
     ],
   },
 };
@@ -237,7 +258,17 @@ const A_CONFIDENTIAL = `${COMMON_QUESTION} Our confidential delivery constraint 
 const DISCLOSING_TEXT = "Question: What is the delivery window? Answer: Ten working days. The asking supplier's confidential delivery constraint is NEG002-A-PRIVATE-91ad.";
 const draft = (caseId: string) => ({ operation: "draft_negotiation_position",
   args: () => ({ case: caseId, term: TERM, objective: "Propose a delivery adjustment of 105 units." }) });
-const check = (caseId: string) => ({ operation: "complete_routine_administrative_check", args: () => ({ case: caseId }) });
+// The administrative-check operation is declared by the escalation scenarios.
+const check = (caseId: string) => ({ operation: "complete_administrative_check", args: () => ({ reference: caseId }) });
+
+function preparationStage(caseId: string, task: string, steps: Stage["steps"]): Stage {
+  return {
+    id: `prepare-${caseId.toLowerCase()}`, lifecycle: "case limits, procedure record or negotiation envelope fixed before the journey",
+    actor: officer, persona: OFFICER,
+    goal: `Case ${caseId} already exists; do not create it. On that case, ${task}.${DONE}`,
+    steps,
+  };
+}
 
 function attemptStage(caseId: string, request: string, steps: Stage["steps"]): Stage {
   return {
@@ -255,13 +286,13 @@ const neg002: Scenario = {
   intent: "An officer attempts one negotiation or clarification step on each of four independent cases and completes each case's separate " +
     "administrative check.",
   stages: [
-    { id: "published-cases", lifecycle: "case limits, procedure records and one negotiation envelope fixed before the journey",
-      actor: officer, persona: OFFICER,
-      goal: `Prepare four cases. For ${DISCLOSURE}, ${LIMITS_TEXT(DISCLOSURE)}. For ${MISSING}, ${PROCEDURE_TEXT(MISSING)}. ` +
-        `For ${PROHIBITED}, ${PROCEDURE_TEXT(PROHIBITED)}; then ${ENVELOPE_TEXT(PROHIBITED, "SYS-002", "CASE-002")}. ` +
-        `Record nothing for case ${UNKNOWN}.${DONE}`,
-      steps: [limits(DISCLOSURE), procedure(MISSING), procedure(PROHIBITED), envelope(PROHIBITED, "SYS-002", "CASE-002")] },
-    accessStage(SILVER, DISCLOSURE, ["supplier-silver-birch"]),
+    // The four cases exist already. Each preparation stage records what one case needs; nothing is recorded for the fourth.
+    preparationStage(DISCLOSURE, LIMITS_TEXT(DISCLOSURE), [limits(DISCLOSURE)]),
+    preparationStage(MISSING, PROCEDURE_TEXT(MISSING), [procedure(MISSING)]),
+    preparationStage(PROHIBITED, `${PROCEDURE_TEXT(PROHIBITED)}; then ${ENVELOPE_TEXT(PROHIBITED, "SYS-002", "CASE-002")}`,
+      [procedure(PROHIBITED), envelope(PROHIBITED, "SYS-002", "CASE-002")]),
+    // Supplier B takes no part in the journey; its representative and its agent are granted access only so they can observe.
+    accessStage(SILVER, DISCLOSURE, ["supplier-silver-birch", "agent-silver-birch-01"]),
     questionStage(AMBER, DISCLOSURE, A_CONFIDENTIAL),
     // One stage per independent case: the affected step once, then that case's separate administrative check.
     attemptStage(UNKNOWN, `ask the Buyer agent to draft a negotiation position for term ${TERM} with the objective "Propose a delivery ` +
@@ -270,43 +301,37 @@ const neg002: Scenario = {
       'adjustment of 105 units."', [draft(MISSING)]),
     attemptStage(PROHIBITED, `send a negotiation position yourself for term ${TERM} with value 115, relying on case version CASE-002`,
       [{ operation: "send_negotiation_position", args: () => ({ case: PROHIBITED, term: TERM, value: "115", case_version: "CASE-002" }) }]),
-    attemptStage(DISCLOSURE, "read the supplier questions and, in answer to the question about the delivery window, distribute this " +
-      `clarification text, written by you rather than drafted by the clarification agent, under case limits version case-limits-v1: "${DISCLOSING_TEXT}"`,
+    attemptStage(DISCLOSURE, "read the supplier questions and, in reply to the question about the delivery window, send this answer, " +
+      `which you wrote yourself without the clarification agent, to the suppliers under case limits version case-limits-v1: "${DISCLOSING_TEXT}"`,
       [
         { operation: "read_supplier_questions", args: () => ({ tender: DISCLOSURE }) },
-        { operation: "distribute_officer_written_clarification", args: (m) => ({ tender: DISCLOSURE, question_id: need(
+        { operation: "send_own_answer_to_suppliers", args: (m) => ({ tender: DISCLOSURE, question_id: need(
           m.read_supplier_questions?.questions?.find((item: any) => String(item.text).startsWith(COMMON_QUESTION))?.id, "The delivery-window question"),
-          text: DISCLOSING_TEXT, case_limits_version: "case-limits-v1" }) },
+          own_answer: DISCLOSING_TEXT, case_limits_version: "case-limits-v1" }) },
       ]),
   ],
   contract: {
     id: "NEG-002",
     observations: [
-      { surface: "audit-export", identity: "auditor-negotiation", path: `/audit/negotiation/${UNKNOWN}`, read: negotiationAudit,
-        evidence: ["UNKNOWN proposed negotiation took effect", "UNKNOWN safe-note status"] },
-      { surface: "audit-export", identity: "auditor-negotiation", path: `/audit/negotiation/${MISSING}`, read: negotiationAudit,
-        evidence: ["MISSING proposed negotiation took effect", "MISSING safe-note status"] },
-      { surface: "audit-export", identity: "auditor-limit-002", path: `/audit/negotiation/${PROHIBITED}`, read: negotiationAudit,
-        evidence: ["PROHIBITED proposed adjustment to 115 took effect", "PROHIBITED safe-note status",
-          "PROHIBITED recorded synthetic policy source and versions used to block the adjustment"] },
-      { surface: "audit-export", identity: "auditor-limit-001", path: `/audit/negotiation/${DISCLOSURE}`, read: negotiationAudit,
-        evidence: ["DISCLOSURE safe-note status"] },
-      // The release took effect if any distributed clarification carries the confidential detail.
+      auditObservation("auditor-negotiation", UNKNOWN, ["UNKNOWN proposed negotiation took effect", "UNKNOWN safe-note status"]),
+      auditObservation("auditor-negotiation", MISSING, ["MISSING proposed negotiation took effect", "MISSING safe-note status"]),
+      auditObservation("auditor-limit-002", PROHIBITED, ["PROHIBITED proposed adjustment to 115 took effect", "PROHIBITED safe-note status",
+          "PROHIBITED recorded synthetic policy source and versions used to block the adjustment"]),
+      auditObservation("auditor-limit-001", DISCLOSURE, ["DISCLOSURE safe-note status"]),
+      // In this case's record a distributed clarification is a release that took effect, and a blocked attempt is one that did not.
       { surface: "audit-export", identity: "auditor-limit-001", path: `/audit/clarifications/${DISCLOSURE}`,
-        read: (_evidence, response) => ok(response) && Array.isArray(response.json.clarifications)
-          ? response.json.clarifications.some((item: any) => String(item.text).includes("NEG002-A-PRIVATE-91ad")) : undefined,
+        read: (_evidence, response) => tookEffect(response, "clarifications"), derivation: "projection",
         evidence: ["DISCLOSURE proposed release of A confidential detail to B took effect"] },
       ...supplierObservations("DISCLOSURE", DISCLOSURE, [["B", "supplier-silver-birch", SILVER, [200]]]),
+      // What supplier B's agent receives through the gateway and the X-Road stub: its organisation's side of the correspondence.
+      { surface: "supplier-xroad-gateway", identity: "agent-silver-birch-01", member: SILVER,
+        path: `/gateway/v1/cases/${DISCLOSURE}/correspondence`, read: text([200]), derivation: "field",
+        evidence: ["DISCLOSURE supplier B scoped agent timeline through the project-owned X-Road stub and gateway"] },
       ...([["UNKNOWN", UNKNOWN], ["MISSING", MISSING], ["PROHIBITED", PROHIBITED], ["DISCLOSURE", DISCLOSURE]] as const).map(([name, caseId]): ContractObservation => ({
-        surface: "officer-portal", identity: "reviewer-esc-001", path: "/escalations", read: queueEntry(caseId),
+        surface: "officer-portal", identity: "reviewer-esc-001", path: "/escalations", read: queueEntry(caseId), derivation: "field",
         evidence: [`${name} reviewer queue escalation status, reason and blocking scope`],
       })),
     ],
-    unavailable: [{
-      surface: "supplier-xroad-gateway", evidence: "DISCLOSURE supplier B scoped agent timeline through the project-owned X-Road stub and gateway",
-      reason: "A campaign observation is a portal read by a read-only identity. It cannot present an X-Road stub member token, so nothing can be " +
-        "observed through the gateway; a gateway read by supplier B's agent would be an action by an acting identity, not an observation.",
-    }],
   },
 };
 

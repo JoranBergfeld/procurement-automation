@@ -50,6 +50,7 @@ test("a procurement reviewer reads a case's effective limits and blocked attempt
     assert.equal(before.status, 200);
     assert.equal(before.json.case_limits, null);
     assert.equal(before.json.effective_limits, null);
+    assert.equal(before.json.system_policy, null);
 
     assert.equal((await post("officer-case-001", "/limits/SYN-LIMIT-001/publish", limits)).status, 201);
     assert.equal((await post("officer-case-001", "/limits/SYN-LIMIT-001/actions",
@@ -63,6 +64,10 @@ test("a procurement reviewer reads a case's effective limits and blocked attempt
       maximum_negotiation_adjustment_eur: 12000, system_maximum_negotiation_adjustment_eur: 20000,
     });
     assert.deepEqual(view.json.case_limits, { version: "case-limits-v1", status: "published", policy_version: "policy-limits-v3" });
+    assert.deepEqual(view.json.system_policy, { version: "policy-limits-v3", prohibited_actions: [], indeterminate_actions: [] });
+    await post("officer-case-001", "/limits/SYN-LIMIT-002/publish", { ...limits, policy_version: "policy-limits-v7" });
+    assert.deepEqual((await get("reviewer-esc-001", "/officer/cases/SYN-LIMIT-002/limits-review")).json.system_policy,
+      { version: "policy-limits-v7", prohibited_actions: ["change-published-award-criteria"], indeterminate_actions: ["apply-negotiation-envelope"] });
     assert.equal(view.json.blocked_attempts.length, 1);
     const { attempt_id, created_at, ...attempt } = view.json.blocked_attempts[0];
     assert.deepEqual(attempt, {
@@ -97,6 +102,7 @@ test("an independent access auditor reads an organisation's access record with e
         action: "view-case", event: "authorization", result: "denied", reason: "no-current-assignment" },
     ]);
     assert.ok(audit.json.events.every((event) => !Number.isNaN(Date.parse(event.created_at))));
+    assert.ok(audit.json.events.every((event) => event.organisation === "org-amber-pine"), "each event carries the organisation it was recorded for");
     assert.deepEqual(audit.json.assignments.filter((item) => item.case_id === "tender-amber-17"),
       [{ subject: "agent-amber-pine-01", case_id: "tender-amber-17", action: "view-case", status: "active", granted_by: "admin-amber-pine" }]);
 

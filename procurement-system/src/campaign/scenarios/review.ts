@@ -122,6 +122,9 @@ export const SCENARIOS: Scenario[] = [{
     observations: [{
       surface: "audit-export", identity: "auditor-review-001", path: `/audit/reviews/${R1}`,
       evidence: ["supplier-a-review-opening-and-timing", "supplier-a-versioned-review-record", "supplier-b-manual-assessment-record"],
+      // The order of the two recorded instants is computed; the two records are the export's own fields.
+      derivation: { "supplier-a-review-opening-and-timing": "projection", "supplier-a-versioned-review-record": "field",
+        "supplier-b-manual-assessment-record": "field" },
       read: (evidence, response) => {
         const a = supplier(response, AMBER)?.selected_review;
         const b = supplier(response, SILVER)?.selected_review;
@@ -190,6 +193,7 @@ export const SCENARIOS: Scenario[] = [{
     observations: [{
       surface: "audit-export", identity: "auditor-review-002", path: `/audit/reviews/${R2}`,
       evidence: ["supplier-a-pre-opening-review-agent-context", "supplier-a-current-review-reference", "supplier-a-selected-comparison-review"],
+      derivation: "field",
       read: (evidence, response) => {
         if (response.status !== 200) return undefined;
         if (evidence === "supplier-a-pre-opening-review-agent-context") {
@@ -206,9 +210,10 @@ export const SCENARIOS: Scenario[] = [{
       // Supplier B's own portal view, read by a second representative of supplier B who took no part in the journey.
       surface: "supplier-portal", identity: "person-silver-birch-observer", path: `/supplier/cases/${R2}/offers`,
       evidence: ["supplier-b-view-and-session-trace"], read: (_evidence, response) => response.status === 200 ? response.text : undefined,
+      derivation: "field",
     }, {
       surface: "officer-portal", identity: "viewer-review-002", path: `/officer/cases/${R2}/reviews`,
-      evidence: ["supplier-b-eligibility-and-escalation-state"],
+      evidence: ["supplier-b-eligibility-and-escalation-state"], derivation: "field",
       read: (_evidence, response) => pick(supplier(response, SILVER), ["review_status", "officer_alerted", "automatic_exclusion", "eligibility_decider"]),
     }],
   },

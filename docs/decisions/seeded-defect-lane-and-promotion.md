@@ -41,7 +41,16 @@ to the lane. It had never run in the pipeline, and its report labelled the contr
 7. **The runner's namespace restriction is lifted for the job.** Ubuntu 24.04 blocks unprivileged user
    namespaces through AppArmor. The job sets `kernel.apparmor_restrict_unprivileged_userns=0` on its
    throwaway runner. If namespaces are still unavailable, the lane reports inconclusive and fails.
-
+8. **The lane also keeps its observations in the layout the oracle's campaign step reads.** For MUT-001 and
+   MUT-002 it writes `campaigns/SEEDEDLANE/tenders/<contract>/<mode>/oracle-observations.json` and
+   `run-record.json` from the healthy baseline, keyed by the contract's own surface and evidence names and
+   declaring each observation as a product field or a projection, so `python -m oracle.campaign` judges
+   them next to the campaign's. Expected values are never written. Observations of the seeded builds are
+   kept outside that tree under `seeded/<mutation>/…/seeded-oracle-observations.json`, with the mutation
+   named, so a deliberately faulty build cannot be taken for the product. The pipeline runs the oracle step.9. **No model-driven journey runs in the lane.** The lane has no network by design, so no model can be
+   reached from it. The model-driven files are written with every observation unavailable and the run
+   marked incomplete, which the oracle reports as inconclusive. Opening the lane to a model endpoint was
+   rejected: it would give a seeded build a network route.
 ## Consequences
 
 - A release can be promoted while the lane is failing or inconclusive. The reader of a release must check
