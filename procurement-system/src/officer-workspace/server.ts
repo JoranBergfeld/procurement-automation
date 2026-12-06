@@ -50,7 +50,7 @@ import { journaledInference, reconcileInferenceCallJournal, sqliteCallJournal } 
 import {
   TENDER_WORKSPACE_HEADER, UnknownTenderWorkspace, imageTenderWorkspaces, type TenderWorkspaceProvider,
 } from "../storage/tender-workspaces.ts";
-import { UNPARSEABLE_BODY, mapsAnyCase, partitionedCaseIn, partitionedCaseInBody } from "../storage/case-partition-map.ts";
+import { UNPARSEABLE_BODY, casePartitionsRequired, mapsAnyCase, partitionedCaseIn, partitionedCaseInBody } from "../storage/case-partition-map.ts";
 import { createHash } from "node:crypto";
 import { handleGatewayClients, recordGatewayCall } from "./gateway-clients.ts";
 import { resolveAuthConfig, type AuthConfig } from "../identity/config.ts";
@@ -562,6 +562,7 @@ async function handle(
   }
   if (req.method === "POST" && url.pathname === "/cases") {
     if (!permissions.create) return send(res, 403, page("Denied", "No permission to create a case."));
+    if (casePartitionsRequired(db)) return send(res, 409, page("Conflict", "Cases must be created in their own case partition."));
     const values = await form(req);
     const reference = values.get("reference")?.trim() ?? "";
     const need = values.get("need")?.trim() ?? "";

@@ -14,7 +14,7 @@ import {
 } from "../../src/storage/case-workspaces.ts";
 import {
   CASE_PARTITION_STUB, IncompleteCasePartition, UnknownCasePartition, casePartitionId, casePartitionOf, casePartitionedCases,
-  listCasePartitions,
+  casePartitionsRequired, listCasePartitions, requireCasePartitions,
 } from "../../src/storage/case-partitions.ts";
 
 const HEADER = "x-synthetic-tender-workspace";
@@ -231,6 +231,12 @@ test("legacy cases migrate one partition per case with a shared stub, an authori
   // A seeded case keeps its authorisation rows in shared and lists them, rather than silently dropping them.
   assert.ok(byReference["SYN-LIMIT-001"].authorization_tables.includes("access_assignments"));
   assert.ok(byReference["SYN-LIMIT-001"].moved.case_limit_configuration >= 1);
+  // Case-independent policy reference data is copied, so the case's limits still resolve a governing policy.
+  await restored(ledger, casePartitionId("SYN-LIMIT-001"), (db) => {
+    const policy = db.prepare("SELECT policy_version FROM case_limit_configuration WHERE case_reference = ?").get("SYN-LIMIT-001").policy_version;
+    assert.ok(db.prepare("SELECT 1 FROM system_limit_policies WHERE policy_version = ?").get(policy));
+    assert.deepEqual(db.prepare("SELECT reference FROM cases").all().map((row) => row.reference), ["SYN-LIMIT-001"]);
+  });
 
   // The case partition holds that case only; the shared partition keeps a content-free stub row.
   await restored(ledger, casePartitionId(SPLIT), (db) => {
@@ -258,6 +264,11 @@ test("legacy cases migrate one partition per case with a shared stub, an authori
     /case reference/);
   await assert.rejects(migrateWorkspaceToCaseLedger(image, partitionsOf(createMemoryCaseLedger()), "s", { cases: ["NEED-ABSENT-SYNTHETIC"] }),
     /not in the source workspace/);
+  // An operator can make the first shared seed require a partition for every later case.
+  const strictLedger = createMemoryCaseLedger();
+  await migrateWorkspaceToCaseLedger(image, partitionsOf(strictLedger), "s", { cases: [SPLIT], requirePartitions: true });
+  await restored(strictLedger, SHARED_CASE_PARTITION, (db) => assert.equal(casePartitionsRequired(db), true));
+  await restored(ledger, SHARED_CASE_PARTITION, (db) => assert.equal(casePartitionsRequired(db), false));
 
   const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
   try {
@@ -270,6 +281,14 @@ test("legacy cases migrate one partition per case with a shared stub, an authori
     await routed.run((db) => { db.prepare("UPDATE cases SET need = ? WHERE reference = ?").run("SPLIT-CASE-EDITED", SPLIT); });
     await restored(ledger, casePartitionId(SPLIT), (db) => assert.equal(db.prepare("SELECT need FROM cases").get().need, "SPLIT-CASE-EDITED"));
     await assert.rejects(cases.store(shared, KEPT).run(() => 1), UnknownCasePartition);
+    // Any shared-store writer (journal recovery, adapters, handlers) is refused case data for a mapped case at the
+    // storage layer, while shared authorisation for it stays writable.
+    await assert.rejects(shared.commit((db) => db.prepare("INSERT INTO case_limit_configuration VALUES (?, ?)").run(SPLIT, "policy-limits-v3")),
+      /case-partition-not-routed/);
+    await assert.rejects(shared.commit((db) => db.prepare("UPDATE cases SET need = ? WHERE reference = ?").run("LEAKED-NEED", SPLIT)),
+      /case-partition-not-routed/);
+    await shared.commit((db) => db.prepare(`INSERT INTO access_assignments (subject, organisation, case_id, action, status, granted_by)
+      VALUES ('officer-case-002', 'synthetic-authority', ?, 'view', 'active', 'synthetic-test')`).run(SPLIT));
     if (byReference["SYN-LIMIT-001"].unassigned_tables.length) {
       await assert.rejects(cases.store(shared, "SYN-LIMIT-001").run(() => 1), IncompleteCasePartition);
     }
@@ -306,6 +325,7 @@ test("a new case partition starts minimal and an existing unsplit case cannot be
     await restored(ledger, casePartitionId("NEED-NEW-SYNTHETIC"), (db) => {
       assert.equal(db.prepare("SELECT count(*) AS n FROM cases").get().n, 0);
       for (const table of caseKeyed(db)) assert.equal(db.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n, 0, table);
+      assert.ok(db.prepare("SELECT count(*) AS n FROM system_limit_policies").get().n > 0);
     });
     await shared.run((root) => {
       assert.equal(root.prepare("SELECT need FROM cases WHERE reference = ?").get("NEED-NEW-SYNTHETIC").need, CASE_PARTITION_STUB);
@@ -352,6 +372,31 @@ test("the shared server refuses a partitioned case named only in a form, JSON or
       assert.ok(created.status < 400, `case creation failed with ${created.status}`);
       assert.equal(await shared.run((root) => root.prepare("SELECT need FROM cases WHERE reference = ?")
         .get("NEED-UNMAPPED-SYNTHETIC")?.need), "BODY-REPLAYED-NEED");
+    });
+  } finally { await shared.close(); }
+});
+
+test("once partitions are required, shared accepts only partition stubs and the officer server refuses shared case creation", async () => {
+  const ledger = createMemoryCaseLedger();
+  const partitions = partitionsOf(ledger);
+  await seedCasePartition(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace, "synthetic-test");
+  const shared = await openCaseLedgerWorkspace(partitions.repository(SHARED_CASE_PARTITION), initializeWorkspace);
+  try {
+    assert.equal(await shared.run((db) => casePartitionsRequired(db)), false);
+    assert.equal((await shared.commit((db) => requireCasePartitions(db, "synthetic-operator"))).output, true);
+    assert.equal((await shared.commit((db) => requireCasePartitions(db, "synthetic-operator"))).output, false);
+    assert.equal(await shared.run((db) => casePartitionsRequired(db)), true);
+    await assert.rejects(shared.commit((db) => db.prepare("INSERT INTO cases VALUES (?, 'unpartitioned', 'x', 1, ?)")
+      .run("NEED-SHARED-SYNTHETIC", new Date().toISOString())), /case-partition-required/);
+    await serve(shared, {}, async (call) => {
+      const refused = await createCase(call, undefined, "NEED-SHARED-SYNTHETIC");
+      assert.equal(refused.status, 409);
+    });
+    assert.equal(await shared.run((root) => casePartitionedCases(partitions).create(root, "NEED-OWN-SYNTHETIC", "officer-case-001")), "created");
+    // The requirement survives a restore from the ledger.
+    await restored(ledger, SHARED_CASE_PARTITION, (db) => {
+      assert.equal(casePartitionsRequired(db), true);
+      assert.throws(() => db.prepare("INSERT INTO cases VALUES ('NEED-X-SYNTHETIC', 'n', 'x', 1, 'now')").run(), /case-partition-required/);
     });
   } finally { await shared.close(); }
 });

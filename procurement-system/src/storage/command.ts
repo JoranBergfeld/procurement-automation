@@ -165,7 +165,8 @@ try {
     const cases = (process.env.CASE_LEDGER_SPLIT_CASES ?? "").split(",").map((item) => item.trim()).filter(Boolean);
     const result = await migrateWorkspaceToCaseLedger(image, {
       repository: (id) => caseLedgerRepository(backend, id, syntheticPartitionRetention(process.env, id)),
-    }, ledgerAuthoritative ? "migrated-from-workspace-ledger" : "migrated-from-checkpoint", cases.length ? { cases } : {});
+    }, ledgerAuthoritative ? "migrated-from-workspace-ledger" : "migrated-from-checkpoint",
+      { ...(cases.length ? { cases } : {}), requirePartitions: process.env.CASE_LEDGER_REQUIRE_PARTITIONS === "true" });
     console.log(JSON.stringify({ source: "azure-sql", synthetic_only: true, from: ledgerAuthoritative ? "ledger" : "checkpoint",
       source_sha256: createHash("sha256").update(image).digest("hex"), ...result }));
   } else if (mode === "verify-cas") {

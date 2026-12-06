@@ -51,6 +51,20 @@ export function initCasePartitionMap(db: DatabaseSync): void {
     unassigned_tables TEXT NOT NULL DEFAULT '[]',
     created_by TEXT NOT NULL, created_at TEXT NOT NULL, released_at TEXT
   )`);
+  // One row means every new case must be created in its own partition; shared then accepts only content-free stubs.
+  db.exec(`CREATE TABLE IF NOT EXISTS case_partition_policy (
+    id INTEGER PRIMARY KEY CHECK (id = 1), required_by TEXT NOT NULL, required_at TEXT NOT NULL
+  )`);
+}
+
+/** Makes case partitions mandatory for this workspace; irreversible by design. True when newly required. */
+export function requireCasePartitions(db: DatabaseSync, actor: string): boolean {
+  return Number(db.prepare("INSERT OR IGNORE INTO case_partition_policy VALUES (1, ?, ?)").run(actor, new Date().toISOString()).changes) === 1;
+}
+
+export function casePartitionsRequired(db: DatabaseSync): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'case_partition_policy'").get()) &&
+    Boolean(db.prepare("SELECT 1 FROM case_partition_policy").get());
 }
 
 type MapRow = Omit<CasePartitionEntry, "authorization_tables" | "unassigned_tables" | "routable"> & {

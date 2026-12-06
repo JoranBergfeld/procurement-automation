@@ -33,6 +33,7 @@ import { initProductData } from "../officer-workspace/product-data.ts";
 import { initAgentAssignments } from "../officer-workspace/agent-assignment.ts";
 import { seedNegotiationCases } from "../campaign/fixtures/negotiation.ts";
 import { initCasePartitionMap } from "./case-partition-map.ts";
+import { installCasePartitionGuards } from "./case-split.ts";
 
 export type WorkspaceInitialization = {
   /** False records every synthetic fixture version without seeding it, so the workspace starts with no fixture cases. */
@@ -120,4 +121,5 @@ export function initializeWorkspace(db: DatabaseSync, options: WorkspaceInitiali
   initA2AXRoad(db);
   initProductData(db);
   initCasePartitionMap(db);
+  installCasePartitionGuards(db);
 }

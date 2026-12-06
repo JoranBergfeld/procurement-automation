@@ -5,12 +5,13 @@ import {
   releaseCasePartition, type CasePartitionEntry,
 } from "./case-partition-map.ts";
 import { seedCasePartition, type CasePartitions } from "./case-workspaces.ts";
+import { caseReferenceDataOf, insertCaseReferenceData } from "./case-split.ts";
 import { initializeWorkspace } from "./initialize.ts";
 import type { WorkspaceStore } from "./workspace.ts";
 
 export {
   CASE_PARTITION_STUB, CASE_REFERENCE_PATTERN, IncompleteCasePartition, UnknownCasePartition, casePartitionId,
-  casePartitionOf, isCaseReference, listCasePartitions, type CasePartitionEntry,
+  casePartitionOf, casePartitionsRequired, isCaseReference, listCasePartitions, requireCasePartitions, type CasePartitionEntry,
 } from "./case-partition-map.ts";
 
 /** Case partitions always start from the schema alone, never the synthetic fixture cases. */
@@ -45,7 +46,12 @@ export function casePartitionedCases(
       if (casePartitionOf(root, reference)) return "exists";
       if (root.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) return "unsplit-case";
       const id = casePartitionId(reference);
-      if (await seedCasePartition(partitions.repository(id), initialize, `case-partition:${reference}`) === "exists") return "exists";
+      const reference_data = caseReferenceDataOf(root);
+      const seeded = await seedCasePartition(partitions.repository(id), (db) => {
+        initialize(db);
+        insertCaseReferenceData(db, reference_data);
+      }, `case-partition:${reference}`);
+      if (seeded === "exists") return "exists";
       registerCasePartition(root, reference, actor);
       return "created";
     },
