@@ -20,12 +20,15 @@ is committed here.
 | Output | Resource |
 |---|---|
 | `APPLICATION_INSIGHTS_RESOURCE_ID` | `ai-procurement-{tst,qual,psim}-{RG suffix}` |
+| `APPLICATION_INSIGHTS_RESOURCE_IDS`, `MONITORING_WORKSPACE_RESOURCE_IDS` | Regional component and workspace IDs in deployment order (primary, then standby when deployed) |
 | `MONITORING_ACTION_GROUP_RESOURCE_ID` | Shared supplied ID, otherwise `ag-procurement-{abbreviation}-{suffix}-owner` |
-| `MONITORING_ALERT_RESOURCE_IDS` | Eight `alert-procurement-{abbreviation}-{suffix}-{signal}` IDs |
-| `MONITORING_WORKBOOK_RESOURCE_ID` | Shared workbook GUID derived from RG ID and `procurement-operational-monitoring` |
-| `MONITORING_DRILL_JOB_NAME` | Test only: `job-procurement-tst-pri-monitor` |
+| `MONITORING_ALERT_RESOURCE_IDS` | Local and cross-region rule IDs from every deployed region |
+| `MONITORING_WORKBOOK_RESOURCE_ID`, `MONITORING_WORKBOOK_RESOURCE_IDS` | Primary workbook and the regional workbook IDs |
+| `MONITORING_DRILL_JOB_NAME`, `MONITORING_DRILL_JOB_NAMES` | Primary and regional test-only drill job names; empty outside test |
 
-Each component reuses its existing `log-procurement-*` workspace. Runtime and
+Each component uses its regional `log-procurement-*` workspace. The primary
+keeps its existing name; standby workspace and component names end in `-sby`.
+Runtime and
 journey identities receive **Monitoring Metrics Publisher** on the component,
 not subscription-wide rights. Local auth is disabled. Never publish the
 connection string, notification destination, access key or raw exported spans.
@@ -54,7 +57,11 @@ never print the destination to establish it.
 
 ## Queries and dashboard
 
-Open the emitted workbook ID in Azure Monitor. AppRequests represent manually
+Open either regional workbook ID in Azure Monitor. Both query their local
+workspace and explicitly reference the other when deployed. Cross-workspace
+access requires query permissions on both. During an outage, check for query
+errors or partial results and use the surviving region's local workspace;
+absence from a combined view is not proof of health. AppRequests represent manually
 sanitized incoming requests; AppDependencies contain `agent.started`,
 `agent.run`, `model.dependency` and `workload.heartbeat`. Join by `OperationId`
 and `ParentId`. `Properties["run.id"]` links a lifecycle start to its completion;
@@ -130,9 +137,10 @@ failure must not cause a business retry or discard persisted procurement state.
 ### ingestion-budget
 
 Severity 3, billed request/dependency bytes exceed 0.8 GB in the last day.
-The component cap is 1 GB/day, retention 30 days. Review usage before a cap
-stops observability. Other workspace logs and alert-evaluation charges are not
-included; this is not a guaranteed currency ceiling.
+The component cap is 1 GB/day per region, retention 30 days. Review usage before
+a cap stops observability. The workspace daily quota remains unlimited, as in
+the prior template; other workspace logs and alert-evaluation charges are not
+included in the component cap. This is not a guaranteed currency ceiling.
 
 ### controlled-drill
 
@@ -155,7 +163,49 @@ instance is not proof of receipt. The drill's stateful alert prevents repeated
 pages while continuously firing; assess duplicate behaviour with actual alert
 history, not an assumption.
 
+### cross-region-failures
+
+Severity 2 when each of two regions exceeds the provisional agent-failure
+threshold in the same five-minute window. Both regions evaluate the query,
+which can produce duplicate notifications and may fail or return incomplete
+results if a workspace is inaccessible. It supplements, never replaces, the
+independent per-region rules. Disabled for a single-region deployment.
+
+## Regional failover verification
+
+After an approved promotion, verify each workspace's final policy-modified
+settings, local authentication, 30-day retention, component cap, local
+diagnostic destination, local connection string wiring and both publisher
+assignments. Execute all deployed alert and workbook queries against actual
+telemetry, including cross-workspace access; `skipQueryValidation` does not
+validate KQL. Confirm both workbooks show region-labelled signals and test the
+single-region and idle cases.
+
+In an owner-approved isolated environment, plan a primary-monitoring outage
+and recovery without changing RBAC, tenant settings or business data. Record
+the approved fault, timing and affected resources. Produce sanitized standby
+telemetry and a controlled standby-local rule violation; verify its local
+workspace, Fired and Resolved instances, and actual human receipt while the
+primary monitoring path is unavailable. Verify SRE intake separately, including
+the possibility that its primary-region host is unavailable. Restore the
+primary path and verify recovery. A controlled drill job exists in both
+regions only when test is explicitly deployed with standby enabled. The
+default single-region test and compilation/what-if cannot satisfy this drill.
+Record evidence without connection strings, notification addresses or payloads.
+
 ## Verification register
+
+- #161 regional templates: qualification what-if completed with placeholder
+  deployment inputs on 2026-12-06. ARM marked publisher and existing registry
+  and vault role assignments unsupported because their IDs depend on deployment
+  outputs; what-if does not establish release-identity authorization. No
+  deployment, regional ingestion, cross-workspace query, alert or outage drill
+  is claimed. Confirm the already-delegated Monitoring Metrics Publisher
+  assignment permissions cover the new standby component before promotion.
+- Shared action-group notification and the primary-hosted SRE Agent are not
+  independent failover paths. Human receipt and SRE investigation during
+  primary monitoring loss remain unverified; #162 owns the health model and
+  replacement routing.
 
 - Promotion [47634460350](https://github.com/JoranBergfeld/procurement-automation/actions/runs/47634460350)
   on 2026-12-06 verified provenance and SBOM for

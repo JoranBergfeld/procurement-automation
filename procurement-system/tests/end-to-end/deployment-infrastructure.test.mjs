@@ -145,13 +145,32 @@ test("the deployment identity trusts only its own GitHub environment", () => {
   assert.deepEqual(credentials[0].audiences, ["api://AzureADTokenExchange"]);
 });
 
-test("monitoring reuses the workspace with Entra-only ingestion and isolates drill and idle signals", () => {
+test("regional monitoring keeps ingestion controls and local alerts independent of remote workspaces", () => {
   const deployments = nestedDeployments(template);
-  const monitoring = deployments.find(({ name }) => name === "monitoring").deployment.properties.template;
+  const regionalMonitoring = deployments.find(({ key }) => key === "monitoring").deployment;
+  const workspaces = deployments.find(({ key }) => key === "workspaces").deployment;
+  const regions = deployments.find(({ key }) => key === "regions").deployment;
+  const monitoring = regionalMonitoring.properties.template;
+  assert.equal(workspaces.copy.count, "[length(parameters('locations'))]");
+  assert.equal(regionalMonitoring.copy.count, "[length(parameters('locations'))]");
+  assert.equal(workspaces.properties.parameters.dataRetention.value, 30);
+  assert.match(workspaces.properties.parameters.name.value, /if\(equals\(copyIndex\(\), 0\), '', '-sby'\)/);
+  const workspaceResource = Object.values(workspaces.properties.template.resources).find((resource) => resource.type === "Microsoft.OperationalInsights/workspaces");
+  assert.match(workspaceResource.properties.features.disableLocalAuth, /disableLocalAuth.*true\(\)/);
+  assert.match(regionalMonitoring.properties.parameters.workspaceId.value, /workspaces.*copyIndex/);
+  assert.match(regions.properties.parameters.workspaceId.value, /workspaces.*copyIndex/);
+  assert.match(regions.properties.parameters.applicationInsightsConnectionString.value, /monitoring.*copyIndex/);
+  assert.match(regionalMonitoring.properties.parameters.alwaysOnRegions, /minReplicas.*locations.*copyIndex/);
+  assert.match(regionalMonitoring.properties.parameters.otherWorkspaceIds, /sub\(1, copyIndex\(\)\)/);
   const resources = Object.values(monitoring.resources);
   const insights = resources.find((resource) => resource.type === "Microsoft.Insights/components");
   assert.equal(insights.properties.DisableLocalAuth, true);
   assert.equal(insights.properties.WorkspaceResourceId, "[parameters('workspaceId')]");
+  assert.equal(insights.properties.RetentionInDays, 30);
+  assert.equal(resources.find((resource) => resource.type === "Microsoft.Insights/components/CurrentBillingFeatures").properties.DataVolumeCap.Cap, 1);
+  const alert = resources.find((resource) => resource.type === "Microsoft.Insights/scheduledQueryRules");
+  assert.deepEqual(alert.properties.scopes, ["[parameters('workspaceId')]"]);
+  assert.deepEqual(alert.properties.actions.actionGroups, ["[parameters('actionGroupId')]"]);
   const catalogue = monitoring.variables.catalogue;
   const query = (id) => catalogue.find((rule) => rule.id === id).query;
   assert.match(query("agent-failures"), /completed >= 20 and 100\.0 \* failed \/ completed > 10/);
@@ -161,11 +180,24 @@ test("monitoring reuses the workspace with Entra-only ingestion and isolates dri
   assert.match(monitoring.variables.liveFilter, /monitoring\.drill/);
   assert.doesNotMatch(JSON.stringify(monitoring.variables), /\$\{/, "KQL must not contain uninterpolated Bicep placeholders");
   assert.match(catalogue.find((rule) => rule.id === "missing-heartbeat").enabled, /alwaysOnRegions/);
+  for (const id of ["agent-failures", "agent-latency", "agent-stuck", "dependency-failures", "request-failures", "missing-heartbeat", "ingestion-budget", "controlled-drill"]) {
+    assert.doesNotMatch(query(id), /crossDependencies|otherWorkspaceIds|workspace\(/, `${id} must not require the remote workspace`);
+  }
+  assert.match(query("cross-region-failures"), /crossDependencies/);
+  assert.match(query("cross-region-failures"), /affectedRegions >= 2/);
+  assert.match(catalogue.find((rule) => rule.id === "cross-region-failures").enabled, /otherWorkspaceIds/);
+  assert.match(monitoring.variables.crossDependencies, /workspace\(/);
+  assert.match(monitoring.variables.crossFilter, /allInsightsIds/);
+  const workbook = resources.find((resource) => resource.type === "Microsoft.Insights/workbooks");
+  assert.match(workbook.name, /primary/);
+  assert.match(JSON.stringify(workbook.properties.serializedData), /crossDependencies/);
   const drill = deployments.find(({ name }) => String(name).includes("monitoring-drill-")).deployment;
   assert.match(drill.condition, /deployApplication/);
   assert.match(drill.condition, /equals\(parameters\('environmentName'\), 'test'\)/);
-  assert.equal(monitoring.parameters.ownerEmail.type, "securestring");
-  assert.ok(template.outputs.APPLICATION_INSIGHTS_RESOURCE_ID && template.outputs.MONITORING_ALERT_RESOURCE_IDS);
+  assert.equal(template.parameters.monitoringOwnerEmail.type, "securestring");
+  for (const output of ["APPLICATION_INSIGHTS_RESOURCE_ID", "APPLICATION_INSIGHTS_RESOURCE_IDS", "MONITORING_WORKSPACE_RESOURCE_IDS", "MONITORING_ALERT_RESOURCE_IDS", "MONITORING_WORKBOOK_RESOURCE_IDS", "MONITORING_DRILL_JOB_NAMES"]) {
+    assert.ok(template.outputs[output], output);
+  }
 });
 
 test("azd never builds or pushes images by tag and validates the digest before provisioning", async () => {
