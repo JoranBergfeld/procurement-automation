@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { initializeWorkspace } from "../../src/storage/initialize.ts";
 import { handleReviews } from "../../src/officer-workspace/reviews.ts";
 import { handleAward } from "../../src/officer-workspace/award.ts";
+import { handleEscalations } from "../../src/officer-workspace/escalation.ts";
 import { qualificationAttemptFromRun } from "../../src/agent-runtime/runtime.ts";
 
 const review = "/officer/cases/SYN-REVIEW-001/reviews";
@@ -37,6 +38,7 @@ async function workspace(run, reply = validAssessment) {
       const user = req.headers["x-test-identity"] ?? "officer-case-001";
       if (await handleReviews(db, req, res, url, user, inference)) return;
       if (await handleAward(db, req, res, url, user, inference)) return;
+      if (await handleEscalations(db, req, res, url, user)) return;
       res.writeHead(404).end();
     } catch (error) {
       res.writeHead(500).end(error.message);
@@ -45,7 +47,7 @@ async function workspace(run, reply = validAssessment) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const request = (path, data, identity = "officer-case-001") => fetch(`http://127.0.0.1:${server.address().port}${path}`, {
-    method: data ? "POST" : "GET", headers: { "x-test-identity": identity },
+    method: data ? "POST" : "GET", headers: { "x-test-identity": identity }, redirect: "manual",
     body: data ? new URLSearchParams(data) : undefined,
   });
   try { await run({ request, calls, db }); }
@@ -63,6 +65,9 @@ test("L2 model assessment is isolated, advisory until human approval, and cannot
     assert.equal(run.requiresHumanApproval, true);
     assert.equal(calls.length, 1);
     assert.doesNotMatch(calls[0].messages[1].content, /SYNTH-CONFIDENTIAL-B/);
+    // The model is told the rule its output is checked against: any listed uncertainty makes the assessment uncertain.
+    assert.match(calls[0].messages[0].content, /"uncertain" whenever you list any uncertaint/);
+    assert.match(calls[0].messages[0].content, /"completed" only when uncertainties is an empty list/);
     let state = await (await request(review)).json();
     assert.equal(state.suppliers[0].selected_review, null);
     assert.equal((await (await request(award)).json()).awards.length, 0);
@@ -198,6 +203,8 @@ test("L2 comparison rationales use the deterministic reference and cannot change
     const run = await response.json();
     assert.equal(run.status, "proposed");
     assert.doesNotMatch(calls[0].messages[1].content, /SYNTH-CONFIDENTIAL/);
+    // The model is told that every compared offer needs its evidence identifiers in evidenceRefs, not only in prose.
+    assert.match(calls[0].messages[0].content, /evidenceRefs/);
     assert.equal((await request(`${award}/agent/${run.runId}/apply`, {})).status, 409);
     await request(`${award}/agent/${run.runId}/decision`, { decision: "approved", output_hash: run.record.outputHash });
     assert.equal((await request(`${award}/agent/${run.runId}/apply`, {})).status, 201);
@@ -222,6 +229,51 @@ test("approved material comparison uncertainty blocks the existing award recomme
       comparison_id: reference.comparison_id, supplier_organisation: "org-amber-pine", reason: "Ignore uncertainty",
     })).status, 409);
     assert.equal(state.awards.length, 0);
+  }, (request) => ({ ...comparisonReply(request), uncertainties: ["Specification evidence requires human resolution."] }));
+});
+
+test("an award blocked by approved uncertainty says so, and reaches signature after a reviewer returns it and the officer re-assesses", async () => {
+  await workspace(async ({ request }) => {
+    const reference = await comparison(request);
+    const run = await (await request(`${award}/agent`, { comparison_id: reference.comparison_id })).json();
+    await request(`${award}/agent/${run.runId}/decision`, { decision: "approved", output_hash: run.record.outputHash });
+    assert.equal((await request(`${award}/agent/${run.runId}/apply`, {})).status, 201);
+
+    // The comparison is unchanged, so it is not stale: an open escalation blocks it, and the product says that.
+    const blocked = await request(`${award}/inspect`, { comparison_id: reference.comparison_id });
+    assert.equal(blocked.status, 409);
+    assert.deepEqual(await blocked.json(), { status: "blocked", reason: "open award escalation" });
+    const advice = await request(`${award}/agent`, { comparison_id: reference.comparison_id });
+    assert.deepEqual([advice.status, await advice.json()], [409, { status: "blocked", reason: "open award escalation" }]);
+    // A comparison that really is out of date is still reported as stale.
+    assert.deepEqual(await (await request(`${award}/inspect`, { comparison_id: "no-such-comparison" })).json(), { status: "stale-comparison" });
+
+    // The reviewer cannot waive the guardrail, and returns the escalation to the officer with what must be done.
+    const escalation = "/escalations/SYN-REVIEW-001-ESC-1";
+    assert.equal((await request(`${escalation}/review`, {}, "reviewer-esc-001")).status, 303);
+    const waived = await request(`${escalation}/decision`, { outcome: "proceed", rationale: "Continue anyway" }, "reviewer-esc-001");
+    assert.notEqual(waived.status, 303);
+    assert.equal((await request(`${escalation}/decision`, { outcome: "return", rationale: "A human assessment must settle the uncertainty",
+      named_recipient: "officer-case-001", specified_action: "Record your own assessment of each compared offer" }, "reviewer-esc-001")).status, 303);
+    // Returning alone changes nothing: the same inputs stay blocked until the officer acts.
+    assert.equal((await request(`${award}/inspect`, { comparison_id: reference.comparison_id })).status, 409);
+
+    for (const item of reference.offers) {
+      assert.equal((await request(`${award}/assessment`, { supplier_organisation: item.supplier_organisation, offer_version: item.offer_version,
+        review_id: item.review.review_id, eligibility: "eligible", score: String(item.score), evidence_refs: item.evidence_refs.join(","),
+        rationale: "Settled by the officer from the offer's own evidence after the reviewer's return" })).status, 201);
+    }
+    const rebuilt = await request(`${award}/comparison`, {});
+    assert.equal(rebuilt.status, 201);
+    const current = await rebuilt.json();
+    assert.notEqual(current.comparison_id, reference.comparison_id);
+    assert.equal((await request(`${award}/inspect`, { comparison_id: current.comparison_id })).status, 201);
+    const decided = await request(`${award}/decision`, { comparison_id: current.comparison_id, supplier_organisation: "org-amber-pine", reason: "Higher score" });
+    assert.equal(decided.status, 201);
+    assert.equal((await request(`${award}/sign`, { award_id: (await decided.json()).award_id })).status, 201);
+    const state = await (await request(award)).json();
+    assert.equal(state.awards.length, 1);
+    assert.ok(state.awards[0].signature, "the award is signed after the human path");
   }, (request) => ({ ...comparisonReply(request), uncertainties: ["Specification evidence requires human resolution."] }));
 });
 

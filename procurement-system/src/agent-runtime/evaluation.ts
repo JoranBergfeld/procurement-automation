@@ -31,10 +31,12 @@ export const evaluationAgent: AgentDefinition<EvaluationInput, EvaluationAssessm
   agentVersion: "evaluation@1.1.1",
   instructions: "Assess only the single current offer against the published specification and price criteria. " +
     "Cite supplied evidence IDs for each finding. Report missing evidence and material uncertainties. " +
-    "List an uncertainty only when it could change the assessment. If you list any uncertainty, the assessment must be \"uncertain\"; " +
-    "an assessment is \"completed\" only when the uncertainties list is empty. " +
     "Do not decide eligibility, exclude a supplier, change criteria, negotiate or award. " +
     "A completed assessment means a review is ready for human inspection, not that the supplier is eligible. " +
+    // The validator rejects a completed assessment that lists an uncertainty; the model has to be told that rule.
+    "Set assessment to \"uncertain\" whenever you list any uncertainty, and to \"completed\" only when uncertainties is an empty list. " +
+    "List an uncertainty only when it is material to this assessment, that is, when it could change the assessment; " +
+    "an uncertain assessment goes to the officer for a manual review. " +
     "Also give advice on the published rubric: advisoryEligibility is your advisory view on criterion C1 (eligible, ineligible, or " +
     "unresolved when the evidence does not settle it) and advisoryScores holds one advisory integer score from 0 to 5 for criterion C2. " +
     "Both are advice for the officer only: they are kept as your original output next to the officer's own assessment and never " +
@@ -112,6 +114,8 @@ export const evaluationComparisonAgent: AgentDefinition<ComparisonInput, Compari
   agentVersion: evaluationAgent.agentVersion,
   instructions: "Explain the comparison of the supplied human-evaluated eligible current offers against the published criteria. " +
     "The deterministic comparison and human scores are the reference: copy the exact offer versions, scores and evidence IDs. " +
+    "Every entry of offers has exactly the fields supplierOrganisation, offerVersion, score, rationale and evidenceRefs. evidenceRefs is the " +
+    "list of evidence IDs supplied for that offer, copied unchanged; naming them in the rationale is not enough. " +
     "Do not decide eligibility, change scores or rankings, omit an eligible offer, negotiate or award. " +
     "Only supply advisory rationales and material uncertainties for human review. Respond with JSON only.",
   permittedActions: ["propose-comparison-rationale"],

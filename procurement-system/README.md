@@ -1035,6 +1035,14 @@ negotiation request, a hostile supplier question, cross-supplier access
 attempts, a revoked agent, a signature-version mismatch, an unsupported
 variants procedure and a late offer.
 
+Three tenders are meant to end in a signed award (`open-two-suppliers`,
+`revision-withdrawal`, `late-offer-human-exclusion`). Three are meant to stop
+before offers are opened and say so in their titles (`policy-block-hostile`,
+`cross-supplier-signature`, `variants-unsupported`). When an escalation
+blocks an award or a policy action, a procurement reviewer decides it inside
+the tender and the officer continues from the reviewer's decision. The
+manifest records each unit's `plannedEnding` and `observedEnding`.
+
 **Tender workspaces.** Every run gets its own freshly seeded workspace in the
 application, selected with the `x-synthetic-tender-workspace` header.
 `campaign-operator` creates one with `POST /campaign/tender-workspaces`

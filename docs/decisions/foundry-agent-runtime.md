@@ -51,7 +51,24 @@ qualification remain gaps. #92 consumes shared runtime run records via
 ## Evaluation agent: advisory scores and eligibility flag (#96, #99)
 
 **Status:** Decided 2026-12-06 by the coordinating session under the owner's delegation; awaiting the owner's
-ratification. Implemented for synthetic data as `evaluation@1.1.0`.
+ratification. Implemented for synthetic data as `evaluation@1.1.0`; `evaluation@1.1.1` (2026-12-06) changes only the
+instructions, as follows.
+
+**Instructions state the rules the output is checked against (`evaluation@1.1.1`).** The validator rejects a
+`completed` assessment that lists any uncertainty, and a comparison entry without `evidenceRefs`, but the
+instructions said neither. In the first deployed campaign 13 Evaluation runs failed for those two reasons, and a
+live sample on `evaluation@1.1.0` failed 16 of 16 offer assessments and 1 of 8 comparison advices. The instructions
+now say that any listed uncertainty makes the assessment `uncertain`, and that every compared offer carries its
+evidence identifiers in `evidenceRefs`. A live sample afterwards: 32 of 32 offer assessments and 26 of 26
+comparison advices were valid. The kind of assessment was recorded for 16 of them, and all 16 were `uncertain`: on
+the seeded review fixture the published criteria and the evidence are placeholders, and the model says it cannot
+confirm compliance from them. The officer's
+manual review therefore still decides every offer on that fixture; that is a limit of the fixture, not of the
+runtime. Validation, permitted actions and the human approval gates are unchanged.
+
+**A comparison blocked by an escalation says so.** Inspecting or asking advice on a comparison that an open award
+escalation blocks used to answer `stale-comparison`, which sends an officer to rebuild in vain. It now answers
+`blocked` with the reason `open award escalation`; a comparison whose inputs changed is still `stale-comparison`.
 
 **Decision.** In addition to its findings, the Evaluation agent proposes an advisory eligibility flag for rubric
 criterion C1 (`eligible`, `ineligible` or `unresolved`) and an advisory integer score from 0 to 5 for each scored

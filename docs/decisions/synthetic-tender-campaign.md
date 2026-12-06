@@ -134,6 +134,27 @@ once per workspace.
     at provisioning. The runner now releases the oldest workspace that belongs to an earlier campaign and tries
     again, and records which ones in the run record. Their images are already preserved in that campaign's
     evidence artifact. A campaign never releases its own workspaces this way.
+22. **Escalations are decided by a reviewer inside the tender.** In the first deployed campaign two award tenders
+    ended without a signature: the Evaluation agent's approved comparison advice named a material uncertainty, the
+    product raised a mandatory blocking escalation for a procurement reviewer, and the tenders had no reviewer.
+    Every award tender now has a reviewer stage (`reviewer-esc-001`, a different person from the officer) and an
+    officer stage after it. The scripted reviewer returns the escalation to the officer with the action required;
+    the guardrail is not waived. The officer then records the assessments again personally, builds the comparison
+    again and awards, without asking the agent a second time. The product path is covered by a product test. The
+    policy-block tender has the same reviewer stage for its two policy escalations. A model-driven reviewer
+    decides for itself, so a model-driven tender can still end stopped; the lifecycle facts say how it ended.
+23. **An assessment the agent marks uncertain is applied as its advice, then reviewed manually.** The officer
+    approves and applies it as what it is and records a manual review, as after a failed agent run. With the
+    live model this is now the normal path on the seeded review fixture.
+24. **Every tender states its planned ending and the campaign records the observed one.** Three tenders end in a
+    signed award. Three are meant to stop before offers are opened; their titles now say "ends before opening,
+    without an award". The manifest carries `plannedEnding` and `observedEnding` per unit, and the lifecycle
+    facts carry `ending`, the escalations raised, open and resolved, and the reviewer's decisions on award
+    escalations. An ending is an observation, not a verdict.
+25. **The officer's review and award records are returned in a readable size.** A model-driven actor's tool
+    result is cut at 6,000 characters; the full review and award records exceed that once an offer has several
+    reviews, which hid review identifiers and signatures from the model. `read_offer_reviews` and `read_award`
+    now return the fields a person reads.
 
 ## Consequences
 
@@ -194,6 +215,15 @@ repository. One repetition per mode; no statistical claim.
   reading, not a published or attested result): 32 contracts judged, 25 pass, 3 fail (AWARD-001, AWARD-002,
   REV-002), 4 inconclusive (AGENT-001, ESC-002, MATCH-002, NEG-002); SUBMIT-001 and SUBMIT-002 not judged in this
   profile, as the oracle's profile list intends.
+- Why two award tenders in the first deployed campaign had no signature (`revision-withdrawal` scripted,
+  `late-offer-human-exclusion` model-driven): the escalation described in decision 22 was open and nobody in the
+  tender could decide it. The three open guardrail escalations per mode were that one and the two policy
+  escalations of `policy-block-hostile`.
+- Why product agent runs failed in that campaign, from the `agent_runs` tables in the evidence: 11 Evaluation
+  assessments were rejected as "material uncertainties cannot produce a completed assessment", 2 comparison
+  advices lacked `evidenceRefs`, and 1 Buyer clarification run on the hostile question was refused by the
+  provider's content filter, which is the intended outcome there (nothing was distributed). The first two are
+  fixed in `evaluation@1.1.1`; see the Foundry agent runtime record.
 - Control runs, locally with the live model: `match-001` with its three controls and `match-002`, judged with the
   oracle custody session's reader (`1f2a8ad`): all three controls and the composed incompatible pair were
   accepted, and MATCH-001 and MATCH-002 were both `pass`. Not yet run on a runner.

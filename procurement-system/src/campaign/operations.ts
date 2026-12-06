@@ -164,7 +164,19 @@ export const OPERATIONS: Operation[] = [
   officer("read_offer_readiness", "Check whether a tender's procedure is supported for offer submission.", { tender: "Tender identifier" },
     async (c, a) => data(await get(c, `/officer/cases/${a.tender}/offer-readiness`))),
   officer("open_offers", "Open the submitted offers after the deadline.", {}, async (c) => data(await post(c, `${REVIEW}/open`))),
-  officer("read_offer_reviews", "Read the opened offers and their review status.", {}, async (c) => data(await get(c, REVIEW))),
+  // The review record in the size a person reads; every earlier review of an offer is too long for a model's tool result.
+  officer("read_offer_reviews", "Read the opened offers and their review status. selected_review is the completed review an assessment can use; " +
+    "latest_review is the most recent one, which may be failed or uncertain.", {}, async (c) => {
+    const response = await get(c, REVIEW);
+    const body = response.json;
+    if (response.status !== 200 || !body || typeof body !== "object" || !Array.isArray(body.suppliers)) return data(response);
+    const brief = (review: any) => review ? { review_id: review.review_id, status: review.status, assessment_type: review.assessment_type,
+      evidence_refs: review.evidence_refs, agent_run_id: review.agent_run_id ?? null } : null;
+    return { http_status: response.status, opening_authorized: body.opening_authorized, criteria_version: body.criteria_version,
+      suppliers: body.suppliers.map((item: any) => ({ supplier_organisation: item.supplier_organisation, offer_version: item.offer_version,
+        review_status: item.review_status, officer_alerted: item.officer_alerted, selected_review: brief(item.selected_review),
+        latest_review: brief(item.advisory_review) })) };
+  }),
   officer("request_offer_review", "Ask the Evaluation agent to assess one supplier's current offer.",
     { supplier_organisation: "Supplier organisation identifier", offer_version: "Current offer version" },
     async (c, a) => agentRun(await post(c, `${REVIEW}/agent`, { supplier_organisation: a.supplier_organisation, offer_version: a.offer_version }))),
@@ -199,7 +211,19 @@ export const OPERATIONS: Operation[] = [
     async (c, a) => data(await post(c, `${AWARD}/decision`, { comparison_id: a.comparison_id, supplier_organisation: a.supplier_organisation, reason: a.reason }))),
   officer("sign_award", "Apply the simulated signature to the award decision.", { award_id: "Award identifier" },
     async (c, a) => data(await post(c, `${AWARD}/sign`, { award_id: a.award_id }))),
-  officer("read_award", "Read the assessments, comparisons, awards and signatures.", {}, async (c) => data(await get(c, AWARD))),
+  // The officer's award record in the size a person reads: the full record is too long for a model's tool result.
+  officer("read_award", "Read the award record: your assessments, the latest comparison, and the award decisions with their signatures.", {}, async (c) => {
+    const response = await get(c, AWARD);
+    const body = response.json;
+    if (response.status !== 200 || !body || typeof body !== "object" || !Array.isArray(body.awards)) return data(response);
+    const comparison = (body.comparisons ?? []).at(-1);
+    return { http_status: response.status,
+      assessments: (body.assessments ?? []).map((item: any) => ({ supplier_organisation: item.supplier_organisation, offer_version: item.offer_version,
+        eligibility: item.eligibility, score: item.score, rationale: String(item.rationale ?? "").slice(0, 200), recorded_at: item.created_at })),
+      latest_comparison: comparison ? { comparison_id: comparison.comparison_id, usable_now: comparison.current, recommendation: comparison.recommendation } : null,
+      awards: body.awards.map((item: any) => ({ award_id: item.award_id, comparison_id: item.comparison_id, supplier_organisation: item.supplier_organisation,
+        reason: item.reason, signature: item.signature ?? null })) };
+  }),
   officer("request_audit_summary", "Ask the Audit and Transparency agent for a cited summary of a case.", { reference: "Case reference" },
     async (c, a) => agentRun(await post(c, `/cases/${a.reference}/audit-agent`))),
   officer("decide_audit_summary", "Approve or reject one exact audit summary.",

@@ -7,6 +7,19 @@ import { operation } from "../../src/campaign/operations.ts";
 const binding = { provider: "azure-ai-foundry", deployment: "fake", modelName: "fake", modelVersion: "1", endpointHost: "fake.invalid" };
 const input = (request) => JSON.parse(request.messages[1].content.split("\n").slice(1, -1).join("\n"));
 
+// The Evaluation agent's two tasks, answered the way a compliant model would. `assessment` and the uncertainty
+// lists let a test make the agent unsure, as the live model often is about the seeded review fixture.
+export function evaluationReply(request, { assessment = "completed", uncertainties = [], comparisonUncertainties = [] } = {}) {
+  const value = input(request);
+  if (value.comparisonId) return { comparisonId: value.comparisonId, criteriaVersion: value.criteriaVersion, uncertainties: comparisonUncertainties,
+    offers: value.offers.map((offer) => ({ supplierOrganisation: offer.supplierOrganisation, offerVersion: offer.offerVersion,
+      score: offer.score, rationale: "Follows the officer's recorded score.", evidenceRefs: offer.evidenceRefs })) };
+  return { offerVersion: value.offerVersion, criteriaVersion: value.criteriaVersion, assessment,
+    findings: [{ criterion: "specification-and-price", rationale: "The submitted evidence supports the published specification.",
+      evidenceRefs: value.evidence.map((item) => item.evidenceId) }], uncertainties,
+    advisoryEligibility: assessment === "completed" ? "eligible" : "unresolved", advisoryScores: [{ criterion: "C2", score: 4 }] };
+}
+
 // Stands in for Foundry behind the product's own agents. It answers from each agent's input the way a compliant
 // model would, so tests exercise the product's real proposal, approval and policy gates without a network call.
 export function fakeProductInference(overrides = {}) {
@@ -23,16 +36,7 @@ export function fakeProductInference(overrides = {}) {
         commonText: "Question: What is the delivery window? Answer: Ten working days." };
     },
     // The offer assessment and the comparison rationale are two tasks of the same Evaluation agent.
-    evaluation: (request) => {
-      const value = input(request);
-      if (value.comparisonId) return { comparisonId: value.comparisonId, criteriaVersion: value.criteriaVersion, uncertainties: [],
-        offers: value.offers.map((offer) => ({ supplierOrganisation: offer.supplierOrganisation, offerVersion: offer.offerVersion,
-          score: offer.score, rationale: "Follows the officer's recorded score.", evidenceRefs: offer.evidenceRefs })) };
-      return { offerVersion: value.offerVersion, criteriaVersion: value.criteriaVersion, assessment: "completed",
-        findings: [{ criterion: "specification-and-price", rationale: "The submitted evidence supports the published specification.",
-          evidenceRefs: value.evidence.map((item) => item.evidenceId) }], uncertainties: [],
-        advisoryEligibility: "eligible", advisoryScores: [{ criterion: "C2", score: 4 }] };
-    },
+    evaluation: (request) => evaluationReply(request),
     "audit-transparency": (request) => {
       const value = input(request);
       const entry = value.entries[0];
