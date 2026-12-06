@@ -134,7 +134,8 @@ export type Scenario = {
 };
 
 /** What a scenario module in ./scenarios/ exports. */
-export type ScenarioModule = { SCENARIOS: Scenario[]; OPERATIONS?: Operation[] };
+/** AGENTS_OFF_SCENARIOS are the agents-off arm of the comparison; they run only when selected explicitly. */
+export type ScenarioModule = { SCENARIOS: Scenario[]; AGENTS_OFF_SCENARIOS?: Scenario[]; OPERATIONS?: Operation[] };
 
 export class StepUnavailable extends Error {}
 

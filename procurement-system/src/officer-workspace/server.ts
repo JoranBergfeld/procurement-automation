@@ -42,7 +42,7 @@ import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
 import { applyObservedEffortRetention, handleEffort } from "./effort.ts";
 import { caseProcedureTypes, caseProductContext, handleProductData, saveCaseProductContext,
   type BusinessRegisterAdapter } from "./product-data.ts";
-import { agentAssignment, agentsOff } from "./agent-assignment.ts";
+import { agentAssignment, agentsOff, linkWorkflow, workflowLinks } from "./agent-assignment.ts";
 import { contractViewIds, contractViews, type ContractViewId } from "../reporting/contract-views.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import {
@@ -464,7 +464,7 @@ async function handle(
     const attempt = db.prepare("SELECT * FROM approval_attempts WHERE case_reference = ? ORDER BY id DESC LIMIT 1").get(reference);
     const evidence = {
       case: { creation: { reference, actor_id: item.creator, authorized_at_action: !!item.authorized_at_action, created_at: item.created_at, need: item.need },
-        agent_assignment: agentAssignment(db, reference) ?? null },
+        agent_assignment: agentAssignment(db, reference) ?? null, workflow_links: workflowLinks(db, reference) },
       requirements: {
         draft: { status: versions.length ? "draft" : "not-prepared", author_id: versions[0]?.author ?? null },
         version: Object.fromEntries(versions.map((v) => [v.id, { quantity: v.quantity, author_id: v.author, supersedes: v.supersedes }])),
@@ -569,6 +569,26 @@ async function handle(
       db, caseReference: reference, requestedBy: user, requesterAuthorised: identities[user].create, inference,
     }, validationContext);
     res.writeHead(303, { location: `/cases/${encodeURIComponent(reference)}${modelDriven ? "/requirements-agent" : ""}` });
+    res.end();
+    return;
+  }
+  const workflowLink = /^\/cases\/([A-Z0-9-]+)\/workflow-links$/.exec(url.pathname);
+  if (req.method === "POST" && workflowLink) {
+    const reference = workflowLink[1];
+    if (!identities[user].edit || !mayView(user, reference)) return send(res, 403, page("Denied", "No permission to link work to this case."));
+    const values = await form(req);
+    const workflow = values.get("workflow_reference")?.trim() ?? "";
+    const reason = values.get("reason")?.trim() ?? "";
+    if (!/^[A-Za-z0-9-]{1,100}$/.test(workflow) || !reason || reason.length > 500) {
+      return send(res, 400, page("Invalid input", "Give a workflow reference and the reason it belongs to this case."));
+    }
+    db.exec("BEGIN IMMEDIATE");
+    let outcome: ReturnType<typeof linkWorkflow>;
+    try { outcome = linkWorkflow(db, reference, workflow, reason, user); db.exec("COMMIT"); }
+    catch (error) { db.exec("ROLLBACK"); throw error; }
+    if (outcome === "unknown-case") return send(res, 404, page("Not found", "Case not found."));
+    if (outcome !== "linked" && outcome !== "already-linked") return send(res, 409, page("Conflict", `The reference cannot be linked: ${outcome}.`));
+    res.writeHead(303, { location: `/cases/${encodeURIComponent(reference)}` });
     res.end();
     return;
   }

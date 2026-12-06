@@ -11,7 +11,7 @@ Each topic record identifies its status, decision, context, consequences, open q
 - [Product measurement context and SME declarations](product-measurement-context.md) - synthetic implementation pending owner ratification; live register, real-use acceptance and single-case evidence remain open.
 - [Resource naming migration](resource-naming-migration.md) - four-character fresh defaults and explicit live-name adoption under delegation, pending owner ratification; fresh-subscription creation, access and #140 recreation remain open.
 - [Review-application register](review-application-register.md) - synthetic officer-entered register and coverage, pending owner ratification; authoritative source, legal review and real-use integration remain open.
-- [Agents-off comparison](agents-off-comparison.md) - partial synthetic implementation with case-scoped randomisation; end-to-end campaign and comparability remain open.
+- [Agents-off comparison](agents-off-comparison.md) - case-scoped randomisation, workflow links and a two-arm synthetic campaign harness; the deployed campaign and comparability remain open.
 - [EU data-zone model deployments](eu-model-deployments.md) - partial implementation pending owner ratification and gated promotion; gated legacy Global Standard retirement implemented, not yet run.
 - [Regional health model](regional-health-model.md) - partial delegated implementation pending owner ratification; synthetic probes and test fault drills added, agreed 24/7 routing and live drill evidence remain open.
 - [Published procurement replay](published-procurement-replay.md) - partial decision pending owner ratification; public-source assessment and an unsent access enquiry, with no historical replay or approved external data environment.

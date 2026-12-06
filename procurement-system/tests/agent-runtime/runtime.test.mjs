@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { initializeWorkspace } from "../../src/storage/initialize.ts";
 import { runAgent, pauseAgents, agentPin, repinAgentAtCheckpoint, decideProposal, applyProposal, qualificationAttemptFromRun } from "../../src/agent-runtime/runtime.ts";
 import { InferenceUnavailable } from "../../src/agent-runtime/inference.ts";
+import { linkWorkflow } from "../../src/officer-workspace/agent-assignment.ts";
 
 const binding = {
   provider: "azure-ai-foundry", deployment: "gpt-4.1-mini", modelName: "gpt-4.1-mini",
@@ -148,6 +149,17 @@ test("the shared runtime refuses every agent on an agents-off case before model 
   assert.equal(result.reason, "agents-off");
   assert.equal(inference.calls.length, 0);
   assert.equal(agentPin(db, "AGENT-RT-SYNTHETIC", "test-drafter"), null);
+});
+
+test("an agent working on a tender linked to an agents-off case is refused before model access", async () => {
+  const db = setup();
+  db.prepare("INSERT INTO case_agent_assignments VALUES (?, 'off', 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)")
+    .run("AGENT-RT-SYNTHETIC", new Date().toISOString());
+  assert.equal(linkWorkflow(db, "AGENT-RT-SYNTHETIC", "SYN-LIMIT-001", "Tender for this need", "officer-case-001"), "linked");
+  const inference = fakeInference({ quantity: 1, rationale: "x" });
+  const result = await runAgent(draftAgent, { need: "x" }, context(db, inference, { caseReference: "SYN-LIMIT-001" }));
+  assert.equal(result.reason, "agents-off");
+  assert.equal(inference.calls.length, 0);
 });
 
 test("a paused agent, case or runtime blocks runs before inference", async () => {

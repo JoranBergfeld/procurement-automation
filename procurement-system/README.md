@@ -1200,7 +1200,7 @@ npm run campaign
 | `CAMPAIGN_TARGET_URL` | The product to act on. Required. |
 | `CAMPAIGN_EVIDENCE_DIR` or `CAMPAIGN_EVIDENCE_REGISTRY` | Where evidence goes. One is required; without it the job refuses to run. |
 | `CAMPAIGN_PROFILE` | `ci-local`, `deployed` or `developer-local` (default). Recorded in every result. |
-| `CAMPAIGN_SCENARIOS` | `all`, `tenders`, `contracts` or a comma-separated list of scenario ids. |
+| `CAMPAIGN_SCENARIOS` | `all`, `tenders`, `contracts`, `agents-off` (the no-agent arm only), `comparison` (each award tender in both arms) or a comma-separated list of scenario ids. The agents-off arm runs only when selected. |
 | `CAMPAIGN_MODES` | `scripted,model-driven` (default) or one of them. |
 | `CAMPAIGN_MODEL_ENDPOINT`, `_DEPLOYMENT`, `_NAME`, `_VERSION` | The model that plays the synthetic people. Locally also set `AZURE_TENANT_ID` and `FOUNDRY_AZURE_SUBSCRIPTION_ID` for the Azure CLI sign-in. Without a model, model-driven runs are recorded as `incomplete` and no endpoint is called. |
 | `CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION` | Local simulation only (`positive`). Refused in the `deployed` profile. |

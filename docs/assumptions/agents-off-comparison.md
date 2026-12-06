@@ -37,18 +37,20 @@ blocker for the current synthetic work.
 assignment, blocking the registered agent runtime and gateway can prevent
 platform-mediated agent actions in the synthetic agents-off arm.
 
-**Evidence:** The current implementation checks the case identifier at the
-shared government runtime and supplier authorization boundary. The current
-campaign uses separate fixture identifiers. **Inference:** a verified common
-binding could extend those checks across the full journey; this has not been
-implemented or verified. External agent use and credential sharing are not
-observable through these checks.
+**Evidence:** The runtime, supplier authorization boundary and offer review
+check the case identifier, resolving a linked tender to its governing case. A
+local scripted campaign runs the three award tenders in both arms and the
+agents-off arm reaches signature with no recorded agent run, agent review or
+supplier-agent stage. **Inference:** workflow links are a sufficient interim
+binding for the synthetic comparison; they rely on the officer linking every
+tender and are not #146's authoritative case model. External agent use and
+credential sharing are not observable through these checks.
 
 **Impact if false:** The agents-off arm may be contaminated and is not a
 valid no-agent comparison.
 
 **Validation:** Product owner and security/measurement owner, latter unknown;
-trigger: after #146 integration and before using a full campaign as evidence.
+trigger: #146 integration, and before using a deployed campaign as evidence.
 
 ## Manual assignment can be followed by credible matching
 

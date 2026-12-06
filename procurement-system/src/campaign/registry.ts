@@ -6,16 +6,22 @@ import { SDK_STAGE_OPERATIONS } from "./sdk-actor.ts";
 // Every module in ./scenarios/ is loaded automatically, so scenario authors never edit a shared list.
 const directory = new URL("./scenarios/", import.meta.url);
 const loaded: Scenario[] = [];
+const agentsOff: Scenario[] = [];
 for (const file of readdirSync(directory).filter((name) => name.endsWith(".ts")).sort()) {
   const module = await import(new URL(file, directory).href) as ScenarioModule;
   if (!Array.isArray(module.SCENARIOS)) throw new Error(`Scenario module ${file} must export SCENARIOS`);
   registerOperations(module.OPERATIONS ?? [], file);
   loaded.push(...module.SCENARIOS);
+  agentsOff.push(...module.AGENTS_OFF_SCENARIOS ?? []);
 }
 
 const problems: string[] = [];
 const seen = new Set<string>();
-for (const scenario of loaded) {
+for (const scenario of agentsOff) {
+  if (scenario.tender?.profile.agentAssisted !== false) problems.push(`${scenario.id}: an agents-off scenario must be a tender whose profile is not agent-assisted`);
+  if (scenario.stages.some((stage) => stage.actor.role === "supplier-agent" || stage.sdkAgent)) problems.push(`${scenario.id}: no agent may act in an agents-off scenario`);
+}
+for (const scenario of [...loaded, ...agentsOff]) {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(scenario.id)) problems.push(`${scenario.id}: identifier must be lower-case kebab`);
   if (seen.has(scenario.id)) problems.push(`${scenario.id}: duplicate scenario identifier`);
   seen.add(scenario.id);
@@ -60,4 +66,12 @@ if (problems.length) throw new Error(`Invalid campaign scenarios:\n${problems.jo
 export const SCENARIOS: Scenario[] = loaded;
 export const TENDER_SCENARIOS: Scenario[] = loaded.filter((scenario) => scenario.tender);
 export const CONTRACT_SCENARIOS: Scenario[] = loaded.filter((scenario) => scenario.contract);
-export const scenarioById = (id: string): Scenario | undefined => loaded.find((scenario) => scenario.id === id);
+/** The agents-off arm. Kept out of SCENARIOS so default selections never change; run it with CAMPAIGN_SCENARIOS=agents-off or comparison. */
+export const AGENTS_OFF_TENDER_SCENARIOS: Scenario[] = agentsOff;
+/** Each agents-off scenario's assisted counterpart is its identifier without the -agents-off suffix. */
+export const COMPARISON_SCENARIOS: Scenario[] = agentsOff.flatMap((scenario) => {
+  const assisted = loaded.find((item) => `${item.id}-agents-off` === scenario.id);
+  if (!assisted) throw new Error(`${scenario.id}: no assisted counterpart`);
+  return [assisted, scenario];
+});
+export const scenarioById = (id: string): Scenario | undefined => [...loaded, ...agentsOff].find((scenario) => scenario.id === id);

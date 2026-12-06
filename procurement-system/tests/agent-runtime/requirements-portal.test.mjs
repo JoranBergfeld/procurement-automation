@@ -135,6 +135,43 @@ test("the supplier gateway denies agents on an agents-off case despite an active
   });
 });
 
+test("a tender linked to an agents-off case inherits its assignment and refuses supplier agents", async () => {
+  await workspace(async ({ base, store, post, get }) => {
+    await store.run((db) => {
+      db.prepare("INSERT INTO access_assignments VALUES ('supplier-amber-pine', 'org-amber-pine', 'SYN-LIMIT-001', 'view-case', 'active', 'admin-amber-pine')").run();
+    });
+    for (const [reference, mode] of [["CASE-001-SYNTHETIC", "off"], ["CASE-002-SYNTHETIC", "assisted"]]) {
+      assert.equal((await post("/cases", { reference, need: "Synthetic notebooks", quantity: "10", agent_mode: mode,
+        assignment_reason: "Synthetic comparison" })).status, 303);
+    }
+    const link = (reference, workflow, identity) => post(`/cases/${reference}/workflow-links`,
+      { workflow_reference: workflow, reason: "Tender for this need" }, identity);
+    const cookie = async (identity) => (await fetch(`${base}/login?identity=${identity}`, { redirect: "manual" })).headers.get("set-cookie").split(";")[0];
+    const agent = await cookie("agent-amber-pine-01");
+    const token = await (await fetch(`${base}/mock/xroad-token?member=org-amber-pine`, { headers: { cookie: agent } })).json();
+    const gateway = () => fetch(`${base}/gateway/v1/cases/SYN-LIMIT-001`, { headers: { cookie: agent, "x-mock-xroad-token": token.token } });
+
+    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-001", "staff-case-002")).status, 403);
+    assert.equal((await link("CASE-001-SYNTHETIC", "bad reference")).status, 400);
+    assert.equal((await link("CASE-404-SYNTHETIC", "SYN-LIMIT-001")).status, 404);
+    assert.equal((await link("CASE-001-SYNTHETIC", "CASE-002-SYNTHETIC")).status, 409);
+    assert.equal((await gateway()).status, 200);
+    // Agent activity already recorded on a tender cannot be reclassified as agents-off afterwards.
+    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-001")).status, 409);
+    assert.equal((await link("CASE-002-SYNTHETIC", "SYN-REVIEW-001")).status, 303);
+    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-REVIEW-001")).status, 409);
+    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-002")).status, 303);
+    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-002")).status, 303);
+
+    await store.run((db) => db.exec("DELETE FROM gateway_exchanges"));
+    assert.equal((await link("CASE-001-SYNTHETIC", "SYN-LIMIT-001")).status, 303);
+    assert.equal((await gateway()).status, 403);
+    const audit = await (await get("/audit/cases/CASE-001-SYNTHETIC", "auditor-case-001")).json();
+    assert.deepEqual(audit.case.workflow_links.map((l) => [l.workflow_reference, l.linked_by, l.reason]).sort(),
+      [["SYN-LIMIT-001", "officer-case-001", "Tender for this need"], ["SYN-LIMIT-002", "officer-case-001", "Tender for this need"]]);
+  });
+});
+
 test("the officer creates a case from a need, reviews Foundry output, and explicitly accepts an unapproved draft", async () => {
   await workspace(async ({ post, get, calls }) => {
     const path = "/cases/CASE-001-SYNTHETIC";
