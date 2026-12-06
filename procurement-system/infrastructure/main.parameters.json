@@ -8,6 +8,7 @@
     "agentVersion": { "value": "${PROCUREMENT_AGENT_VERSION}" },
     "containerRegistryResourceId": { "value": "${PROCUREMENT_REGISTRY_RESOURCE_ID}" },
     "deploymentPhase": { "value": "${PROCUREMENT_DEPLOYMENT_PHASE=application}" },
+    "frontDoorOriginMode": { "value": "${PROCUREMENT_FRONT_DOOR_ORIGIN_MODE=disabled}" },
     "authMode": { "value": "${PROCUREMENT_AUTH_MODE=mock}" },
     "entraClientId": { "value": "${PROCUREMENT_ENTRA_CLIENT_ID=}" },
     "publicBaseUrl": { "value": "${PROCUREMENT_PUBLIC_BASE_URL=}" },

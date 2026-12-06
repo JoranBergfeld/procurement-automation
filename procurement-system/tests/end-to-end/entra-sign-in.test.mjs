@@ -163,6 +163,9 @@ test("deployed Entra mode refuses client secrets and keeps the harness behind th
   const server = await start({ ...deployed, ENTRA_CLIENT_ASSERTION_MI_CLIENT_ID: "99999999-2222-4333-8444-555555555555", HARNESS_PORT: "0" });
   try {
     assert.equal(server.started.auth, "entra");
+    const health = await server.get("/healthz");
+    assert.equal(health.status, 200, "the Front Door health probe stays unauthenticated");
+    assert.deepEqual(await health.json(), { status: "ok", synthetic_only: true });
     const home = await server.get("/");
     assert.equal(home.status, 200, "people reach the sign-in page without the synthetic access key");
     assert.match(await home.text(), /Sign in with Microsoft/);
@@ -291,4 +294,26 @@ test("sign-in attempts are throttled per client", async () => {
   } finally {
     await server.stop();
   }
+});
+
+test("each environment's app registration declares exactly the roles the app enforces, as member-only user roles", async () => {
+  const { ENTRA_ROLES } = await import("../../src/identity/config.ts");
+  const { appRoles, registrationPlan, roleId } = await import("../../scripts/entra-app-registration.mjs");
+  const { provisioningPlan } = await import("../../scripts/entra-provision-user.mjs");
+  assert.deepEqual(appRoles().map((role) => role.value).sort(), [...ENTRA_ROLES].sort());
+  assert.ok(appRoles().every((role) => role.allowedMemberTypes.join() === "User" && role.id === roleId(role.value)));
+  assert.equal(new Set(appRoles().map((role) => role.id)).size, ENTRA_ROLES.length);
+  const plan = registrationPlan({ environment: "test", tenantId: tenant, publicBaseUrl: "https://procurement.synthetic.example", runtimePrincipalId: oid.platform });
+  assert.equal(plan.signInAudience, "AzureADMyOrg");
+  assert.deepEqual(plan.redirectUris, ["https://procurement.synthetic.example/auth/callback"]);
+  assert.equal(plan.servicePrincipal.appRoleAssignmentRequired, true);
+  assert.deepEqual(plan.federatedCredential.audiences, ["api://AzureADTokenExchange"]);
+  assert.equal(plan.federatedCredential.issuer, `https://login.microsoftonline.com/${tenant}/v2.0`);
+  assert.throws(() => registrationPlan({ environment: "test", tenantId: tenant, publicBaseUrl: "http://procurement.synthetic.example" }), /https origin/);
+  assert.throws(() => registrationPlan({ environment: "production", tenantId: tenant }), /environment/);
+  const person = { environment: "test", upn: "officer.a@synthetic.example", displayName: "Synthetic officer A", role: "Procurement.Officer" };
+  assert.equal(provisioningPlan(person).userType, "Member");
+  assert.equal(provisioningPlan(person).forceChangePasswordNextSignIn, true);
+  assert.throws(() => provisioningPlan({ ...person, upn: "someone_partner.example#EXT#@synthetic.example" }), /member user/);
+  assert.throws(() => provisioningPlan({ ...person, role: "Global.Administrator" }), /--role/);
 });
