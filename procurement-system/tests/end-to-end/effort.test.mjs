@@ -27,6 +27,55 @@ async function accessCookie(base, identity) {
   return { cookie: login.headers.get("set-cookie").split(";")[0], "content-type": "application/x-www-form-urlencoded" };
 }
 const post = (base, headers, fields) => fetch(`${base}/measurement/effort`, { method: "POST", headers, body: new URLSearchParams(fields) });
+const postObserved = (base, headers, fields) => fetch(`${base}/measurement/observed-effort`, {
+  method: "POST", headers, body: new URLSearchParams(fields),
+});
+
+test("focused active time is recorded once per user, case, activity and supplier response without replacing self-reports", async () => {
+  await withServer(async (base) => {
+    const officer = as("officer-case-001");
+    const created = await fetch(`${base}/cases`, { method: "POST", headers: officer, redirect: "manual",
+      body: new URLSearchParams({ reference: "EFFORT-OBS-001-SYNTHETIC", need: "Synthetic chairs", quantity: "3" }) });
+    assert.ok(created.status < 400);
+
+    const buyerEvent = { event_id: "75e4c945-2041-41c4-86b8-8ded4f0ef951", case: "EFFORT-OBS-001-SYNTHETIC",
+      activity: "case-review", active_seconds: "30" };
+    const buyer = await postObserved(base, officer, buyerEvent);
+    assert.equal(buyer.status, 201);
+    assert.equal((await postObserved(base, officer, buyerEvent)).status, 200);
+
+    const supplier = await accessCookie(base, "supplier-amber-pine");
+    const admin = await accessCookie(base, "admin-amber-pine");
+    const granted = await fetch(`${base}/access/grants`, { method: "POST", headers: admin,
+      body: new URLSearchParams({ subject: "supplier-amber-pine", organisation: "org-amber-pine",
+        case: "SYN-LIMIT-001", action: "view-case" }) });
+    assert.ok(granted.status < 400, await granted.text());
+    const supplierEvent = { event_id: "20a42f26-8aa2-4c53-8ce7-539124ae14e4", case: "SYN-LIMIT-001",
+      activity: "response-preparation", response_reference: "OFFER-V2", active_seconds: "15" };
+    assert.equal((await postObserved(base, supplier, supplierEvent)).status, 201);
+    assert.equal((await postObserved(base, supplier, { ...supplierEvent, event_id: "a1b01887-182f-4f4f-9f4f-f01f5848882d",
+      response_reference: "" })).status, 400);
+    assert.equal((await postObserved(base, supplier, { ...supplierEvent, event_id: "4960a7fd-83d6-4a14-913a-8a24838cda95",
+      active_seconds: "61" })).status, 400);
+    assert.equal((await postObserved(base, as("agent-amber-pine-01"), { ...buyerEvent,
+      event_id: "6f798071-bc3a-41f5-bc99-0c8b3c1618a5" })).status, 403);
+
+    const view = await (await fetch(`${base}/measurement/effort?case=EFFORT-OBS-001-SYNTHETIC`, {
+      headers: as("assurance-owner"),
+    })).json();
+    assert.equal(view.observed.length, 1);
+    assert.deepEqual([view.observed[0].actor, view.observed[0].subject, view.observed[0].activity,
+      view.observed[0].responseReference, view.observed[0].activeSeconds],
+    ["officer-case-001", "buyer", "case-review", null, 30]);
+    assert.deepEqual(view.reports, []);
+    const supplierView = await (await fetch(`${base}/measurement/effort?case=SYN-LIMIT-001`, {
+      headers: as("assurance-owner"),
+    })).json();
+    assert.deepEqual([supplierView.observed[0].actor, supplierView.observed[0].subject,
+      supplierView.observed[0].responseReference, supplierView.observed[0].activeSeconds],
+    ["supplier-amber-pine", "org-amber-pine", "OFFER-V2", 15]);
+  });
+});
 
 test("officers and supplier representatives record explicit effort, corrections and completeness for their own side", async () => {
   await withServer(async (base) => {
