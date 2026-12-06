@@ -423,7 +423,8 @@ async function handle(
   if (await handleRecoverySimulation(db, req, res, url, user)) return;
   if (await handleOffers(db, req, res, url, user)) return;
   if (await handleReviews(db, req, res, url, user, inference)) return;
-  if (await handleAward(db, req, res, url, user, inference)) return;
+  // An Entra session is a real person; mock identities run the synthetic persona workflow.
+  if (await handleAward(db, req, res, url, user, inference, !!session)) return;
   if (await handleBuyerClarification(db, req, res, url, user, inference)) return;
   if (await handleClarifications(db, req, res, url, user)) return;
   if (await handleBuyerNegotiation(db, req, res, url, user, inference)) return;

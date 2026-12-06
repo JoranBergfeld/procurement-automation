@@ -34,6 +34,7 @@ The domain is four slices of the officer workspace server. Each slice has its ow
    - The officer records eligibility and a score for each offer.
    - A comparison ranks the eligible offers, or refuses with a reason.
    - The officer inspects the comparison, records a reasoned award decision and applies a simulated signature.
+   - The officer then records an administrative case close on the latest decision, which prompts a signed-in person for buyer effort. It has no legal effect. Synthetic personas are also prompted after the simulated signature.
    - A correction creates a new decision that is linked to the prior one.
 4. **Review-application register** ([review-applications.ts](../../procurement-system/src/officer-workspace/review-applications.ts)).
    - An append-only register of review applications (disputes) and of how complete the register's coverage is.
@@ -163,6 +164,7 @@ flowchart TB
   - `award_comparisons` and `award_comparison_advice`
   - `award_inspections`
   - `award_decisions` and `award_signatures`
+  - `case_closures` (administrative case close)
 - Register: `review_application_events` and `review_application_coverage_events`. Triggers make both append-only.
 
 **Configuration**
@@ -290,10 +292,17 @@ flowchart TB
 - Only the latest decision on a current comparison can be signed, and only once.
 - The signature returns `legal_effect: "none"` and the label "Simulated signature — legally invalid".
 
+**Administrative case close.**
+
+- `POST /officer/cases/:case/award/close` lets the officer who may manage the award close the case on the latest decision. That decision must still rest on a current, unblocked comparison, and the close needs a note. A simulated signature is not required.
+- The record in `case_closures` has `outcome: "awarded"`, `closure_kind: "administrative-workspace-closure"` and `legal_effect: "none"`. The legal award or contract is made outside the workspace ([assumption](../assumptions/observed-effort-monitoring.md)).
+- A case closes once. Afterwards its award routes refuse changes with `case-closed`; there is no reopening. The working view and audit exports include the closure.
+- Only awarded cases can close. There is no close, and so no buyer prompt, for a case that ends without an award. This part of #147 remains unmet.
+
 **Export and survey.**
 
 - The auditor export `GET /audit/award-cases/:group` groups the rubric results, the recommendation state and the current submissions, including their gateway exchanges.
-- After signing, the award portal page shows a buyer effort survey, which feeds [measurement and business case](./measurement-and-business-case.md).
+- After the administrative case close, the award portal page shows a buyer effort survey, which feeds [measurement and business case](./measurement-and-business-case.md). For a person signed in with Entra, signing alone does not show it. The synthetic persona workflow (mock identities) also shows it after a simulated signature, as its stand-in prompt point. Entra accounts reach the award routes, including `award/close`, only once case-scoped routing (#241) admits them; until then those routes fail closed.
 
 **Recorded results.** These come from the [review/award decision](../decisions/review-award-contract-tenders.md), which is pending owner ratification.
 
