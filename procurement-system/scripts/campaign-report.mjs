@@ -59,6 +59,9 @@ const lines = [`# Campaign ${campaign.manifest.campaign}: KPI, outcomes and busi
       c.supplierEffort.reportedActiveHours, c.supplierEffort.coveragePercent, c.comparison.comparator])), "",
   `Azure cost actuals: ${costs ? `${costs.total} ${costs.currency}, ${costs.period.from} to ${costs.period.to}` : "unknown"}. ` +
     "Cash savings, attribution, ROI, payback and NPV: unknown.", "", `Conclusion: ${businessCase.conclusion}`, "",
+  "## Runs: what the campaign declared and what the image shows", "",
+  table(["Run", "Mode", "Scenario", "Journey status (declared)", "Planned ending (declared)", "Observed ending (declared)", "Signed award in the image"],
+    kpis.runs.map((r) => [r.id, r.mode, r.scenario, r.journeyStatus, r.plannedEnding, r.observedEnding, r.signedAwardInImage === null ? "excluded" : r.signedAwardInImage ? "yes" : "no"])), "",
   "## Excluded runs", "", kpis.excludedUnits.length ? table(["Run", "Mode", "Reason"], kpis.excludedUnits.map((u) => [u.id, u.mode, u.reason])) : "None.", "",
   "## Limitations", "", ...kpis.limitations.map((l) => `- ${l}`), ""];
 writeFileSync(resolve(out, "summary.md"), lines.join("\n"));
