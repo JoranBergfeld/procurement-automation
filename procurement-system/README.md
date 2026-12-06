@@ -12,8 +12,30 @@ binds to loopback only. Do not expose it on a network or use it for real data.
 `real-data`, refuses startup. If set, `SYNTHETIC_ONLY` must be `true` and
 `REAL_RIA_CONNECTION` must be `false`, including on loopback. `NODE_ENV=production`
 is refused even with Entra sign-in. These checks do not inspect or classify
-inputs: operators must not supply real data. Real-data controls and approvals
-are not implemented; see the [draft assessment](../docs/personal-data-handling-dpia.md).
+inputs: operators must not supply real data. Real-data technical controls are
+incomplete; see the [draft assessment](../docs/personal-data-handling-dpia.md)
+and [unapproved assumptions](../docs/assumptions/personal-data-release.md).
+
+An optional synthetic Entra access audit is **off by default**. Set
+`PRIVACY_AUDIT_ENABLED=true` and provide `PRIVACY_AUDIT_HMAC_KEY` as a
+cryptographically random 32-byte hexadecimal secret through the environment's
+secret management; do not commit it. The audit stores a bounded route/method,
+Entra object ID and role when known, status, time and keyed target digest, not
+request bodies, cookies, headers or arbitrary query values. Key rotation breaks
+target correlation across keys; digests and object IDs are still potentially
+personal data.
+
+`PRIVACY_AUDIT_RETENTION_DAYS` defaults to an **unapproved** 180 days (allowed
+range 1–3,650); `PRIVACY_AUDIT_RETENTION_HOLD=true` suspends cleanup of both
+audit events and expired sessions. Otherwise cleanup runs at startup, hourly
+and on audited requests. Disabling the feature also stops its cleanup. This
+deletes only rows in the active workspace, not backups, replicas, physical
+copies, procurement records, telemetry or provider copies. It is not a records
+schedule. Early request guards, sign-in routes, the mock harness and direct
+database access are not covered; the shared store has no independent audit
+access restriction or tamper protection. An incomplete event can have no
+status, and a local business mutation is not guaranteed to roll back if its
+audit completion fails. None of these settings enables or approves real data.
 
 Observed-effort capture is **off by default** in local, test, qualification
 and prod-sim environments. Only the exact server setting

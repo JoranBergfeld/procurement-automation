@@ -58,12 +58,15 @@ import {
   completeSignIn, handleAccountAdministration, PLATFORM_ADMINS, resolveSession, sameOriginWrite, signInPage, signOut,
   SignInThrottle, type PrincipalDirectory,
 } from "../identity/accounts.ts";
+import { applyPrivacyRetention, beginPrivacyAccess, finishPrivacyAccess, resolvePrivacyAuditPolicy } from "../identity/privacy-audit.ts";
 import { initializeTelemetry, observeRequest, startHeartbeat, shutdownTelemetry } from "../monitoring/telemetry.ts";
 import { createXRoadAdapterServer, handleA2AXRoadAudit, loadXRoadAdapterConfig } from "./a2a-xroad.ts";
 
 const runtimeMode = resolveRuntimeMode(process.env);
 const authConfig = resolveAuthConfig(process.env, runtimeMode.kind === "private-deployment");
-if (process.env.NODE_ENV === "production") throw new Error("Refusing production: real-data controls and approvals are not implemented");
+if (process.env.NODE_ENV === "production") throw new Error("Refusing production: real-data controls are not implemented");
+const privacyAudit = resolvePrivacyAuditPolicy(process.env);
+if (privacyAudit && authConfig.kind !== "entra") throw new Error("Privacy access auditing requires AUTH_MODE=entra");
 const frontDoorOrigin = resolveFrontDoorOrigin(process.env);
 
 const identities: Record<string, { create: boolean; edit: boolean; approve: boolean; view: boolean; audit: string | null }> = {
@@ -799,6 +802,12 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
       return;
     }
     let user: string | undefined;
+    let privacyAttempt: number | bigint | undefined;
+    const recordGateway = gatewayExchangeRecorder(req, () => user);
+    const recordAnswer = privacyAudit ? (database: DatabaseSync, answer: { status: number; body: Buffer }) => {
+      recordGateway?.(database, answer);
+      if (privacyAttempt !== undefined) finishPrivacyAccess(database, privacyAttempt, answer.status);
+    } : recordGateway;
     (async () => {
       // The code exchange and token checks run before the store is entered, so no request waits on Entra.
       const outcome = url.pathname === "/auth/callback" && req.method === "GET" ? await oidc.completeSignIn(req, url) : undefined;
@@ -806,6 +815,10 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
         if (outcome) return completeSignIn(database, response, config, principalDirectory, outcome);
         const session = resolveSession(database, req, config, principalDirectory);
         user = session?.principal;
+        if (privacyAudit && !url.pathname.startsWith("/auth/")) {
+          applyPrivacyRetention(database, privacyAudit);
+          privacyAttempt = beginPrivacyAccess(database, privacyAudit, req, session);
+        }
         if (url.pathname === "/auth/logout") {
           if (req.method !== "POST") return send(response, 405, page("Method not allowed", "Use the sign-out button."));
           return signOut(database, response, session);
@@ -819,7 +832,7 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
           return;
         }
         return handle(database, req, response, inference, false, user, businessRegister);
-      }, gatewayExchangeRecorder(req, () => user));
+      }, recordAnswer);
     })().catch((error: unknown) => failed(res, error));
   }));
 }
@@ -844,6 +857,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const store = storageMode === "azure-sql-checkpoint"
     ? await openCheckpointWorkspace(await (await import("../storage/azure-sql.ts")).connectCheckpointRepository(process.env), initializeWorkspace)
     : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
+  if (privacyAudit) await store.run((database) => applyPrivacyRetention(database, privacyAudit));
+  const privacyRetention = privacyAudit ? setInterval(() => {
+    void store.run((database) => applyPrivacyRetention(database, privacyAudit))
+      .catch(() => console.error(JSON.stringify({ event: "privacy.retention.failed" })));
+  }, 60 * 60 * 1000) : undefined;
+  privacyRetention?.unref();
   const inference = createInferenceClientFromEnv();
   const server = createOfficerServer(store, inference);
   const xroadConfigPath = process.env.XROAD_ADAPTER_CONFIG;
@@ -877,6 +896,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     harnessServer.listen(harness, runtimeMode.host, () => startXRoad(listening(harnessServer)));
   });
   process.once("SIGTERM", () => {
+    if (privacyRetention) clearInterval(privacyRetention);
     const listeners = [server, ...(harnessServer ? [harnessServer] : []), ...(xroadServer ? [xroadServer] : [])];
     void closeWorkspaceServers(store, listeners).then(shutdownTelemetry).catch(() => {
       console.error(JSON.stringify({ event: "application.shutdown.failed" }));

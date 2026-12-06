@@ -7,6 +7,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const tenant = "24eab5ed-cc38-4964-b9d4-e6c478353360";
@@ -93,7 +94,7 @@ async function start(extraEnv) {
   });
   const base = result.started ? `http://127.0.0.1:${result.started.port}` : undefined;
   return {
-    ...result, base,
+    ...result, base, caseDb: env.CASE_DB,
     get: (path, headers = {}) => fetch(base + path, { redirect: "manual", headers }),
     post: (path, body, headers = {}) => fetch(base + path, {
       method: "POST", redirect: "manual", body: new URLSearchParams(body).toString(),
@@ -255,6 +256,41 @@ test("people sign in with Entra into their role workspace; mock identities are r
     assert.match(audit, /account-disable/);
     assert.match(audit, /privileged role signed in without a multifactor amr claim/);
     assert.doesNotMatch(audit, /member@synthetic\.example|eyJ/);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("opt-in privacy auditing records Entra access before releasing the response", async () => {
+  const server = await start({
+    ...entraEnv(), PRIVACY_AUDIT_ENABLED: "true", PRIVACY_AUDIT_HMAC_KEY: "a1".repeat(32),
+  });
+  try {
+    const admin = await signIn(server, oid.platform, ["Platform.Administrator"], { amr: ["mfa"] });
+    assert.equal((await server.post("/admin/accounts", { oid: oid.officer, principal: "officer-case-001" },
+      { cookie: admin.session })).status, 303);
+    const officer = await signIn(server, oid.officer, ["Procurement.Officer"]);
+    assert.equal((await server.get("/cases?case=PRIVATE-CASE-CANARY&token=PRIVATE-TOKEN-CANARY",
+      { cookie: officer.session })).status, 200);
+    assert.equal((await server.get("/cases", { cookie: admin.session })).status, 403);
+    assert.equal((await server.get("/cases")).status, 303);
+
+    const db = new DatabaseSync(server.caseDb);
+    try {
+      const rows = db.prepare("SELECT * FROM privacy_access_events ORDER BY id").all();
+      assert.ok(rows.some((row) => row.actor_oid === oid.officer && row.action === "GET /cases" && row.status_code === 200));
+      assert.ok(rows.some((row) => row.actor_oid === oid.platform && row.action === "GET /cases" && row.status_code === 403));
+      assert.ok(rows.some((row) => row.actor_oid === null && row.action === "GET /cases" && row.status_code === 303));
+      assert.ok(rows.every((row) => row.purpose === "security-access-audit"));
+      assert.doesNotMatch(JSON.stringify(rows), /PRIVATE-|officer-case-001|__Host-procurement_session/);
+      db.exec(`CREATE TRIGGER fail_privacy_audit BEFORE INSERT ON privacy_access_events
+        BEGIN SELECT RAISE(ABORT, 'synthetic audit failure'); END`);
+    } finally {
+      db.close();
+    }
+    const failed = await server.get("/cases", { cookie: officer.session });
+    assert.equal(failed.status, 500);
+    assert.doesNotMatch(await failed.text(), /synthetic audit failure|CASE-001/);
   } finally {
     await server.stop();
   }

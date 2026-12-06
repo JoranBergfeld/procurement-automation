@@ -1,43 +1,62 @@
 # Personal-data release gate
 
-**Status:** Interim synthetic-safety decision made under delegation for
+**Status:** Partial engineering decision under delegation for
 [#154](https://github.com/JoranBergfeld/procurement-automation/issues/154),
 pending owner ratification. It is not approval to process real data.
 
 ## Decision and context
 
-Keep the only supported data handling mode `synthetic-only`. Explicit
-`real-data` and any other mode refuse startup; incompatible synthetic flags
-refuse startup even for loopback. `NODE_ENV=production` refuses startup with
-either identity mode. This corrects the former gap where Entra configuration
-could pass the production check despite the README's broader claim.
+The owner directed engineering to proceed using explicit assumptions rather
+than wait for a legal or DPIA review. Record those assumptions and their
+uncertainties in [personal-data release](../assumptions/personal-data-release.md);
+do not manufacture an approval or describe an expected outcome as a legal
+conclusion. This direction removes review as a blocker to **engineering work**,
+not any legal obligation that may apply to actual processing.
 
-Approvals, retention, legal classification and enforceable real-data safeguards
-are unresolved. A collection of environment variables claiming that approvals
-exist would not establish their authenticity or that the deployed controls
-work. Do not introduce such an unlock. The
-[draft DPIA and processing inventory](../personal-data-handling-dpia.md) sets
-out a future release-gate worksheet and the evidence and human decisions needed.
+Keep the supported data handling mode `synthetic-only`. The explicit
+`DATA_HANDLING_MODE` setting defaults to `synthetic-only`; `real-data` and
+unknown values refuse startup. `NODE_ENV=production` also refuses startup.
+The refusal is based on missing **technical** prerequisites, including
+case-scoped authorisation and per-record isolation and retention, not on a
+claimed pending review. A configuration value or self-attested approval cannot
+make the current store suitable for real use.
+
+Implement independently testable, opt-in Entra access-event minimisation,
+security-purpose labelling and limited retention cleanup for synthetic use.
+Keep this audit off by default; enabling it is not a real-data switch. Its
+scope, limitations and unverified 180-day default are recorded in the
+[assumptions](../assumptions/personal-data-release.md) and
+[draft assessment](../personal-data-handling-dpia.md).
 
 ## Consequences and limits
 
-Existing local and synthetic private deployments default to synthetic-only.
-These settings and Azure resource tags do not inspect actual input and cannot
-prevent a person from submitting real data. Operators must use fictional data.
-The guards cover the officer workspace server, not arbitrary tools, external
-services or all possible ingress paths. The accountable authority must complete
-and approve the outstanding work before a separately implemented real-data
-mode can start. Do not infer legal approval from this delegated decision.
+Existing local and synthetic private deployments remain synthetic-only. These
+settings and Azure resource tags do not inspect actual input and cannot prevent
+a person from submitting real data. Operators must use fictional data. The
+guards cover the officer workspace server, not arbitrary tools, external
+services or all possible ingress paths.
 
-The production records store is assigned to #153, model deployment and
-residency to #160, measured effort to #147, autonomy to #143, and negotiation
-law to #142. Those issues remain separate and may add requirements.
+The audit does not cover early request guards, the harness or direct database
+access. It shares the synthetic checkpoint store and has no independent reader
+restriction or tamper protection. Cleanup does not cover procurement records,
+backups, replicas, telemetry or provider copies. Existing controls do not
+establish real-data readiness, a lawful basis, an approved retention schedule,
+rights handling, legal classification or permission to onboard users.
+
+Case-scoped Entra roles and fixture decoupling are assigned to
+[#146](https://github.com/JoranBergfeld/procurement-automation/issues/146),
+the production records store and per-record retention to
+[#153](https://github.com/JoranBergfeld/procurement-automation/issues/153),
+and model deployment/residency to
+[#160](https://github.com/JoranBergfeld/procurement-automation/issues/160).
+These issues remain separate and may add requirements.
 
 ## Open questions and sources
 
-The approval owner, independent approval verification mechanism, revocation
-and expiry, exact control set, data-subject processes and operational evidence
-remain unknown. Validate with the authority and DPO before designing the
-real-data mode. See [#154](https://github.com/JoranBergfeld/procurement-automation/issues/154),
+The accountable authority, full control set, data-subject processes, schedules,
+provider terms, operational evidence and applicable obligations remain unknown.
+Engineering may advance independently, but the technical gate remains closed
+until its prerequisites are actually implemented and verified. See
+[#154](https://github.com/JoranBergfeld/procurement-automation/issues/154),
 [#163](https://github.com/JoranBergfeld/procurement-automation/issues/163),
 and [the assumptions](../assumptions/personal-data-release.md).
