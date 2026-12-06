@@ -829,9 +829,10 @@ const HEALTH_PROBE_READS = new Map(Object.entries(SYNTHETIC_HEALTH_FLOWS).flatMa
 ]));
 
 export function healthProbeRead(req: IncomingMessage): boolean {
-  return req.method === "GET" && req.headers[READ_ONLY_PROBE_HEADER] === "read-only" &&
-    req.headers[TENDER_WORKSPACE_HEADER] === undefined && req.url !== undefined &&
-    HEALTH_PROBE_READS.get(req.url) === req.headers.authorization;
+  if (req.method !== "GET" || req.headers[READ_ONLY_PROBE_HEADER] !== "read-only" ||
+    req.headers[TENDER_WORKSPACE_HEADER] !== undefined || req.url === undefined) return false;
+  const identity = HEALTH_PROBE_READS.get(req.url);
+  return identity !== undefined && req.headers.authorization === identity;
 }
 
 /**

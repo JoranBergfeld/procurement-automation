@@ -172,10 +172,14 @@ test("flow probes commit no checkpoint, and a read-only probe that would write f
       ["/cases?probe=1", { authorization: "Bearer officer-case-001" }],
       ["/cases/SYN-LIMIT-001", { authorization: "Bearer officer-case-001" }],
       ["/cases", { authorization: "Bearer supplier-case-001" }],
+      ["/not-a-health-flow", {}],
+      ["/not-a-health-flow", { cookie: "mock_session=officer-case-001" }],
+      ["/cases", { cookie: "mock_session=officer-case-001" }],
     ]) {
       const before = commits;
       await (await fetch(`${target}${path}`, { headers: { ...key, ...headers } })).arrayBuffer();
       assert.equal(commits, before + 1, `${path} ${JSON.stringify(headers)} is not a probe read`);
+      assert.equal(healthProbeRead({ method: "GET", url: path, headers: { ...key, ...headers } }), false, `${path} ${JSON.stringify(headers)}`);
     }
     const probeRequest = (headers, method = "GET") => ({ method, url: "/cases", headers: { ...key, authorization: "Bearer officer-case-001", ...headers } });
     assert.equal(healthProbeRead(probeRequest({})), true);
