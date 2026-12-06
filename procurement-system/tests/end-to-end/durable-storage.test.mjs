@@ -159,10 +159,10 @@ test("a checkpoint seeded before newer workspace tables existed still serves the
   const path = join(directory, "seed.sqlite");
   const db = new DatabaseSync(path);
   initializeWorkspace(db);
-  // Model a checkpoint bootstrapped by an earlier release, before the agent runtime and requirement tables.
+  // Model a checkpoint bootstrapped before the agent runtime, requirement and privacy audit tables.
   db.exec(`DROP TABLE agent_pauses; DROP TABLE agent_pin_changes; DROP TABLE agent_version_pins;
     DROP TABLE agent_run_applications; DROP TABLE agent_run_decisions; DROP TABLE agent_runs;
-    DROP TABLE structured_requirements; DROP TABLE requirement_proposal_inputs;`);
+    DROP TABLE structured_requirements; DROP TABLE requirement_proposal_inputs; DROP TABLE privacy_access_events;`);
   db.close();
   let state = { version: 1, bytes: await readFile(path) };
   const store = await openCheckpointWorkspace({
@@ -186,6 +186,7 @@ test("a checkpoint seeded before newer workspace tables existed still serves the
     });
     assert.equal(created.status, 303);
     assert.equal((await fetch(`${base}/cases/JOURNEY-1-SYNTHETIC`, { headers })).status, 200);
+    assert.equal(await store.run((database) => database.prepare("SELECT count(*) AS n FROM privacy_access_events").get().n), 0);
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

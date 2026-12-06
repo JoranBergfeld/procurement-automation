@@ -6,7 +6,7 @@ import { isAbsolute } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { TLSSocket } from "node:tls";
 import { serveStoredRequest, type BufferedAnswer } from "../storage/http.ts";
-import type { WorkspaceStore } from "../storage/workspace.ts";
+import { durableSqlStorage, type WorkspaceStore } from "../storage/workspace.ts";
 import { supplierIdentity, xroadAuthorization } from "./access.ts";
 import { commonFor, recordQuestion } from "./clarifications.ts";
 import { messagesFor } from "./negotiation.ts";
@@ -114,7 +114,7 @@ export function loadXRoadAdapterConfig(path: string, loopback: boolean): XRoadAd
     throw new Error("syntheticConfirmation must be a boolean");
   }
   const syntheticConfirmation = input.syntheticConfirmation === true;
-  if (syntheticConfirmation && (!loopback || process.env.WORKSPACE_STORAGE === "azure-sql-checkpoint" ||
+  if (syntheticConfirmation && (!loopback || durableSqlStorage() ||
       process.env.NODE_ENV === "production")) {
     throw new Error("Simulated confirmation is restricted to local synthetic SQLite");
   }
@@ -400,10 +400,13 @@ function signedAnswer(
 }
 
 export function createXRoadAdapterServer(store: WorkspaceStore, config: XRoadAdapterConfig) {
-  return createServer(config.tls, (req, res) => {
+  const refuse = (res: ServerResponse, reason: string) => {
+    console.error(JSON.stringify({ event: "xroad.transport.refused", reason }));
+    res.destroy();
+  };
+  const server = createServer(config.tls, (req, res) => {
     if (!fromProvider(req, config.providerFingerprint)) {
-      res.writeHead(403, { "content-type": "text/plain", "cache-control": "no-store" });
-      res.end("Untrusted Security Server");
+      refuse(res, "untrusted-security-server");
       return;
     }
     const clientId = singleHeader(req, "x-road-client");
@@ -411,8 +414,7 @@ export function createXRoadAdapterServer(store: WorkspaceStore, config: XRoadAda
     if (req.method !== "POST" || req.url !== "/rpc" || !clientId || !identifier(clientId, [3, 4]) ||
         serviceId !== config.serviceId || singleHeader(req, "a2a-version") !== "1.0" ||
         singleHeader(req, "content-type") !== "application/jose") {
-      res.writeHead(400, { "content-type": "text/plain", "cache-control": "no-store" });
-      res.end("Invalid X-Road service request");
+      refuse(res, "invalid-service-request");
       return;
     }
     (async () => {
@@ -460,15 +462,16 @@ export function createXRoadAdapterServer(store: WorkspaceStore, config: XRoadAda
         }
       }, undefined, (db, answer) => signedAnswer(db, answer, config, clientId, request, context));
     })().catch((error: unknown) => {
-      if (error instanceof SignatureError && !res.headersSent) {
-        res.writeHead(error.reason === "request-too-large" ? 413 : 400, { "content-type": "text/plain", "cache-control": "no-store" });
-        res.end(error.reason);
-      } else {
-        console.error(JSON.stringify({ event: "xroad.adapter.failed" }));
-        if (!res.headersSent) { res.writeHead(500); res.end(); } else res.destroy();
-      }
+      refuse(res, error instanceof SignatureError ? "invalid-request-body" : "application-failed");
     });
   });
+  server.on("clientError", (_error, socket) => {
+    console.error(JSON.stringify({ event: "xroad.transport.refused", reason: "http-parser-failed" }));
+    socket.destroy();
+  });
+  server.on("checkContinue", (_req, res) => refuse(res, "unsupported-expectation"));
+  server.on("checkExpectation", (_req, res) => refuse(res, "unsupported-expectation"));
+  return server;
 }
 
 export function handleA2AXRoadAudit(

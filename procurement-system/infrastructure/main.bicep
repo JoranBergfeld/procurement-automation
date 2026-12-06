@@ -276,6 +276,7 @@ output APPLICATION_INSIGHTS_RESOURCE_IDS string[] = environment.outputs.applicat
 output MONITORING_WORKSPACE_RESOURCE_IDS string[] = environment.outputs.monitoringWorkspaceResourceIds
 output MONITORING_DRILL_JOB_NAME string = environment.outputs.monitoringDrillJobName
 output MONITORING_DRILL_JOB_NAMES string[] = environment.outputs.monitoringDrillJobNames
+output HEALTH_PROBE_JOB_NAMES string[] = environment.outputs.healthProbeJobNames
 output MONITORING_ALERT_RESOURCE_IDS string[] = flatten(environment.outputs.monitoringAlertResourceIdsByRegion)
 output MONITORING_ACTION_GROUP_RESOURCE_ID string = environment.outputs.monitoringActionGroupResourceId
 output COST_ALERT_RESOURCE_IDS string[] = environment.outputs.costAlertResourceIds

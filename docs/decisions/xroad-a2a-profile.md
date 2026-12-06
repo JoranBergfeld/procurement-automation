@@ -41,8 +41,42 @@ sufficiency.
   legal proof. If the required provider or device cannot support this profile,
   revise it rather than downgrade the controls.
 - Keep the adapter off by default and local-only; all data and identities
-  remain synthetic. The original synthetic gateway remains available and is
-  not relabelled as X-Road.
+  remain synthetic. The original unsigned gateway is restricted to an
+  explicitly enabled synthetic harness and is not relabelled as X-Road.
+
+## Product and fixture boundary (2026-12-06 follow-up)
+
+**Status:** Decision made under delegated coordination for #144, pending owner
+ratification. Product supplier exchanges require the existing signed
+transport. Do not create supplier signatures on the server or silently fall
+back to the unsigned REST gateway.
+
+- Product listeners refuse supplier `/gateway/*`, `/rpc` and `/r1/*`
+  traffic before application routing, including requests carrying mock
+  credentials. They close the connection without an unsigned application
+  response. The human-only message-log, client-route and case audit views remain
+  available under their existing authorisation.
+- The old fixture-only REST protocol and legacy SDK remain on a distinct
+  `HARNESS_PORT` listener, or an explicitly constructed synthetic test
+  harness. Synthetic-only data handling, mock identity mode, non-production
+  startup and the private-deployment access key remain mandatory. A request
+  header cannot enable this mode. Signed-transport requests sent to the wrong
+  listener are refused, not interpreted as fixture requests.
+- Every adapter application response, including RPC errors and a withheld
+  acknowledgement, is signed and recorded before release. If transport
+  validation, parsing, signing or persistence prevents that, close the
+  connection and emit a sanitised operational event; do not send a plain HTTP
+  error, automatic `100 Continue`, or success-shaped fallback.
+- Migrating the synthetic campaign harness and legacy SDK to signing is a
+  follow-up, not part of this change. Real Security Server membership,
+  registration, key custody and the external-supplier run remain
+  [owner/external actions in #192](https://github.com/JoranBergfeld/procurement-automation/issues/192).
+
+The unsigned default REST route and error fallbacks bypassed the signing
+boundary. Isolating fixtures preserves existing synthetic journeys without
+claiming their messages are signed. A connection failure is not evidence of
+acceptance or rejection: reconcile an uncertain business action before a
+retry, using the existing action-id rules.
 
 ## Context and rationale
 

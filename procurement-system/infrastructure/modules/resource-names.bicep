@@ -30,6 +30,7 @@ func environmentResourceNames(environmentName string, locations string[], suffix
     journeyJob: empty(adoption) ? freshResourceName('job-j', environmentName, i == 0 ? 'pri' : 'sby', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-${i == 0 ? 'pri' : 'sby'}-journey'
     campaignJob: empty(adoption) ? freshResourceName('job-c', environmentName, i == 0 ? 'pri' : 'sby', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-${i == 0 ? 'pri' : 'sby'}-tenders'
     monitoringJob: empty(adoption) ? freshResourceName('job-m', environmentName, i == 0 ? 'pri' : 'sby', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-${i == 0 ? 'pri' : 'sby'}-monitor'
+        healthJob: empty(adoption) ? freshResourceName('job-h', environmentName, i == 0 ? 'pri' : 'sby', suffix) : 'job-procurement-${environmentAbbreviation(environmentName)}-${i == 0 ? 'pri' : 'sby'}-health'
   })
   sqlServers: map(range(0, length(locations)), i =>
     empty(adoption) ? freshResourceName('sql', environmentName, i == 0 ? 'pri' : 'sby', suffix) : 'sql-procurement-${environmentAbbreviation(environmentName)}-${i == 0 ? 'pri' : 'sby'}-${i == 0 ? adoption.suffix : adoption.secondarySqlSuffix}')

@@ -28,7 +28,7 @@ async function environment(run, { mode = "geo-secondary", timeoutMs = 5000, hasS
   db.close();
   const datastore = regionalDatastore(await readFile(path), { hasSecondary });
   const store = await openCheckpointWorkspace(datastore.repository, initializeWorkspace);
-  const server = createOfficerServer(store);
+  const server = createOfficerServer(store, undefined, { syntheticHarness: true });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const base = `http://127.0.0.1:${server.address().port}`;

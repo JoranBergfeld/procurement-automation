@@ -5,6 +5,8 @@ import { generateKeyPairSync, randomUUID, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import https from "node:https";
+import http from "node:http";
+import tls from "node:tls";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -51,7 +53,7 @@ function certificates(directory, name) {
   return { key, cert };
 }
 
-async function fixture({ geo = false } = {}) {
+async function fixture({ geo = false, legacyHarness = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "procurement-xroad-"));
   const servers = [];
   let store;
@@ -102,7 +104,14 @@ async function fixture({ geo = false } = {}) {
     const officer = createOfficerServer(store);
     servers.push(officer);
     const officerPort = await listen(officer);
-    const adapter = createXRoadAdapterServer(store, loadXRoadAdapterConfig(configFile, true));
+    let harnessPort;
+    if (legacyHarness) {
+      const harness = createOfficerServer(store, undefined, { auth: { kind: "mock" }, syntheticHarness: true });
+      servers.push(harness);
+      harnessPort = await listen(harness);
+    }
+    const config = loadXRoadAdapterConfig(configFile, true);
+    const adapter = createXRoadAdapterServer(store, config);
     servers.push(adapter);
     const adapterPort = await listen(adapter);
     const standin = https.createServer({
@@ -127,8 +136,8 @@ async function fixture({ geo = false } = {}) {
     const standinPort = await listen(standin);
     let storeClosed = false;
     const info = {
-      directory, configFile, store, datastore, signers, buyer, buyerPublic, supplierCert, serverCert, adapterCert,
-      officerPort, adapterPort, standinPort, adapter,
+      directory, configFile, config, store, datastore, signers, buyer, buyerPublic, supplierCert, serverCert, adapterCert,
+      officerPort, harnessPort, adapterPort, standinPort, adapter,
       async shutdown() {
         await closeWorkspaceServers(store, servers);
         storeClosed = true;
@@ -171,23 +180,29 @@ async function prepareCase(f, id, policy) {
   }
 }
 
-async function tlsRequest(f, body, { direct = false, clientId = clients[0].clientId, cert = f.supplierCert } = {}) {
+async function tlsRequest(f, body, {
+  direct = false, clientId = clients[0].clientId, cert = f.supplierCert,
+  method = "POST", path = direct ? "/rpc" : servicePath, headers = {},
+} = {}) {
   const [key, certificate, ca] = await Promise.all([
     readFile(cert.key), readFile(cert.cert), readFile(direct ? f.adapterCert.cert : f.serverCert.cert),
   ]);
   return new Promise((resolveRequest, reject) => {
     const request = https.request({
-      host: "127.0.0.1", port: direct ? f.adapterPort : f.standinPort, path: direct ? "/rpc" : servicePath,
-      method: "POST", key, cert: certificate, ca,
+      host: "127.0.0.1", port: direct ? f.adapterPort : f.standinPort, path,
+      method, key, cert: certificate, ca,
       headers: { "content-type": "application/jose", "a2a-version": "1.0", "x-road-client": clientId,
-        ...(direct ? { "x-road-service": serviceId } : {}) },
+        ...(direct ? { "x-road-service": serviceId } : {}), ...headers },
     }, (response) => {
       const chunks = [];
       response.on("data", (chunk) => chunks.push(chunk));
-      response.on("end", () => resolveRequest({ status: response.statusCode, body: Buffer.concat(chunks).toString() }));
+      response.on("end", () => resolveRequest({
+        status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks).toString(),
+      }));
       response.on("error", reject);
     });
     request.on("error", reject);
+    request.on("information", () => reject(new Error("Unsigned interim HTTP response")));
     request.end(body);
   });
 }
@@ -214,6 +229,7 @@ function operation(name, arguments_, id = randomUUID(), tender = caseId) {
 async function exchange(f, request, signer = f.signers[0], override = {}) {
   const compact = typeof request === "string" ? request : signedRequest(signer, request, override);
   const response = await tlsRequest(f, compact, { clientId: signer.clientId });
+  assert.equal(response.headers["content-type"], "application/jose");
   const claims = verifyEnvelope(response.body, f.buyer.publicKey);
   checkFreshness(claims);
   assert.equal(claims.requestSha256, sha256(compact));
@@ -225,6 +241,142 @@ async function exchange(f, request, signer = f.signers[0], override = {}) {
 function artifact(response) {
   return response.rpc.result.task.artifacts[0].parts[0].data;
 }
+
+test("adapter transport refusals never emit unsigned application messages", async (t) => {
+  const f = await fixture();
+  try {
+    const body = signedRequest(f.signers[0], rpc("GetExtendedAgentCard", {}));
+    const trusted = { direct: true, cert: f.serverCert };
+    for (const [name, value, options] of [
+      ["unpinned peer", body, { direct: true }],
+      ["wrong method", body, { ...trusted, method: "PUT" }],
+      ["wrong route", body, { ...trusted, path: "/other" }],
+      ["wrong service", body, { ...trusted, headers: { "x-road-service": "EE/GOV/other/service/path" } }],
+      ["wrong version", body, { ...trusted, headers: { "a2a-version": "0.3" } }],
+      ["wrong content type", body, { ...trusted, headers: { "content-type": "application/json" } }],
+      ["ambiguous client", body, { ...trusted, headers: { "x-road-client": [clients[0].clientId, clients[1].clientId] } }],
+      ["oversized body", "x".repeat(64 * 1024 + 1), trusted],
+      ["invalid UTF-8", Buffer.from([0xff]), trusted],
+      ["continue expectation", body, { ...trusted, headers: { expect: "100-continue" } }],
+      ["unsupported expectation", body, { ...trusted, headers: { expect: "other" } }],
+    ]) {
+      await t.test(name, async () => {
+        await assert.rejects(tlsRequest(f, value, options), { code: "ECONNRESET" });
+      });
+    }
+    await t.test("HTTP parser failures", async () => {
+      const [key, cert, ca] = await Promise.all([
+        readFile(f.serverCert.key), readFile(f.serverCert.cert), readFile(f.adapterCert.cert),
+      ]);
+      for (const request of [
+        "NOT HTTP\r\n\r\n",
+        `POST /rpc HTTP/1.1\r\nHost: localhost\r\nX-Too-Large: ${"x".repeat(20 * 1024)}\r\n\r\n`,
+      ]) {
+        const received = await new Promise((resolveBytes, reject) => {
+          const socket = tls.connect({ host: "127.0.0.1", port: f.adapterPort, key, cert, ca });
+          const chunks = [];
+          socket.on("secureConnect", () => socket.end(request));
+          socket.on("data", (chunk) => chunks.push(chunk));
+          socket.on("error", (error) => {
+            if (error.code !== "ECONNRESET") reject(error);
+          });
+          socket.on("close", () => resolveBytes(Buffer.concat(chunks)));
+        });
+        assert.equal(received.length, 0, "parser errors must not send unsigned HTTP payloads");
+      }
+    });
+    await t.test("signer failure", async () => {
+      const key = f.config.signingKey;
+      try {
+        f.config.signingKey = f.buyer.publicKey;
+        await assert.rejects(tlsRequest(f, body, trusted), { code: "ECONNRESET" });
+      } finally {
+        f.config.signingKey = key;
+      }
+    });
+    await t.test("storage failure", async () => {
+      await f.store.run((db) => db.exec("DROP TABLE a2a_signed_messages"));
+      await assert.rejects(tlsRequest(f, body, trusted), { code: "ECONNRESET" });
+    });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("unsigned legacy messages are isolated to the explicitly synthetic harness", async () => {
+  const f = await fixture({ legacyHarness: true });
+  try {
+    await prepareCase(f, caseId, "policy-limits-v3");
+    const login = await fetch(`http://127.0.0.1:${f.harnessPort}/login?identity=${clients[0].agentId}`,
+      { redirect: "manual" });
+    const cookie = login.headers.get("set-cookie").split(";")[0];
+    const member = await fetch(`http://127.0.0.1:${f.harnessPort}/mock/xroad-token?member=${clients[0].organisation}`,
+      { headers: { cookie } });
+    const { token } = await member.json();
+    const headers = { cookie, "x-mock-xroad-token": token, "x-synthetic-harness": "true" };
+    const path = `/gateway/v1/cases/${caseId}`;
+    assert.equal((await fetch(`http://127.0.0.1:${f.harnessPort}${path}`, { headers })).status, 200);
+    for (const [method, target, extra] of [
+      ["GET", path, {}],
+      ["POST", `${path}/offers`, { body: "action_id=unsigned-offer" }],
+      ["HEAD", path, {}],
+      ["GET", "/gateway/v999/unknown", {}],
+      ["POST", "/rpc", { body: "unsigned" }],
+      ["POST", servicePath, { body: "unsigned" }],
+    ]) {
+      await assert.rejects(fetch(`http://127.0.0.1:${f.officerPort}${target}`, { method, headers, ...extra }));
+    }
+    await assert.rejects(new Promise((resolveResponse, reject) => {
+      const request = http.request({
+        host: "127.0.0.1", port: f.officerPort, path, method: "POST", headers: { ...headers, expect: "100-continue" },
+      }, resolveResponse);
+      request.on("information", () => reject(new Error("Unsigned interim HTTP response")));
+      request.on("error", reject);
+      request.end("unsigned");
+    }), { code: "ECONNRESET" });
+    for (const port of [f.officerPort, f.harnessPort]) {
+      for (const target of ["/rpc", servicePath]) {
+        await assert.rejects(fetch(`http://127.0.0.1:${port}${target}`, { method: "POST", body: "unsigned", headers }));
+      }
+      await assert.rejects(fetch(`http://127.0.0.1:${port}/cases`, {
+        method: "POST", body: signedRequest(f.signers[0], rpc("GetExtendedAgentCard", {})),
+        headers: { ...headers, "content-type": "application/jose", "a2a-version": "1.0" },
+      }));
+    }
+    assert.equal((await officer(f, "/cases", "officer-case-001")).status, 200);
+    for (const [target, auditor] of [
+      [`/gateway/message-log/${clients[0].agentId}`, "gateway-log-auditor"],
+      [`/gateway/client-routes/${clients[0].agentId}`, "gateway-route-auditor"],
+      [`/gateway/audit/cases/${caseId}`, "gateway-auditor-001"],
+    ]) {
+      assert.equal((await officer(f, target, auditor)).status, 200, target);
+      assert.equal((await officer(f, target, clients[0].agentId)).status, 403, `${target} remains staff-only`);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the fixture gateway cannot opt into real data, production or Entra identity mode", async () => {
+  const f = await fixture();
+  const dataMode = process.env.DATA_HANDLING_MODE;
+  const nodeEnv = process.env.NODE_ENV;
+  try {
+    process.env.DATA_HANDLING_MODE = "real-data";
+    assert.throws(() => createOfficerServer(f.store, undefined, { syntheticHarness: true }), /synthetic-only/);
+    process.env.DATA_HANDLING_MODE = "synthetic-only";
+    process.env.NODE_ENV = "production";
+    assert.throws(() => createOfficerServer(f.store, undefined, { syntheticHarness: true }), /synthetic-only mock harness/);
+    delete process.env.NODE_ENV;
+    assert.throws(() => createOfficerServer(f.store, undefined, {
+      syntheticHarness: true, auth: { kind: "entra" },
+    }), /synthetic-only mock harness/);
+  } finally {
+    if (dataMode === undefined) delete process.env.DATA_HANDLING_MODE; else process.env.DATA_HANDLING_MODE = dataMode;
+    if (nodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = nodeEnv;
+    await f.cleanup();
+  }
+});
 
 test("signed A2A over an mTLS Security Server stand-in", async (t) => {
   const f = await fixture();
@@ -327,8 +479,8 @@ test("signed A2A over an mTLS Security Server stand-in", async (t) => {
       });
       assert.equal(expired.status, 401);
       assert.equal(expired.rpc.error.message, "expired-or-invalid-time");
-      const direct = await tlsRequest(f, signedRequest(f.signers[0], rpc("GetExtendedAgentCard", {})), { direct: true });
-      assert.equal(direct.status, 403, "a different CA-trusted client certificate is not the pinned Security Server");
+      await assert.rejects(tlsRequest(f, signedRequest(f.signers[0], rpc("GetExtendedAgentCard", {})),
+        { direct: true }), { code: "ECONNRESET" });
       const audit = await (await officer(f, `/audit/a2a/${caseId}`, "auditor-limit-001")).json();
       assert.ok(audit.messages.some((item) => item.direction === "in" && item.verification === "verified"));
       assert.ok(audit.messages.some((item) => item.direction === "in" && item.verification === "replayed-message"));
@@ -336,6 +488,28 @@ test("signed A2A over an mTLS Security Server stand-in", async (t) => {
       assert.ok(audit.messages.some((item) => item.direction === "in" &&
         JSON.parse(Buffer.from(item.signed_message.split(".")[1], "base64url")).rpc.method === "GetTask"));
       assert.equal((await officer(f, `/audit/a2a/${caseId}`, "auditor-limit-002")).status, 403);
+    });
+
+    await t.test("protocol errors are signed and persisted, never a plain fallback", async () => {
+      for (const request of [
+        rpc("UnknownMethod", {}),
+        rpc("GetExtendedAgentCard", { unexpected: true }),
+        rpc("GetTask", { id: randomUUID() }),
+        rpc("SendMessage", { message: {} }),
+        { ...rpc("GetExtendedAgentCard", {}), jsonrpc: "1.0" },
+        operation("unsupported", {}),
+        operation("clarification.ask", { text: "" }),
+        operation("offer.submit", {}),
+      ]) {
+        const response = await exchange(f, request);
+        assert.ok(response.status >= 400);
+        assert.ok(response.rpc.error);
+        const stored = await f.store.run((db) => db.prepare(
+          "SELECT verification, http_status FROM a2a_signed_messages WHERE direction = 'out' AND signed_message = ?",
+        ).get(response.body));
+        assert.equal(stored.verification, "self-verified");
+        assert.equal(stored.http_status, response.status);
+      }
     });
 
     await t.test("task IDs are isolated even when different agents choose the same UUID", async () => {
