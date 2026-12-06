@@ -132,7 +132,9 @@ test("an assessment without the advisory flag or with a score outside the rubric
       const result = await response.json();
       assert.equal(result.reason, "invalid-output");
       assert.match(result.problems.join(";"), problem);
-      assert.equal((await (await request(review)).json()).suppliers[0].selected_review, null);
+      const state = await (await request(review)).json();
+      assert.equal(state.suppliers[0].selected_review, null);
+      assert.deepEqual(state.reviews.map((item) => [item.status, item.ai_advice]), [["failed", null]], "an output that failed closed is not shown as the agent's advice");
     }, reply);
   }
 });

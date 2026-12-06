@@ -28,9 +28,11 @@ const refs = { type: "array", minItems: 1, maxItems: 100, items: text };
 
 export const evaluationAgent: AgentDefinition<EvaluationInput, EvaluationAssessment> = {
   agentId: "evaluation",
-  agentVersion: "evaluation@1.1.0",
+  agentVersion: "evaluation@1.1.1",
   instructions: "Assess only the single current offer against the published specification and price criteria. " +
     "Cite supplied evidence IDs for each finding. Report missing evidence and material uncertainties. " +
+    "List an uncertainty only when it could change the assessment. If you list any uncertainty, the assessment must be \"uncertain\"; " +
+    "an assessment is \"completed\" only when the uncertainties list is empty. " +
     "Do not decide eligibility, exclude a supplier, change criteria, negotiate or award. " +
     "A completed assessment means a review is ready for human inspection, not that the supplier is eligible. " +
     "Also give advice on the published rubric: advisoryEligibility is your advisory view on criterion C1 (eligible, ineligible, or " +

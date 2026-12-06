@@ -142,7 +142,7 @@ officer can perform the existing manual fallback. **Scripted review (no
 inference)** remains available for deterministic scenario tests; it is not an
 AI agent.
 
-Evaluation implements two bounded tasks on the same `evaluation@1.1.0`
+Evaluation implements two bounded tasks on the same `evaluation@1.1.1`
 runtime/version pin: supplier-isolated current-offer assessment, and internal
 comparison rationale over human-assessed eligible offers. An assessment also
 carries an advisory eligibility flag for rubric criterion C1 and an advisory

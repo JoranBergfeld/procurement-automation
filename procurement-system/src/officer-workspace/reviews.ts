@@ -106,7 +106,8 @@ function reviewIsStale(db: DatabaseSync, review: Row): boolean {
 // life, next to and never instead of the officer's own assessment.
 function aiAdvice(db: DatabaseSync, runId: unknown): Row | null {
   if (!runId) return null;
-  const run = db.prepare("SELECT output_json, output_hash FROM agent_runs WHERE run_id = ?").get(String(runId)) as Row | undefined;
+  // Only an output that passed validation is the agent's advice; a run that failed closed has none to show.
+  const run = db.prepare("SELECT output_json, output_hash FROM agent_runs WHERE run_id = ? AND status != 'failed'").get(String(runId)) as Row | undefined;
   const output = run?.output_json ? JSON.parse(String(run.output_json)) as Partial<EvaluationAssessment> : null;
   if (!output) return null;
   return { advisory: true, run_id: String(runId), output_hash: run!.output_hash,

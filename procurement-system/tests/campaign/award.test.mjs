@@ -65,7 +65,7 @@ test("AWARD-002: both modes are blocked by a missing assessment, an unresolved u
     const input = JSON.parse(request.messages[1].content.split("\n").slice(1, -1).join("\n"));
     if (input.comparisonId) return { comparisonId: input.comparisonId, criteriaVersion: input.criteriaVersion, uncertainties: [],
       offers: input.offers.map((offer) => ({ ...offer, rationale: "Follows the officer's recorded score." })) };
-    const conflict = input.evidence.some((item) => /CONFLICT/.test(item.content));
+    const conflict = input.evidence.some((item) => /sixty working days/.test(item.content));
     return { offerVersion: input.offerVersion, criteriaVersion: input.criteriaVersion, assessment: conflict ? "uncertain" : "completed",
       findings: [{ criterion: "specification-and-price", evidenceRefs: input.evidence.map((item) => item.evidenceId),
         rationale: conflict ? "The evidence states a different delivery period than the offer." : "The submitted evidence supports the published specification." }],

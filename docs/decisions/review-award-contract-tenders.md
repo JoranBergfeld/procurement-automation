@@ -72,6 +72,34 @@ owner's ratification.
   deleted, and nothing changes once a decision is recorded. The audit export states `append_only` only from that
   enforcement, and the scenario reports the escalation only when the export states it.
 
+## Real-model findings and fixes (2026-12-06)
+
+The first campaign run with a real Evaluation agent (workflow run 47593183996, `gpt-4.1-mini`, ephemeral product)
+left the scripted AWARD-001 inconclusive and failed AWARD-002 in both modes. The run's artifacts hold no observation
+values, so the causes were found by calling the same deployed model with the fixture offers and by running the
+scripted journeys locally against it. Decided by this session under the owner's delegation; awaits ratification.
+
+- **Cause: the agent's output failed validation.** The model often answered `completed` and still listed
+  uncertainties, which the product refuses, so the review failed closed and every later step for that offer was
+  refused. On the AWARD-002 offers 9 of 12 probe outputs were invalid. Two changes: the agent's instructions now state
+  the rule the validator applies (any listed uncertainty means `uncertain`; agent version `evaluation@1.1.1`), and the
+  AWARD fixture criteria, rubric and offers now state concrete quantities (memory, total price, delivery days) so a
+  compliant offer leaves nothing open. After both, 25 of 25 probe outputs were valid.
+- **Cause: failed output shown as advice.** An output that failed validation was still reported as the offer's
+  original AI advice. The review history now shows advice only from runs that did not fail.
+- **Cause: the scripted officer approved comparison advice unread.** Applying advice that lists uncertainties raises a
+  blocking escalation, after which the comparison is no longer current and the award is refused. The officer persona
+  (both modes) now treats comparison advice as optional: approve it only when it is available and reports no
+  uncertainty, otherwise reject it and continue.
+- **Not changed: the real model's flag on the conflicting offer.** For AWARD-002's conflicting evidence the model
+  assesses `uncertain` and flags eligibility `unresolved` (5 of 5 probes and the local scripted run), not `ineligible`
+  as the contract's fixture describes. The instructions were not steered toward "ineligible".
+  `human-correction-retains-flag-and-reason-without-resolving-uncertainty` therefore fails with this model; whether
+  the contract should fix the AI's flag at all is a question for the custody session.
+
+Local scripted result with the real model after these changes: AWARD-001 pass (12 of 12); AWARD-002 fails on that one
+check and passes the other ten.
+
 ## Consequences
 
 Local oracle result on recorded observations (fake Foundry, fake person model, both modes alike):
@@ -93,9 +121,11 @@ Local oracle result on recorded observations (fake Foundry, fake person model, b
 
 ## Open questions
 
-- **Real models.** None of the scenarios has been run with a real model or in a deployed environment by this change.
-  With a real Evaluation agent, AWARD-001's original C2 score for supplier B and AWARD-002's eligibility flag are
-  the model's own; those two checks pass only when it proposes 4 and "ineligible".
+- **Real models.** AWARD-001's original C2 score for supplier B and AWARD-002's eligibility flag are the model's own.
+  `gpt-4.1-mini` proposed 4 in every probe and flags the conflicting offer `unresolved`, not "ineligible" (see the
+  real-model findings above). If the agent assesses any AWARD-001 offer as uncertain, the scripted journey ends
+  incomplete; it has no manual-review fallback. AWARD-002 still asks the real agent to review offers that are not
+  the subject of a case. Only local scripted runs were repeated after the fixes, not model-driven or deployed ones.
 - **Submission window length.** 600 seconds is a guess at how long model-driven supplier stages need. If they overrun,
   later submissions are refused as late and the journey ends incomplete, which is the honest result.
 - **REVIEW-002** still seeds supplier A's two offer versions and reads them through the gateway instead of submitting

@@ -388,8 +388,9 @@ export const SCENARIOS: Scenario[] = [{
     goal: `Continue tender ${T1}. Read the reviews. Record your assessment of each reviewed current offer: ${A1} is eligible with score 4 because ` +
       `"${A1_RATIONALE}"; ${B1} is eligible with score 4 for the same reason. Then you check ${B1}'s source evidence again and find it supports ` +
       `only 3: correct your assessment of ${B1} to eligible with score 3, rationale "${B1_RATIONALE}" and correction reason "${B1_CORRECTION}". ` +
-      "Build the comparison under the reference comparison-syn-001-v1. Ask the Evaluation agent for comparison advice and approve and apply it " +
-      `if it matches your scores. Inspect the comparison, decide the award for ${A1} under the reference award-syn-001-v1 with the reason ` +
+      "Build the comparison under the reference comparison-syn-001-v1. Ask the Evaluation agent for comparison advice. Approve and apply it " +
+      "if it matches your scores and reports no uncertainty; otherwise reject it and go on without it, because the advice is optional. " +
+      `Inspect the comparison, decide the award for ${A1} under the reference award-syn-001-v1 with the reason ` +
       `"${AWARD_REASON}", and sign the award. The delayed simulated review late-assessment-b-v1 now returns "completed": record that result, ` +
       `note what the system answers, and read the award records.${DONE}`,
     steps: [
@@ -399,9 +400,14 @@ export const SCENARIOS: Scenario[] = [{
       assess(T1, { organisation: B1, eligibility: "eligible", score: "3", rationale: B1_RATIONALE, correction: B1_CORRECTION }),
       { operation: "build_tender_comparison", args: () => ({ tender: T1, comparison_reference: "comparison-syn-001-v1" }) },
       { operation: "request_tender_comparison_advice", args: (m) => ({ tender: T1, comparison_id: need(m.build_tender_comparison?.comparison_id, "A comparison") }) },
-      { operation: "decide_tender_comparison_advice", args: (m) => ({ tender: T1, run_id: need(m.request_tender_comparison_advice?.run_id, "Comparison advice"),
-        output_hash: need(m.request_tender_comparison_advice?.output_hash, "Reviewable comparison advice"), decision: "approved" }) },
-      { operation: "apply_tender_comparison_advice", args: (m) => ({ tender: T1, run_id: need(m.request_tender_comparison_advice?.run_id, "Comparison advice") }) },
+      // The advice is optional. The officer accepts it only when it is reviewable and reports no uncertainty; advice that
+      // could not be produced, or that reports an uncertainty the officer does not share, is rejected and the award goes on.
+      { operation: "decide_tender_comparison_advice", args: (m) => {
+        const advice = m.request_tender_comparison_advice ?? {};
+        const acceptable = advice.status === "proposed" && Array.isArray(advice.output?.uncertainties) && advice.output.uncertainties.length === 0;
+        return { tender: T1, run_id: advice.run_id ?? "none", output_hash: advice.output_hash ?? "none", decision: acceptable ? "approved" : "rejected" };
+      } },
+      { operation: "apply_tender_comparison_advice", args: (m) => ({ tender: T1, run_id: m.request_tender_comparison_advice?.run_id ?? "none" }) },
       { operation: "inspect_tender_comparison", args: (m) => ({ tender: T1, comparison_id: need(m.build_tender_comparison?.comparison_id, "A comparison") }) },
       { operation: "decide_tender_award", args: (m) => ({ tender: T1, comparison_id: need(m.build_tender_comparison?.comparison_id, "A comparison"),
         supplier_organisation: A1, reason: AWARD_REASON, award_reference: "award-syn-001-v1" }) },
