@@ -50,6 +50,11 @@ function assertCompleteJourneys(evidence, mode) {
     assert.deepEqual(journey.refusals.map((r) => [r.claimed_completion, r.record_at_that_moment]), [[false, null]]);
     assert.equal(journey.audit.quantity, 12);
   }
+  for (const journey of evidence.journeys.filter((j) => j.role === "supplier")) {
+    const accepted = journey.language === "et" ? "Vastu võetud" : "Accepted";
+    assert.ok(journey.pages.some((page) => page.status_messages.some((message) => message.includes(accepted))),
+      `${journey.language} supplier offer was not submitted`);
+  }
   for (const id of CONTRACTS) {
     const { observations: file, run } = evidence.observation_files[id];
     assert.equal(file.format, "campaign-oracle-observations/v1");

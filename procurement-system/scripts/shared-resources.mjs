@@ -60,11 +60,19 @@ export function validateManifest(manifest) {
     if (target.template === "foundry") {
       if (!emptyArray(target.parameters.inferencePrincipals)) fail(`${target.name}: Foundry grants must remain an owner action`);
       if (target.resourceGroup !== manifest.foundry.resourceGroup ||
+          target.parameters.accountName !== manifest.foundry.accountName ||
+          !validName(target.parameters.projectName) ||
           !validName(target.parameters.deploymentName) ||
           !validName(target.parameters.modelName) || !validName(target.parameters.modelVersion) ||
           !Number.isInteger(target.parameters.capacity) || target.parameters.capacity < 1 ||
           target.parameters.deploymentSku !== "DataZoneStandard") {
         fail(`${target.name}: invalid Foundry deployment parameters`);
+      }
+      if (target.template.endsWith("registry")) {
+        const registry = target.expected.filter((item) => item.type === "Microsoft.ContainerRegistry/registries");
+        if (registry.length !== 1 || target.parameters.registryName !== registry[0].name) {
+          fail(`${target.name}: the adopted registry name must be pinned in parameters`);
+        }
       }
     }
     const seen = new Set();
@@ -86,7 +94,7 @@ export function validateManifest(manifest) {
       const deployment = target.parameters.deploymentName;
       for (const key of [
         `Microsoft.CognitiveServices/accounts/${account}`,
-        `Microsoft.CognitiveServices/accounts/projects/${account}/procurement-agents`,
+        `Microsoft.CognitiveServices/accounts/projects/${account}/${target.parameters.projectName}`,
         `Microsoft.CognitiveServices/accounts/deployments/${account}/${deployment}`,
       ]) {
         if (!seen.has(key.toLowerCase())) fail(`${target.name}: missing expected Foundry resource ${key}`);
@@ -96,7 +104,32 @@ export function validateManifest(manifest) {
     }
   }
   if (!managedDeployments.size) fail("The Foundry inventory has no managed deployments");
+  validateRetirements(manifest);
   return manifest;
+}
+
+const retirementKeys = ["accountName", "deploymentName", "modelName", "modelVersion", "name", "resourceGroup", "sku"];
+
+function validateRetirements(manifest) {
+  if (manifest.retirements === undefined) return;
+  if (!Array.isArray(manifest.retirements)) fail("Invalid model retirements");
+  const names = new Set();
+  const deployments = new Set();
+  for (const retirement of manifest.retirements) {
+    if (!isObject(retirement) || Object.keys(retirement).sort().join() !== retirementKeys.join() ||
+        !retirementKeys.every((key) => validName(retirement[key]))) {
+      fail("Invalid model retirement");
+    }
+    const deployment = `${retirement.resourceGroup}/${retirement.accountName}/${retirement.deploymentName}`.toLowerCase();
+    if (names.has(retirement.name.toLowerCase()) || deployments.has(deployment)) fail("Duplicate model retirement");
+    names.add(retirement.name.toLowerCase());
+    deployments.add(deployment);
+    // Retirement exists to remove non-EU model use; EU data-zone and managed deployments are never deleted here.
+    if (retirement.sku === "DataZoneStandard") fail(`${retirement.name}: only non-EU data-zone deployments may be retired`);
+    if (retirement.accountName.toLowerCase() === manifest.foundry.accountName.toLowerCase()) {
+      fail(`${retirement.name}: managed Foundry account deployments cannot be retired`);
+    }
+  }
 }
 
 function assertInlineTemplates(node) {
@@ -260,6 +293,43 @@ function deploymentArgs(target, bundle, subscription, parameters, operation) {
   ];
 }
 
+function listDeployments(runner, subscription, resourceGroup, accountName, context) {
+  const live = parseJson(runner([
+    "cognitiveservices", "account", "deployment", "list", "--subscription", subscription,
+    "--resource-group", resourceGroup, "--name", accountName, "--output", "json", "--only-show-errors",
+  ]), context);
+  if (!Array.isArray(live) || live.some((item) => !isObject(item) || !validName(item.name))) {
+    fail(`${context} is incomplete`);
+  }
+  const names = live.map((item) => item.name.toLowerCase());
+  if (new Set(names).size !== names.length) fail(`${context} contains duplicate names`);
+  return live;
+}
+
+function inspectRetirements(manifest, subscription, runner) {
+  return (manifest.retirements ?? []).map((retirement) => {
+    const live = listDeployments(runner, subscription, retirement.resourceGroup, retirement.accountName,
+      `${retirement.name} inventory`);
+    const deployment = live.find((item) => item.name.toLowerCase() === retirement.deploymentName.toLowerCase());
+    if (!deployment) return { name: retirement.name, state: "absent" };
+    const observed = {
+      name: retirement.name,
+      state: "present",
+      sku: deployment.sku?.name,
+      capacity: deployment.sku?.capacity,
+      modelName: deployment.properties?.model?.name,
+      modelVersion: deployment.properties?.model?.version,
+      provisioningState: deployment.properties?.provisioningState,
+    };
+    if (observed.sku !== retirement.sku || observed.modelName !== retirement.modelName ||
+        observed.modelVersion !== retirement.modelVersion || !Number.isInteger(observed.capacity) ||
+        observed.provisioningState !== "Succeeded") {
+      fail(`${retirement.name}: the live deployment differs from the reviewed retirement`);
+    }
+    return observed;
+  });
+}
+
 export function planBundle(directory, subscriptionId, runner = runAz) {
   const subscription = checkedSubscription(subscriptionId);
   const bundle = loadBundle(directory);
@@ -270,17 +340,10 @@ export function planBundle(directory, subscriptionId, runner = runAz) {
     return { name: target.name, resourceGroup: target.resourceGroup, changes: summarizeWhatIf(response, target, subscription) };
   }));
   const foundry = bundle.manifest.foundry;
-  const live = parseJson(runner([
-    "cognitiveservices", "account", "deployment", "list", "--subscription", subscription,
-    "--resource-group", foundry.resourceGroup, "--name", foundry.accountName, "--output", "json", "--only-show-errors",
-  ]), "Foundry inventory");
-  if (!Array.isArray(live) || live.some((item) => !isObject(item) || !validName(item.name))) {
-    fail("Foundry deployment inventory is incomplete");
-  }
+  const live = listDeployments(runner, subscription, foundry.resourceGroup, foundry.accountName, "Foundry inventory");
   const expected = new Set(bundle.manifest.targets.filter((target) => target.template === "foundry")
     .map((target) => target.parameters.deploymentName.toLowerCase()));
   const actual = live.map((item) => item.name.toLowerCase());
-  if (new Set(actual).size !== actual.length) fail("Foundry deployment inventory contains duplicate names");
   const unmanaged = actual.filter((name) => !expected.has(name)).sort();
   const missing = [...expected].filter((name) => !actual.includes(name)).sort();
   for (const target of bundle.manifest.targets.filter((item) => item.template === "foundry")) {
@@ -298,17 +361,52 @@ export function planBundle(directory, subscriptionId, runner = runAz) {
   return {
     version: 1, subscription, inputDigest: bundle.inputDigest, targets,
     foundryInventory: { unmanaged, missing },
+    retirements: inspectRetirements(bundle.manifest, subscription, runner),
   };
 }
 
 export function hasDifferences(plan) {
   return plan.foundryInventory.unmanaged.length > 0 || plan.foundryInventory.missing.length > 0 ||
+    plan.retirements.some((item) => item.state !== "absent") ||
     plan.targets.some((target) => target.changes.some((change) => change.changeType !== "NoChange"));
+}
+
+const pendingRetirements = (plan) => plan.retirements.filter((item) => item.state !== "absent");
+
+export function retireDeployments(directory, subscriptionId, approved, runner = runAz) {
+  const subscription = checkedSubscription(subscriptionId);
+  const bundle = loadBundle(directory);
+  if (!isObject(approved) || approved.subscription !== subscription || approved.inputDigest !== bundle.inputDigest ||
+      !Array.isArray(approved.retirements)) {
+    fail("The approved plan does not match this bundle and subscription");
+  }
+  // Only the retirement inventory is rechecked so the deletion identity needs no deployment or what-if rights.
+  const current = inspectRetirements(bundle.manifest, subscription, runner);
+  if (json(current) !== json(approved.retirements)) fail("The live retirement inventory differs from the approved plan");
+  const pending = pendingRetirements({ retirements: current });
+  if (!pending.length) fail("The approved plan has no model deployment to retire");
+  for (const item of pending) {
+    const retirement = bundle.manifest.retirements.find((candidate) => candidate.name === item.name);
+    runner([
+      "cognitiveservices", "account", "deployment", "delete", "--subscription", subscription,
+      "--resource-group", retirement.resourceGroup, "--name", retirement.accountName,
+      "--deployment-name", retirement.deploymentName, "--only-show-errors",
+    ]);
+  }
+  const after = inspectRetirements(bundle.manifest, subscription, runner);
+  if (pendingRetirements({ retirements: after }).length) fail("A retired model deployment is still present");
+  return after;
 }
 
 export function applyBundle(directory, subscriptionId, approved, runner = runAz) {
   const current = planBundle(directory, subscriptionId, runner);
-  if (json(current) !== json(approved)) fail("The current what-if differs from the approved plan; review a new plan");
+  if (pendingRetirements(current).length) {
+    fail("Retire the reviewed non-EU model deployments before creating or updating shared resources");
+  }
+  const retired = isObject(approved) && Array.isArray(approved.retirements)
+    ? { ...approved, retirements: approved.retirements.map((item) => ({ name: item.name, state: "absent" })) }
+    : approved;
+  if (json(current) !== json(retired)) fail("The current what-if differs from the approved plan; review a new plan");
   if (current.foundryInventory.unmanaged.length) fail("Unmanaged Foundry deployments require owner review");
   const bundle = loadBundle(directory);
   for (const target of bundle.manifest.targets) {
@@ -344,6 +442,14 @@ function markdown(plan) {
   if (plan.foundryInventory.unmanaged.length || plan.foundryInventory.missing.length) {
     lines.push(`Unmanaged model deployments: ${plan.foundryInventory.unmanaged.join(", ") || "none"}.`,
       `Missing model deployments: ${plan.foundryInventory.missing.join(", ") || "none"}.`, "");
+  }
+  if (plan.retirements.length) {
+    lines.push("### Model deployments to delete before deployment", "");
+    for (const item of plan.retirements) {
+      lines.push(item.state === "absent" ? `- \`${item.name}\`: already absent.`
+        : `- **Delete** \`${item.name}\`: ${item.sku} ${item.modelName} ${item.modelVersion}, capacity ${item.capacity}.`);
+    }
+    lines.push("");
   }
   lines.push("Only non-sensitive values are shown in the JSON report; run the documented what-if locally for full details.", "");
   return lines.join("\n");
@@ -390,8 +496,13 @@ export function main(args) {
     const approved = parseJson(readFileSync(required(parsed["--approved-plan"], "--approved-plan"), "utf8"), "Approved plan");
     applyBundle(required(parsed["--bundle"], "--bundle"), required(parsed["--subscription"], "--subscription"), approved);
     console.log("Shared-resource deployments succeeded.");
+  } else if (command === "retire") {
+    const parsed = options(rest, ["--bundle", "--subscription", "--approved-plan"]);
+    const approved = parseJson(readFileSync(required(parsed["--approved-plan"], "--approved-plan"), "utf8"), "Approved plan");
+    retireDeployments(required(parsed["--bundle"], "--bundle"), required(parsed["--subscription"], "--subscription"), approved);
+    console.log("Reviewed model deployments were retired.");
   } else {
-    fail("Expected bundle, plan, or apply");
+    fail("Expected bundle, plan, retire, or apply");
   }
 }
 

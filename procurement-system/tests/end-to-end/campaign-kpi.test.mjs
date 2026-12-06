@@ -15,6 +15,8 @@ test("comparison arms use recorded case assignments rather than manifest flags, 
     const reference = `ARM-${arm.toUpperCase()}-SYNTHETIC`;
     const image = workspaceImage(directory, `${arm}.sqlite`, (w) => {
       w.needCase(reference, "2026-12-01T08:00:00.000Z");
+      w.caseContext(reference, "2026-12-01T08:00:00.000Z",
+        { procedure: "open-procedure", buyerType: "local-authority", competitive: true });
       if (arm !== "unknown") w.sql("INSERT INTO case_agent_assignments VALUES (?, ?, 'manual-non-randomised', 'Synthetic comparison', 'officer-case-001', ?)",
         reference, arm, "2026-12-01T08:00:00.000Z");
       if (arm === "off") {
@@ -22,24 +24,24 @@ test("comparison arms use recorded case assignments rather than manifest flags, 
         w.effortComplete(reference, "buyer", "2026-12-01T09:00:00.000Z");
       }
     });
-    return { case: reference, workspace: arm, mode: "scripted", workflow: "open", unit: "procedure",
+    return { case: reference, workspace: arm, mode: "scripted", workflow: "wrong-manifest-workflow", unit: "procedure",
       agentAssisted: arm === "off", fixtures: { needCase: reference, limitsTender: null, reviewTender: null }, ...image };
   });
   const manifestPath = join(directory, "manifest.json");
   writeFileSync(manifestPath, JSON.stringify({ campaign: "TEST", synthetic: true, exportedAt: "2026-12-04T00:00:00Z", units }));
   const report = campaignKpis(loadCampaign(manifestPath));
-  assert.equal(report.agentArms.scripted.off.workflows.open.units, 1);
-  assert.equal(report.agentArms.scripted.off.workflows.open.buyer.totalHours, 2);
-  assert.equal(report.agentArms.scripted.off.workflows.open.buyer.coverage, 1);
-  assert.equal(report.agentArms.scripted.assisted.workflows.open.units, 1);
-  assert.equal(report.agentArms.scripted.assisted.workflows.open.buyer.coverage, 0);
+  assert.equal(report.agentArms.scripted.off.workflows["open-procedure"].units, 1);
+  assert.equal(report.agentArms.scripted.off.workflows["open-procedure"].buyer.totalHours, 2);
+  assert.equal(report.agentArms.scripted.off.workflows["open-procedure"].buyer.coverage, 1);
+  assert.equal(report.agentArms.scripted.assisted.workflows["open-procedure"].units, 1);
+  assert.equal(report.agentArms.scripted.assisted.workflows["open-procedure"].buyer.coverage, 0);
   assert.deepEqual(report.agentArmUnclassified.map((unit) => unit.id), ["unknown"]);
   const out = join(directory, "report");
   const script = fileURLToPath(new URL("../../scripts/campaign-report.mjs", import.meta.url));
   const result = spawnSync(process.execPath, [script, `--manifest=${manifestPath}`, `--out=${out}`], { encoding: "utf8", timeout: 60_000 });
   assert.equal(result.status, 0, result.stderr);
   const summary = readFileSync(join(out, "summary.md"), "utf8");
-  assert.match(summary, /scripted \| off \| open \| 1 \| 1\/1 \| 2 \+ 0/);
+  assert.match(summary, /scripted \| off \| open-procedure \| 1 \| 1\/1 \| 2 \+ 0/);
   assert.match(summary, /unknown \| scripted \| A linked case has no recorded agent assignment/);
 });
 

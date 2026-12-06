@@ -10,6 +10,7 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { environmentAdoption, environmentResourceGroup } from "../../scripts/environment-resources.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const registryId = process.env.PROCUREMENT_REGISTRY_RESOURCE_ID ?? "";
@@ -19,6 +20,7 @@ const az = process.platform === "win32" ? "az.cmd" : "az";
 const run = promisify(execFile);
 
 const loginServer = `${registryId.split("/").pop()}.azurecr.io`;
+const subscriptionId = registryId.split("/")[2];
 const imageReference = `${loginServer}/procurement@sha256:${"a".repeat(64)}`;
 const placeholderKey = "whatif-placeholder-".padEnd(40, "k");
 const identity = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-whatif/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-whatif";
@@ -27,7 +29,30 @@ const principal = "00000000-0000-0000-0000-000000000001";
 const environments = [
   { name: "test", abbreviation: "tst", locations: ["swedencentral"] },
   { name: "qualification", abbreviation: "qual", locations: ["swedencentral", "francecentral"] },
+  { name: "prod-sim", abbreviation: "psim", locations: ["swedencentral", "francecentral"] },
 ];
+
+// environment.bicep always passes the selected SQL names to datastore.bicep. Nested validation does not reach that module, and a
+// single-region list once made the inactive secondary database resolve to the primary's ID (promotion run 47649629079).
+const datastoreNameSets = (environment) => {
+  const adoption = environmentAdoption(environment.name, subscriptionId);
+  const regions = environment.locations.map((_, i) => (i === 0 ? "pri" : "sby"));
+  return [
+    ...(adoption ? [{ label: "adopted", servers: regions.map((region, i) => `sql-procurement-${environment.abbreviation}-${region}-${i === 0 ? adoption.suffix : adoption.secondarySqlSuffix}`),
+      failoverGroup: `sql-procurement-${environment.abbreviation}-fog` }] : []),
+    { label: "fresh", servers: regions.map((region) => `sql-procurement-${environment.abbreviation}-${region}-wxyz`), failoverGroup: `sql-procurement-${environment.abbreviation}-fog-wxyz` },
+  ];
+};
+
+const datastoreParameters = (environment, names) => {
+  const group = `/subscriptions/${subscriptionId}/resourceGroups/${environmentResourceGroup(environment.name, subscriptionId)}`;
+  const networks = environment.locations.map((location) => `${group}/providers/Microsoft.Network/virtualNetworks/vnet-procurement-${environment.abbreviation}-${location}`);
+  return {
+    locations: environment.locations, namePrefix: `sql-procurement-${environment.abbreviation}`, serverNameOverrides: names.servers,
+    failoverGroupNameOverride: names.failoverGroup, privateEndpointSubnetIds: networks.map((network) => `${network}/subnets/data`),
+    virtualNetworkIds: networks, administratorPrincipalId: principal, tags: {},
+  };
+};
 
 const mainParameters = (environment) => ({
   environmentName: environment.name, imageReference, agentVersion: "whatif", containerRegistryResourceId: registryId,
@@ -44,6 +69,7 @@ const environmentParameters = (environment) => ({
     campaignDeployment: "whatif-actors", campaignModelName: "whatif", campaignModelVersion: "whatif" },
   evidenceRegistryLoginServer: loginServer, monitoringOwnerEmail: "monitoring-example@example.invalid", monitoringActionGroupId: "",
   syntheticAccessKey: placeholderKey,
+  namingAdoption: environmentAdoption(environment.name, subscriptionId) ?? {},
   auth: { mode: "mock", clientId: "", publicBaseUrl: "", bootstrapPlatformAdminOid: "", privilegedMfa: "require-amr" }, tags: {},
 });
 
@@ -54,7 +80,7 @@ async function deploymentCheck(command, directory, environment, file, parameters
     parameters: Object.fromEntries(Object.entries(parameters).map(([key, value]) => [key, { value }])),
   }));
   try {
-    const { stdout } = await run(az, ["deployment", "group", command, "--resource-group", `rg-procurement-${environment.name}-synthetic`,
+    const { stdout } = await run(az, ["deployment", "group", command, "--resource-group", environmentResourceGroup(environment.name, subscriptionId),
       "--template-file", resolve(root, "infrastructure", file), "--parameters", `@${parameterFile}`, ...(command === "what-if" ? ["--no-pretty-print"] : []), "--output", "json"],
     { shell: process.platform === "win32", maxBuffer: 256 * 1024 * 1024 });
     return JSON.parse(stdout);
@@ -82,4 +108,16 @@ for (const environment of environments) {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  for (const names of datastoreNameSets(environment)) {
+    test(`the ${environment.name} datastore validates with ${names.label} SQL names`, { skip, timeout: 600_000 }, async () => {
+      const directory = await mkdtemp(join(tmpdir(), "procurement-datastore-"));
+      try {
+        const result = await deploymentCheck("validate", directory, environment, "modules/datastore.bicep", datastoreParameters(environment, names));
+        assert.equal(result.properties.provisioningState, "Succeeded", JSON.stringify(result.error));
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
+  }
 }

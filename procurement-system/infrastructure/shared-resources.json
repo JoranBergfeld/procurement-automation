@@ -4,12 +4,24 @@
     "resourceGroup": "rg-procurement-foundry-synthetic",
     "accountName": "aif-procurement-syn-sgr7pk"
   },
+  "retirements": [
+    {
+      "name": "legacy-global-persona",
+      "resourceGroup": "rg-procurement-model-synthetic",
+      "accountName": "aoai-procmatch-mtzvs",
+      "deploymentName": "gpt-41-mini",
+      "sku": "GlobalStandard",
+      "modelName": "gpt-4.1-mini",
+      "modelVersion": "2025-04-14"
+    }
+  ],
   "targets": [
     {
       "name": "shared-registry",
       "resourceGroup": "rg-procurement-shared-synthetic",
       "template": "shared-registry",
       "parameters": {
+        "registryName": "crprocurementsyndc66ej",
         "pullDelegatePrincipalIds": []
       },
       "expected": [
@@ -25,6 +37,7 @@
       "resourceGroup": "rg-procurement-evidence-synthetic",
       "template": "evidence-registry",
       "parameters": {
+        "registryName": "crprocevidysek22kr",
         "environments": []
       },
       "expected": [
@@ -40,6 +53,8 @@
       "resourceGroup": "rg-procurement-foundry-synthetic",
       "template": "foundry",
       "parameters": {
+        "accountName": "aif-procurement-syn-sgr7pk",
+        "projectName": "procurement-agents",
         "modelName": "gpt-4.1-mini",
         "modelVersion": "2025-04-14",
         "deploymentName": "gpt-4.1-mini",
@@ -70,6 +85,8 @@
       "resourceGroup": "rg-procurement-foundry-synthetic",
       "template": "foundry",
       "parameters": {
+        "accountName": "aif-procurement-syn-sgr7pk",
+        "projectName": "procurement-agents",
         "modelName": "gpt-4.1-mini",
         "modelVersion": "2025-04-14",
         "deploymentName": "campaign-actors-gpt-4-1-mini",
@@ -100,6 +117,8 @@
       "resourceGroup": "rg-procurement-foundry-synthetic",
       "template": "foundry",
       "parameters": {
+        "accountName": "aif-procurement-syn-sgr7pk",
+        "projectName": "procurement-agents",
         "modelName": "gpt-4.1-mini",
         "modelVersion": "2025-04-14",
         "deploymentName": "journey-persona-gpt-4-1-mini",
@@ -130,6 +149,8 @@
       "resourceGroup": "rg-procurement-foundry-synthetic",
       "template": "foundry",
       "parameters": {
+        "accountName": "aif-procurement-syn-sgr7pk",
+        "projectName": "procurement-agents",
         "modelName": "gpt-6.1-sol",
         "modelVersion": "2026-09-29",
         "deploymentName": "oracle-judge-gpt-6-1-sol",

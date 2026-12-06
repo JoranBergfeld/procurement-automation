@@ -187,6 +187,10 @@ export async function handleAccess(db: DatabaseSync, req: IncomingMessage, res: 
       ${["view-case", "view-timeline", "edit-case", "approve-case", "sign-case", "submit-offer", "reviewer", "award-approver"].map((item) => `<option>${item}</option>`).join("")}</select></label>`;
     response(res, 200, `<!doctype html><html lang="en"><title>Organisation access</title><h1>Organisation access — ${organisation}</h1>
       <p>Fictional identities only; not a legal representation check.</p>
+      <h2>Organisation SME status</h2><p>Self-declared, not a business-register determination.</p>
+      <form method="post" action="/supplier/organisation/sme"><input type="hidden" name="return_to" value="access">
+      <label>SME status <select name="status" required><option value="">Choose a status</option><option value="yes">Yes</option>
+      <option value="no">No</option><option value="unknown">Unknown</option></select></label><button>Save SME declaration</button></form>
       <h2>People</h2><ul>${members.map((entry) => `<li>${escape(entry.identity)} (${escape(entry.kind)})</li>`).join("")}</ul>
       <form method="post" action="/access/people"><input type="hidden" name="organisation" value="${organisation}">
       <label>Fictional identity <input name="subject" required></label><label>Type <select name="kind">

@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  applyBundle, buildBundle, hasDifferences, planBundle, summarizeWhatIf, validateManifest,
+  applyBundle, buildBundle, hasDifferences, planBundle, retireDeployments, summarizeWhatIf, validateManifest,
 } from "../../scripts/shared-resources.mjs";
 
 const subscription = "00000000-0000-0000-0000-000000000000";
@@ -32,10 +32,26 @@ function fixture(t, input = manifest) {
   return { directory, bundle };
 }
 
-function azure({ mutate = () => {}, unmanaged = [], missing = [], failedCreate } = {}) {
+const legacyDeployment = {
+  name: "gpt-41-mini",
+  sku: { name: "GlobalStandard", capacity: 30 },
+  properties: { model: { name: "gpt-4.1-mini", version: "2025-04-14" }, provisioningState: "Succeeded" },
+};
+
+function azure({ mutate = () => {}, unmanaged = [], missing = [], failedCreate, legacy = [] } = {}) {
   const calls = [];
+  const legacyAccount = manifest.retirements[0].accountName;
+  let legacyDeployments = clone(legacy);
   const runner = (args) => {
     calls.push([...args]);
+    if (args[0] === "cognitiveservices" && args[args.indexOf("--name") + 1] === legacyAccount) {
+      if (args[3] === "delete") {
+        const name = args[args.indexOf("--deployment-name") + 1];
+        legacyDeployments = legacyDeployments.filter((item) => item.name !== name);
+        return "";
+      }
+      return JSON.stringify(legacyDeployments);
+    }
     if (args[0] === "cognitiveservices") {
       return JSON.stringify([
         ...manifest.targets.filter((target) => target.template === "foundry")
@@ -219,4 +235,68 @@ test("a failed Azure deployment stops subsequent targets", (t) => {
   assert.throws(() => applyBundle(bundle, subscription, plan, runner), /evidence-registry.*did not report Succeeded/);
   assert.deepEqual(calls.filter((args) => args[2] === "create").map((args) => args[args.indexOf("--name") + 1]),
     ["shared-shared-registry", "shared-evidence-registry"]);
+});
+
+test("a present non-EU deployment blocks creation until the gated retirement deletes exactly it", (t) => {
+  const { bundle } = fixture(t);
+  const { calls, runner } = azure({ legacy: [legacyDeployment, { ...clone(legacyDeployment), name: "other-model" }] });
+  const plan = planBundle(bundle, subscription, runner);
+  assert.deepEqual(plan.retirements, [{
+    name: "legacy-global-persona", state: "present", sku: "GlobalStandard", capacity: 30,
+    modelName: "gpt-4.1-mini", modelVersion: "2025-04-14", provisioningState: "Succeeded",
+  }]);
+  assert.equal(hasDifferences(plan), true);
+  assert.throws(() => applyBundle(bundle, subscription, plan, runner), /Retire the reviewed non-EU model deployments/);
+  assert.ok(!calls.some((args) => args.includes("create") || args.includes("delete")));
+
+  calls.length = 0;
+  retireDeployments(bundle, subscription, plan, runner);
+  assert.ok(calls.every((args) => args[0] === "cognitiveservices"), "deletion needs no deployment or what-if rights");
+  const deletions = calls.filter((args) => args[3] === "delete");
+  assert.equal(deletions.length, 1);
+  assert.deepEqual(deletions[0].slice(deletions[0].indexOf("--resource-group")),
+    ["--resource-group", "rg-procurement-model-synthetic", "--name", "aoai-procmatch-mtzvs",
+      "--deployment-name", "gpt-41-mini", "--only-show-errors"]);
+
+  calls.length = 0;
+  applyBundle(bundle, subscription, plan, runner);
+  assert.equal(calls.filter((args) => args[2] === "create").length, manifest.targets.length);
+  assert.ok(!calls.some((args) => args.includes("delete")));
+});
+
+test("retirement refuses a changed deployment, bundle or plan before any deletion", (t) => {
+  const { bundle } = fixture(t);
+  const plan = planBundle(bundle, subscription, azure({ legacy: [legacyDeployment] }).runner);
+  const resized = clone(legacyDeployment);
+  resized.sku.capacity = 60;
+  const changed = azure({ legacy: [resized] });
+  assert.throws(() => retireDeployments(bundle, subscription, plan, changed.runner), /differs from the approved plan/);
+  for (const sku of ["DataZoneStandard", "Standard"]) {
+    const unexpected = clone(legacyDeployment);
+    unexpected.sku.name = sku;
+    assert.throws(() => planBundle(bundle, subscription, azure({ legacy: [unexpected] }).runner), /differs from the reviewed retirement/);
+  }
+  const absent = azure();
+  assert.throws(() => retireDeployments(bundle, subscription, plan, absent.runner), /differs from the approved plan/);
+  const noop = planBundle(bundle, subscription, absent.runner);
+  assert.throws(() => retireDeployments(bundle, subscription, noop, absent.runner), /no model deployment to retire/);
+  const otherBundle = azure({ legacy: [legacyDeployment] });
+  assert.throws(() => retireDeployments(bundle, subscription, { ...plan, inputDigest: "0".repeat(64) }, otherBundle.runner),
+    /does not match this bundle/);
+  for (const runner of [changed, absent, otherBundle]) assert.ok(!runner.calls.some((args) => args.includes("delete")));
+});
+
+test("only non-EU deployments outside the managed Foundry account can be retired", () => {
+  const eu = clone(manifest);
+  eu.retirements[0].sku = "DataZoneStandard";
+  assert.throws(() => validateManifest(eu), /only non-EU/);
+  const managed = clone(manifest);
+  managed.retirements[0].accountName = manifest.foundry.accountName;
+  assert.throws(() => validateManifest(managed), /managed Foundry account/);
+  const extra = clone(manifest);
+  extra.retirements[0].force = "true";
+  assert.throws(() => validateManifest(extra), /Invalid model retirement/);
+  const duplicate = clone(manifest);
+  duplicate.retirements.push({ ...clone(manifest.retirements[0]), name: "again" });
+  assert.throws(() => validateManifest(duplicate), /Duplicate model retirement/);
 });

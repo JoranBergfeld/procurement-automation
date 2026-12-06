@@ -14,6 +14,9 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 
 ## Current records
 
+- [Product measurement context and SME declarations](product-measurement-context.md) - conditional self-declaration, case mapping and register-source assumptions require validation.
+- [Resource naming migration](resource-naming-migration.md) - conditional; fresh-name availability, adopted topology and shared Foundry endpoint derivation require owner validation before a new scope or cutover.
+- [Review-application register](review-application-register.md) - conditional coverage, evidence matching, outcome denominator and campaign case-mapping assumptions.
 - [Agents-off comparison](agents-off-comparison.md) - conditional case binding, contamination controls and matching remain unverified.
 - [Regional health model](regional-health-model.md) - conditional thresholds, flow dependencies and interim human routing require validation.
 - [Programme cost instrumentation](programme-costs.md) - conditional; allocation fairness, inference capture, billing tags and complete cohorts require validation.
@@ -29,13 +32,14 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 - [Public-data no-agent baseline](public-data-no-agent-baseline.md) - conditional matching bands, quarter and post-reform publication proxy; comparability remains unverified.
 - [Successor platform sequencing](successor-platform-sequencing.md) - conditional sequencing premises; real-use approval and benefits remain unverified.
 - [Campaign measurement](campaign-measurement.md)
+- [Observed-effort monitoring](observed-effort-monitoring.md) - capture defaults off; synthetic active time is a limited signal and real-user use remains unapproved.
 - [Fabric KPI reporting](fabric-kpi-reporting.md)
 - [eForms notice validation](eforms-notice-validation.md)
 - [Foundry inference](foundry-inference.md) - conditional data boundary, served model and separate deployment quota assumptions.
 - [Shared synthetic resource deployment](shared-resource-deployment.md)
 - [KPI measurement evidence](kpi-measurement-evidence.md)
 - [Officer-side contract scenarios](officer-side-contract-scenarios.md)
-- [Negotiation policy](negotiation-policy.md)
+- [Negotiation policy](negotiation-policy.md) - conditional, unreviewed assumptions behind the live #142 rules, recorded context, conservative periods, disclosure and fail-closed legacy migration.
 - [Offer geo-confirmation](offer-geo-confirmation.md)
 - [Regional recovery exercise](regional-recovery-exercise.md)
 - [Procedure bands and negotiation share](procedure-bands-and-negotiation-share.md)

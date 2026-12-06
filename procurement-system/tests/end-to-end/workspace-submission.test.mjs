@@ -102,6 +102,44 @@ test("a supplier signs then submits the exact displayed version from the visible
   }
 });
 
+test("the supplier portal records an organisation declaration and reconfirms it for the submitted offer", async () => {
+  const p = await portal();
+  try {
+    const { supplier } = await prepare(p);
+    const profile = await p.page("/workspace/supplier", supplier, "en");
+    assert.match(profile, /Organisation SME status/);
+    assert.match(profile, /self-declared.*not a register determination/i);
+    const declared = await p.press(profile, "Save SME declaration", supplier, "en", (values) => {
+      values.set("status", "yes"); return values;
+    });
+    assert.equal(declared.status, 303);
+    assert.equal((await (await p.request("/supplier/organisation/sme", supplier)).json()).status, "yes");
+
+    const path = "/workspace/supplier/SYN-LIMIT-001/offer-A-match-v1";
+    const signed = (await p.press(await p.page(path, supplier, "en"), "Simulate signing this version", supplier, "en")).html;
+    assert.match(signed, /Reconfirm SME status for this offer/);
+    assert.match(signed, /name="sme_status" required/);
+    const submitted = await p.press(signed, "Submit offer", supplier, "en", (values) => {
+      values.set("sme_status", "unknown"); return values;
+    });
+    assert.equal(submitted.status, 303);
+    assert.match(submitted.html, /Accepted/);
+    assert.match(submitted.html, /Supplier effort self-report/);
+    const actionId = new URL(submitted.location, "http://example.test").searchParams.get("action");
+    const evidence = await (await p.request(`/supplier/cases/SYN-LIMIT-001/sme?action_id=${actionId}`, supplier)).json();
+    assert.deepEqual([evidence.status, evidence.actionId, evidence.provenance.method], ["unknown", actionId, "response-reconfirmation"]);
+    assert.equal((await (await p.request("/supplier/organisation/sme", supplier)).json()).status, "yes");
+
+    const changedReplay = await p.press(signed, "Submit offer", supplier, "en", (values) => {
+      values.set("sme_status", "yes"); return values;
+    });
+    assert.equal(changedReplay.status, 409);
+    assert.equal((await (await p.request(`/supplier/cases/SYN-LIMIT-001/sme?action_id=${actionId}`, supplier)).json()).status, "unknown");
+  } finally {
+    await p.stop();
+  }
+});
+
 test("mismatched, unevidenced, stale or unauthorised portal submissions never replace the accepted offer", async () => {
   const p = await portal();
   try {

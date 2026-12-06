@@ -65,7 +65,7 @@ How to read them:
 - **Every procurement class.** No real workflow class was measured, so below-threshold purchases, simple procurements, procedures above the EU threshold, framework call-offs and DPS call-offs all stay unquantified. No national extrapolation is performed.
 - **Supplier impacts** beyond synthetic declared hours, reported separately from any government return.
 - **Cash savings, attribution, payback, five-year NPV and ROI.** Each is unknown. The campaign has no no-agent comparator run, no budget record and only partial costs. The 4% real discount rate and five-year horizon remain provisional.
-- **Disputes and SME participation.** The workspace has no dispute register, and SME status is a campaign-declared label.
+- **Disputes and SME participation.** In this deployed campaign the workspace had no dispute register, and SME status was a campaign-declared label. Later [synthetic product instrumentation](product-measurement-context.md) does not retroactively change these figures or establish real participation.
 
 The 20%, 35% and 50% effort changes and the 3-, 5- and 7-year adoption paths remain unweighted illustrations. No evidence supports replacing them. Forecast purchase-price savings and joint procurement stay excluded.
 

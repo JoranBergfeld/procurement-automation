@@ -16,13 +16,16 @@ import { initRequirements } from "../officer-workspace/requirements.ts";
 import { initGatewayClients } from "../officer-workspace/gateway-clients.ts";
 import { initNegotiation } from "../officer-workspace/negotiation.ts";
 import { initEvidenceDelivery } from "../officer-workspace/evidence-delivery.ts";
+import { initReviewApplications } from "../officer-workspace/review-applications.ts";
 import { initEffort } from "../officer-workspace/effort.ts";
 import { initTenderWorkspaces } from "./tender-workspaces.ts";
 import { initRecoverySimulation } from "../officer-workspace/recovery-simulation.ts";
 import { initGatewayLog } from "../officer-workspace/gateway-log.ts";
 import { initAuth } from "../identity/accounts.ts";
 import { initA2AXRoad } from "../officer-workspace/a2a-xroad.ts";
+import { initProductData } from "../officer-workspace/product-data.ts";
 import { initAgentAssignments } from "../officer-workspace/agent-assignment.ts";
+import { seedNegotiationCases } from "../campaign/fixtures/negotiation.ts";
 
 export function initializeWorkspace(db: DatabaseSync): void {
   db.exec(`
@@ -74,11 +77,14 @@ export function initializeWorkspace(db: DatabaseSync): void {
   initRequirements(db);
   initGatewayClients(db);
   initNegotiation(db);
+  seedNegotiationCases(db);
   initEvidenceDelivery(db);
+  initReviewApplications(db);
   initEffort(db);
   initTenderWorkspaces(db);
   initRecoverySimulation(db);
   initGatewayLog(db);
   initAuth(db);
   initA2AXRoad(db);
+  initProductData(db);
 }

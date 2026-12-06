@@ -89,6 +89,9 @@ test("comparison, inspection, correction and exact-version simulated signatures 
     assert.equal((await request(`${award}/sign`, { award_id: decision.award_id })).status, 409);
     assert.equal((await request(`${award}/sign`, { award_id: correction.award_id })).status, 201);
     assert.equal((await (await request(award)).json()).awards.length, 2);
+    const closedCase = await (await request(`${award}/portal`)).text();
+    assert.match(closedCase, /data-effort-prompt/);
+    assert.match(closedCase, /case-close/);
   });
 });
 

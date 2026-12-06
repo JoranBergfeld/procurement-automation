@@ -1,5 +1,5 @@
 import { calculateKpis } from "../officer-workspace/kpis.ts";
-import type { Campaign } from "./campaign.ts";
+import { smeByBidderAsOf, type Campaign } from "./campaign.ts";
 import { periodForDate, valueBand, type SystemCase, type SystemMeasurement } from "./external-baseline.ts";
 
 type Context = {
@@ -50,7 +50,8 @@ export function campaignSystemCases(campaign: Campaign, contexts: Record<string,
     const partial = unit.declared.journeyStatus !== null && unit.declared.journeyStatus !== "completed";
     const competitive = unit.competitive === true && unit.bidsObserved && !partial;
     const submitted = measured.responses.filter((response) => response.submitted);
-    const smeStatuses = submitted.map((response) => campaign.manifest.suppliers?.[response.id]?.sme ?? "unknown");
+    const sme = smeByBidderAsOf(unit, campaign.manifest.exportedAt);
+    const smeStatuses = submitted.map((response) => sme[response.id]?.status ?? "unknown");
     const knownSme = smeStatuses.every((status) => status === "yes" || status === "no");
     const effort = measured.responses.map((response) => response.effort.hours).filter((hours): hours is number => hours !== null);
     return [{

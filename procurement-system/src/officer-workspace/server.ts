@@ -29,6 +29,7 @@ import { handleAward } from "./award.ts";
 import { handleTransparency } from "./transparency.ts";
 import { handleAuditAgent } from "./audit-agent.ts";
 import { evidenceDeliveryIdentities, handleEvidenceDelivery } from "./evidence-delivery.ts";
+import { handleReviewApplications, workspaceDisputes } from "./review-applications.ts";
 import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
 import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
 import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase } from "./business-case.ts";
@@ -39,6 +40,8 @@ import { guardFrontDoorOrigin, resolveFrontDoorOrigin } from "./front-door-origi
 import { NOTICE_DISCLAIMER, noticeContexts, noticeDescription, noticeKnownGaps, validateNotice, type NoticeValidation } from "./notice-validation.ts";
 import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
 import { handleEffort } from "./effort.ts";
+import { caseProcedureTypes, caseProductContext, handleProductData, saveCaseProductContext,
+  type BusinessRegisterAdapter } from "./product-data.ts";
 import { agentAssignment, agentsOff } from "./agent-assignment.ts";
 import { contractViewIds, contractViews, type ContractViewId } from "../reporting/contract-views.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
@@ -296,6 +299,7 @@ async function handleTenderWorkspaces(
 
 async function handle(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient, inTender: boolean, user: string | undefined,
+  businessRegister?: BusinessRegisterAdapter,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   if (await handleTenderWorkspaces(db, req, res, url, user, inTender)) return;
@@ -329,9 +333,20 @@ async function handle(
     if (asOf !== null && (!isKpiTimestamp(asOf) || Date.parse(asOf) !== Date.parse(outcomeSnapshotAsOf))) {
       return send(res, 400, page("Invalid request", "as_of must be offset-qualified and match the synthetic snapshot instant."));
     }
-    const { provenance, ...report } = calculateOutcomes(syntheticOutcomes());
+    const data = syntheticOutcomes();
+    data.reviews = [];
+    const { provenance, unmatchedApplications: _unmatchedApplications, ...report } = calculateOutcomes(data);
+    for (const buyers of Object.values(report.outcomes)) {
+      for (const group of Object.values(buyers)) {
+        if (group && typeof group === "object") (group as Record<string, unknown>).disputes = {
+          register: "not-associated", note: "The fixture population is not linked to the operational register.",
+        };
+      }
+    }
+    const disputeRegister = workspaceDisputes(db, new Date().toISOString());
+    const outcomeReport = { ...report, unmatchedApplications: "not-associated", disputeRegister };
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify(url.pathname.endsWith("/audit") ? { ...report, provenance } : report));
+    res.end(JSON.stringify(url.pathname.endsWith("/audit") ? { ...outcomeReport, provenance } : outcomeReport));
     return;
   }
   const kpiRoute = /^\/reporting\/kpis\/(KPI-001|KPI-002)$/.exec(url.pathname);
@@ -392,6 +407,7 @@ async function handle(
   }
   if (await handleWorkspace(db, req, res, url, user ?? "", user ? identities[user] : undefined, mayView)) return;
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
+  if (await handleReviewApplications(db, req, res, url, user)) return;
   if (handleA2AXRoadAudit(db, req, res, url, (caseId) => identities[user]?.audit === caseId)) return;
   if (await handleEvidenceDelivery(db, req, res, url, user)) return;
   if (await handleAuditAgent(db, req, res, url, user, (identity, reference) => ({
@@ -402,6 +418,8 @@ async function handle(
   if (handleLimitsReview(db, req, res, url, user)) return;
   if (await handleEffort(db, req, res, url, user, { officer: !!identities[user]?.edit,
     reader: ["programme-owner", "assurance-owner"].includes(user) })) return;
+  if (await handleProductData(db, req, res, url, user, { buyerOfficer: !!identities[user]?.create,
+    reader: ["programme-owner", "assurance-owner"].includes(user) }, businessRegister)) return;
   if (await handleLimits(db, req, res, url, user)) return;
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleTransparency(db, req, res, url, user)) return;
@@ -480,7 +498,7 @@ async function handle(
       <p><a href="/workspace/officer">Hangete ülevaatekeskus / Procurement review centre</a></p>
       <ul>${cases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.reference))}">${escape(item.reference)}</a></li>`).join("")}</ul>
       ${user === "officer-case-001" ? `<h2>Case limits</h2><ul><li><a href="/cases/SYN-LIMIT-001/limits">SYN-LIMIT-001</a></li><li><a href="/cases/SYN-LIMIT-002/limits">SYN-LIMIT-002</a></li></ul>
-        <h2>Negotiation</h2><ul>${negotiationCaseReferences.map((reference) => `<li><a href="/cases/${reference}/negotiation">${reference}</a></li>`).join("")}</ul>` : ""}
+        <h2>Negotiation</h2><ul>${negotiationCaseReferences(db, user).map((reference) => `<li><a href="/cases/${reference}/negotiation">${reference}</a></li>`).join("")}</ul>` : ""}
       ${identities[user].create ? `<h2>Create a synthetic case</h2><form method="post" action="/cases">
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>
@@ -489,6 +507,10 @@ async function handle(
       <label>Assignment reason <input name="assignment_reason" maxlength="500" required></label>
       <label>Quantity for agents-off manual draft <input name="quantity" type="number" min="1"></label>
       <label>Validation context <select name="context">${contextOptions("missing")}</select></label>
+      <label>Procedure <select name="procedure_type"><option value="">Derive from validation context, if known</option>
+      ${caseProcedureTypes.map((type) => `<option value="${escape(type)}">${escape(type)}</option>`).join("")}</select></label>
+      <label>Competition <select name="competition_method"><option value="unknown">Derive if known</option>
+      <option value="competitive">Competitive</option><option value="direct">Direct</option></select></label>
       <button>Create case</button></form>` : ""}
       ${["reviewer-esc-001", "reviewer-esc-002", "senior-reviewer-esc-001"].includes(user)
         ? '<p><a href="/escalations">Shared reviewer queue</a></p>' : ""}`));
@@ -513,12 +535,17 @@ async function handle(
       return send(res, 400, page("Invalid input", "Use a synthetic reference, need and positive integer quantity."));
     }
     if (db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) return send(res, 409, page("Conflict", "Case already exists."));
+    const createdAt = new Date().toISOString();
+    const productContext = caseProductContext(db, reference, user, values,
+      Object.hasOwn(noticeContexts, validationContext) ? noticeContexts[validationContext] : undefined, createdAt);
+    if (!productContext) return send(res, 400, page("Invalid input", "Procedure, competition or buyer context conflicts with the selected facts."));
     db.exec("BEGIN IMMEDIATE");
     try {
-      db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(identities[user].create), new Date().toISOString());
+      db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(identities[user].create), createdAt);
+      saveCaseProductContext(db, productContext);
       db.prepare("INSERT INTO case_agent_assignments VALUES (?, ?, ?, ?, ?, ?)").run(reference, agentMode,
         requestedMode === null ? "legacy-default" : "manual-non-randomised",
-        requestedMode === null ? "Existing case creation interface" : assignmentReason, user, new Date().toISOString());
+        requestedMode === null ? "Existing case creation interface" : assignmentReason, user, createdAt);
       if (!modelDriven) db.prepare("INSERT INTO versions VALUES (?, ?, 1, ?, ?, NULL, ?)").run(
         versionId(reference, 1), reference, quantity, agentMode === "off" ? user :
           `requirements-agent-${reference.replace(/-SYNTHETIC$/, "").toLowerCase()}`, new Date().toISOString());
@@ -709,7 +736,7 @@ async function handle(
   send(res, 404, page("Not found", "Page not found."));
 }
 
-export type OfficerServerOptions = { auth?: AuthConfig; keyRequired?: boolean };
+export type OfficerServerOptions = { auth?: AuthConfig; keyRequired?: boolean; businessRegister?: BusinessRegisterAdapter };
 
 // Headers that select synthetic fixtures, mock gateway members or tender workspaces belong to the harness only.
 function stripHarnessHeaders(req: IncomingMessage): void {
@@ -729,12 +756,12 @@ export function createOfficerServer(
   store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv(), options: OfficerServerOptions = {},
 ) {
   const auth = options.auth ?? authConfig;
-  if (auth.kind === "entra") return createEntraServer(store, inference, auth, options.keyRequired ?? false);
+  if (auth.kind === "entra") return createEntraServer(store, inference, auth, options.keyRequired ?? false, options.businessRegister);
   return createServer((req, res) => observeRequest(req, res, () => {
     if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res, options.keyRequired ?? true)) return;
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
     const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
-    serveStoredRequest(target, req, res, (database, response) => handle(database, req, response, inference, tender !== undefined, actor(req)),
+    serveStoredRequest(target, req, res, (database, response) => handle(database, req, response, inference, tender !== undefined, actor(req), options.businessRegister),
       gatewayExchangeRecorder(req, () => actor(req))).catch((error: unknown) => {
       if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
       failed(res, error);
@@ -749,7 +776,8 @@ export async function closeWorkspaceServers(store: WorkspaceStore, servers: Serv
 }
 
 // People sign in with Entra here; fixture logins, bearer identity names and synthetic headers are not honoured.
-function createEntraServer(store: WorkspaceStore, inference: InferenceClient, config: Extract<AuthConfig, { kind: "entra" }>, keyRequired: boolean) {
+function createEntraServer(store: WorkspaceStore, inference: InferenceClient, config: Extract<AuthConfig, { kind: "entra" }>, keyRequired: boolean,
+  businessRegister?: BusinessRegisterAdapter) {
   const oidc = new EntraOidc(config);
   const throttle = new SignInThrottle();
   return createServer((req, res) => observeRequest(req, res, () => {
@@ -790,7 +818,7 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
           response.end();
           return;
         }
-        return handle(database, req, response, inference, false, user);
+        return handle(database, req, response, inference, false, user, businessRegister);
       }, gatewayExchangeRecorder(req, () => user));
     })().catch((error: unknown) => failed(res, error));
   }));
