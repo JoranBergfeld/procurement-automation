@@ -25,6 +25,12 @@ A reduction in what a public buyer pays relative to the no-agent counterfactual,
 **Government financial view**:
 A perspective on procurement programme costs and benefits that accrue to government bodies. It excludes benefits that accrue only to suppliers.
 
+**Programme cost**:
+The cost of building, operating and supporting the procurement-agent programme, including direct and shared costs.
+
+**Inference cost estimate**:
+An estimated monetary cost of model use based on reported usage and applicable rates. It is not necessarily the invoiced amount.
+
 **Economy-wide view**:
 A perspective on procurement programme costs and benefits across affected parties, including government and suppliers.
 

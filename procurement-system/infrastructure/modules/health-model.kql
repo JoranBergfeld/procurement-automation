@@ -1,0 +1,61 @@
+// Placeholders are replaced by the monitoring module with a single regional workspace and component.
+let requestCounts = toscalar(__REQUESTS__
+| where TimeGenerated > ago(5m)
+| where _ResourceId =~ "__INSIGHTS__" and tostring(Properties["deployment.environment"]) == "__ENVIRONMENT__"
+| where tostring(Properties["monitoring.drill"]) != "true" and Name !endswith "/healthz"
+| summarize count());
+let requestFailures = toscalar(__REQUESTS__
+| where TimeGenerated > ago(5m)
+| where _ResourceId =~ "__INSIGHTS__" and tostring(Properties["deployment.environment"]) == "__ENVIRONMENT__"
+| where tostring(Properties["monitoring.drill"]) != "true" and Name !endswith "/healthz"
+| summarize countif(tostring(Properties["request.outcome"]) == "failed"));
+let modelCounts = toscalar(__DEPENDENCIES__
+| where TimeGenerated > ago(5m)
+| where _ResourceId =~ "__INSIGHTS__" and tostring(Properties["deployment.environment"]) == "__ENVIRONMENT__"
+| where tostring(Properties["monitoring.drill"]) != "true" and Name == "model.dependency"
+| where tostring(Properties["dependency.outcome"]) in ("completed", "failed")
+| summarize count());
+let modelFailures = toscalar(__DEPENDENCIES__
+| where TimeGenerated > ago(5m)
+| where _ResourceId =~ "__INSIGHTS__" and tostring(Properties["deployment.environment"]) == "__ENVIRONMENT__"
+| where tostring(Properties["monitoring.drill"]) != "true" and Name == "model.dependency"
+| where tostring(Properties["dependency.outcome"]) in ("completed", "failed")
+| summarize countif(tostring(Properties["dependency.outcome"]) == "failed"));
+let heartbeats = toscalar(__DEPENDENCIES__
+| where TimeGenerated > ago(10m)
+| where _ResourceId =~ "__INSIGHTS__" and tostring(Properties["deployment.environment"]) == "__ENVIRONMENT__"
+| where tostring(Properties["monitoring.drill"]) != "true" and Name == "workload.heartbeat"
+| summarize count());
+// Rank: unhealthy=3, degraded=2, unknown=1, healthy=0. Unknown is never inferred healthy.
+let components = materialize(datatable(Entity:string)
+["container-app", "foundry", "sql", "sql-failover-group", "key-vault", "x-road", "evidence-registry", "fabric-refresh"]
+| extend samples=case(Entity == "container-app", requestCounts, Entity == "foundry", modelCounts, long(0)),
+         failures=case(Entity == "container-app", requestFailures, Entity == "foundry", modelFailures, long(0))
+| extend rank = case(samples >= 20 and failures == samples, 3,
+                     samples >= 20 and 100.0 * failures / samples > 10, 2,
+                     samples < 20, 1,
+                     Entity == "container-app" and __HEARTBEAT_EXPECTED__ and heartbeats == 0, 1, 0));
+let dependencies = datatable(Flow:string, Entity:string)
+[
+  "create-approve", "container-app", "create-approve", "sql", "create-approve", "key-vault",
+  "publish", "container-app", "publish", "sql", "publish", "key-vault",
+  "submit-offer", "container-app", "submit-offer", "sql", "submit-offer", "sql-failover-group", "submit-offer", "key-vault", "submit-offer", "x-road",
+  "clarify", "container-app", "clarify", "sql", "clarify", "key-vault", "clarify", "foundry",
+  "negotiate", "container-app", "negotiate", "sql", "negotiate", "key-vault", "negotiate", "foundry",
+  "evaluate", "container-app", "evaluate", "sql", "evaluate", "key-vault", "evaluate", "foundry",
+  "award", "container-app", "award", "sql", "award", "key-vault", "award", "foundry"
+];
+let flows = dependencies
+| join kind=inner components on Entity
+// No private flow probe exists yet. Even when all dependencies appear healthy, flow health is unknown.
+| summarize rank=max(rank) by Flow
+| extend rank=max_of(rank, 1)
+| project Entity=Flow, rank;
+let regional = union (components | project rank), (flows | project rank)
+| summarize rank=max(rank)
+| extend Entity="system";
+union (components | project Type="component", Entity, rank, samples, failures),
+      (flows | extend Type="flow", samples=long(null), failures=long(null)),
+      (regional | extend Type="region", samples=long(null), failures=long(null))
+| extend Region="__REGION__", State=case(rank == 3, "unhealthy", rank == 2, "degraded", rank == 1, "unknown", "healthy")
+| project Region, Type, Entity, State, samples, failures, rank

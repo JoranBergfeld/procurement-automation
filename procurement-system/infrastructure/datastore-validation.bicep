@@ -3,18 +3,26 @@ targetScope = 'resourceGroup'
 param location string = 'swedencentral'
 param secondaryLocation string = 'westeurope'
 param deploySecondary bool = true
+@minLength(1)
+param costCenter string = 'procurement-synthetic'
+@minLength(1)
+param owner string = 'JoranBergfeld'
 
 var locations = deploySecondary ? [location, secondaryLocation] : [location]
-var tags = { 'data-classification': 'synthetic-only', 'not-production': 'true', purpose: 'datastore-validation' }
+var adoptionInventory = loadJsonContent('resource-adoptions.json')
+var adoptionKey = '${toLower(subscription().subscriptionId)}/${toLower(resourceGroup().name)}'
+var adoption = adoptionInventory.validation[?adoptionKey] ?? {}
+var suffix = take(uniqueString(subscription().id, resourceGroup().id), 4)
+var tags = { 'cost-center': costCenter, owner: owner, 'data-classification': 'synthetic-only', 'not-production': 'true', purpose: 'datastore-validation' }
 
 resource identities 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = [for role in ['runtime', 'migration', 'deployment']: {
-  name: 'id-procurement-datastore-${role}'
+  name: 'id-procurement-datastore-${role}${empty(adoption) ? '-${suffix}' : ''}'
   location: location
   tags: tags
 }]
 
 resource vnets 'Microsoft.Network/virtualNetworks@2024-05-01' = [for (region, i) in locations: {
-  name: 'vnet-procurement-datastore-${i}'
+  name: 'vnet-procurement-datastore-${i}${empty(adoption) ? '-${suffix}' : ''}'
   location: region
   tags: tags
   properties: {
@@ -48,6 +56,8 @@ module datastore 'modules/datastore.bicep' = {
   params: {
     locations: locations
     namePrefix: 'sql-procurement-durable'
+    serverNameOverrides: empty(adoption) ? [] : take(adoption.serverNames, length(locations))
+    failoverGroupNameOverride: empty(adoption) ? '' : adoption.failoverGroupName
     privateEndpointSubnetIds: [for (region, i) in locations: '${vnets[i].id}/subnets/private-endpoints']
     virtualNetworkIds: [for (region, i) in locations: vnets[i].id]
     administratorPrincipalId: identities[2].properties.principalId

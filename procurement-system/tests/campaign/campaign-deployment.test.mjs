@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,6 +29,31 @@ const containers = (template) => {
 };
 const envOf = (container) => Object.fromEntries(container.env.map((item) => [item.name, item.value ?? `secret:${item.secretRef}`]));
 
+test("promotion before shared-model creation defaults every caller to an existing EU deployment", () => {
+  const template = compile("main.bicep");
+  const manifest = JSON.parse(readFileSync(new URL("../../infrastructure/shared-resources.json", import.meta.url), "utf8"));
+  const existing = manifest.targets.filter((target) => target.template === "foundry" &&
+    target.expected.find((item) => item.type === "Microsoft.CognitiveServices/accounts/deployments").mustExist)
+    .map((target) => target.parameters.deploymentName);
+  assert.ok(existing.includes(template.parameters.foundryModelDeployment.defaultValue), "product uses an existing deployment");
+  assert.equal(template.parameters.campaignModelDeployment.defaultValue, "[parameters('foundryModelDeployment')]",
+    "without an opt-in, the private actors use the existing product deployment");
+  const workflow = parse(readFileSync(new URL("../../../.github/workflows/synthetic-campaign.yml", import.meta.url), "utf8"));
+  assert.equal(workflow.on.workflow_dispatch.inputs.dedicated_models.default, false);
+  const parameters = JSON.parse(readFileSync(new URL("../../infrastructure/main.parameters.json", import.meta.url), "utf8"));
+  assert.equal(parameters.parameters.campaignModelDeployment.value, "${PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT=gpt-4.1-mini}");
+  const promotion = parse(readFileSync(new URL("../../../.github/workflows/promote-environment.yml", import.meta.url), "utf8"));
+  assert.equal(promotion.jobs.promote.env.PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT, "${{ vars.PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT || 'gpt-4.1-mini' }}");
+  assert.ok(promotion.jobs.promote.steps.some((step) => step.run?.includes('azd env set PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT "$PROCUREMENT_CAMPAIGN_MODEL_DEPLOYMENT"')));
+  assert.equal(workflow.env.CAMPAIGN_MODEL_DEPLOYMENT, "${{ inputs.dedicated_models && 'campaign-actors-gpt-4-1-mini' || 'gpt-4.1-mini' }}");
+  const journeys = workflow.jobs["ci-local"].steps.find((step) => step.run?.includes("tests/browser/run-journeys.mjs"));
+  assert.equal(journeys.env.CAMPAIGN_MODEL_DEPLOYMENT, "${{ inputs.dedicated_models && 'journey-persona-gpt-4-1-mini' || 'gpt-4.1-mini' }}");
+  for (const name of ["ci-local", "deployed"]) {
+    const judge = workflow.jobs[name].steps.find((step) => step.env?.ORACLE_JUDGE_DEPLOYMENT);
+    assert.ok(existing.includes(judge.env.ORACLE_JUDGE_DEPLOYMENT), "judge uses an existing deployment");
+  }
+});
+
 test("the deployed app has Foundry inference configured and the campaign job runs privately as the journey identity", () => {
   const template = compile("main.bicep");
   const deployments = containers(template);
@@ -46,15 +71,36 @@ test("the deployed app has Foundry inference configured and the campaign job run
   assert.equal(campaign.managedIdentities.value.userAssignedResourceIds[0], "[parameters('journeyIdentityId')]");
   const env = envOf(campaign.containers.value[0]);
   assert.equal(env.CAMPAIGN_PROFILE, "deployed");
+  assert.equal(env.CAMPAIGN_MODEL_DEPLOYMENT, "[parameters('foundry').campaignDeployment]");
+  assert.equal(env.CAMPAIGN_MODEL_NAME, "[parameters('foundry').campaignModelName]");
+  assert.equal(env.CAMPAIGN_MODEL_VERSION, "[parameters('foundry').campaignModelVersion]");
+  assert.equal(template.parameters.campaignModelName.defaultValue, "[parameters('foundryModelName')]");
+  assert.equal(template.parameters.campaignModelVersion.defaultValue, "[parameters('foundryModelVersion')]");
   assert.equal(env.AZURE_CLIENT_ID, "[parameters('journeyClientId')]");
   assert.equal(env.SYNTHETIC_ACCESS_KEY, "secret:[variables('accessKeySecret')]", "the access key comes from the vault, never a literal");
   assert.equal(env.CAMPAIGN_EVIDENCE_REGISTRY, "[parameters('evidenceRegistryLoginServer')]");
   assert.equal(env.CAMPAIGN_SIMULATED_SECONDARY_CONFIRMATION, undefined, "a deployed campaign never uses the local confirmation simulation");
-  assert.match(template.parameters.evidenceRegistryLoginServer.defaultValue, /^[a-z0-9]+\.azurecr\.io$/);
+  assert.equal(template.parameters.evidenceRegistryLoginServer.defaultValue, "");
+  assert.match(template.variables.resolvedEvidenceRegistry, /variables\('sharedResources'\)\.targets\[1\]/);
   assert.equal(template.outputs.CAMPAIGN_JOB_NAME !== undefined, true);
   // Container Apps job names are capped at 32 characters; the workflow derives the same name.
   for (const environment of ["test", "qualification", "prod-sim"]) assert.ok(campaignJob(environment).job.length <= 32, environment);
   assert.equal(campaignJob("prod-sim").job, "job-procurement-psim-pri-tenders");
+});
+
+test("the local campaign fails before sign-in if actor settings are missing", () => {
+  const settings = {
+    FOUNDRY_OPENAI_ENDPOINT: "https://example.openai.azure.com/",
+    FOUNDRY_MODEL_DEPLOYMENT: "product", FOUNDRY_MODEL_NAME: "model", FOUNDRY_MODEL_VERSION: "1",
+    CAMPAIGN_MODEL_ENDPOINT: "https://example.openai.azure.com/",
+    CAMPAIGN_MODEL_DEPLOYMENT: "product", CAMPAIGN_MODEL_NAME: "model", CAMPAIGN_MODEL_VERSION: "1",
+    AZURE_TENANT_ID: "tenant", FOUNDRY_AZURE_SUBSCRIPTION_ID: "subscription",
+  };
+  const run = (env) => spawnSync(process.execPath, [resolve(root, "scripts/campaign-ci-local.mjs"), "--evidence", "unused"],
+    { encoding: "utf8", env: { ...process.env, ...env } });
+  const missing = run({ ...settings, CAMPAIGN_MODEL_DEPLOYMENT: "" });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /Missing CAMPAIGN_MODEL_DEPLOYMENT/);
 });
 
 test("the evidence registry lets journey identities push and release identities pull, and gives the product runtime nothing", () => {
@@ -92,6 +138,23 @@ const fakeRunner = (statuses, { startExit = 0 } = {}) => {
 const deployed = (overrides) => runDeployedCampaign({
   environment: "prod-sim", subscriptionId: "sub-1", registry: "crevidence.azurecr.io", output: "out", sleep: async () => {},
   pull: async () => ({ digest: `sha256:${"a".repeat(64)}`, files: ["campaigns/C1/summary.json"] }), ...overrides,
+});
+
+test("deployed campaigns use explicit fresh job and resource group names", async () => {
+  const commands = [];
+  const result = await deployed({
+    jobName: "job-c-procurement-psim-pri-ab12", resourceGroup: "rg-procurement-prod-sim-ab12",
+    runner: async (_command, args) => {
+      commands.push(args);
+      return { exitCode: 0, stderr: "", stdout: JSON.stringify(args.includes("start")
+        ? { name: "job-c-procurement-psim-pri-ab12-run" } : { properties: { status: "Succeeded" } }) };
+    },
+  });
+  assert.equal(result.status, "evidence-retrieved");
+  for (const args of commands) {
+    assert.equal(args[args.indexOf("--name") + 1], "job-c-procurement-psim-pri-ab12");
+    assert.equal(args[args.indexOf("--resource-group") + 1], "rg-procurement-prod-sim-ab12");
+  }
 });
 
 test("the workflow starts the environment's campaign job, waits for it and retrieves the evidence tagged with its execution", async () => {
@@ -200,6 +263,7 @@ test("the campaign workflow is manual, OIDC-only, pinned, and publishes an attes
     assert.doesNotMatch(upload.with.path, /evidence/, "only the content-free result leaves the runner");
   }
   const local = workflow.jobs["ci-local"].steps.find((step) => step.run?.includes("campaign-ci-local.mjs"));
+  assert.notEqual(workflow.env.CAMPAIGN_MODEL_DEPLOYMENT, workflow.env.FOUNDRY_MODEL_DEPLOYMENT);
   assert.equal(local.env.AZURE_CLIENT_ID, undefined, "the runner processes must not select a managed identity");
   assert.equal(local.env.CAMPAIGN_PYTHON, "python", "supplier-agent stages can run through the Python supplier SDK on the runner");
   assert.equal(workflow.jobs["ci-local"].env.SYNTHETIC_SUBMISSION_WINDOW_SECONDS, "240", "the ephemeral product closes AWARD-001's submission window within the run");
@@ -217,6 +281,17 @@ test("the campaign workflow is manual, OIDC-only, pinned, and publishes an attes
   // The browser journeys run on the runner between two fresh sign-ins, bounded in time, and only when asked for.
   const steps = workflow.jobs["ci-local"].steps;
   const journeys = steps.find((step) => step.run?.includes("tests/browser/run-journeys.mjs"));
+  assert.notEqual(journeys.env.CAMPAIGN_MODEL_DEPLOYMENT, workflow.env.FOUNDRY_MODEL_DEPLOYMENT);
+  assert.notEqual(journeys.env.CAMPAIGN_MODEL_DEPLOYMENT, workflow.env.CAMPAIGN_MODEL_DEPLOYMENT);
+  const manifest = JSON.parse(readFileSync(new URL("../../infrastructure/shared-resources.json", import.meta.url), "utf8"));
+  const actor = manifest.targets.find((target) => target.name === "foundry-actors").parameters;
+  const persona = manifest.targets.find((target) => target.name === "foundry-persona").parameters;
+  assert.ok(workflow.env.CAMPAIGN_MODEL_DEPLOYMENT.includes(`'${actor.deploymentName}'`));
+  assert.equal(workflow.env.CAMPAIGN_MODEL_NAME, actor.modelName);
+  assert.equal(workflow.env.CAMPAIGN_MODEL_VERSION, actor.modelVersion);
+  assert.ok(journeys.env.CAMPAIGN_MODEL_DEPLOYMENT.includes(`'${persona.deploymentName}'`));
+  assert.equal(journeys.env.CAMPAIGN_MODEL_NAME, persona.modelName);
+  assert.equal(journeys.env.CAMPAIGN_MODEL_VERSION, persona.modelVersion);
   assert.deepEqual(workflow.on.workflow_dispatch.inputs.browser_journeys.options, ["auto", "only", "never"]);
   assert.equal(journeys.if, "always() && (inputs.browser_journeys == 'only' || (inputs.browser_journeys == 'auto' && inputs.scenarios == ''))");
   assert.equal(local.if, "inputs.browser_journeys != 'only'", "the journeys can run without the contract scenarios");

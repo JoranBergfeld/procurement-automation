@@ -7,10 +7,41 @@ Live acceptance evidence is recorded separately in the operations runbook.
 ## Decision and ownership
 
 Procurement owns one workspace-based Application Insights component per synthetic
-environment, linked to its existing 30-day Log Analytics workspace. It owns
+region, linked to a regional 30-day Log Analytics workspace. It owns
 application scheduled-query alerts, a shared operational workbook and
 Monitoring Metrics Publisher assignments scoped to that component for the
 runtime and journey identities. Names and resource-ID outputs are stable.
+
+### Regional monitoring (#161)
+
+**Status:** Implementation decision made under delegation, pending owner
+ratification and an approved live failover drill. The primary workspace,
+component, alert and workbook names remain unchanged; a standby gets its own
+workspace, component, publisher assignments, local alert rules and workbook.
+Each Container Apps environment sends diagnostic logs to its local workspace,
+and its app and test drill job use its local component. Existing historical
+telemetry remains in the primary workspace; it is not replicated or migrated.
+
+Each regional rule evaluates its own workspace, so a failed cross-workspace
+query cannot prevent standby-local alerts. A supplemental mirrored query detects
+simultaneous high agent failure in both regions, and each regional workbook
+queries both workspaces. These cross-region queries may be partial or fail when
+a workspace is unavailable; they are not the failover alarm. Mirrored
+cross-region alerts may produce two notifications. The single-region test
+environment has no enabled cross-region rule.
+
+The existing action group remains shared and the SRE Agent remains in the
+primary region. Neither their independent availability nor notification
+delivery during a regional outage is established. Local alert evaluation is
+not proof that either notification path survives. The health model, new routing
+destinations and synthetic flow probes belong to #162, not this change.
+30-day retention and the 1 GB/day component cap apply per region, so the
+environment's aggregate possible ingestion and alert-evaluation costs increase.
+The cap is not a spend limit; owner review is still required.
+
+Sources: [#161](https://github.com/JoranBergfeld/procurement-automation/issues/161),
+[cross-workspace query documentation](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/cross-workspace-query),
+and [regional monitoring assumptions](../assumptions/regional-monitoring.md).
 
 The landing zone owns shared action groups and routing, but #132's inspection
 found none. Under the implementation delegation, provision an **interim**
@@ -75,7 +106,8 @@ are not execution outages. A proposal is explicitly not an applied action.
 Retain 30 days and set a 1 GB/day Application Insights cap with a warning at
 0.8 GB of recorded request/dependency ingestion. This is not a hard spend limit:
 caps can overshoot, alert evaluation costs money, workspace console ingestion
-has its own budget and the cap stops useful telemetry. No production cost
+has no workspace daily quota in this template and the component cap stops
+useful telemetry. No production cost
 approval is claimed.
 
 ## Consequences and limits

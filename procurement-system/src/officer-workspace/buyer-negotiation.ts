@@ -5,7 +5,7 @@ import { decideProposal, qualificationAttemptFromRun, type ProposedAction } from
 import {
   applyBuyerNegotiation, buyerNegotiationAgent, draftBuyerNegotiation, type NegotiationProposalPayload,
 } from "../agents/buyer-negotiation.ts";
-import { messageHash, negotiationCasePattern } from "./negotiation.ts";
+import { messageHash, negotiationCasePattern, negotiationOfficerAllowed } from "./negotiation.ts";
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -21,7 +21,7 @@ export async function handleBuyerNegotiation(
 ): Promise<boolean> {
   const match = new RegExp(`^/cases/${negotiationCasePattern}/negotiation-agent$`).exec(url.pathname);
   if (!match) return false;
-  if (user !== "officer-case-001") {
+  if (!user || !negotiationOfficerAllowed(db, user, match[1])) {
     json(res, 403, { status: "denied" });
     return true;
   }

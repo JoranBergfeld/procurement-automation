@@ -6,6 +6,7 @@ import {
 import {
   blockNegotiation, checkNegotiation, checkNegotiationPermission, NEGOTIATION_POSITION_ACTION, negotiationTermContext,
   recordNegotiationPosition, renderPositionMessage,
+  negotiationOfficerAllowed,
 } from "../officer-workspace/negotiation.ts";
 
 // The Buyer agent's negotiation task. It drafts one in-envelope position for an officer to review. It never sees
@@ -71,7 +72,7 @@ export async function draftBuyerNegotiation(request: {
   db: DatabaseSync; caseReference: string; term: string; objective: string; requestedBy: string; inference: InferenceClient;
 }): Promise<NegotiationDraftResult> {
   const { db, caseReference, term } = request;
-  const authorised = request.requestedBy === "officer-case-001";
+  const authorised = negotiationOfficerAllowed(db, request.requestedBy, caseReference);
   const context = negotiationTermContext(db, caseReference, term);
   // Permission comes from recorded facts before any model call, so a model output can never supply it.
   const permission = checkNegotiationPermission(db, caseReference);
@@ -94,7 +95,7 @@ export async function draftBuyerNegotiation(request: {
 export async function applyBuyerNegotiation(db: DatabaseSync, request: {
   caseReference: string; runId: string; appliedBy: string;
 }): Promise<ApplyResult> {
-  if (request.appliedBy !== "officer-case-001") return { status: "blocked", reason: "applier-not-authorised" };
+  if (!negotiationOfficerAllowed(db, request.appliedBy, request.caseReference)) return { status: "blocked", reason: "applier-not-authorised" };
   const run = db.prepare("SELECT case_reference, agent_id FROM agent_runs WHERE run_id = ?").get(request.runId) as
     { case_reference: string; agent_id: string } | undefined;
   if (!run || run.case_reference !== request.caseReference || run.agent_id !== buyerNegotiationAgent.agentId) {

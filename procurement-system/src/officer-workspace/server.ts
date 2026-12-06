@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
@@ -29,6 +29,7 @@ import { handleAward } from "./award.ts";
 import { handleTransparency } from "./transparency.ts";
 import { handleAuditAgent } from "./audit-agent.ts";
 import { evidenceDeliveryIdentities, handleEvidenceDelivery } from "./evidence-delivery.ts";
+import { handleReviewApplications, workspaceDisputes } from "./review-applications.ts";
 import { calculateKpis, isKpiTimestamp, syntheticKpiEvidence } from "./kpis.ts";
 import { calculateOutcomes, outcomeSnapshotAsOf, syntheticOutcomes } from "./outcomes.ts";
 import { businessCaseSnapshotAsOf, calculateBusinessCase, syntheticBusinessCase } from "./business-case.ts";
@@ -39,6 +40,9 @@ import { guardFrontDoorOrigin, resolveFrontDoorOrigin } from "./front-door-origi
 import { NOTICE_DISCLAIMER, noticeContexts, noticeDescription, noticeKnownGaps, validateNotice, type NoticeValidation } from "./notice-validation.ts";
 import { handleRequirementAgent, proposeRequirements } from "./requirements.ts";
 import { handleEffort } from "./effort.ts";
+import { caseProcedureTypes, caseProductContext, handleProductData, saveCaseProductContext,
+  type BusinessRegisterAdapter } from "./product-data.ts";
+import { agentAssignment, agentsOff } from "./agent-assignment.ts";
 import { contractViewIds, contractViews, type ContractViewId } from "../reporting/contract-views.ts";
 import { createInferenceClientFromEnv, type InferenceClient } from "../agent-runtime/inference.ts";
 import {
@@ -55,6 +59,7 @@ import {
   SignInThrottle, type PrincipalDirectory,
 } from "../identity/accounts.ts";
 import { initializeTelemetry, observeRequest, startHeartbeat, shutdownTelemetry } from "../monitoring/telemetry.ts";
+import { createXRoadAdapterServer, handleA2AXRoadAudit, loadXRoadAdapterConfig } from "./a2a-xroad.ts";
 
 const runtimeMode = resolveRuntimeMode(process.env);
 const authConfig = resolveAuthConfig(process.env, runtimeMode.kind === "private-deployment");
@@ -294,6 +299,7 @@ async function handleTenderWorkspaces(
 
 async function handle(
   db: DatabaseSync, req: IncomingMessage, res: ServerResponse, inference: InferenceClient, inTender: boolean, user: string | undefined,
+  businessRegister?: BusinessRegisterAdapter,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   if (await handleTenderWorkspaces(db, req, res, url, user, inTender)) return;
@@ -327,9 +333,20 @@ async function handle(
     if (asOf !== null && (!isKpiTimestamp(asOf) || Date.parse(asOf) !== Date.parse(outcomeSnapshotAsOf))) {
       return send(res, 400, page("Invalid request", "as_of must be offset-qualified and match the synthetic snapshot instant."));
     }
-    const { provenance, ...report } = calculateOutcomes(syntheticOutcomes());
+    const data = syntheticOutcomes();
+    data.reviews = [];
+    const { provenance, unmatchedApplications: _unmatchedApplications, ...report } = calculateOutcomes(data);
+    for (const buyers of Object.values(report.outcomes)) {
+      for (const group of Object.values(buyers)) {
+        if (group && typeof group === "object") (group as Record<string, unknown>).disputes = {
+          register: "not-associated", note: "The fixture population is not linked to the operational register.",
+        };
+      }
+    }
+    const disputeRegister = workspaceDisputes(db, new Date().toISOString());
+    const outcomeReport = { ...report, unmatchedApplications: "not-associated", disputeRegister };
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify(url.pathname.endsWith("/audit") ? { ...report, provenance } : report));
+    res.end(JSON.stringify(url.pathname.endsWith("/audit") ? { ...outcomeReport, provenance } : outcomeReport));
     return;
   }
   const kpiRoute = /^\/reporting\/kpis\/(KPI-001|KPI-002)$/.exec(url.pathname);
@@ -390,6 +407,8 @@ async function handle(
   }
   if (await handleWorkspace(db, req, res, url, user ?? "", user ? identities[user] : undefined, mayView)) return;
   if (!user) return send(res, 403, page("Denied", "A mock identity is required."));
+  if (await handleReviewApplications(db, req, res, url, user)) return;
+  if (handleA2AXRoadAudit(db, req, res, url, (caseId) => identities[user]?.audit === caseId)) return;
   if (await handleEvidenceDelivery(db, req, res, url, user)) return;
   if (await handleAuditAgent(db, req, res, url, user, (identity, reference) => ({
     read: !!identities[identity] && (identities[identity].audit === reference || mayView(identity, reference)),
@@ -399,6 +418,8 @@ async function handle(
   if (handleLimitsReview(db, req, res, url, user)) return;
   if (await handleEffort(db, req, res, url, user, { officer: !!identities[user]?.edit,
     reader: ["programme-owner", "assurance-owner"].includes(user) })) return;
+  if (await handleProductData(db, req, res, url, user, { buyerOfficer: !!identities[user]?.create,
+    reader: ["programme-owner", "assurance-owner"].includes(user) }, businessRegister)) return;
   if (await handleLimits(db, req, res, url, user)) return;
   if (await handleOperations(db, req, res, url, user) || res.headersSent) return;
   if (await handleTransparency(db, req, res, url, user)) return;
@@ -438,7 +459,8 @@ async function handle(
       WHERE versions.case_reference = ? ORDER BY versions.number`).all(reference);
     const attempt = db.prepare("SELECT * FROM approval_attempts WHERE case_reference = ? ORDER BY id DESC LIMIT 1").get(reference);
     const evidence = {
-      case: { creation: { reference, actor_id: item.creator, authorized_at_action: !!item.authorized_at_action, created_at: item.created_at, need: item.need } },
+      case: { creation: { reference, actor_id: item.creator, authorized_at_action: !!item.authorized_at_action, created_at: item.created_at, need: item.need },
+        agent_assignment: agentAssignment(db, reference) ?? null },
       requirements: {
         draft: { status: versions.length ? "draft" : "not-prepared", author_id: versions[0]?.author ?? null },
         version: Object.fromEntries(versions.map((v) => [v.id, { quantity: v.quantity, author_id: v.author, supersedes: v.supersedes }])),
@@ -448,6 +470,8 @@ async function handle(
         approval_history: approvalHistory.map((entry) => ({ version_id: entry.version_id, actor_id: entry.actor, created_at: entry.created_at })),
         structured_versions: db.prepare(`SELECT structured_requirements.* FROM structured_requirements
           JOIN versions ON versions.id = structured_requirements.version_id WHERE versions.case_reference = ?`).all(reference),
+        manual_versions: db.prepare(`SELECT manual_requirement_descriptions.* FROM manual_requirement_descriptions
+          JOIN versions ON versions.id = manual_requirement_descriptions.version_id WHERE versions.case_reference = ?`).all(reference),
         agent_runs: db.prepare(`SELECT run_id, agent_id, agent_version, status, reason, input_hash, output_hash,
           model_json, served_model, problems_json, duration_ms, usage_json FROM agent_runs
           WHERE case_reference = ? AND agent_id = 'requirement-structuring'`).all(reference),
@@ -474,13 +498,20 @@ async function handle(
       <p><a href="/workspace/officer">Hangete ülevaatekeskus / Procurement review centre</a></p>
       <ul>${cases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.reference))}">${escape(item.reference)}</a></li>`).join("")}</ul>
       ${user === "officer-case-001" ? `<h2>Case limits</h2><ul><li><a href="/cases/SYN-LIMIT-001/limits">SYN-LIMIT-001</a></li><li><a href="/cases/SYN-LIMIT-002/limits">SYN-LIMIT-002</a></li></ul>
-        <h2>Negotiation</h2><ul>${negotiationCaseReferences.map((reference) => `<li><a href="/cases/${reference}/negotiation">${reference}</a></li>`).join("")}</ul>` : ""}
+        <h2>Negotiation</h2><ul>${negotiationCaseReferences(db, user).map((reference) => `<li><a href="/cases/${reference}/negotiation">${reference}</a></li>`).join("")}</ul>` : ""}
       ${identities[user].create ? `<h2>Create a synthetic case</h2><form method="post" action="/cases">
       <label>Reference <input name="reference" required></label>
       <label>Need <input name="need" required></label>
       <input type="hidden" name="draft_mode" value="model">
+      <label>Agent mode <select name="agent_mode"><option value="assisted">Agent-assisted</option><option value="off">Agents off</option></select></label>
+      <label>Assignment reason <input name="assignment_reason" maxlength="500" required></label>
+      <label>Quantity for agents-off manual draft <input name="quantity" type="number" min="1"></label>
       <label>Validation context <select name="context">${contextOptions("missing")}</select></label>
-      <button>Create and request model proposal</button></form>` : ""}
+      <label>Procedure <select name="procedure_type"><option value="">Derive from validation context, if known</option>
+      ${caseProcedureTypes.map((type) => `<option value="${escape(type)}">${escape(type)}</option>`).join("")}</select></label>
+      <label>Competition <select name="competition_method"><option value="unknown">Derive if known</option>
+      <option value="competitive">Competitive</option><option value="direct">Direct</option></select></label>
+      <button>Create case</button></form>` : ""}
       ${["reviewer-esc-001", "reviewer-esc-002", "senior-reviewer-esc-001"].includes(user)
         ? '<p><a href="/escalations">Shared reviewer queue</a></p>' : ""}`));
   }
@@ -490,19 +521,36 @@ async function handle(
     const reference = values.get("reference")?.trim() ?? "";
     const need = values.get("need")?.trim() ?? "";
     const quantity = Number(values.get("quantity"));
-    const modelDriven = values.get("draft_mode") === "model";
+    const requestedMode = values.get("agent_mode");
+    const agentMode = requestedMode ?? "assisted";
+    const assignmentReason = values.get("assignment_reason")?.trim() ?? "";
+    const modelDriven = values.get("draft_mode") === "model" && agentMode !== "off";
     const validationContext = values.get("context") ?? "missing";
     if (!/^[A-Z0-9-]+-SYNTHETIC$/.test(reference) || !need ||
+      !["off", "assisted"].includes(agentMode) ||
+      (agentMode === "off" && need.length > 4000) ||
+      (requestedMode !== null && (!assignmentReason || assignmentReason.length > 500)) ||
       (!modelDriven && (!Number.isSafeInteger(quantity) || quantity < 1)) ||
       (modelDriven && validationContext !== "missing" && !Object.hasOwn(noticeContexts, validationContext))) {
       return send(res, 400, page("Invalid input", "Use a synthetic reference, need and positive integer quantity."));
     }
     if (db.prepare("SELECT 1 FROM cases WHERE reference = ?").get(reference)) return send(res, 409, page("Conflict", "Case already exists."));
+    const createdAt = new Date().toISOString();
+    const productContext = caseProductContext(db, reference, user, values,
+      Object.hasOwn(noticeContexts, validationContext) ? noticeContexts[validationContext] : undefined, createdAt);
+    if (!productContext) return send(res, 400, page("Invalid input", "Procedure, competition or buyer context conflicts with the selected facts."));
     db.exec("BEGIN IMMEDIATE");
     try {
-      db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(identities[user].create), new Date().toISOString());
+      db.prepare("INSERT INTO cases VALUES (?, ?, ?, ?, ?)").run(reference, need, user, Number(identities[user].create), createdAt);
+      saveCaseProductContext(db, productContext);
+      db.prepare("INSERT INTO case_agent_assignments VALUES (?, ?, ?, ?, ?, ?)").run(reference, agentMode,
+        requestedMode === null ? "legacy-default" : "manual-non-randomised",
+        requestedMode === null ? "Existing case creation interface" : assignmentReason, user, createdAt);
       if (!modelDriven) db.prepare("INSERT INTO versions VALUES (?, ?, 1, ?, ?, NULL, ?)").run(
-        versionId(reference, 1), reference, quantity, `requirements-agent-${reference.replace(/-SYNTHETIC$/, "").toLowerCase()}`, new Date().toISOString());
+        versionId(reference, 1), reference, quantity, agentMode === "off" ? user :
+          `requirements-agent-${reference.replace(/-SYNTHETIC$/, "").toLowerCase()}`, new Date().toISOString());
+      if (agentMode === "off") db.prepare("INSERT INTO manual_requirement_descriptions VALUES (?, ?)")
+        .run(versionId(reference, 1), need);
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
@@ -519,6 +567,7 @@ async function handle(
   if (requirementAgent) {
     const [, reference, operation = ""] = requirementAgent;
     if (!mayView(user, reference)) return send(res, 403, page("Denied", "No assignment for this case."));
+    if (agentsOff(db, reference)) return send(res, 409, page("Agents off", "Agent actions are unavailable for this case."));
     return handleRequirementAgent(db, req, res, {
       caseReference: reference, user, canEdit: identities[user].edit, canApprove: identities[user].approve, inference,
     }, operation);
@@ -534,19 +583,23 @@ async function handle(
       <a href="/cases/${match[1]}/requirements-agent">Review Requirement Structuring agent</a>`));
     const approved = isApproved(db, version.id);
     const structured = db.prepare("SELECT description, uncertainties_json FROM structured_requirements WHERE version_id = ?").get(String(version.id));
+    const manual = db.prepare("SELECT description FROM manual_requirement_descriptions WHERE version_id = ?").get(String(version.id));
     const notice = db.prepare("SELECT * FROM notices WHERE case_reference = ?").get(match[1]);
     const validation = notice && noticeValidation(db, match[1], Number(notice.version));
     const validationDetails = validation ? JSON.parse(String(validation.details)) as Partial<NoticeValidation> : null;
     return send(res, 200, page(String(item.reference), `<p>Need: ${escape(item.need)}</p>
-      <p><a href="/cases/${match[1]}/requirements-agent">Requirement Structuring agent proposals</a></p>
+      ${agentsOff(db, match[1]) ? "<p>Agents off; requirements are prepared by the officer.</p>" :
+        `<p><a href="/cases/${match[1]}/requirements-agent">Requirement Structuring agent proposals</a></p>`}
       ${match[1] === "SYN-REVIEW-001" && user === "officer-case-001" ? '<p><a href="/officer/cases/SYN-REVIEW-001/award/portal">Synthetic award workspace</a></p>' : ""}
       <h2>Requirements</h2><p>Version: ${escape(version.id)}</p><p>Quantity: ${escape(version.quantity)}</p>
       ${structured ? `<p>Description: ${escape(structured.description)}</p><p>Uncertainties: ${escape(structured.uncertainties_json)}</p>` : ""}
+      ${manual ? `<p>Description: ${escape(manual.description)}</p>` : ""}
       <p>Status: ${approved ? "approved" : "draft"}</p><p>Author: ${escape(version.author)}</p>
       ${identities[user].edit ? `<form method="post" action="/cases/${match[1]}/edit">
       <input type="hidden" name="version" value="${escape(version.id)}">
       <label>Correct quantity <input name="quantity" type="number" min="1" value="${escape(version.quantity)}" required></label>
       ${structured ? `<label>Correct description <textarea name="description" maxlength="4000" required>${escape(structured.description)}</textarea></label>` : ""}
+      ${manual ? `<label>Correct description <textarea name="description" maxlength="4000" required>${escape(manual.description)}</textarea></label>` : ""}
       <button>Save new version</button></form>` : ""}
       ${identities[user].approve && !approved ? `<form method="post" action="/cases/${match[1]}/approve">
       <input type="hidden" name="version" value="${escape(version.id)}"><button>Approve this version</button></form>` : ""}
@@ -643,14 +696,16 @@ async function handle(
       if (!Number.isSafeInteger(quantity) || quantity < 1) return workspace ? officerError(req, res, 400, reference) : send(res, 400, page("Invalid input", "Quantity must be a positive integer."));
       const number = Number(version.number) + 1;
       const structured = db.prepare("SELECT * FROM structured_requirements WHERE version_id = ?").get(String(version.id));
-      const description = values.get("description")?.trim() ?? String(structured?.description ?? "");
-      if (structured && (!description || description.length > 4000)) return send(res, 400, page("Invalid input", "A description of at most 4000 characters is required."));
+      const manual = db.prepare("SELECT description FROM manual_requirement_descriptions WHERE version_id = ?").get(String(version.id));
+      const description = values.get("description")?.trim() ?? String(structured?.description ?? manual?.description ?? "");
+      if ((structured || manual) && (!description || description.length > 4000)) return send(res, 400, page("Invalid input", "A description of at most 4000 characters is required."));
       db.exec("BEGIN IMMEDIATE");
       try {
         db.prepare("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?, ?)").run(
           versionId(reference, number), reference, number, quantity, user, String(version.id), new Date().toISOString());
         if (structured) db.prepare("INSERT INTO structured_requirements VALUES (?, ?, ?, ?)").run(
           versionId(reference, number), description, structured.uncertainties_json, structured.run_id);
+        if (manual) db.prepare("INSERT INTO manual_requirement_descriptions VALUES (?, ?)").run(versionId(reference, number), description);
         db.exec("COMMIT");
       } catch (error) {
         db.exec("ROLLBACK");
@@ -681,7 +736,7 @@ async function handle(
   send(res, 404, page("Not found", "Page not found."));
 }
 
-export type OfficerServerOptions = { auth?: AuthConfig; keyRequired?: boolean };
+export type OfficerServerOptions = { auth?: AuthConfig; keyRequired?: boolean; businessRegister?: BusinessRegisterAdapter };
 
 // Headers that select synthetic fixtures, mock gateway members or tender workspaces belong to the harness only.
 function stripHarnessHeaders(req: IncomingMessage): void {
@@ -701,12 +756,12 @@ export function createOfficerServer(
   store: WorkspaceStore, inference: InferenceClient = createInferenceClientFromEnv(), options: OfficerServerOptions = {},
 ) {
   const auth = options.auth ?? authConfig;
-  if (auth.kind === "entra") return createEntraServer(store, inference, auth, options.keyRequired ?? false);
+  if (auth.kind === "entra") return createEntraServer(store, inference, auth, options.keyRequired ?? false, options.businessRegister);
   return createServer((req, res) => observeRequest(req, res, () => {
     if (guardFrontDoorOrigin(frontDoorOrigin, req, res) || guardRequest(runtimeMode, req, res, options.keyRequired ?? true)) return;
     const tender = req.headers[TENDER_WORKSPACE_HEADER];
     const target = tender === undefined ? store : tenderWorkspaceStore(store, String(tender), initializeWorkspace);
-    serveStoredRequest(target, req, res, (database, response) => handle(database, req, response, inference, tender !== undefined, actor(req)),
+    serveStoredRequest(target, req, res, (database, response) => handle(database, req, response, inference, tender !== undefined, actor(req), options.businessRegister),
       gatewayExchangeRecorder(req, () => actor(req))).catch((error: unknown) => {
       if (error instanceof UnknownTenderWorkspace && !res.headersSent) return sendJson(res, 404, { status: "unknown-tender-workspace" });
       failed(res, error);
@@ -714,8 +769,15 @@ export function createOfficerServer(
   }));
 }
 
+export async function closeWorkspaceServers(store: WorkspaceStore, servers: Server[]): Promise<void> {
+  await Promise.all(servers.filter((server) => server.listening).map((server) =>
+    new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))));
+  await store.close();
+}
+
 // People sign in with Entra here; fixture logins, bearer identity names and synthetic headers are not honoured.
-function createEntraServer(store: WorkspaceStore, inference: InferenceClient, config: Extract<AuthConfig, { kind: "entra" }>, keyRequired: boolean) {
+function createEntraServer(store: WorkspaceStore, inference: InferenceClient, config: Extract<AuthConfig, { kind: "entra" }>, keyRequired: boolean,
+  businessRegister?: BusinessRegisterAdapter) {
   const oidc = new EntraOidc(config);
   const throttle = new SignInThrottle();
   return createServer((req, res) => observeRequest(req, res, () => {
@@ -756,7 +818,7 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
           response.end();
           return;
         }
-        return handle(database, req, response, inference, false, user);
+        return handle(database, req, response, inference, false, user, businessRegister);
       }, gatewayExchangeRecorder(req, () => user));
     })().catch((error: unknown) => failed(res, error));
   }));
@@ -784,6 +846,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     : await openLocalWorkspace(process.env.CASE_DB ?? "cases.sqlite", initializeWorkspace);
   const inference = createInferenceClientFromEnv();
   const server = createOfficerServer(store, inference);
+  const xroadConfigPath = process.env.XROAD_ADAPTER_CONFIG;
+  const xroadServer = xroadConfigPath
+    ? createXRoadAdapterServer(store, loadXRoadAdapterConfig(xroadConfigPath, runtimeMode.kind === "loopback")) : undefined;
+  const xroadPortValue = process.env.XROAD_ADAPTER_PORT;
+  const xroadPort = xroadPortValue === undefined ? undefined : Number(xroadPortValue);
+  if (xroadServer && (xroadPort === undefined || !Number.isInteger(xroadPort) || xroadPort < 0 || xroadPort > 65535 ||
+      (xroadPort !== 0 && xroadPort === Number(process.env.PORT ?? 3000)) || (xroadPort !== 0 && xroadPort === harness))) {
+    throw new Error("XROAD_ADAPTER_PORT must be a free port distinct from the workspace and harness");
+  }
   // The synthetic journeys and campaign keep their mock and agent identities on a second, internal-only listener.
   const harnessServer = harness === undefined ? undefined
     : createOfficerServer(store, inference, { auth: { kind: "mock" }, keyRequired: true });
@@ -795,13 +866,21 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   server.listen(Number(process.env.PORT ?? 3000), runtimeMode.host, () => {
     startHeartbeat();
     const port = listening(server);
-    if (!harnessServer) return console.log(JSON.stringify({ port, host: runtimeMode.host, auth: authConfig.kind }));
-    harnessServer.listen(harness, runtimeMode.host, () => {
-      console.log(JSON.stringify({ port, host: runtimeMode.host, auth: authConfig.kind, harness_port: listening(harnessServer) }));
-    });
+    const startXRoad = (harnessPortValue?: number) => {
+      const report = () => console.log(JSON.stringify({ port, host: runtimeMode.host, auth: authConfig.kind,
+        ...(harnessPortValue !== undefined ? { harness_port: harnessPortValue } : {}),
+        ...(xroadServer ? { xroad_port: listening(xroadServer) } : {}) }));
+      if (xroadServer) xroadServer.listen(xroadPort!, runtimeMode.host, report);
+      else report();
+    };
+    if (!harnessServer) return startXRoad();
+    harnessServer.listen(harness, runtimeMode.host, () => startXRoad(listening(harnessServer)));
   });
   process.once("SIGTERM", () => {
-    harnessServer?.close();
-    server.close(() => { void store.close().then(shutdownTelemetry); });
+    const listeners = [server, ...(harnessServer ? [harnessServer] : []), ...(xroadServer ? [xroadServer] : [])];
+    void closeWorkspaceServers(store, listeners).then(shutdownTelemetry).catch(() => {
+      console.error(JSON.stringify({ event: "application.shutdown.failed" }));
+      process.exitCode = 1;
+    });
   });
 }
