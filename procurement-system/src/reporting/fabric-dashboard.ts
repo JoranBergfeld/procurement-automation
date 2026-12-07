@@ -23,11 +23,25 @@ export async function publishReconciliation(port: FabricPort, results: Reconcili
 const total = (rows: Row[], column: string) => rows.reduce((a, r) => a + Number(r[column] ?? 0), 0);
 // `local` restates each measure over the source rows, so a card can be checked without trusting the model.
 // "+ 0" keeps a card at 0 instead of blank when nothing matches.
-const measures: Record<string, { name: string; dax: string; local: (rows: Row[]) => number }[]> = {
+// Officer hours per tender: completed buyer-effort hours, one value per tender. Bands are the 10th and 90th percentiles.
+const officerHours = (rows: Row[]) => rows.filter((r) => r.metric === "buyer-effort" && typeof r.hours === "number")
+  .map((r) => r.hours as number).sort((a, b) => a - b);
+// Same interpolation as DAX PERCENTILEX.INC.
+const percentile = (sorted: number[], p: number) => {
+  if (!sorted.length) return null;
+  const rank = (sorted.length - 1) * p, low = Math.floor(rank);
+  return sorted[low] + (sorted[Math.min(low + 1, sorted.length - 1)] - sorted[low]) * (rank - low);
+};
+const officerRows = `FILTER(unit_metrics, unit_metrics[metric] = "buyer-effort" && NOT ISBLANK(unit_metrics[hours]))`;
+const measures: Record<string, { name: string; dax: string; local: (rows: Row[]) => number | null; format?: string }[]> = {
   // No measure totals units across roll-up rows: they mix procedures, responses and separate runs of one tender.
-  kpi_manifest: [
-    { name: "Datasets", dax: "COUNTROWS(kpi_manifest) + 0", local: (rows) => rows.length },
-    { name: "Source observations", dax: "SUM(kpi_manifest[source_observation_count]) + 0", local: (rows) => total(rows, "source_observation_count") },
+  unit_metrics: [
+    { name: "Officer hours per tender mean", dax: `AVERAGEX(${officerRows}, unit_metrics[hours])`, format: "0.0",
+      local: (rows) => { const h = officerHours(rows); return h.length ? h.reduce((a, b) => a + b, 0) / h.length : null; } },
+    { name: "Officer hours per tender lower band", dax: `PERCENTILEX.INC(${officerRows}, unit_metrics[hours], 0.1)`, format: "0.0",
+      local: (rows) => percentile(officerHours(rows), 0.1) },
+    { name: "Officer hours per tender upper band", dax: `PERCENTILEX.INC(${officerRows}, unit_metrics[hours], 0.9)`, format: "0.0",
+      local: (rows) => percentile(officerHours(rows), 0.9) },
   ],
   kpi_reconciliation: [
     { name: "Checks passed", dax: "COUNTROWS(FILTER(kpi_reconciliation, kpi_reconciliation[passed] = TRUE())) + 0",
@@ -58,7 +72,7 @@ const quote = (name: string) => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : 
 
 // Direct Lake over the lakehouse tables, typed from what the SQL analytics endpoint reports.
 export function semanticModelDefinition(lakehouse: Lakehouse, observed: ObservedTypes): { parts: DefinitionPart[] } {
-  const tables = Object.keys(fabricSchemas).filter((t) => t !== "source_observations" && t !== "unit_metrics");
+  const tables = Object.keys(fabricSchemas).filter((t) => t !== "source_observations");
   const parts: DefinitionPart[] = [
     { path: "definition.pbism", payload: JSON.stringify({ version: "4.0", settings: {} }) },
     { path: "definition/database.tmdl", payload: "database\n\tcompatibilityLevel: 1604\n" },
@@ -78,7 +92,7 @@ export function semanticModelDefinition(lakehouse: Lakehouse, observed: Observed
       if (!ok) throw new Error(`Fabric holds ${table}.${column} as ${types[column]}; the dashboard needs a ${declared} column`);
     }
     const lines = [`table ${table}`, ""];
-    for (const m of measures[table] ?? []) lines.push(`\tmeasure ${quote(m.name)} = ${m.dax}`, "\t\tformatString: 0", "");
+    for (const m of measures[table] ?? []) lines.push(`\tmeasure ${quote(m.name)} = ${m.dax}`, `\t\tformatString: ${m.format ?? "0"}`, "");
     for (const column of Object.keys(fabricSchemas[table])) {
       if (!types[column]) throw new Error(`Fabric table ${table} is missing column ${column}`);
       lines.push(`\tcolumn ${column}`, `\t\tdataType: ${tmdlType(types[column])}`,
@@ -99,10 +113,14 @@ export const reportCaution = "System data is synthetic. Baseline columns use onl
   "candidate columns cover every matched public record, reviewed or not, and are not a no-agent baseline. " +
   "Do not add scripted and model-driven datasets together. A blank cell means missing or not applicable, never zero.";
 const visuals: { type: string; title: string; x: number; y: number; w: number; h: number; fields: Field[] }[] = [
-  { type: "card", title: "Datasets published", x: 0, y: 50, w: 305, h: 110, fields: [{ table: "kpi_manifest", field: "Datasets", measure: true }] },
-  { type: "card", title: "Source observations", x: 315, y: 50, w: 305, h: 110, fields: [{ table: "kpi_manifest", field: "Source observations", measure: true }] },
-  { type: "card", title: "Reconciliation checks passed", x: 630, y: 50, w: 305, h: 110, fields: [{ table: "kpi_reconciliation", field: "Checks passed", measure: true }] },
-  { type: "card", title: "Reconciliation checks failed", x: 945, y: 50, w: 305, h: 110, fields: [{ table: "kpi_reconciliation", field: "Checks failed", measure: true }] },
+  { type: "card", title: "Officer hours per tender: lower band (P10)", x: 0, y: 50, w: 242, h: 110,
+    fields: [{ table: "unit_metrics", field: "Officer hours per tender lower band", measure: true }] },
+  { type: "card", title: "Officer hours per tender: mean", x: 252, y: 50, w: 242, h: 110,
+    fields: [{ table: "unit_metrics", field: "Officer hours per tender mean", measure: true }] },
+  { type: "card", title: "Officer hours per tender: upper band (P90)", x: 504, y: 50, w: 242, h: 110,
+    fields: [{ table: "unit_metrics", field: "Officer hours per tender upper band", measure: true }] },
+  { type: "card", title: "Reconciliation checks passed", x: 756, y: 50, w: 242, h: 110, fields: [{ table: "kpi_reconciliation", field: "Checks passed", measure: true }] },
+  { type: "card", title: "Reconciliation checks failed", x: 1008, y: 50, w: 242, h: 110, fields: [{ table: "kpi_reconciliation", field: "Checks failed", measure: true }] },
   { type: "tableEx", title: "KPI roll-ups by dataset and workflow", x: 0, y: 170, w: 1250, h: 270, fields: ["dataset", "workflow", "unit_type", "metric",
     "eligible", "observed", "missing", "coverage", "total_hours", "measured_hours", "estimated_hours", "mean_hours", "median_hours",
     "not_applicable", "unknown_applicability", "invalid_order"]

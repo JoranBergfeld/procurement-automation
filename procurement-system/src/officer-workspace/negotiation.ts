@@ -1,3 +1,4 @@
+import { BASE_STYLE } from "./style.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
@@ -462,7 +463,7 @@ function officerPage(db: DatabaseSync, caseReference: string): string {
   const termOptions = (context?.publishedTerms ?? []).map((term) => `<option>${escape(term)}</option>`).join("");
   const versionField = `<input type="hidden" name="case_version" value="${escape(envelope?.version ?? "")}">`;
   const title = `Negotiation — ${caseReference}`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title></head>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">${BASE_STYLE}<title>${escape(title)}</title></head>
     <body><header>Synthetic procurement workspace — local demonstration only; not a real procurement</header>
     <main><h1>${escape(title)}</h1>
     <p>These rules are a synthetic implementation policy. Negotiation rests on documented assumptions,

@@ -1,3 +1,4 @@
+import { BASE_STYLE } from "../officer-workspace/style.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
@@ -76,6 +77,10 @@ export const principalDirectory: PrincipalDirectory = (db, principal) => {
 };
 
 export function hasCaseAssignment(db: DatabaseSync, session: Session, reference: string): boolean {
+  // Demo-only: officers may work on unowned cases whose reference has the configured demo prefix.
+  const demoPrefix = process.env.DEMO_OFFICER_CASE_PREFIX;
+  if (demoPrefix && session.role === "Procurement.Officer" && reference.startsWith(demoPrefix) &&
+    !db.prepare("SELECT 1 FROM auth_case_owners WHERE case_reference = ?").get(reference)) return true;
   return !!db.prepare(`SELECT 1 FROM auth_case_assignments
     WHERE principal = ? AND case_reference = ? AND role = ? AND status = 'active'`)
     .get(session.principal, reference, session.role);
@@ -97,6 +102,10 @@ export function recordCaseOwner(db: DatabaseSync, session: Session, reference: s
     .get(session.principal);
   if (!principal || !principal.organisation) throw new Error("Case creator has no organisation");
   db.prepare("INSERT INTO auth_case_owners VALUES (?, ?, ?, ?)").run(reference, principal.organisation, session.principal, recordedAt);
+  // The creating officer works on the case straight away rather than waiting for an administrator's grant.
+  db.prepare(`INSERT INTO auth_case_assignments (principal, case_reference, role, status, granted_by, updated_at)
+    VALUES (?, ?, 'Procurement.Officer', 'active', ?, ?) ON CONFLICT(principal, case_reference, role) DO NOTHING`)
+    .run(session.principal, reference, session.principal, recordedAt);
 }
 
 function audit(db: DatabaseSync, event: string, actor: string, subjectOid: string | null, principal: string | null, result: string, reason: string) {
@@ -112,8 +121,8 @@ function escape(value: unknown): string {
 
 function page(res: ServerResponse, status: number, title: string, content: string, headers: Record<string, string | string[]> = {}) {
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...headers });
-  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title></head>
-  <body><header><strong>Synthetic procurement workspace</strong> — synthetic data only; not a real procurement</header>
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8">${BASE_STYLE}<title>${escape(title)}</title></head>
+  <body><header><strong>Synthetic procurement workspace</strong> — synthetic data only; not a real procurement<a href="/" style="float:right;font-weight:600">Home</a></header>
   <main><h1>${escape(title)}</h1>${content}</main></body></html>`);
 }
 
@@ -208,10 +217,37 @@ export function signOut(db: DatabaseSync, res: ServerResponse, session: Session 
   page(res, 200, "Signed out", "<p>You have signed out of this workspace.</p><p><a href=\"/\">Sign in again</a></p>", { "set-cookie": clearSession });
 }
 
+const ROLE_SCREENS: Record<string, [string, string, string][]> = {
+  "Platform.Administrator": [["/admin/accounts", "Accounts", "Provision Entra accounts, roles and case assignments"]],
+  "Institution.Administrator": [["/admin/institution", "Institution", "Manage your institution's people and case assignments"]],
+  "Procurement.Officer": [
+    ["/workspace/officer", "My cases", "Open the procurement workspace for your cases"],
+    ["/cases", "Case register", "Browse cases and start a new procurement"],
+    ["/evidence-delivery/requests", "Evidence requests", "Request and track evidence packages"],
+  ],
+  "Procurement.Staff": [["/cases", "Case register", "Browse the cases you can view"]],
+  "Procurement.Reviewer": [
+    ["/escalations", "Escalations", "Decide escalated agent actions"],
+    ["/cases", "Case register", "Browse cases under review"],
+    ["/workspace/officer", "Workspace", "Open case workspaces"],
+    ["/evidence-delivery/requests", "Evidence requests", "Review and decide evidence packages"],
+  ],
+  "Procurement.Auditor": [
+    ["/audit/cases", "Audit cases", "Inspect the evidence trail of assigned cases"],
+    ["/evidence-delivery/requests", "Evidence requests", "Inspect delivered evidence packages"],
+  ],
+  "Supplier.Representative": [
+    ["/workspace/supplier", "Supplier workspace", "Tenders you can respond to"],
+    ["/supplier/notices", "Notices", "Published contract notices"],
+    ["/supplier/tenders/offers", "My offers", "Offers you have prepared or submitted"],
+  ],
+};
+
 export function signInPage(res: ServerResponse, session: Session | undefined, landing: string | undefined): void {
   if (session) {
-    return page(res, 200, "Synthetic procurement workspace", `<p>Signed in as ${escape(session.principal)} (${escape(session.role)}).</p>
-      <p><a href="${escape(landing ?? "/")}">Open your workspace</a></p>
+    const screens = ROLE_SCREENS[session.role] ?? (landing ? [[landing, "Workspace", "Open your workspace"]] : []);
+    return page(res, 200, "Synthetic procurement workspace", `<p>Signed in as <strong>${escape(session.principal)}</strong> · ${escape(session.role.replace(".", " "))}</p>
+      <ul>${screens.map(([href, name, about]) => `<li><a href="${escape(href)}">${escape(name)}</a><br><span style="color:#627d98;font-size:.85rem">${escape(about)}</span></li>`).join("")}</ul>
       <form method="post" action="/auth/logout"><button>Sign out</button></form>`);
   }
   page(res, 200, "Synthetic procurement workspace", `<p><a href="/auth/login">Sign in with Microsoft</a></p>

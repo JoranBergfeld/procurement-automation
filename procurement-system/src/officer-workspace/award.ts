@@ -1,3 +1,4 @@
+import { BASE_STYLE } from "./style.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
@@ -297,7 +298,7 @@ export async function handleAward(db: DatabaseSync, req: IncomingMessage, res: S
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     const content = portal(db, tender, review, realUser);
     const surveyScript = content.includes("data-effort-prompt") ? effortSubmissionScript : "";
-    res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Synthetic award</title></head><body>
+    res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8">${BASE_STYLE}<title>Synthetic award</title></head><body>
       ${content}${observedEffortTracking(caseId, "award-review")}${surveyScript}</body></html>`); return true;
   }
   if (audit && req.method === "GET") { json(res, 200, awardState(db, tender)); return true; }

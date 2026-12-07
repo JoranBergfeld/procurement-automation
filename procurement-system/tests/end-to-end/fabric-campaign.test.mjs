@@ -58,7 +58,12 @@ test("every report visual has a query whose served rows are compared with the so
     checks: [{ id: "one", kind: "required", passed: true }, { id: "two", kind: "required", passed: false }] }]);
   const source = Object.fromEntries([...fabric.tables]);
   const checks = visualChecks(source);
-  assert.equal(checks.length, 9);
+  assert.equal(checks.length, 10);
+  const hours = source.unit_metrics.filter((r) => r.metric === "buyer-effort" && typeof r.hours === "number").map((r) => r.hours).sort((a, b) => a - b);
+  const [lower, mean, upper] = ["lower band", "mean", "upper band"].map((b) => checks.find((c) => c.dax.includes(`Officer hours per tender ${b}`)).expected[0][0]);
+  assert.ok(hours.length > 1);
+  assert.equal(mean, hours.reduce((a, b) => a + b, 0) / hours.length);
+  assert.ok(hours[0] <= lower && lower <= mean && mean <= upper && upper <= hours.at(-1));
   const card = checks.find((c) => c.visual === "Reconciliation checks failed");
   assert.equal(card.dax, 'EVALUATE ROW("Checks failed", [Checks failed])');
   assert.deepEqual(card.expected, [[1]]);
@@ -85,7 +90,8 @@ test("the report page states its limits on the canvas and shows no total that ad
   assert.match(reportCaution, /Do not add scripted and model-driven datasets together/);
   assert.match(reportCaution, /blank cell means missing or not applicable, never zero/);
   assert.deepEqual(visuals.filter((v) => v.visualType === "card").map((v) => v.projections.Values[0].queryRef),
-    ["kpi_manifest.Datasets", "kpi_manifest.Source observations", "kpi_reconciliation.Checks passed", "kpi_reconciliation.Checks failed"]);
+    ["unit_metrics.Officer hours per tender lower band", "unit_metrics.Officer hours per tender mean",
+      "unit_metrics.Officer hours per tender upper band", "kpi_reconciliation.Checks passed", "kpi_reconciliation.Checks failed"]);
   const reconciliation = visuals.find((v) => v.projections?.Values.some((x) => x.queryRef === "kpi_reconciliation.check_id"));
   assert.equal(reconciliation.projections.Values[0].queryRef, "kpi_reconciliation.dataset");
 });
