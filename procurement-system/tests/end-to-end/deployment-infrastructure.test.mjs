@@ -107,6 +107,9 @@ test("Entra sign-in is opt-in, secretless, and keeps the fixture-identity harnes
   const parameters = JSON.parse(await readFile(resolve(root, "infrastructure", "main.parameters.json"), "utf8")).parameters;
   assert.equal(parameters.authMode.value, "${PROCUREMENT_AUTH_MODE=mock}");
   assert.match(await readFile(resolve(root, "infrastructure", "data.bicepparam"), "utf8"), /param authMode = readEnvironmentVariable\('PROCUREMENT_AUTH_MODE', 'mock'\)/);
+  // The tenant's Conditional Access enforces multifactor, so deployments default to tenant-policy.
+  assert.equal(parameters.entraPrivilegedMfa.value, "${PROCUREMENT_ENTRA_PRIVILEGED_MFA=tenant-policy}");
+  assert.match(await readFile(resolve(root, "infrastructure", "data.bicepparam"), "utf8"), /param entraPrivilegedMfa = readEnvironmentVariable\('PROCUREMENT_ENTRA_PRIVILEGED_MFA', 'tenant-policy'\)/);
   const app = JSON.stringify(data);
   const mappings = app.match(/"additionalPortMappings":"(\[if\(variables\('entraSignIn'\)[^"]*)"/)?.[1] ?? "";
   assert.match(mappings, /createObject\('external', false\(\), 'targetPort', variables\('harnessPort'\)/, "the harness port is never external");

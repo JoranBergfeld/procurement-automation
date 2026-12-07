@@ -24,6 +24,7 @@
     "entraClientId": { "value": "${PROCUREMENT_ENTRA_CLIENT_ID=}" },
     "publicBaseUrl": { "value": "${PROCUREMENT_PUBLIC_BASE_URL=}" },
     "entraBootstrapPlatformAdminOid": { "value": "${PROCUREMENT_ENTRA_BOOTSTRAP_ADMIN_OID=}" },
+    "entraPrivilegedMfa": { "value": "${PROCUREMENT_ENTRA_PRIVILEGED_MFA=tenant-policy}" },
     "frontDoorId": { "value": "${PROCUREMENT_FRONT_DOOR_ID=}" },
     "releaseIdentityName": { "value": "${PROCUREMENT_RELEASE_IDENTITY_NAME=}" },
     "costAlertsMode": { "value": "${PROCUREMENT_COST_ALERTS_MODE=disabled}" },
