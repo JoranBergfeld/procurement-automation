@@ -122,7 +122,7 @@ function escape(value: unknown): string {
 function page(res: ServerResponse, status: number, title: string, content: string, headers: Record<string, string | string[]> = {}) {
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...headers });
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8">${BASE_STYLE}<title>${escape(title)}</title></head>
-  <body><header><strong>Synthetic procurement workspace</strong> — synthetic data only; not a real procurement</header>
+  <body><header><strong>Synthetic procurement workspace</strong> — synthetic data only; not a real procurement<a href="/" style="float:right;font-weight:600">Home</a></header>
   <main><h1>${escape(title)}</h1>${content}</main></body></html>`);
 }
 
@@ -217,10 +217,37 @@ export function signOut(db: DatabaseSync, res: ServerResponse, session: Session 
   page(res, 200, "Signed out", "<p>You have signed out of this workspace.</p><p><a href=\"/\">Sign in again</a></p>", { "set-cookie": clearSession });
 }
 
+const ROLE_SCREENS: Record<string, [string, string, string][]> = {
+  "Platform.Administrator": [["/admin/accounts", "Accounts", "Provision Entra accounts, roles and case assignments"]],
+  "Institution.Administrator": [["/admin/institution", "Institution", "Manage your institution's people and case assignments"]],
+  "Procurement.Officer": [
+    ["/workspace/officer", "My cases", "Open the procurement workspace for your cases"],
+    ["/cases", "Case register", "Browse cases and start a new procurement"],
+    ["/evidence-delivery/requests", "Evidence requests", "Request and track evidence packages"],
+  ],
+  "Procurement.Staff": [["/cases", "Case register", "Browse the cases you can view"]],
+  "Procurement.Reviewer": [
+    ["/escalations", "Escalations", "Decide escalated agent actions"],
+    ["/cases", "Case register", "Browse cases under review"],
+    ["/workspace/officer", "Workspace", "Open case workspaces"],
+    ["/evidence-delivery/requests", "Evidence requests", "Review and decide evidence packages"],
+  ],
+  "Procurement.Auditor": [
+    ["/audit/cases", "Audit cases", "Inspect the evidence trail of assigned cases"],
+    ["/evidence-delivery/requests", "Evidence requests", "Inspect delivered evidence packages"],
+  ],
+  "Supplier.Representative": [
+    ["/workspace/supplier", "Supplier workspace", "Tenders you can respond to"],
+    ["/supplier/notices", "Notices", "Published contract notices"],
+    ["/supplier/tenders/offers", "My offers", "Offers you have prepared or submitted"],
+  ],
+};
+
 export function signInPage(res: ServerResponse, session: Session | undefined, landing: string | undefined): void {
   if (session) {
-    return page(res, 200, "Synthetic procurement workspace", `<p>Signed in as ${escape(session.principal)} (${escape(session.role)}).</p>
-      <p><a href="${escape(landing ?? "/")}">Open your workspace</a></p>
+    const screens = ROLE_SCREENS[session.role] ?? (landing ? [[landing, "Workspace", "Open your workspace"]] : []);
+    return page(res, 200, "Synthetic procurement workspace", `<p>Signed in as <strong>${escape(session.principal)}</strong> · ${escape(session.role.replace(".", " "))}</p>
+      <ul>${screens.map(([href, name, about]) => `<li><a href="${escape(href)}">${escape(name)}</a><br><span style="color:#627d98;font-size:.85rem">${escape(about)}</span></li>`).join("")}</ul>
       <form method="post" action="/auth/logout"><button>Sign out</button></form>`);
   }
   page(res, 200, "Synthetic procurement workspace", `<p><a href="/auth/login">Sign in with Microsoft</a></p>

@@ -3,7 +3,7 @@ const esc = (value: unknown) => String(value).replace(/[&<>"']/g, (c) => `&#${c.
 const label = (key: string) => esc(key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()));
 const isPlain = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
-function cell(value: unknown, depth: number): string {
+export function cell(value: unknown, depth: number): string {
   if (value === null || value === undefined || value === "") return `<span style="color:#829ab1">—</span>`;
   if (typeof value === "boolean") return value ? "Yes" : "No";
   if (typeof value === "number") return esc(value);

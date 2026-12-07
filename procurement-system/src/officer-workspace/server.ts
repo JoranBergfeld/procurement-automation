@@ -1,5 +1,6 @@
 import { BASE_STYLE } from "./style.ts";
 import { auditEvidenceHtml, wantsHtml } from "./audit-view.ts";
+import { renderJsonForBrowsers } from "./json-page.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -114,7 +115,7 @@ function escape(value: unknown): string {
 
 function page(title: string, content: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">${BASE_STYLE}<title>${escape(title)}</title></head>
-  <body><header><strong>Synthetic procurement workspace</strong> — local demonstration only; not a real procurement</header>
+  <body><header><strong>Synthetic procurement workspace</strong> — local demonstration only; not a real procurement<a href="/" style="float:right;font-weight:600">Home</a></header>
   <main><h1>${escape(title)}</h1>${content}</main></body></html>`;
 }
 
@@ -1325,6 +1326,7 @@ function createEntraServer(store: WorkspaceStore, inference: InferenceClient, co
     if (url.pathname === "/login" || url.pathname.startsWith("/campaign/")) {
       return send(res, 404, page("Not found", "Page not found."));
     }
+    renderJsonForBrowsers(req, res, url);
     if (!sameOriginWrite(req, config)) return send(res, 403, page("Denied", "Cross-site requests are refused."));
     const signingIn = url.pathname === "/auth/login" || url.pathname === "/auth/callback";
     if (signingIn && !throttle.allow(req)) {

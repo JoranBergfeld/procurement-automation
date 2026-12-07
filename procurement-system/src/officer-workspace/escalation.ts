@@ -136,7 +136,7 @@ function escape(value: unknown): string {
 function page(res: ServerResponse, status: number, title: string, content: string): void {
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8">${BASE_STYLE}<title>${escape(title)}</title></head>
-    <body><header><strong>Synthetic procurement workspace</strong> — local demonstration only; not a real procurement</header>
+    <body><header><strong>Synthetic procurement workspace</strong> — local demonstration only; not a real procurement<a href="/" style="float:right;font-weight:600">Home</a></header>
     <main><h1>${escape(title)}</h1>${content}</main></body></html>`);
 }
 
