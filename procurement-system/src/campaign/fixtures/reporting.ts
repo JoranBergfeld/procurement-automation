@@ -60,7 +60,7 @@ function reportingSeedStatements(db: DatabaseSync) {
       VALUES (?, 1, 'platform-publication', 'synthetic-reporting-seed', 'synthetic reporting exercise', ?)`),
     award: db.prepare(`INSERT INTO award_decisions (tender_id, award_id, comparison_id, supplier_org, reason, officer, created_at)
       VALUES (?, ?, ?, 'synthetic-reporting-supplier', 'synthetic reporting exercise', 'officer-case-001', ?)`),
-    signature: db.prepare("INSERT INTO award_signatures VALUES (?, 'officer-case-001', ?)"),
+    signature: db.prepare("INSERT INTO award_signatures (award_id, officer, signed_at) VALUES (?, 'officer-case-001', ?)"),
     response: db.prepare("INSERT INTO reporting_response_observations VALUES (?, ?, ?, ?, ?, ?)"),
     effort: db.prepare(`INSERT INTO effort_reports
       (id, case_reference, subject, hours, kind, activity, source, actor, supersedes, recorded_at)

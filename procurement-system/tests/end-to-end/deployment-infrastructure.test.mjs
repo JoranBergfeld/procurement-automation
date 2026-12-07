@@ -94,6 +94,9 @@ test("Front Door origin ingress is opt-in and environments and vaults stay priva
   assert.deepEqual(moduleParameterValues(template, "internal"), [true]);
   assert.deepEqual(moduleParameterValues(template, "publicNetworkAccess"), ["Disabled", "Disabled"]);
   assert.deepEqual(moduleParameterValues(template, "enableRbacAuthorization"), [true]);
+  // Inside the VNet an external app's own name resolves to the disabled public endpoint, so jobs keep the .internal name.
+  assert.match(JSON.stringify(template), /format\('https:\/\/\{0\}', format\('\{0\}\.internal\.\{1\}', parameters\('resourceNames'\)\.app, reference\('containerEnvironment'\)/);
+  assert.match(compiled, /if\(equals\(parameters\('frontDoorOriginMode'\), 'enabled'\), replace\(reference\('app'\)\.outputs\.fqdn\.value, format\('\{0\}\.', parameters\('appName'\)\), format\('\{0\}\.internal\.', parameters\('appName'\)\)\)/);
 });
 test("Entra sign-in is opt-in, secretless, and keeps the fixture-identity harness port inside the environment", async () => {
   for (const scope of [template, data]) {
