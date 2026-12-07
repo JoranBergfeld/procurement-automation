@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { handleAward, initAward } from "../../src/officer-workspace/award.ts";
+import { initializeWorkspace } from "../../src/storage/initialize.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const review = "/officer/cases/SYN-REVIEW-001/reviews";
@@ -61,6 +62,16 @@ test("legacy unscoped awards remain unscoped and ambiguous default-scoped record
     assert.throws(() => initAward(ambiguous), /unverified legacy default/);
     assert.equal(ambiguous.prepare("SELECT tender_id FROM award_decisions").get().tender_id, "legacy");
   } finally { ambiguous.close(); }
+});
+
+test("a persisted workspace whose signatures kept the legacy tender column still starts and seeds", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`CREATE TABLE award_signatures (award_id TEXT PRIMARY KEY, officer TEXT NOT NULL, signed_at TEXT NOT NULL,
+      tender_id TEXT NOT NULL DEFAULT 'SYN-REVIEW-001')`);
+    initializeWorkspace(db, "synthetic");
+    assert.ok(db.prepare("SELECT COUNT(*) AS n FROM award_signatures").get().n > 0);
+  } finally { db.close(); }
 });
 
 test("comparison, inspection, correction and exact-version simulated signatures retain history", async () => {
