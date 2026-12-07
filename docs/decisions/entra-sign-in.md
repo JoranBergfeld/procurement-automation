@@ -1,6 +1,20 @@
 # Microsoft Entra sign-in and accounts
 
-**Status:** Implemented in code and infrastructure for [#130](https://github.com/JoranBergfeld/procurement-automation/issues/130), off by default (`authMode=mock`). The `test` app registration `procurement-test-sign-in` exists (client id `7873a435-e96f-4924-98e2-03342b9a7362`, redirect on the `test` Front Door host from [#132](https://github.com/JoranBergfeld/procurement-automation/issues/132), created 2026-12-06 with the registration script). `procurement-qualification-sign-in` (client id `0298510e-99ee-4bf1-85d6-64b4431e0434`) and `procurement-prod-sim-sign-in` (client id `1fec4b5e-530d-4d8e-af47-69589b185378`) were created 2026-12-06 with the same roles, without redirect URIs until their Front Door hosts exist. All three federated credentials trust the runtime identity in the release resource group (`id-procurement-<tst|qual|psim>-runtime`); rerun the registration script once the data scope split moves that identity to `<release resource group>-data`. Pilot users: one tenant-wide member account per role (`pilot-*`), each in one security group `sg-procurement-pilot-<role>`; each group holds its app role on all three service principals, so a user has the same role in every environment. Sign-in has not been switched on in any environment: the Front Door route is not yet open. The partial [case-scoped authorization decision](case-scoped-authorization.md) for #203 replaces the fixture-principal binding described by the original implementation and awaits owner ratification. Supporting assumptions: [Entra sign-in](../assumptions/entra-sign-in.md), [case-scoped authorization](../assumptions/case-scoped-authorization.md).
+**Status:** Live. People sign in with Microsoft Entra on `test`, `qualification` and `prod-sim` (`PROCUREMENT_AUTH_MODE=entra` in each GitHub environment). Each environment is served over HTTPS through its own Front Door ([#132](https://github.com/JoranBergfeld/procurement-automation/issues/132), [Front Door hand-off](front-door-origin-handoff.md)). The owner has signed in with the pilot accounts. This closed [#130](https://github.com/JoranBergfeld/procurement-automation/issues/130) and [#203](https://github.com/JoranBergfeld/procurement-automation/issues/203).
+
+| Environment | App registration | Client id | Public base URL (redirect origin) |
+|---|---|---|---|
+| test | `procurement-test-sign-in` | `7873a435-e96f-4924-98e2-03342b9a7362` | `https://afd-procurement-tst-ijge4whu3skd4-fgfxf7eehwbvbrdu.b02.azurefd.net` |
+| qualification | `procurement-qualification-sign-in` | `0298510e-99ee-4bf1-85d6-64b4431e0434` | `https://afd-procurement-qual-ijge4whu3skd4-fsekgqfucea9frau.b02.azurefd.net` |
+| prod-sim | `procurement-prod-sim-sign-in` | `1fec4b5e-530d-4d8e-af47-69589b185378` | `https://afd-procurement-psim-ijge4whu3skd4-g3gye4hkc0b0djh2.b02.azurefd.net` |
+
+All three federated credentials trust the runtime identity in the release resource group (`id-procurement-<tst|qual|psim>-runtime`). Rerun the registration script once the data scope split moves that identity to `<release resource group>-data`.
+
+**Pilot users.** There is one tenant-wide member account per role (`pilot-*`): platform administrator, institution administrator, officer, staff, reviewer, auditor, and supplier representatives 1 and 2. Each account is in one security group, `sg-procurement-pilot-<role>`. Each group holds its app role on all three service principals, so a user has the same role in every environment.
+
+**Case-scoped authorization** for Entra accounts follows the [case-scoped authorization decision](case-scoped-authorization.md) (#218, #241). Real-data mode is still refused ([#154](https://github.com/JoranBergfeld/procurement-automation/issues/154), [#202](https://github.com/JoranBergfeld/procurement-automation/issues/202)).
+
+Supporting assumptions: [Entra sign-in](../assumptions/entra-sign-in.md), [case-scoped authorization](../assumptions/case-scoped-authorization.md).
 
 ## Decision
 
@@ -33,9 +47,11 @@
 - **Mock identities stay local.** `AUTH_MODE=mock` is the local, test and harness mode and is refused together with `NODE_ENV=production`. In Entra mode `/login` and `/campaign/*` return 404; fixture gateway traffic is refused at the product transport boundary and remaining gateway routes are not authorized. Synthetic, mock and `authorization` headers are stripped.
 - **Jobs use an internal harness port.** In Entra mode the container exposes a second listener on port 3100 (`HARNESS_PORT`), mapped internally only (`additionalPortMappings` with `external: false`). It serves the same store with the existing fixture identities and still requires the synthetic access key. The journey and campaign jobs target `http://ca-<name>:3100`. Front Door reaches only port 3000.
 - **Health probe stays open.** `/healthz` is answered before any sign-in logic and keeps the [Front Door origin contract](front-door-origin-handoff.md). The `X-Azure-FDID` check from #132 runs first on both listeners, so a request stamped by another Front Door profile is refused before sign-in.
-- **Opt-in deployment.** `infrastructure/main.bicep` takes `authMode`, `entraClientId`, `publicBaseUrl`, `entraBootstrapPlatformAdminOid` and `entraPrivilegedMfa`. Entra mode fails the deployment without a client id and an `https` public base URL.
+- **Deployment settings.** `authMode` defaults to `mock` in Bicep, and each deployed environment sets `entra`. `infrastructure/main.bicep` takes `authMode`, `entraClientId`, `publicBaseUrl`, `entraBootstrapPlatformAdminOid` and `entraPrivilegedMfa`. Entra mode fails the deployment without a client id and an `https` public base URL.
 
 ## Runbook
+
+These steps have been run for all three environments. Use them for a new environment, or to reconfigure an existing one.
 
 1. Register the app (needs the default right to create registrations and read access to the runtime identity):
    `node scripts/entra-app-registration.mjs --environment <env> --public-base-url https://<front-door-host> --apply`
@@ -51,17 +67,15 @@
 
 ## Consequences
 
-- Deployed environments behave as before until step 4; nothing changes on merge.
-- Enabling sign-in needs the Front Door host (#132) and a promotion; the pilot users and groups exist.
+- Browser access to every deployed environment goes through Entra sign-in. Mock identities remain for local runs, tests and the internal harness port only.
 - The harness port is plain HTTP inside the Container Apps environment, protected by the internal-only mapping and the access key.
 - Disabling an account or revoking sessions takes effect on the next request; case-assignment revocation also applies to an existing session on its next request. Disabling an account does not remove its case grants, so revoke them separately if they must not return on re-enablement. Entra-side disablement takes effect at the next sign-in, at most 8 hours later.
-- Case authorization is partial and synthetic-only; real-data mode remains refused. See [#203](https://github.com/JoranBergfeld/procurement-automation/issues/203) and [#202](https://github.com/JoranBergfeld/procurement-automation/issues/202).
+- Real-data mode remains refused until [#202](https://github.com/JoranBergfeld/procurement-automation/issues/202) and [#154](https://github.com/JoranBergfeld/procurement-automation/issues/154) are resolved.
 
 ## Open questions
 
-- Owner review of the role mapping, generated principal and case-assignment policy, legacy migration and unbindable harness identities.
-- Whether the tenant enforces multifactor through Conditional Access (unreadable with the current role) and whether `amr` arrives as expected.
-- Institution administrators can manage assignments within their scope, but cannot provision accounts. Complete case-route support and authorization coverage remain open.
+- Institution administrators can manage assignments within their scope, but cannot provision accounts.
+- Revoking a case assignment and writing its audit record are not one atomic step across stores. Agent completion has no fence across app instances.
 
 ## Sources
 

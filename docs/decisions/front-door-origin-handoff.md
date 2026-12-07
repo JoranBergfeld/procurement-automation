@@ -1,12 +1,22 @@
 # Front Door private-origin hand-off
 
-**Status:** Conditional integration design for [#132](https://github.com/JoranBergfeld/procurement-automation/issues/132), not authorization to expose an application. The landing-zone team owns Front Door Premium, WAF, public DNS and TLS. Procurement owns the Container Apps environments, application ingress, origin-side controls and approval of its environment's private endpoint connections. The issue's earlier proposed approval split is superseded by this explicit environment-owner responsibility.
+**Status:** Live for [#132](https://github.com/JoranBergfeld/procurement-automation/issues/132) (closed). `test`, `qualification` and `prod-sim` are each served over HTTPS through their own landing-zone Front Door Premium profile with WAF, reaching a private Container Apps origin. People sign in with Microsoft Entra ([Entra sign-in](entra-sign-in.md)).
+
+The landing-zone team owns Front Door Premium, WAF, public DNS and TLS. Procurement owns the Container Apps environments, application ingress, origin-side controls and approval of its environment's private endpoint connections.
+
+| Environment | Front Door endpoint | FDID (`PROCUREMENT_FRONT_DOOR_ID`) |
+|---|---|---|
+| test | `afd-procurement-tst-ijge4whu3skd4-fgfxf7eehwbvbrdu.b02.azurefd.net` | `5e99a819-ee4b-4e2d-9cc1-cc7ea5866805` |
+| qualification | `afd-procurement-qual-ijge4whu3skd4-fsekgqfucea9frau.b02.azurefd.net` | `f51afeb3-7e99-424b-97f2-53f55c313f06` |
+| prod-sim | `afd-procurement-psim-ijge4whu3skd4-g3gye4hkc0b0djh2.b02.azurefd.net` | `9f1f6561-3f1b-4020-bc85-dd364e6e35e8` |
+
+Each GitHub environment sets `PROCUREMENT_FRONT_DOOR_ORIGIN_MODE=enabled`, `PROCUREMENT_FRONT_DOOR_ID`, `PROCUREMENT_PUBLIC_BASE_URL` and `PROCUREMENT_AUTH_MODE=entra`. The promotion workflow passes these to azd (#245). FDIDs are not secrets.
 
 ## Release gate
 
-Do not enable application ingress at the environment boundary, approve an origin connection, activate a route, or publish a hostname for user access until [#130](https://github.com/JoranBergfeld/procurement-automation/issues/130) is merged **and deployed**, real-user authorization is verified, the origin-side FDID control (step 4) is configured with the profile ID and verified end to end, and the owner approves exposure for the specific environment. The current mock identity and synthetic shared-key guard are not suitable for browser access. Never put the shared key in a browser or inject it at Front Door as a substitute for authentication.
+The release gate was met before the routes were opened: Entra sign-in ([#130](https://github.com/JoranBergfeld/procurement-automation/issues/130)) is deployed, the origin-side FDID control (step 4) is enabled, and the owner approved exposure. For a new environment, apply the same gate: do not enable app ingress at the environment boundary, approve an origin connection or activate a route until Entra sign-in and the FDID control are configured for that environment. Never put the synthetic shared key in a browser or inject it at Front Door as a substitute for authentication.
 
-`frontDoorOriginMode` is `disabled` by default, including in azd (`PROCUREMENT_FRONT_DOOR_ORIGIN_MODE=disabled`). In this mode, app ingress stays inside the Container Apps environment. After all gates are satisfied, the workload deployment operator can opt in with `PROCUREMENT_FRONT_DOOR_ORIGIN_MODE=enabled` for the relevant azd environment and redeploy the application phase; preserve that value in subsequent deployments. The equivalent Bicep parameter is `frontDoorOriginMode`. Reverting the value to `disabled` and redeploying the application phase closes the environment-boundary app ingress; coordinate disabling the Front Door route and verify rollback. The datastore phase deliberately leaves app revisions and ingress untouched.
+`frontDoorOriginMode` (azd: `PROCUREMENT_FRONT_DOOR_ORIGIN_MODE`) defaults to `disabled` in the templates, which keeps app ingress inside the Container Apps environment; deployed environments set `enabled`. Reverting the value to `disabled` and redeploying the application phase closes the environment-boundary app ingress; coordinate disabling the Front Door route and verify rollback. The datastore phase deliberately leaves app revisions and ingress untouched.
 
 Both settings retain an internal environment with `publicNetworkAccess: Disabled`. External **app** ingress means reachable at that private environment boundary, not a public ACA endpoint. It also makes the app reachable from other authorized network paths to that boundary, so Private Link is not itself proof that requests came from the selected Front Door profile. This change does not add a Front Door, WAF, route, or workload private endpoint.
 
@@ -46,7 +56,9 @@ az network private-endpoint-connection list --subscription fa68ebb3-c4c4-4b3f-8c
 az network private-endpoint-connection approve --subscription fa68ebb3-c4c4-4b3f-8c91-cbef4c119d77 --id <matching-environment-connection-resource-id>
 ```
 
-## Deployed platform state (test)
+## Deployed platform state
+
+All three environments are live behind their Front Door endpoints (see the status table). The record below is the initial test inventory from 2026-12-06. It is kept for the approval provenance. The route has since been enabled, and app ingress has been opened at the environment boundary.
 
 On 2026-12-06, the landing-zone team deployed test resources in its Connectivity subscription. A read-only ARM inventory (API `2025-04-15`) found the following.
 
@@ -74,9 +86,11 @@ On 2026-12-06, the landing-zone team deployed test resources in its Connectivity
 - The environment owner's own user account approved it from the procurement side. The first attempt failed; the retry succeeded at 09:42:47Z.
 - Azure does not expose a direct link from that endpoint to the profile. The match is based on the request message, the managed subscription and the target environment.
 
-The release gate still applies. Do not enable `frontDoorOriginMode` or the route before #130 is deployed.
+Still to do:
+- A custom domain to replace the generated `azurefd.net` hosts.
+- The Front Door failover and rollback drills, tracked in [#250](https://github.com/JoranBergfeld/procurement-automation/issues/250).
 
-Before any public route is enabled, verify TLS and the intended hostname, private origin access and denial of direct/untrusted-origin requests, correct and incorrect FDID behavior, probe behavior, user role journeys and cross-tenant/role denials, failover and rollback. Qualification and prod-sim need separate approval. This remains a synthetic system, not a production or compliance determination.
+The workspace still runs on synthetic data. This is not a production or compliance determination.
 
 ## Sources and unresolved dependencies
 
