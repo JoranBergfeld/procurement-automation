@@ -126,7 +126,9 @@ module app 'br/public:avm/res/app/container-app:0.23.1' = {
 }
 
 // The probes speak to the fixture identities: the public port in mock mode, the internal harness port in entra mode.
-var jobTargetUrl = entraSignIn ? 'http://${appName}:${harnessPort}' : 'https://${app.outputs.fqdn}'
+// An external app's own name resolves to the environment's disabled public endpoint, so the job uses the .internal name.
+var internalFqdn = frontDoorOriginMode == 'enabled' ? replace(app.outputs.fqdn, '${appName}.', '${appName}.internal.') : app.outputs.fqdn
+var jobTargetUrl = entraSignIn ? 'http://${appName}:${harnessPort}' : 'https://${internalFqdn}'
 
 // Synthetic health probes every five minutes: read-only component checks and, where the app is always on, one
 // read per core flow. A scale-to-zero app isn't woken by the schedule; a manual start may set HEALTH_PROBE_FLOWS.

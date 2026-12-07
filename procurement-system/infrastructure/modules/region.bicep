@@ -91,8 +91,9 @@ module containerEnvironment 'br/public:avm/res/app/managed-environment:0.17.1' =
 
 // The jobs speak to the fixture identities: the public port in mock mode, the internal harness port in entra mode.
 // The workspace is deployed from the data scope, so its address is derived from its name and this environment's domain:
-// environment-internal ingress is served under the .internal subdomain.
-var appFqdn = '${resourceNames.app}${frontDoorOriginMode == 'enabled' ? '' : '.internal'}.${containerEnvironment.outputs.defaultDomain}'
+// the jobs always use the .internal subdomain. With the Front Door opt-in the app's external name resolves, inside the
+// VNet, to the environment's public endpoint, which refuses connections because public network access is disabled.
+var appFqdn = '${resourceNames.app}.internal.${containerEnvironment.outputs.defaultDomain}'
 var jobTargetUrl = entraSignIn ? 'http://${resourceNames.app}:${harnessPort}' : 'https://${appFqdn}'
 
 module journey 'br/public:avm/res/app/job:0.7.2' = {

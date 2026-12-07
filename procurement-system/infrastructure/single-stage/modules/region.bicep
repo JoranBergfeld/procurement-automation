@@ -143,7 +143,9 @@ var authEnv = entraSignIn
   : [{ name: 'AUTH_MODE', value: 'mock' }]
 
 // The jobs speak to the fixture identities: the public port in mock mode, the internal harness port in entra mode.
-var jobTargetUrl = entraSignIn ? 'http://${resourceNames.app}:${harnessPort}' : 'https://${app!.outputs.fqdn}'
+// An external app's own name resolves to the environment's disabled public endpoint, so the jobs use the .internal name.
+var internalFqdn = frontDoorOriginMode == 'enabled' ? replace(app!.outputs.fqdn, '${resourceNames.app}.', '${resourceNames.app}.internal.') : app!.outputs.fqdn
+var jobTargetUrl = entraSignIn ? 'http://${resourceNames.app}:${harnessPort}' : 'https://${internalFqdn}'
 
 // Added only with the opt-in so a disabled deployment leaves the running revision unchanged.
 var frontDoorOriginEnv = frontDoorOriginMode == 'enabled' ? [
