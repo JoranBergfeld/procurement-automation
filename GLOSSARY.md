@@ -120,5 +120,9 @@ An evidence-backed determination that a specified procurement-agent configuratio
 **Reliability regression**:
 A deterioration in a procurement agent's demonstrated reliability compared with a qualified baseline under comparable conditions.
 
+**Test dataset**:
+The seeded procurements, organisations, and accounts available in test and QA for any actor, human or agent, to work with.
+_Avoid_: synthetic data, fixtures (when meaning the dataset rather than a test's own setup)
+
 **Synthetic procurement user**:
-A simulated buyer or supplier interacting with procurement agents in a test scenario, without participating in a real procurement.
+A generated buyer or supplier that exercises the system to detect regressions, measure performance, and add usage variance beyond the specification. It is a kind of test load, not a kind of environment: the same system serves humans, agents, and synthetic procurement users.
