@@ -224,6 +224,14 @@ test("each protected environment uses OIDC and the existing verifying, ledger-wr
   assert.match(initialize.run, /case "\$PROCUREMENT_SQL_IDENTITY_SPLIT" in\s+disabled\|enabled\) ;;\s+\*\) echo "::error::PROCUREMENT_SQL_IDENTITY_SPLIT must be disabled or enabled"; exit 1 ;;/);
   assert.match(initialize.run, /echo "sql-identity-split=\$PROCUREMENT_SQL_IDENTITY_SPLIT" >> "\$GITHUB_OUTPUT"/);
   assert.match(initialize.run, /azd env set PROCUREMENT_SQL_IDENTITY_SPLIT "\$PROCUREMENT_SQL_IDENTITY_SPLIT"/);
+  // Front Door origin and sign-in settings come from the protected environment; unset keeps the app internal with mock sign-in.
+  assert.equal(job.env.PROCUREMENT_FRONT_DOOR_ORIGIN_MODE, "${{ vars.PROCUREMENT_FRONT_DOOR_ORIGIN_MODE || 'disabled' }}");
+  assert.equal(job.env.PROCUREMENT_AUTH_MODE, "${{ vars.PROCUREMENT_AUTH_MODE || 'mock' }}");
+  for (const name of ["PROCUREMENT_FRONT_DOOR_ORIGIN_MODE", "PROCUREMENT_FRONT_DOOR_ID", "PROCUREMENT_AUTH_MODE",
+    "PROCUREMENT_ENTRA_CLIENT_ID", "PROCUREMENT_PUBLIC_BASE_URL", "PROCUREMENT_ENTRA_BOOTSTRAP_ADMIN_OID"]) {
+    assert.match(initialize.run, new RegExp(`azd env set ${name} "\\$${name}" -e "\\$TARGET_ENVIRONMENT"`));
+  }
+  assert.match(initialize.run, /PROCUREMENT_FRONT_DOOR_ORIGIN_MODE must be disabled or enabled/);
   assert.equal(job.outputs["sql-identity-split"], "${{ steps.initialize.outputs.sql-identity-split }}");
   assert.equal(data.if, "needs.promote.outputs.sql-identity-split == 'enabled'");
   for (const [current, name, split, stage] of [[job, "Verify and promote the attested digest", '"\\$PROCUREMENT_SQL_IDENTITY_SPLIT"', '"\\$\\{stages\\[@\\]\\}"'],
