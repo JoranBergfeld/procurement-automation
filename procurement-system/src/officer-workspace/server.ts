@@ -1,4 +1,5 @@
 import { BASE_STYLE } from "./style.ts";
+import { auditEvidenceHtml, wantsHtml } from "./audit-view.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -911,6 +912,7 @@ async function handle(
       },
       ...escalationAuditEvidence(db, reference),
     };
+    if (wantsHtml(req.headers.accept, url)) return send(res, 200, page(`Audit evidence: ${reference}`, auditEvidenceHtml(reference, evidence)));
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
     res.end(JSON.stringify(evidence));
     return;
