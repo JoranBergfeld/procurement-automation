@@ -61,6 +61,8 @@ jobs:
       PROCUREMENT_ENTRA_CLIENT_ID: ${{ vars.PROCUREMENT_ENTRA_CLIENT_ID }}
       PROCUREMENT_PUBLIC_BASE_URL: ${{ vars.PROCUREMENT_PUBLIC_BASE_URL }}
       PROCUREMENT_ENTRA_BOOTSTRAP_ADMIN_OID: ${{ vars.PROCUREMENT_ENTRA_BOOTSTRAP_ADMIN_OID }}
+      # The Sandbox tenant enforces multifactor for all users through Conditional Access, whose `amr` claim the app cannot see.
+      PROCUREMENT_ENTRA_PRIVILEGED_MFA: ${{ vars.PROCUREMENT_ENTRA_PRIVILEGED_MFA || 'tenant-policy' }}
       GH_TOKEN: ${{ github.token }}
       AZURE_CORE_COLLECT_TELEMETRY: "false"
       AZD_COLLECT_TELEMETRY: "no"
@@ -145,6 +147,7 @@ jobs:
           azd env set PROCUREMENT_ENTRA_CLIENT_ID "$PROCUREMENT_ENTRA_CLIENT_ID" -e "$TARGET_ENVIRONMENT"
           azd env set PROCUREMENT_PUBLIC_BASE_URL "$PROCUREMENT_PUBLIC_BASE_URL" -e "$TARGET_ENVIRONMENT"
           azd env set PROCUREMENT_ENTRA_BOOTSTRAP_ADMIN_OID "$PROCUREMENT_ENTRA_BOOTSTRAP_ADMIN_OID" -e "$TARGET_ENVIRONMENT"
+          azd env set PROCUREMENT_ENTRA_PRIVILEGED_MFA "$PROCUREMENT_ENTRA_PRIVILEGED_MFA" -e "$TARGET_ENVIRONMENT"
       - name: Verify and promote the attested digest
         run: |
           stages=()
