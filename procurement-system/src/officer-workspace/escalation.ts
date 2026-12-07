@@ -1,3 +1,4 @@
+import { BASE_STYLE } from "./style.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -134,7 +135,7 @@ function escape(value: unknown): string {
 
 function page(res: ServerResponse, status: number, title: string, content: string): void {
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title></head>
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8">${BASE_STYLE}<title>${escape(title)}</title></head>
     <body><header><strong>Synthetic procurement workspace</strong> — local demonstration only; not a real procurement</header>
     <main><h1>${escape(title)}</h1>${content}</main></body></html>`);
 }
@@ -297,7 +298,7 @@ function queuePage(items: EscalationQueueEntry[], role: string): string {
       <p>Raised: <time>${escape(item.raisedAt)}</time></p>
       ${item.status !== "Under review" ? `<form method="post" action="/escalations/${encodeURIComponent(item.id)}/review"><button>Review</button></form>` : ""}</article>`;
   });
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Reviewer queue</title></head>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">${BASE_STYLE}<title>Reviewer queue</title></head>
     <body><header>Synthetic procurement workspace — local demonstration only</header>
     <main><h1>Shared reviewer queue</h1><p>Only escalations assigned to your current case roles are shown; responsible role: ${escape(role)}; no individual owner.</p>
     ${entries.length ? entries.join("") : "<p>No active escalations.</p>"}</main></body></html>`;

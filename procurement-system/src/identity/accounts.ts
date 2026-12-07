@@ -1,3 +1,4 @@
+import { BASE_STYLE } from "../officer-workspace/style.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
@@ -76,6 +77,10 @@ export const principalDirectory: PrincipalDirectory = (db, principal) => {
 };
 
 export function hasCaseAssignment(db: DatabaseSync, session: Session, reference: string): boolean {
+  // Demo-only: officers may work on unowned cases whose reference has the configured demo prefix.
+  const demoPrefix = process.env.DEMO_OFFICER_CASE_PREFIX;
+  if (demoPrefix && session.role === "Procurement.Officer" && reference.startsWith(demoPrefix) &&
+    !db.prepare("SELECT 1 FROM auth_case_owners WHERE case_reference = ?").get(reference)) return true;
   return !!db.prepare(`SELECT 1 FROM auth_case_assignments
     WHERE principal = ? AND case_reference = ? AND role = ? AND status = 'active'`)
     .get(session.principal, reference, session.role);
@@ -97,6 +102,10 @@ export function recordCaseOwner(db: DatabaseSync, session: Session, reference: s
     .get(session.principal);
   if (!principal || !principal.organisation) throw new Error("Case creator has no organisation");
   db.prepare("INSERT INTO auth_case_owners VALUES (?, ?, ?, ?)").run(reference, principal.organisation, session.principal, recordedAt);
+  // The creating officer works on the case straight away rather than waiting for an administrator's grant.
+  db.prepare(`INSERT INTO auth_case_assignments (principal, case_reference, role, status, granted_by, updated_at)
+    VALUES (?, ?, 'Procurement.Officer', 'active', ?, ?) ON CONFLICT(principal, case_reference, role) DO NOTHING`)
+    .run(session.principal, reference, session.principal, recordedAt);
 }
 
 function audit(db: DatabaseSync, event: string, actor: string, subjectOid: string | null, principal: string | null, result: string, reason: string) {
@@ -112,7 +121,7 @@ function escape(value: unknown): string {
 
 function page(res: ServerResponse, status: number, title: string, content: string, headers: Record<string, string | string[]> = {}) {
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...headers });
-  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title></head>
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8">${BASE_STYLE}<title>${escape(title)}</title></head>
   <body><header><strong>Synthetic procurement workspace</strong> — synthetic data only; not a real procurement</header>
   <main><h1>${escape(title)}</h1>${content}</main></body></html>`);
 }

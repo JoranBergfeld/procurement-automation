@@ -1,3 +1,4 @@
+import { BASE_STYLE } from "./style.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -111,7 +112,7 @@ function escape(value: unknown): string {
 }
 
 function page(title: string, content: string): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title></head>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">${BASE_STYLE}<title>${escape(title)}</title></head>
   <body><header><strong>Synthetic procurement workspace</strong> — local demonstration only; not a real procurement</header>
   <main><h1>${escape(title)}</h1>${content}</main></body></html>`;
 }
@@ -920,7 +921,7 @@ async function handle(
     const limitCases = db.prepare("SELECT case_reference FROM case_limit_configuration ORDER BY case_reference").all()
       .filter((item) => activeAssignment(db, user, String(item.case_reference), "manage-limits"));
     return send(res, 200, page("Cases", `<p>Signed in as ${escape(user)}</p>
-      ${session && url.searchParams.get("assignment") === "pending" ? "<p>Case created. A platform administrator must assign a case role before it can be opened.</p>" : ""}
+      ${session && url.searchParams.get("assignment") === "pending" ? "<p>Case created and assigned to you.</p>" : ""}
       <p><a href="/workspace/officer">Hangete ülevaatekeskus / Procurement review centre</a></p>
       <ul>${cases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.reference))}">${escape(item.reference)}</a></li>`).join("")}</ul>
       ${permissions.edit ? `<h2>Case limits</h2><ul>${limitCases.map((item) => `<li><a href="/cases/${encodeURIComponent(String(item.case_reference))}/limits">${escape(item.case_reference)}</a></li>`).join("")}</ul>

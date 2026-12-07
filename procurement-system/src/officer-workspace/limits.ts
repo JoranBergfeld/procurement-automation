@@ -1,3 +1,4 @@
+import { BASE_STYLE } from "./style.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { activeAssignment, authorization, gatewayMember, supplierIdentity, xroadAuthorization } from "./access.ts";
@@ -68,7 +69,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 
 function sendPage(res: ServerResponse, status: number, title: string, content: string): void {
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title></head>
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8">${BASE_STYLE}<title>${escape(title)}</title></head>
     <body><header>Synthetic procurement workspace — local demonstration only; not a real procurement</header>
     <main><h1>${escape(title)}</h1>${content}</main></body></html>`);
 }

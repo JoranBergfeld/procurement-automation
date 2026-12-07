@@ -1,3 +1,4 @@
+import { BASE_STYLE } from "./style.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -24,7 +25,7 @@ function json(res: ServerResponse, status: number, data: unknown): boolean {
 }
 
 function page(title: string, content: string): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title></head>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">${BASE_STYLE}<title>${escape(title)}</title></head>
   <body><header>Synthetic procurement workspace — local demonstration only</header>
   <main><h1>${escape(title)}</h1>${content}</main></body></html>`;
 }
