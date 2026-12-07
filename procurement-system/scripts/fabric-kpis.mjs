@@ -247,7 +247,8 @@ async function apply() {
         await sleep(5000);
       }
       // Each visual's own query is run against the refreshed model and its rows compared with the local source tables.
-      const source = { workflow_rollups: datasets.flatMap((d) => d.tables.workflow_rollups),
+      const source = { unit_metrics: datasets.flatMap((d) => d.tables.unit_metrics ?? []),
+        workflow_rollups: datasets.flatMap((d) => d.tables.workflow_rollups),
         kpi_manifest: datasets.flatMap((d) => d.tables.kpi_manifest), kpi_reconciliation: reconciliationRows(results),
         external_baseline_coverage: baselineTables.external_baseline_coverage,
         external_baseline_comparisons: baselineTables.external_baseline_comparisons };
