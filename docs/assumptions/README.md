@@ -14,6 +14,7 @@ For Wayfinder work, the issue resolution is the canonical decision; these files 
 
 ## Current records
 
+- [Iteration 2 pilot, data and test boundary](iteration-2-pilot-and-test-boundary.md) - conditional readiness, record handling, simulation and actor-fidelity assumptions; validation remains open before use of genuine pilot records.
 - [Fixture seed boundary](fixture-seed-boundary.md) - conditional profile selection, first-time migration, legacy award scope, synthetic source registers as campaign inputs, an authoritative membership index and server-stamped recording time; validate before migration or promotion.
 - [Product measurement context and SME declarations](product-measurement-context.md) - conditional self-declaration, case mapping and register-source assumptions require validation.
 - [Resource naming migration](resource-naming-migration.md) - conditional; fresh-name availability, adopted topology and shared Foundry endpoint derivation require owner validation before a new scope or cutover.

@@ -120,5 +120,14 @@ An evidence-backed determination that a specified procurement-agent configuratio
 **Reliability regression**:
 A deterioration in a procurement agent's demonstrated reliability compared with a qualified baseline under comparable conditions.
 
+**Pilot procurement**:
+A non-binding exercise of the procurement workflow by pilot participants that produces genuine pilot records.
+
+**Test dataset**:
+A collection of test procurement records used by people or agents in test and QA, separate from genuine pilot records.
+
+**Simulated external outcome**:
+An outcome produced by a stand-in for an external service, not evidence that the external service performed an official act.
+
 **Synthetic procurement user**:
-A simulated buyer or supplier interacting with procurement agents in a test scenario, without participating in a real procurement.
+A simulated buyer or supplier exercising a procurement in a test scenario, without participating in a pilot procurement.
