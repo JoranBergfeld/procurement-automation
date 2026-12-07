@@ -53,6 +53,14 @@ jobs:
       # Off by default: disabled keeps the single-stage promotion; enabled deploys only the release scope here and hands
       # the data scope to the owner-gated data job. Enable an environment only after its owner cut-over (#192).
       PROCUREMENT_SQL_IDENTITY_SPLIT: ${{ vars.PROCUREMENT_SQL_IDENTITY_SPLIT || 'disabled' }}
+      # Front Door origin and sign-in settings per protected environment. Disabled keeps the app internal; enabled makes
+      # ingress external and the app accepts only this profile's X-Azure-FDID. Mock sign-in stays the default.
+      PROCUREMENT_FRONT_DOOR_ORIGIN_MODE: ${{ vars.PROCUREMENT_FRONT_DOOR_ORIGIN_MODE || 'disabled' }}
+      PROCUREMENT_FRONT_DOOR_ID: ${{ vars.PROCUREMENT_FRONT_DOOR_ID }}
+      PROCUREMENT_AUTH_MODE: ${{ vars.PROCUREMENT_AUTH_MODE || 'mock' }}
+      PROCUREMENT_ENTRA_CLIENT_ID: ${{ vars.PROCUREMENT_ENTRA_CLIENT_ID }}
+      PROCUREMENT_PUBLIC_BASE_URL: ${{ vars.PROCUREMENT_PUBLIC_BASE_URL }}
+      PROCUREMENT_ENTRA_BOOTSTRAP_ADMIN_OID: ${{ vars.PROCUREMENT_ENTRA_BOOTSTRAP_ADMIN_OID }}
       GH_TOKEN: ${{ github.token }}
       AZURE_CORE_COLLECT_TELEMETRY: "false"
       AZD_COLLECT_TELEMETRY: "no"
@@ -96,6 +104,14 @@ jobs:
             disabled|enabled) ;;
             *) echo "::error::PROCUREMENT_SQL_IDENTITY_SPLIT must be disabled or enabled"; exit 1 ;;
           esac
+          case "$PROCUREMENT_FRONT_DOOR_ORIGIN_MODE" in
+            disabled|enabled) ;;
+            *) echo "::error::PROCUREMENT_FRONT_DOOR_ORIGIN_MODE must be disabled or enabled"; exit 1 ;;
+          esac
+          case "$PROCUREMENT_AUTH_MODE" in
+            mock|entra) ;;
+            *) echo "::error::PROCUREMENT_AUTH_MODE must be mock or entra"; exit 1 ;;
+          esac
           echo "sql-identity-split=$PROCUREMENT_SQL_IDENTITY_SPLIT" >> "$GITHUB_OUTPUT"
           node --input-type=module -e '
             if (!process.env.MONITORING_OWNER_EMAIL?.trim() && !process.env.MONITORING_ACTION_GROUP_ID?.trim()) {
@@ -123,6 +139,12 @@ jobs:
           azd env set PROCUREMENT_COST_ANOMALY_PERCENT "$PROCUREMENT_COST_ANOMALY_PERCENT" -e "$TARGET_ENVIRONMENT"
           azd env set PROCUREMENT_COST_ANOMALY_FLOOR "$PROCUREMENT_COST_ANOMALY_FLOOR" -e "$TARGET_ENVIRONMENT"
           azd env set PROCUREMENT_SQL_IDENTITY_SPLIT "$PROCUREMENT_SQL_IDENTITY_SPLIT" -e "$TARGET_ENVIRONMENT"
+          azd env set PROCUREMENT_FRONT_DOOR_ORIGIN_MODE "$PROCUREMENT_FRONT_DOOR_ORIGIN_MODE" -e "$TARGET_ENVIRONMENT"
+          azd env set PROCUREMENT_FRONT_DOOR_ID "$PROCUREMENT_FRONT_DOOR_ID" -e "$TARGET_ENVIRONMENT"
+          azd env set PROCUREMENT_AUTH_MODE "$PROCUREMENT_AUTH_MODE" -e "$TARGET_ENVIRONMENT"
+          azd env set PROCUREMENT_ENTRA_CLIENT_ID "$PROCUREMENT_ENTRA_CLIENT_ID" -e "$TARGET_ENVIRONMENT"
+          azd env set PROCUREMENT_PUBLIC_BASE_URL "$PROCUREMENT_PUBLIC_BASE_URL" -e "$TARGET_ENVIRONMENT"
+          azd env set PROCUREMENT_ENTRA_BOOTSTRAP_ADMIN_OID "$PROCUREMENT_ENTRA_BOOTSTRAP_ADMIN_OID" -e "$TARGET_ENVIRONMENT"
       - name: Verify and promote the attested digest
         run: |
           stages=()
